@@ -36,4 +36,65 @@ pub enum Error {
         expected: usize,
         actual: usize,
     },
+
+    #[error("invalid package request '{input}'; expected name or bucket/name")]
+    InvalidPackageSpec { input: String },
+
+    #[error("invalid bucket name '{name}'")]
+    InvalidBucketName { name: String },
+
+    #[error("bucket '{name}' is already registered")]
+    DuplicateBucket { name: String },
+
+    #[error("unknown bucket '{name}'")]
+    UnknownBucket { name: String },
+
+    #[error("could not read bucket '{}': {source}", path.display())]
+    ReadBucket {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+
+    #[error("bucket path '{}' is not a directory", path.display())]
+    InvalidBucketDirectory { path: PathBuf },
+
+    #[error("package '{package}' was not found")]
+    PackageNotFound { package: String },
+
+    #[error("manifest '{}' is not a file", path.display())]
+    ManifestNotFile { path: PathBuf },
+
+    #[error("manifest '{}' resolves outside its bucket", path.display())]
+    ManifestOutsideBucket { path: PathBuf },
+
+    #[error("could not load package '{package}': {source}")]
+    PackageManifest {
+        package: String,
+        #[source]
+        source: Box<Error>,
+    },
+
+    #[error("could not plan package '{package}': {source}")]
+    PackagePlan {
+        package: String,
+        #[source]
+        source: Box<Error>,
+    },
+
+    #[error("dependency cycle: {}", cycle.join(" -> "))]
+    DependencyCycle { cycle: Vec<String> },
+
+    #[error("package name '{name}' conflicts between '{first}' and '{second}'")]
+    PackageConflict {
+        name: String,
+        first: String,
+        second: String,
+    },
+
+    #[error("resolution exceeds {resource} limit of {limit}")]
+    ResolutionLimit {
+        resource: &'static str,
+        limit: usize,
+    },
 }

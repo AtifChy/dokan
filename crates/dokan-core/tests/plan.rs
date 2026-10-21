@@ -1,0 +1,308 @@
+use dokan_core::{Architecture, Error, LoadedManifest, RequiredCapability};
+
+#[test]
+fn resolves_each_architecture_property_independently_and_borrows_values() {
+    let loaded = LoadedManifest::from_slice(
+        "app",
+        br#"{
+        "version":"1", "depends":["git", "7zip"],
+        "url":"https://example.com/common.zip", "hash":"common-hash",
+        "extract_dir":"common", "extract_to":"tools",
+        "architecture":{"64bit":{"url":"https://example.com/x64.zip","extract_dir":"x64"}}
+    }"#,
+    )
+    .unwrap();
+    let plan = loaded.plan(Architecture::X64).unwrap();
+    assert_eq!(plan.architecture, Architecture::X64);
+    assert_eq!(plan.downloads[0].url, "https://example.com/x64.zip");
+    assert_eq!(plan.downloads[0].hash, Some("common-hash"));
+    let archive = plan.extraction.for_archive(0);
+    assert_eq!(archive.extract_dir, Some("x64"));
+    assert_eq!(archive.extract_to, Some("tools"));
+    assert_eq!(plan.dependencies, ["git", "7zip"]);
+    let again = loaded.plan(Architecture::X64).unwrap();
+    assert_eq!(plan, again);
+    assert!(std::ptr::eq(plan.version.as_ptr(), again.version.as_ptr()));
+    assert!(std::ptr::eq(
+        plan.downloads[0].url.as_ptr(),
+        again.downloads[0].url.as_ptr()
+    ));
+}
+
+#[test]
+fn explicit_architecture_uses_root_settings_but_never_another_cpu_branch() {
+    let loaded = LoadedManifest::from_slice(
+        "app",
+        br#"{
+        "version":"1", "url":"https://example.com/universal.zip",
+        "architecture":{"64bit":{"url":"https://example.com/x64.zip"}}
+    }"#,
+    )
+    .unwrap();
+    assert_eq!(
+        loaded.plan(Architecture::Arm64).unwrap().downloads[0].url,
+        "https://example.com/universal.zip"
+    );
+    let loaded = LoadedManifest::from_slice(
+        "app",
+        br#"{
+        "version":"1", "architecture":{"64bit":{"url":"https://example.com/x64.zip"}}
+    }"#,
+    )
+    .unwrap();
+    assert!(matches!(
+        loaded.plan(Architecture::Arm64),
+        Err(Error::NoDownloads {
+            architecture: Architecture::Arm64
+        })
+    ));
+    assert!(matches!(
+        LoadedManifest::from_slice("app", br#"{"version":"1"}"#)
+            .unwrap()
+            .plan(Architecture::X86),
+        Err(Error::NoDownloads { .. })
+    ));
+}
+
+#[test]
+fn pairs_hashes_by_url_order_and_leaves_missing_hashes_explicit() {
+    let loaded = LoadedManifest::from_slice(
+        "app",
+        br#"{
+        "version":"1", "url":["https://example.com/a.zip","https://example.com/b.zip"],
+        "hash":["hash-a","hash-b"]
+    }"#,
+    )
+    .unwrap();
+    let plan = loaded.plan(Architecture::X64).unwrap();
+    assert_eq!(plan.downloads[0].hash, Some("hash-a"));
+    assert_eq!(plan.downloads[1].hash, Some("hash-b"));
+    let loaded = LoadedManifest::from_slice(
+        "app",
+        br#"{"version":"nightly","url":"https://example.com/a.zip"}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        loaded.plan(Architecture::X64).unwrap().downloads[0].hash,
+        None
+    );
+}
+
+#[test]
+fn rejects_hash_count_mismatches_including_inherited_hashes() {
+    for json in [
+        r#"{"version":"1","url":["a","b"],"hash":"one"}"#,
+        r#"{"version":"1","url":"a","hash":["one","two"]}"#,
+        r#"{"version":"1","hash":"one","architecture":{"64bit":{"url":["a","b"]}}}"#,
+    ] {
+        let loaded = LoadedManifest::from_slice("app", json.as_bytes()).unwrap();
+        assert!(
+            matches!(loaded.plan(Architecture::X64), Err(Error::FieldCount { field, .. }) if field == "hash")
+        );
+    }
+    let loaded = LoadedManifest::from_slice(
+        "app",
+        br#"{
+        "version":"1", "url":["a","b"], "architecture":{"64bit":{"hash":"one"}}
+    }"#,
+    )
+    .unwrap();
+    assert!(
+        matches!(loaded.plan(Architecture::X64), Err(Error::FieldCount { field, expected: 2, actual: 1 }) if field == "architecture.64bit.hash")
+    );
+}
+
+#[test]
+fn extraction_settings_follow_archive_order_and_allow_empty_placeholders() {
+    let loaded = LoadedManifest::from_slice("app", br#"{
+        "version":"1", "url":["https://example.com/plain.exe","https://example.com/a.zip","https://example.com/b.zip"],
+        "extract_dir":["", "nested"], "extract_to":["tools"]
+    }"#).unwrap();
+    let plan = loaded.plan(Architecture::X64).unwrap();
+    assert_eq!(plan.downloads.len(), 3);
+    // No extraction slot is attached to plain.exe. The extractor will request
+    // slot zero for a.zip and slot one for b.zip after classifying filenames.
+    assert_eq!(plan.extraction.for_archive(0).extract_dir, None);
+    assert_eq!(plan.extraction.for_archive(0).extract_to, Some("tools"));
+    assert_eq!(plan.extraction.for_archive(1).extract_dir, Some("nested"));
+    assert_eq!(plan.extraction.for_archive(1).extract_to, None);
+    assert_eq!(plan.extraction.for_archive(2).extract_dir, None);
+    assert_eq!(plan.extraction.for_archive(2).extract_to, None);
+}
+
+#[test]
+fn rejects_extra_extraction_slots_and_invalid_shapes() {
+    for field in ["extract_dir", "extract_to"] {
+        let json = format!(r#"{{"version":"1","url":"a","{field}":["a","b"]}}"#);
+        let loaded = LoadedManifest::from_slice("app", json.as_bytes()).unwrap();
+        assert!(matches!(
+            loaded.plan(Architecture::X64),
+            Err(Error::InvalidField { .. })
+        ));
+        for value in ["true", "42", "[null]", "{}"] {
+            let json = format!(r#"{{"version":"1","{field}":{value}}}"#);
+            assert!(LoadedManifest::from_slice("app", json.as_bytes()).is_err());
+        }
+    }
+}
+
+#[test]
+fn reports_unknown_fields_only_for_selected_architecture_and_preserves_scripts() {
+    let script = "throw 'never run'";
+    let loaded = LoadedManifest::from_slice(
+        "app",
+        br#"{
+        "version":"1", "url":"https://example.com/a.zip", "persist":"settings", "future_root":true,
+        "architecture":{
+            "64bit":{"post_install":"throw 'never run'", "future_x64":true},
+            "arm64":{"installer":{"script":"throw 'never run either'"}, "future_arm":true}
+        }
+    }"#,
+    )
+    .unwrap();
+    let plan = loaded.plan(Architecture::X64).unwrap();
+    assert_eq!(
+        plan.unknown_fields,
+        ["architecture.64bit.future_x64", "future_root"]
+    );
+    assert_eq!(
+        loaded.document()["architecture"]["64bit"]["post_install"],
+        script
+    );
+    assert_eq!(loaded.info().unknown_fields.len(), 3);
+}
+
+#[test]
+fn inspection_includes_effective_extraction_options() {
+    let loaded = LoadedManifest::from_slice(
+        "app",
+        br#"{
+        "version":"1", "extract_to":"tools",
+        "architecture":{"64bit":{"url":"a.zip","extract_dir":"wrapper"}}
+    }"#,
+    )
+    .unwrap();
+    let info = loaded.info();
+    assert_eq!(info.schema_version, 2);
+    assert_eq!(info.installation["64bit"].extract_dir, ["wrapper"]);
+    assert_eq!(info.installation["64bit"].extract_to, ["tools"]);
+    assert!(info.unknown_fields.is_empty());
+}
+
+#[test]
+fn nulls_inherit_but_empty_extraction_lists_and_false_replace_root_values() {
+    let loaded = LoadedManifest::from_slice(
+        "app",
+        br#"{
+        "version":"1", "url":"https://example.com/a.exe", "hash":"root-hash",
+        "extract_dir":"root", "extract_to":"tools", "innosetup":true,
+        "architecture":{"64bit":{
+            "url":null, "hash":null, "extract_dir":[], "extract_to":null, "innosetup":false
+        }}
+    }"#,
+    )
+    .unwrap();
+    let plan = loaded.plan(Architecture::X64).unwrap();
+    assert_eq!(plan.downloads[0].url, "https://example.com/a.exe");
+    assert_eq!(plan.downloads[0].hash, Some("root-hash"));
+    assert_eq!(plan.extraction.for_archive(0).extract_dir, None);
+    assert_eq!(plan.extraction.for_archive(0).extract_to, Some("tools"));
+    assert!(!plan.extraction.innosetup);
+    assert!(
+        loaded
+            .plan(Architecture::Arm64)
+            .unwrap()
+            .extraction
+            .innosetup
+    );
+}
+
+#[test]
+fn empty_scalar_extraction_options_mean_root_and_templates_remain_literal() {
+    let loaded = LoadedManifest::from_slice(
+        "app",
+        br#"{
+        "version":"1", "url":"https://example.com/a.zip",
+        "extract_dir":"", "extract_to":"$version"
+    }"#,
+    )
+    .unwrap();
+    let plan = loaded.plan(Architecture::X64).unwrap();
+    assert_eq!(plan.extraction.for_archive(0).extract_dir, None);
+    assert_eq!(plan.extraction.for_archive(0).extract_to, Some("$version"));
+    assert_eq!(plan.extraction.extract_dir, [""]);
+}
+
+#[test]
+fn required_capabilities_cover_integration_and_uninstall_without_running_scripts() {
+    let loaded = LoadedManifest::from_slice(
+        "app",
+        br#"{
+        "version":"1", "url":"a.exe", "bin":"a.exe", "persist":"data",
+        "env_add_path":"bin", "shortcuts":[["a.exe","App"]],
+        "psmodule":{"name":"App"}, "post_install":"throw 'do not run'",
+        "pre_uninstall":"throw 'do not run'", "installer":{"file":"a.exe"},
+        "uninstaller":{"script":"throw 'do not run'"}, "innosetup":true
+    }"#,
+    )
+    .unwrap();
+    let plan = loaded.plan(Architecture::X64).unwrap();
+    assert_eq!(
+        plan.required_capabilities,
+        [
+            RequiredCapability::Shims,
+            RequiredCapability::Persistence,
+            RequiredCapability::Environment,
+            RequiredCapability::Shortcuts,
+            RequiredCapability::PowerShellModule,
+            RequiredCapability::InstallHooks,
+            RequiredCapability::UninstallHooks,
+            RequiredCapability::Installer,
+            RequiredCapability::Uninstaller,
+            RequiredCapability::InnoSetupExtraction,
+        ]
+    );
+    let serialized = serde_json::to_value(&plan).unwrap();
+    assert_eq!(serialized["required_capabilities"][0], "shims");
+    assert_eq!(loaded.document()["post_install"], "throw 'do not run'");
+}
+
+#[test]
+fn requirements_use_selected_branch_and_preserve_explicit_false() {
+    let loaded = LoadedManifest::from_slice(
+        "app",
+        br#"{
+        "version":"1", "url":"a.zip", "innosetup":true,
+        "architecture":{
+            "64bit":{"bin":"a.exe", "env_set":{"APP":"$dir"}, "innosetup":false},
+            "arm64":{"post_install":"throw 'do not run'"}
+        }
+    }"#,
+    )
+    .unwrap();
+    assert_eq!(
+        loaded
+            .plan(Architecture::X64)
+            .unwrap()
+            .required_capabilities,
+        [RequiredCapability::Shims, RequiredCapability::Environment]
+    );
+    assert_eq!(
+        loaded
+            .plan(Architecture::Arm64)
+            .unwrap()
+            .required_capabilities,
+        [
+            RequiredCapability::InstallHooks,
+            RequiredCapability::InnoSetupExtraction
+        ]
+    );
+    let plain = LoadedManifest::from_slice("plain", br#"{"version":"1","url":"a.zip"}"#).unwrap();
+    assert!(
+        plain
+            .plan(Architecture::X64)
+            .unwrap()
+            .required_capabilities
+            .is_empty()
+    );
+}

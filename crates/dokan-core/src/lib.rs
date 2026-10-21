@@ -1,8 +1,16 @@
 mod error;
 pub mod manifest;
+mod package;
+mod plan;
+mod repository;
+mod resolve;
 
 pub use error::Error;
 pub use manifest::{
     Architecture, DownloadInfo, InstallationInfo, LoadedManifest, MAX_MANIFEST_SIZE, Manifest,
     ManifestInfo,
 };
+pub use package::{PackageId, PackageSpec};
+pub use plan::{ArchiveExtraction, ArtifactPlan, ExtractionPlan, InstallPlan, RequiredCapability};
+pub use repository::{LoadedPackage, LocalBucket, LocalRepository, ResolvedPackage};
+pub use resolve::{ResolutionLimits, ResolvedGraph, ResolvedPlan};
