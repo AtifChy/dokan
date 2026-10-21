@@ -1,0 +1,375 @@
+use std::{ffi::OsString, path::PathBuf};
+
+use clap::{Args, Parser, Subcommand, ValueEnum};
+
+const PENDING: &str = "This command is not implemented yet.";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub(crate) enum Architecture {
+    /// 32-bit x86
+    #[value(name = "32bit", aliases = ["32", "x86", "i386", "386", "i686"])]
+    X86,
+    /// 64-bit x86
+    #[value(name = "64bit", aliases = ["64", "x64", "amd64", "x86_64", "x86-64"])]
+    X64,
+    /// 64-bit ARM
+    #[value(name = "arm64", aliases = ["arm", "aarch64"])]
+    Arm64,
+}
+
+impl From<Architecture> for dokan_core::Architecture {
+    fn from(value: Architecture) -> Self {
+        match value {
+            Architecture::X86 => Self::X86,
+            Architecture::X64 => Self::X64,
+            Architecture::Arm64 => Self::Arm64,
+        }
+    }
+}
+
+#[derive(Debug, Parser)]
+#[command(
+    name = "dokan",
+    bin_name = "dokan",
+    version,
+    about = "A native package manager for Windows",
+    disable_version_flag = true
+)]
+pub(crate) struct Cli {
+    /// Print dokan's version
+    #[arg(short, long, action = clap::ArgAction::Version)]
+    version: Option<bool>,
+    #[command(subcommand)]
+    pub command: Option<Command>,
+}
+
+#[derive(Debug, Subcommand)]
+pub(crate) enum Command {
+    /// Manage aliases (pending).
+    #[command(after_help = PENDING)]
+    Alias(AliasArgs),
+    /// Manage package buckets (pending).
+    #[command(after_help = PENDING)]
+    Bucket(BucketArgs),
+    /// Show or clear cached downloads (pending).
+    #[command(after_help = PENDING)]
+    Cache(CacheArgs),
+    /// Show a package manifest (pending).
+    #[command(after_help = PENDING)]
+    Cat(AppArgs),
+    /// Check for potential problems (pending).
+    #[command(after_help = PENDING)]
+    Checkup,
+    /// Read, set, or remove configuration values (pending).
+    #[command(after_help = PENDING)]
+    Config(ConfigArgs),
+    /// Create a package manifest from a URL (pending).
+    #[command(after_help = PENDING)]
+    Create { url: String },
+    /// List dependencies in installation order (pending).
+    #[command(after_help = PENDING)]
+    Depends(DependsArgs),
+    /// Download packages into the cache (pending).
+    #[command(after_help = PENDING)]
+    Download(DownloadArgs),
+    /// Export installed packages and buckets (pending).
+    #[command(after_help = PENDING)]
+    Export(ExportArgs),
+    /// Hold packages to disable updates (pending).
+    #[command(after_help = PENDING)]
+    Hold(HoldArgs),
+    /// Open a package's homepage (pending).
+    #[command(after_help = PENDING)]
+    Home(AppArgs),
+    /// Import a Scoopfile (pending).
+    #[command(after_help = PENDING)]
+    Import { scoopfile: OsString },
+    /// Display package information (local manifests only).
+    #[command(
+        after_help = "Partial: local JSON manifests only. Bucket/URL resolution and installed-state reporting are pending."
+    )]
+    Info(InfoArgs),
+    /// Install packages (pending).
+    #[command(after_help = PENDING)]
+    Install(InstallArgs),
+    /// List installed packages (pending).
+    #[command(after_help = PENDING)]
+    List { query: Option<String> },
+    /// Print a package's installation directory (pending).
+    #[command(after_help = PENDING)]
+    Prefix(AppArgs),
+    /// Restore package integration (pending).
+    #[command(after_help = PENDING)]
+    Reset(ResetArgs),
+    /// Search available packages (pending).
+    #[command(after_help = PENDING)]
+    Search { query: Option<String> },
+    /// Manage command shims (pending).
+    #[command(after_help = PENDING)]
+    Shim(ShimArgs),
+    /// Show installed package status (pending).
+    #[command(after_help = PENDING)]
+    Status(StatusArgs),
+    /// Remove package update holds (pending).
+    #[command(after_help = PENDING)]
+    Unhold(HoldArgs),
+    /// Uninstall packages (pending).
+    #[command(after_help = PENDING)]
+    Uninstall(UninstallArgs),
+    /// Update Dokan/buckets, selected packages, or all packages (pending).
+    #[command(after_help = PENDING)]
+    Update(UpdateArgs),
+    /// Check package hashes or URLs with VirusTotal (pending).
+    #[command(after_help = PENDING)]
+    Virustotal(VirustotalArgs),
+    /// Locate a command or shim (pending).
+    #[command(after_help = PENDING)]
+    Which { command: OsString },
+    /// Inspect local JSON without executing scripts or downloading files.
+    Inspect(InspectArgs),
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct AppArgs {
+    pub app: OsString,
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct AliasArgs {
+    #[command(subcommand)]
+    pub action: AliasAction,
+}
+
+#[derive(Debug, Subcommand)]
+pub(crate) enum AliasAction {
+    Add {
+        name: String,
+        command: OsString,
+        description: Option<String>,
+    },
+    Rm {
+        name: String,
+    },
+    List {
+        #[arg(short, long)]
+        verbose: bool,
+    },
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct BucketArgs {
+    #[command(subcommand)]
+    pub action: BucketAction,
+}
+
+#[derive(Debug, Subcommand)]
+pub(crate) enum BucketAction {
+    Add { name: String, repo: Option<String> },
+    List,
+    Known,
+    Rm { name: String },
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct CacheArgs {
+    #[command(subcommand)]
+    pub action: CacheAction,
+}
+
+#[derive(Debug, Subcommand)]
+pub(crate) enum CacheAction {
+    Show { apps: Vec<OsString> },
+    Rm { apps: Vec<OsString> },
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct CleanupArgs {
+    #[arg(required_unless_present = "all", value_name = "APP")]
+    pub apps: Vec<OsString>,
+    #[arg(short = 'a', long)]
+    pub all: bool,
+    #[arg(short = 'g', long)]
+    pub global: bool,
+    /// Also remove outdated downloads.
+    #[arg(short = 'k', long)]
+    pub cache: bool,
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct ConfigArgs {
+    pub name: Option<String>,
+    pub value: Option<OsString>,
+    #[command(subcommand)]
+    pub action: ConfigAction,
+}
+
+#[derive(Debug, Subcommand)]
+pub(crate) enum ConfigAction {
+    Rm { name: String },
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct DependsArgs {
+    pub app: OsString,
+    #[arg(short, long)]
+    pub arch: Option<Architecture>,
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct DownloadArgs {
+    #[arg(required = true, value_name = "APP")]
+    pub apps: Vec<OsString>,
+    #[arg(short, long)]
+    pub force: bool,
+    #[arg(short, long)]
+    pub skip_hash_check: bool,
+    #[arg(short = 'n', long)]
+    pub no_update_scoop: bool,
+    #[arg(short, long)]
+    pub arch: Option<Architecture>,
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct ExportArgs {
+    #[arg(short, long)]
+    pub config: bool,
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct HoldArgs {
+    #[arg(required = true, value_name = "APP")]
+    pub apps: Vec<OsString>,
+    #[arg(short, long)]
+    pub global: bool,
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct InfoArgs {
+    pub app: OsString,
+    #[arg(short, long)]
+    pub verbose: bool,
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct InstallArgs {
+    #[arg(required = true, value_name = "APP")]
+    pub apps: Vec<OsString>,
+    /// Install globally
+    #[arg(short, long)]
+    pub global: bool,
+    /// Skip automatic dependency installation.
+    #[arg(short, long)]
+    pub independent: bool,
+    /// Do not use the download cache.
+    #[arg(short = 'k', long)]
+    pub no_cache: bool,
+    /// Skip artifact hash validation.
+    #[arg(short, long)]
+    pub skip_hash_check: bool,
+    /// Suppress automatic pre-operation self-update (legacy Scoop spelling).
+    #[arg(short = 'u', long)]
+    pub no_update_scoop: bool,
+    /// Requested architecture (Scoop aliases accepted, case-insensitively).
+    #[arg(short, long, value_enum, ignore_case = true)]
+    pub arch: Option<Architecture>,
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct ResetArgs {
+    #[arg(required_unless_present = "all", value_name = "APP")]
+    pub apps: Vec<OsString>,
+    #[arg(short = 'a', long)]
+    pub all: bool,
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct ShimArgs {
+    #[arg(short, long, global = true)]
+    pub global: bool,
+    #[command(subcommand)]
+    pub action: ShimAction,
+}
+
+#[derive(Debug, Subcommand)]
+pub(crate) enum ShimAction {
+    Add {
+        name: String,
+        command_path: OsString,
+        args: Vec<OsString>,
+    },
+    Rm {
+        #[arg(required = true)]
+        names: Vec<String>,
+    },
+    List {
+        patterns: Vec<String>,
+    },
+    Info {
+        name: String,
+    },
+    Alter {
+        name: String,
+    },
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct StatusArgs {
+    #[arg(short, long)]
+    pub local: bool,
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct UninstallArgs {
+    #[arg(required = true, value_name = "APP")]
+    pub apps: Vec<OsString>,
+    #[arg(short, long)]
+    pub global: bool,
+    /// Also remove persistent application data.
+    #[arg(short, long)]
+    pub purge: bool,
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct UpdateArgs {
+    #[arg(value_name = "APP")]
+    pub apps: Vec<OsString>,
+    #[arg(short, long)]
+    pub global: bool,
+    #[arg(short, long)]
+    pub force: bool,
+    #[arg(short, long)]
+    pub independent: bool,
+    #[arg(short = 'k', long)]
+    pub no_cache: bool,
+    #[arg(short, long)]
+    pub skip_hash_check: bool,
+    #[arg(short, long)]
+    pub quiet: bool,
+    #[arg(short, long)]
+    pub all: bool,
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct VirustotalArgs {
+    #[arg(value_name = "APP")]
+    pub apps: Vec<OsString>,
+    #[arg(short, long)]
+    pub all: bool,
+    #[arg(short, long)]
+    pub scan: bool,
+    #[arg(short, long)]
+    pub no_depends: bool,
+    #[arg(short = 'u', long)]
+    pub no_update_scoop: bool,
+    #[arg(short, long)]
+    pub passthru: bool,
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct InspectArgs {
+    #[arg(long, value_name = "PATH")]
+    pub manifest: PathBuf,
+    /// Emit versioned, deterministic JSON
+    #[arg(long)]
+    pub json: bool,
+}

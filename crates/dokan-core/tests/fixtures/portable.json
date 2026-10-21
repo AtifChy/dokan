@@ -1,0 +1,9 @@
+{
+  "version": "1.2.3",
+  "description": "A fictional portable application for offline tests",
+  "homepage": "https://example.com/portable",
+  "license": "MIT",
+  "url": "https://example.com/portable-1.2.3.zip",
+  "hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "bin": "portable.exe"
+}

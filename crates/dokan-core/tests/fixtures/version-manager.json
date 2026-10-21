@@ -1,0 +1,30 @@
+{
+  "version": "0.9.1",
+  "description": "Fictional version manager recipe covering zvm-like Scoop features",
+  "homepage": "https://example.com/version-manager",
+  "license": { "identifier": "MIT", "url": "https://example.com/LICENSE" },
+  "architecture": {
+    "64bit": {
+      "url": "https://example.com/v0.9.1/manager-amd64.zip",
+      "hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    "arm64": {
+      "url": "https://example.com/v0.9.1/manager-arm64.zip",
+      "hash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    }
+  },
+  "bin": ["manager.exe", ["manager.exe", "vm", "--portable"]],
+  "env_add_path": [".", "shims"],
+  "env_set": { "MANAGER_HOME": "$persist_dir" },
+  "persist": ["settings", ["data", "versions"]],
+  "post_install": ["throw 'Synthetic test hook: never execute'", "Write-Output '$dir'"],
+  "uninstaller": { "script": "throw 'Synthetic test hook: never execute'" },
+  "checkver": { "github": "https://github.com/example/manager", "regex": "v([\\d.]+)" },
+  "autoupdate": {
+    "architecture": {
+      "64bit": { "url": "https://example.com/v$version/manager-amd64.zip" },
+      "arm64": { "url": "https://example.com/v$version/manager-arm64.zip" }
+    },
+    "hash": { "url": "$url.sha256", "regex": "$sha256" }
+  }
+}

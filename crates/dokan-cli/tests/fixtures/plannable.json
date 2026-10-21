@@ -1,0 +1,17 @@
+{
+  "version": "1.0",
+  "depends": ["7zip"],
+  "hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "extract_to": "tools",
+  "architecture": {
+    "64bit": {
+      "url": "https://example.com/app-x64.zip",
+      "extract_dir": "app-x64"
+    },
+    "arm64": {
+      "url": "https://example.com/app-arm64.zip",
+      "extract_dir": "app-arm64",
+      "post_install": "throw 'this fixture must never run'"
+    }
+  }
+}
