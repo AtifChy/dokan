@@ -1,7 +1,9 @@
+use std::collections::HashMap;
+
 use serde::Serialize;
 
 use crate::{
-    Architecture, Error, ExpectedDigest, LoadedManifest,
+    Architecture, DownloadSource, Error, ExpectedDigest, LoadedManifest,
     manifest::{InstallFields, StringList},
 };
 
@@ -37,7 +39,10 @@ pub enum RequiredCapability {
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
 pub struct ArtifactPlan<'a> {
+    /// Original recipe text, retained for source identity and diagnostics.
     pub url: &'a str,
+    /// Parsed request target and local filename; no fragments go to the server.
+    pub source: DownloadSource,
     pub hash: Option<ExpectedDigest>,
 }
 
@@ -95,6 +100,7 @@ impl LoadedManifest {
 
         let field = |name: &str| {
             let is_override = overrides.is_some_and(|v| match name {
+                "url" => v.url.is_some(),
                 "hash" => v.hash.is_some(),
                 "extract_dir" => v.extract_dir.is_some(),
                 "extract_to" => v.extract_to.is_some(),
@@ -128,6 +134,7 @@ impl LoadedManifest {
         }
 
         let hashes = values(hashes);
+        let mut filenames = HashMap::with_capacity(urls.len());
         let downloads = urls
             .iter()
             .enumerate()
@@ -142,7 +149,24 @@ impl LoadedManifest {
                         })
                     })
                     .transpose()?;
-                Ok(ArtifactPlan { url, hash })
+
+                let source =
+                    DownloadSource::parse(url).map_err(|source| Error::InvalidDownload {
+                        field: field("url"),
+                        index,
+                        source,
+                    })?;
+                if let Some(first) = filenames.insert(source.filename().to_ascii_lowercase(), index)
+                {
+                    return Err(Error::DownloadFilenameConflict {
+                        field: field("url"),
+                        filename: source.filename().to_owned(),
+                        first,
+                        second: index,
+                    });
+                }
+
+                Ok(ArtifactPlan { url, source, hash })
             })
             .collect::<Result<Vec<_>, Error>>()?;
         let innosetup = overrides
@@ -197,7 +221,7 @@ impl LoadedManifest {
             .collect();
 
         Ok(InstallPlan {
-            schema_version: 1,
+            schema_version: 2,
             name: self.name(),
             version: &manifest.version,
             architecture,

@@ -26,6 +26,17 @@ Bare hashes mean SHA-256. Inspection preserves the original strings; plan JSON
 normalizes them to `algorithm:lowercase_hex`. File hashing and verification are
 not implemented yet.
 
+Planning also uses `url` and `percent-encoding` to prepare HTTP(S) request URLs
+and local download names. It honors `#/filename` overrides, removes request
+fragments, decodes names once, and rejects Windows-reserved names and duplicate
+destinations within a package. The initial policy supports ASCII basenames of
+1–255 bytes; other source schemes, embedded credentials, and Unicode filenames
+remain unsupported. These crates add IDNA/ICU dependencies; their cost is recorded
+in Cargo.lock, with no performance claim implied.
+
+Plan JSON uses schema version **2**, adding `source.request_url` and
+`source.filename` to each artifact while retaining the original recipe URL.
+
 ## Scoop schema coverage
 
 The source model represents all **31 named root properties** in Scoop schema.json
@@ -47,8 +58,9 @@ are retained and reported rather than rejected.
 
 Remaining schema differences include:
 
-- URI, regex, JSONPath, and version-pattern validation; digest syntax is checked
-  during planning rather than tolerant inspection.
+- Full URI/context, regex, JSONPath, and version-pattern validation. Selected
+  HTTP(S) sources and digest syntax are checked during planning, while inspection
+  remains tolerant.
 - Hash extraction `mode` and algorithm enum restrictions.
 - Array uniqueness and some minimum-length constraints.
 - The uninstaller `oneOf` requirement for `file` versus `script`.

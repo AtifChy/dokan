@@ -58,7 +58,7 @@ work; it is not implied by the parsing checkboxes above.
 | `version`, `description`, `homepage`, `license` | Typed metadata; normalized report | Version policy, source selection, homepage action |
 | `$schema`, `##`, `_comment` | Typed source data | No execution expected; optional editing/validation tools |
 | `cookie` | String-valued source map | Request handling and exact supported value policy |
-| `url`, `hash` | Paired artifacts with parsed expected digests | File hashing/verification, transfers, caching |
+| `url`, `hash` | Parsed HTTP(S) sources, ASCII filenames, paired expected digests | Broader sources/names, file verification, transfers, caching |
 | `architecture` | Typed branches and inspection fallback | Host detection, explicit selection, emulation/fallback policy |
 | `depends`, `suggest` | Resolved explicit dependency graph; suggestion groups | Installed-state reconciliation, implicit helpers, suggestion presentation |
 | `bin` | Binary paths, aliases, argument strings | Native shims and command ownership |
@@ -124,7 +124,8 @@ work; it is not implied by the parsing checkboxes above.
 - [x] Pair each URL with an optional hash and reject supplied hash-count mismatches.
 - [x] Decode MD5/SHA-1/SHA-256/SHA-512 hashes with field/index/package error context.
 - [x] Keep extraction settings indexed by extracted archive, including empty placeholders; classification is deferred.
-- [ ] Resolve filenames, including Scoop fragment renaming, without path escape/collisions.
+- [x] Resolve HTTP(S) basenames and #/ renames with ASCII Windows-name checks and per-package collisions.
+- [ ] Extend filename/source support and enforce filesystem containment/no-overwrite behavior during staging.
 - [ ] Define host architecture detection and explicit/emulated fallback behavior.
 - [x] Report required hooks, installers, and integration capabilities for the selected recipe.
 - [ ] Produce concrete integration actions and check available execution capabilities.
@@ -137,7 +138,8 @@ work; it is not implied by the parsing checkboxes above.
 - [ ] Reuse an HTTP client with an explicit TLS backend, timeouts, and connection policy.
 - [ ] Stream response bytes with bounded concurrency and memory.
 - [ ] Handle redirects, proxy settings, cookies/headers, and cancellation.
-- [ ] Validate URLs before requests and downloaded filenames before writing.
+- [x] Validate selected HTTP(S) URLs and ASCII download names during planning.
+- [ ] Validate redirects, response filename policy, and filesystem destinations before writing.
 - [ ] Hash while streaming and verify supported digest algorithms.
 - [ ] Define absent hashes, nightly recipes, and explicit skip-hash behavior.
 - [ ] Write partial downloads privately and publish only completed/verified artifacts.
@@ -255,8 +257,9 @@ implemented, while release-discovery execution is not an installation prerequisi
 - [x] Binary inspection text/JSON integration test.
 - [x] Local repository, dependency graph, architecture planning, and capability regression tests.
 - [x] Expected digest parsing, canonical serialization, and selected-architecture error regressions.
+- [x] Download source/filename, rename, encoding, collision, and package-context regressions.
 - [x] Core strict Clippy and workspace formatting passed on 2026-10-22.
-- [x] Most recent recorded workspace test run: 60 passing tests on Windows, 2026-10-22.
+- [x] Most recent recorded workspace test run: 77 passing tests on Windows, 2026-10-22.
 - [ ] Extend parser tests with the pinned upstream contract and representative real recipes.
 - [ ] Add fuzz/property tests at manifest, path, archive, and state boundaries where useful.
 - [ ] Test Windows activation, locked files, permissions, links, and antivirus-related failures.

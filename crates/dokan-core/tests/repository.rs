@@ -439,7 +439,7 @@ fn graph_plan_failures_identify_the_package_and_requested_architecture() {
     Fixture::write(&main, "app", &["helper"]);
     fs::write(
         main.join("helper.json"),
-        br#"{"version":"1","architecture":{"64bit":{"url":"helper.zip"}}}"#,
+        br#"{"version":"1","architecture":{"64bit":{"url":"https://example.com/helper.zip"}}}"#,
     )
     .unwrap();
     let mut repository = LocalRepository::new();
@@ -461,7 +461,7 @@ fn graph_digest_errors_preserve_package_field_index_and_source_chain() {
     Fixture::write(&main, "app", &["helper"]);
     fs::write(
         main.join("helper.json"),
-        br#"{"version":"1","url":"helper.zip","hash":"sha256:bad"}"#,
+        br#"{"version":"1","url":"https://example.com/helper.zip","hash":"sha256:bad"}"#,
     )
     .unwrap();
     let mut repository = LocalRepository::new();
@@ -478,5 +478,60 @@ fn graph_digest_errors_preserve_package_field_index_and_source_chain() {
         digest_error
             .downcast_ref::<dokan_core::DigestParseError>()
             .is_some()
+    );
+}
+
+#[test]
+fn graph_source_failures_keep_package_identity_and_nested_cause() {
+    let fixture = Fixture::new();
+    let main = fixture.bucket("main", false);
+    Fixture::write(&main, "app", &["helper"]);
+    fs::write(
+        main.join("helper.json"),
+        br#"{"version":"1","url":"relative.zip"}"#,
+    )
+    .unwrap();
+    let mut repository = LocalRepository::new();
+    repository.add_bucket("main", main).unwrap();
+    let graph = repository.resolve(&[request("app")]).unwrap();
+    let error = graph.plans(Architecture::X64).unwrap_err();
+    let Error::PackagePlan { package, source } = &error else {
+        panic!("{error}")
+    };
+    assert_eq!(package, "main/helper");
+    assert!(matches!(&**source, Error::InvalidDownload { field, index: 0, .. } if field == "url"));
+    assert!(
+        std::error::Error::source(source.as_ref())
+            .unwrap()
+            .downcast_ref::<dokan_core::DownloadSourceError>()
+            .is_some()
+    );
+}
+
+#[test]
+fn filename_conflicts_are_scoped_to_each_packages_downloads() {
+    let fixture = Fixture::new();
+    let main = fixture.bucket("main", false);
+    Fixture::write(&main, "app", &["helper"]);
+    for name in ["app", "helper"] {
+        let mut recipe = serde_json::json!({"version":"1","url":"https://example.com/same.zip"});
+        if name == "app" {
+            recipe["depends"] = serde_json::json!(["helper"]);
+        }
+        fs::write(
+            main.join(format!("{name}.json")),
+            serde_json::to_vec(&recipe).unwrap(),
+        )
+        .unwrap();
+    }
+    let mut repository = LocalRepository::new();
+    repository.add_bucket("main", main).unwrap();
+    let graph = repository.resolve(&[request("app")]).unwrap();
+    let plans = graph.plans(Architecture::X64).unwrap();
+    assert_eq!(plans.len(), 2);
+    assert!(
+        plans
+            .iter()
+            .all(|plan| plan.install.downloads[0].source.filename() == "same.zip")
     );
 }

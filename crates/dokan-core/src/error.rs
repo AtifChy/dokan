@@ -2,6 +2,24 @@ use std::path::PathBuf;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
+    #[error("invalid download in manifest field '{field}[{index}]': {source}")]
+    InvalidDownload {
+        field: String,
+        index: usize,
+        #[source]
+        source: crate::DownloadSourceError,
+    },
+
+    #[error(
+        "download filename '{filename}' conflicts in field '{field}' between artifacts {first} and {second}"
+    )]
+    DownloadFilenameConflict {
+        field: String,
+        filename: String,
+        first: usize,
+        second: usize,
+    },
+
     #[error("could not read manifest '{}': {source}", path.display())]
     ReadManifest {
         path: PathBuf,

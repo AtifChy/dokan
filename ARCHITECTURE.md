@@ -31,8 +31,9 @@ commands return an unimplemented-operation error.
 | `crates/dokan-core/src/package.rs` | Validated requests and canonical bucket/package identities |
 | `crates/dokan-core/src/repository.rs` | Explicit local buckets, source lookup, owned loaded/resolved packages |
 | `crates/dokan-core/src/resolve.rs` | Bounded iterative dependency traversal, cycles/conflicts, source-aware previews |
-| `crates/dokan-core/src/plan.rs` | Borrowed URL/hash pairs, extraction settings, required capabilities |
+| `crates/dokan-core/src/plan.rs` | Original URLs, parsed sources/digests, filename conflicts, extraction settings, capabilities |
 | `crates/dokan-core/src/digest.rs` | Algorithm-specific expected digest arrays, hex decoding, canonical display/serialization |
+| `crates/dokan-core/src/download_source.rs` | HTTP(S) URL parsing, rename fragments, percent-decoded local basenames, Windows name policy |
 | `crates/dokan-core/src/error.rs` | Typed loading, validation, source, graph, and planning errors |
 | `crates/dokan-cli/src/cli.rs` | Typed argument tree, architecture spelling/aliases, generated help |
 | `crates/dokan-cli/src/inspection.rs` | Text/JSON serialization to locked stdout |
@@ -91,7 +92,20 @@ Default limits are 1,024 unique packages and 16,384 dependency edges.
 and source paths. Planning takes an explicit architecture, falls back per property
 to root fields, and never silently chooses another CPU branch. Supplied hashes
 must match URL count; absent hashes remain explicit. Extraction slots are retained
-for archive order, while filename/archive classification is deferred.
+for archive order; filenames are resolved, while archive classification is deferred.
+
+Each artifact retains its borrowed recipe URL and owns a `DownloadSource` with
+a fragment-free parsed request URL and validated basename. URL/percent decoding
+uses `url` and `percent-encoding`; names are decoded once and compared by ASCII
+case within one package. Source errors retain field/index/package context. The
+initial policy permits HTTP(S), excludes embedded URL credentials, and accepts
+ASCII basenames of 1–255 bytes. Unicode filename comparison and broader source
+support remain pending. No filesystem safety or no-overwrite guarantee is implied
+by name validation; staging must enforce those at file creation.
+
+Plan report schema 2 adds structured source data; inspection remains schema 2
+with its existing shape. The two reports have independent contracts. URL parsing
+adds IDNA/ICU dependencies to the lockfile; it adds no network client or runtime.
 
 Artifact hashes are owned `ExpectedDigest` values with fixed-size arrays. The
 planner validates effective digest syntax/length after count checks and wraps
@@ -117,9 +131,10 @@ Their decision points and acceptance criteria live in PLAN.md.
 
 ## Current evidence and limits
 
-The Windows checkout has 60 passing tests (2026-10-22): 57 core integration tests,
+The Windows checkout has 77 passing tests (2026-10-22): 74 core integration tests,
 one binary inspection test, and two CLI error unit tests. These cover parsing,
-local lookup, dependency graphs, digest parsing, and partial plans, without installing packages.
+local lookup, dependency graphs, digests, download names, and partial plans,
+without installing packages.
 The JSON broken-pipe branch needs a direct
 regression despite the existing general error test name.
 

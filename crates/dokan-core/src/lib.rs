@@ -1,4 +1,5 @@
 mod digest;
+mod download_source;
 mod error;
 pub mod manifest;
 mod package;
@@ -7,6 +8,7 @@ mod repository;
 mod resolve;
 
 pub use digest::{DigestAlgorithm, DigestParseError, ExpectedDigest};
+pub use download_source::{DownloadSource, DownloadSourceError};
 pub use error::Error;
 pub use manifest::{
     Architecture, DownloadInfo, InstallationInfo, LoadedManifest, MAX_MANIFEST_SIZE, Manifest,

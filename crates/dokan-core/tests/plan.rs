@@ -104,9 +104,9 @@ fn pairs_hashes_by_url_order_and_leaves_missing_hashes_explicit() {
 #[test]
 fn rejects_hash_count_mismatches_including_inherited_hashes() {
     for json in [
-        r#"{"version":"1","url":["a","b"],"hash":"one"}"#,
-        r#"{"version":"1","url":"a","hash":["one","two"]}"#,
-        r#"{"version":"1","hash":"one","architecture":{"64bit":{"url":["a","b"]}}}"#,
+        r#"{"version":"1","url":["https://example.com/a","https://example.com/b"],"hash":"one"}"#,
+        r#"{"version":"1","url":"https://example.com/a","hash":["one","two"]}"#,
+        r#"{"version":"1","hash":"one","architecture":{"64bit":{"url":["https://example.com/a","https://example.com/b"]}}}"#,
     ] {
         let loaded = LoadedManifest::from_slice("app", json.as_bytes()).unwrap();
         assert!(
@@ -116,7 +116,7 @@ fn rejects_hash_count_mismatches_including_inherited_hashes() {
     let loaded = LoadedManifest::from_slice(
         "app",
         br#"{
-        "version":"1", "url":["a","b"], "architecture":{"64bit":{"hash":"one"}}
+        "version":"1", "url":["https://example.com/a","https://example.com/b"], "architecture":{"64bit":{"hash":"one"}}
     }"#,
     )
     .unwrap();
@@ -146,7 +146,8 @@ fn extraction_settings_follow_archive_order_and_allow_empty_placeholders() {
 #[test]
 fn rejects_extra_extraction_slots_and_invalid_shapes() {
     for field in ["extract_dir", "extract_to"] {
-        let json = format!(r#"{{"version":"1","url":"a","{field}":["a","b"]}}"#);
+        let json =
+            format!(r#"{{"version":"1","url":"https://example.com/a","{field}":["a","b"]}}"#);
         let loaded = LoadedManifest::from_slice("app", json.as_bytes()).unwrap();
         assert!(matches!(
             loaded.plan(Architecture::X64),
@@ -191,7 +192,7 @@ fn inspection_includes_effective_extraction_options() {
         "app",
         br#"{
         "version":"1", "extract_to":"tools",
-        "architecture":{"64bit":{"url":"a.zip","extract_dir":"wrapper"}}
+        "architecture":{"64bit":{"url":"https://example.com/a.zip","extract_dir":"wrapper"}}
     }"#,
     )
     .unwrap();
@@ -254,7 +255,7 @@ fn required_capabilities_cover_integration_and_uninstall_without_running_scripts
     let loaded = LoadedManifest::from_slice(
         "app",
         br#"{
-        "version":"1", "url":"a.exe", "bin":"a.exe", "persist":"data",
+        "version":"1", "url":"https://example.com/a.exe", "bin":"a.exe", "persist":"data",
         "env_add_path":"bin", "shortcuts":[["a.exe","App"]],
         "psmodule":{"name":"App"}, "post_install":"throw 'do not run'",
         "pre_uninstall":"throw 'do not run'", "installer":{"file":"a.exe"},
@@ -288,7 +289,7 @@ fn requirements_use_selected_branch_and_preserve_explicit_false() {
     let loaded = LoadedManifest::from_slice(
         "app",
         br#"{
-        "version":"1", "url":"a.zip", "innosetup":true,
+        "version":"1", "url":"https://example.com/a.zip", "innosetup":true,
         "architecture":{
             "64bit":{"bin":"a.exe", "env_set":{"APP":"$dir"}, "innosetup":false},
             "arm64":{"post_install":"throw 'do not run'"}
@@ -313,7 +314,11 @@ fn requirements_use_selected_branch_and_preserve_explicit_false() {
             RequiredCapability::InnoSetupExtraction
         ]
     );
-    let plain = LoadedManifest::from_slice("plain", br#"{"version":"1","url":"a.zip"}"#).unwrap();
+    let plain = LoadedManifest::from_slice(
+        "plain",
+        br#"{"version":"1","url":"https://example.com/a.zip"}"#,
+    )
+    .unwrap();
     assert!(
         plain
             .plan(Architecture::X64)
@@ -326,7 +331,7 @@ fn requirements_use_selected_branch_and_preserve_explicit_false() {
 #[test]
 fn malformed_digest_errors_include_effective_field_and_artifact_index() {
     let root = serde_json::json!({
-        "version":"1", "url":["a.zip", "b.zip"],
+        "version":"1", "url":["https://example.com/a.zip", "https://example.com/b.zip"],
         "hash":["a".repeat(64), "sha256:bad"]
     });
     let loaded = LoadedManifest::from_slice("app", &serde_json::to_vec(&root).unwrap()).unwrap();
@@ -341,7 +346,7 @@ fn malformed_digest_errors_include_effective_field_and_artifact_index() {
     let overridden = LoadedManifest::from_slice(
         "app",
         br#"{
-        "version":"1", "url":"a.zip",
+        "version":"1", "url":"https://example.com/a.zip",
         "architecture":{"64bit":{"hash":"sha384:abcd"}}
     }"#,
     )
@@ -355,7 +360,7 @@ fn malformed_digest_errors_include_effective_field_and_artifact_index() {
 #[test]
 fn only_the_effective_selected_digest_is_validated_during_planning() {
     let document = serde_json::json!({
-        "version":"1", "url":"a.zip", "hash":"bad-root-hash",
+        "version":"1", "url":"https://example.com/a.zip", "hash":"bad-root-hash",
         "architecture":{
             "64bit":{"hash":format!("sha1:{}", "ab".repeat(20))},
             "arm64":{"hash":"bad-arm-hash"}
@@ -379,18 +384,112 @@ fn only_the_effective_selected_digest_is_validated_during_planning() {
 #[test]
 fn plan_json_keeps_hash_strings_but_normalizes_expected_digests() {
     let raw = format!("SHA256:{}", "AB".repeat(32));
-    let document = serde_json::json!({"version":"1", "url":"a.zip", "hash":raw});
+    let document =
+        serde_json::json!({"version":"1", "url":"https://example.com/a.zip", "hash":raw});
     let loaded =
         LoadedManifest::from_slice("app", &serde_json::to_vec(&document).unwrap()).unwrap();
     let plan = loaded.plan(Architecture::X64).unwrap();
     let report = serde_json::to_value(&plan).unwrap();
-    assert_eq!(report["schema_version"], 1);
+    assert_eq!(report["schema_version"], 2);
     assert_eq!(
         report["downloads"][0]["hash"],
         format!("sha256:{}", "ab".repeat(32))
     );
     assert_eq!(loaded.info().downloads["default"].hashes, [raw]);
-    let missing = LoadedManifest::from_slice("app", br#"{"version":"1","url":"a.zip"}"#).unwrap();
+    let missing = LoadedManifest::from_slice(
+        "app",
+        br#"{"version":"1","url":"https://example.com/a.zip"}"#,
+    )
+    .unwrap();
     assert!(serde_json::to_value(missing.plan(Architecture::X64).unwrap()).unwrap()
         ["downloads"][0]["hash"].is_null());
+}
+
+#[test]
+fn artifact_source_keeps_recipe_identity_but_prepares_a_fragment_free_request() {
+    let raw = "https://EXAMPLE.com/get?id=42#/tool%20kit.zip";
+    let document = serde_json::json!({"version":"1", "url":raw});
+    let loaded =
+        LoadedManifest::from_slice("app", &serde_json::to_vec(&document).unwrap()).unwrap();
+    let plan = loaded.plan(Architecture::X64).unwrap();
+    let artifact = &plan.downloads[0];
+    assert_eq!(artifact.url, raw);
+    assert_eq!(
+        artifact.source.request_url().as_str(),
+        "https://example.com/get?id=42"
+    );
+    assert_eq!(artifact.source.filename(), "tool kit.zip");
+    let json = serde_json::to_value(&plan).unwrap();
+    assert_eq!(json["schema_version"], 2);
+    assert_eq!(json["downloads"][0]["source"]["filename"], "tool kit.zip");
+    assert_eq!(loaded.info().downloads["default"].urls, [raw]);
+}
+
+#[test]
+fn local_download_names_reject_duplicate_case_and_percent_decoded_collisions() {
+    for urls in [
+        ["https://example.com/a.zip", "https://example.com/a.zip"],
+        ["https://example.com/A.ZIP", "https://other.example/a.zip"],
+        [
+            "https://example.com/a%20b.zip",
+            "https://example.com/get#/A%20B.zip",
+        ],
+        [
+            "https://example.com/a.zip?v=1",
+            "https://example.com/a.zip?v=2",
+        ],
+    ] {
+        let document = serde_json::json!({"version":"1", "url":urls});
+        let loaded =
+            LoadedManifest::from_slice("app", &serde_json::to_vec(&document).unwrap()).unwrap();
+        assert!(matches!(loaded.plan(Architecture::X64),
+            Err(Error::DownloadFilenameConflict { field, first: 0, second: 1, .. }) if field == "url"));
+    }
+    let loaded = LoadedManifest::from_slice("app", br#"{
+        "version":"1", "url":["https://example.com/a.zip#/first.zip", "https://example.com/a.zip#/second.zip"]
+    }"#).unwrap();
+    assert_eq!(loaded.plan(Architecture::X64).unwrap().downloads.len(), 2);
+}
+
+#[test]
+fn selected_source_errors_retain_field_and_artifact_index() {
+    let loaded = LoadedManifest::from_slice(
+        "app",
+        br#"{
+        "version":"1", "url":"bad-root",
+        "architecture":{"64bit":{"url":["https://example.com/a.zip", "relative.zip"]}}
+    }"#,
+    )
+    .unwrap();
+    let error = loaded.plan(Architecture::X64).unwrap_err();
+    assert!(matches!(&error, Error::InvalidDownload { field, index: 1,
+        source: dokan_core::DownloadSourceError::InvalidUrl(_)
+    } if field == "architecture.64bit.url"));
+    assert!(std::error::Error::source(&error).is_some());
+    assert!(matches!(loaded.plan(Architecture::Arm64),
+        Err(Error::InvalidDownload { field, index: 0, .. }) if field == "url"));
+}
+
+#[test]
+fn invalid_unselected_sources_do_not_prevent_a_valid_selected_preview() {
+    let loaded = LoadedManifest::from_slice(
+        "app",
+        br#"{
+        "version":"1", "url":"bad-root",
+        "architecture":{
+            "64bit":{"url":"https://example.com/a.zip"},
+            "arm64":{"url":["https://example.com/A.zip", "https://example.com/a.zip"]}
+        }
+    }"#,
+    )
+    .unwrap();
+    assert_eq!(
+        loaded.plan(Architecture::X64).unwrap().downloads[0]
+            .source
+            .filename(),
+        "a.zip"
+    );
+    assert!(matches!(loaded.plan(Architecture::Arm64),
+        Err(Error::DownloadFilenameConflict { field, .. }) if field == "architecture.arm64.url"));
+    assert_eq!(loaded.document()["url"], "bad-root");
 }
