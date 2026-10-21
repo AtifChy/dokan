@@ -1,0 +1,175 @@
+# Implementation plan
+
+This plan orders work; [TODO.md](TODO.md) owns completion status. The baseline is
+the initial scaffold at `51f44f8`; current completion is tracked in TODO.md.
+No deadlines or performance claims are implied.
+
+## Direction
+
+Build a Windows package manager with a reusable Rust engine and familiar Scoop
+commands/flags. Existing field models are inputs to future engine operations.
+They do not establish installation support. Preserve current user choices:
+
+- Focus on the core before implementing the remaining command handlers.
+- Keep Clap responsible for parsing, help, and future completions.
+- Keep planning internal; there is no user-facing plan command.
+- Support Scoop syntax/behavior deliberately without emulating PowerShell CLI quirks.
+- Defer clap_complete until shell completion work.
+- Measure performance; bound work and memory rather than adding concurrency everywhere.
+
+See [ARCHITECTURE.md](ARCHITECTURE.md) for current and intended boundaries.
+
+## Phase 0: Make compatibility expectations testable
+
+Tasks: pin schema and command reference data; document tolerant versus strict
+validation; cover missing command registration, config syntax, and overstated
+help; remove unused-error warnings; verify the minimum Rust toolchain in CI.
+
+Dependencies: existing Cargo/Clap/Serde/thiserror only. A strict JSON Schema
+validator is a separate choice, not a prerequisite for preserving unknown data.
+
+Acceptance: automated tests identify missing upstream names/flags and known
+schema deviations; help truthfully describes implemented behavior; current
+tests/formatting/core lint remain green and workspace strict lint becomes green.
+This phase can proceed alongside the first core source APIs.
+
+## Phase 1: Configuration, paths, and local sources
+
+Local bucket registration and bare/qualified lookup are implemented. Global
+configuration, Dokan-owned root layout, and additional source forms remain pending.
+
+Tasks: define a Dokan-owned root and configuration precedence; resolve explicit
+local files and bucket/package identities; register/read local buckets; define
+lookup priority, supported layouts, and source errors. Do not scan buckets on
+every lookup when direct lookup or an operation-local index is sufficient.
+
+Dependencies: start with std filesystem/path facilities and existing Serde.
+Evaluate persistent configuration/catalog formats against actual operations;
+do not introduce a database just to read one local manifest.
+
+Acceptance: callers can load a package from temporary test buckets, resolve
+explicit sources consistently, and get contextual errors without network access
+or global process configuration. Tests cover path traversal, case policy,
+duplicate names, malformed recipes, and missing/inaccessible sources.
+
+## Phase 2: Dependency resolution and internal planning
+
+Explicit local dependency graphs and architecture-specific download/extraction
+previews are implemented. Plans report required capabilities; concrete actions,
+installed-state reconciliation, and execution support checks remain pending.
+
+Tasks: resolve explicit dependencies, deduplicate shared packages, detect cycles
+and source conflicts, select architecture, pair URLs/hashes, and preserve
+extraction slots. Add installed-state reconciliation when state exists.
+Represent unsupported required behavior rather than silently skipping it.
+
+Dependencies: std collections plus existing manifest types initially. Avoid
+whole-report serialization/cloning and recursive traversal of unbounded input.
+No async runtime is needed for graph construction.
+
+Acceptance: a diamond graph yields each package once in stable dependency-first
+order; cycles include the chain; invalid sources/counts/architectures fail before
+mutation; all work has explicit limits. Plans preserve source identities and
+can be checked again before activation. They remain partial until execution and
+required integration capabilities exist.
+
+## Phase 3: Streaming download, integrity, and cache
+
+Tasks: implement reusable request handling, bounded transfers, hashing while
+streaming, cache identity, partial-file handling, cancellation, and explicit
+force/no-cache/skip-hash semantics. Resolve filenames before extraction planning.
+
+Dependencies to evaluate at implementation: an HTTP client, TLS backend,
+digest implementations, and an async runtime if the selected transfer model
+needs one. Compare Windows proxy/TLS behavior, build size, and maintenance cost.
+Share a client and use backpressure; avoid reading complete artifacts into RAM.
+
+Acceptance: a local test server exercises valid downloads, redirects, truncation,
+timeouts, corruption, and cancellation. Failed verification never publishes a
+trusted cache entry. Tests do not require live upstream services.
+
+## Phase 4: Supported portable archive staging
+
+Tasks: support ZIP first, select extract_dir/extract_to in archive order, enforce
+path/resource limits, handle collisions, and clean only owned temporary state.
+Schedule additional archive/helper backends explicitly after the first slice.
+
+Dependencies to evaluate: a maintained archive backend and bounded blocking-work
+execution. Windows-specific path/link handling may need platform APIs. No
+database or shell execution is necessary merely to unpack a portable ZIP.
+
+Acceptance: fixtures cover wrapper folders, multiple archives/plain downloads,
+unsafe paths/links, case collisions, corrupt archives, and oversized expansion.
+Staging never escapes its owned root or alters the active installation on failure.
+
+## Phase 5: First durable installation and removal
+
+Tasks: define installed state, journaled activation, current-version links, root
+locking, uninstall, and interruption recovery. Start with a supported portable
+recipe and explicit capability limits, then add upgrade/reset/cleanup behavior.
+
+Dependencies to evaluate: atomic-file/state storage and Windows link/filesystem
+APIs. Choose state persistence based on transaction/recovery needs. A cache/index
+may be rebuilt; authoritative installed state and journals must survive failures.
+
+Acceptance: isolated-root integration tests install and remove a supported
+package; termination at each mutation boundary can be reconciled. Transfer and
+extraction happen outside a short activation lock. Unsupported required hooks
+or integration actions fail before activation.
+
+## Phase 6: Package integration and PowerShell compatibility
+
+Tasks: implement fast shims, aliases/arguments, persistence, environment/PATH,
+shortcuts, modules, installers, and lifecycle ordering. Specify the Scoop helper
+environment and substitutions needed by PowerShell recipes before executing them.
+
+Dependencies to evaluate: minimal Windows bindings and a separate lightweight
+shim binary when needed; a process adapter for PowerShell compatibility. Keep
+blocking processes away from network workers and avoid pulling the engine into
+the hot path of a shim launch.
+
+Acceptance: integration ownership is reversible for supported native operations;
+persistent data survives updates; command arguments remain exact; controlled
+hook tests demonstrate ordering, exit propagation, and documented recovery limits.
+
+## Phase 7: Complete Scoop-compatible command execution
+
+Wire core APIs into install/download/depends/info/list and then the remaining
+commands in [TODO.md](TODO.md). Add Git bucket synchronization, holds, search,
+cache management, import/export, aliases, diagnostics, and the remaining remote
+integrations. Add shell completions using the existing Clap tree when requested
+for that stage. Do not create a parallel command metadata/parser implementation.
+
+Dependencies to evaluate: Git integration, a rebuildable search catalog if
+needed, and clap_complete for completions. Keep each addition owned by the crate
+that uses it; shared versions can remain in workspace.dependencies.
+
+Acceptance: each implemented command has behavior/exit/output tests, retains
+the promised upstream options, and does not silently accept unfinished actions.
+Subcommand presence alone is not completion.
+
+## Phase 8: Maintainer features and release readiness
+
+Implement release discovery/checkver/autoupdate evaluation after the package
+core works. Add failure injection, performance baselines, documentation,
+packaging, checksum/signing strategy, and supported-target CI. Resolve ownership
+and third-party licensing before release. Publication is a separate explicit action.
+
+Acceptance: the supported feature matrix matches real behavior; release artifacts
+are reproducible/verifiable within the chosen process; startup, memory, and
+throughput claims have measurements on representative Windows systems.
+
+## Decisions to settle as the corresponding phase begins
+
+| Decision | Timing | Required evidence |
+| --- | --- | --- |
+| Strict schema validation versus tolerant runtime reading | Phase 0 | Pinned schema, actual recipes, existing extension policy |
+| Root layout and configuration/global-install precedence | Phase 1 | Windows usability and ownership/recovery requirements |
+| Architecture detection and emulation fallback | Phase 2 | Windows versions, supported targets, explicit request semantics |
+| HTTP/TLS/runtime/digest backends | Phase 3 | Platform behavior, dependency footprint, streaming tests |
+| State storage and catalog backend | Phases 1/5/7 | Access patterns, durability, migrations, rebuildability |
+| Archive/helper coverage and limits | Phase 4 | Representative packages and failure cases |
+| PowerShell/Scoop compatibility contract | Phase 6 | Real required helpers/hooks and recovery limitations |
+
+These are implementation decisions to resolve with evidence, not automatic
+requirements to pause for permission. Follow the user's current instructions.

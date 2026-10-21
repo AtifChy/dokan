@@ -1,0 +1,121 @@
+# Architecture
+
+## Current implementation
+
+```mermaid
+flowchart LR
+    Args[Command-line arguments] --> CLI[dokan-cli: Clap]
+    CLI --> Inspect[inspect handler]
+    Inspect --> Loader[dokan-core: LoadedManifest]
+    File[Local JSON file] --> Loader
+    Loader --> Source[Typed Manifest and original JSON values]
+    Source --> Report[ManifestInfo schema 2]
+    Report --> Output[CLI text or JSON output]
+    Request[Core API: package requests and registered buckets] --> Repository[LocalRepository]
+    Repository --> Loader
+    Repository --> Graph[ResolvedGraph: dependencies first]
+    Graph --> Plan[Borrowed architecture-specific previews]
+```
+
+The workspace contains two crates. `dokan-core` provides local bucket lookup,
+explicit dependency resolution, and partial installation previews. It has no
+network, database, async runtime, process execution, or installation subsystem.
+`dokan-cli` dispatches only inspect plus generated help/version; other declared
+commands return an unimplemented-operation error.
+
+| File/module | Responsibility |
+| --- | --- |
+| `crates/dokan-core/src/manifest.rs` | Bounded loading, root/architecture model, partial validation, normalized reports |
+| `crates/dokan-core/src/manifest/fields.rs` | Scalar/list entries, licenses, installers, shortcuts, modules, extensions |
+| `crates/dokan-core/src/manifest/updates.rs` | Checkver/autoupdate/hash-source recipe data |
+| `crates/dokan-core/src/package.rs` | Validated requests and canonical bucket/package identities |
+| `crates/dokan-core/src/repository.rs` | Explicit local buckets, source lookup, owned loaded/resolved packages |
+| `crates/dokan-core/src/resolve.rs` | Bounded iterative dependency traversal, cycles/conflicts, source-aware previews |
+| `crates/dokan-core/src/plan.rs` | Borrowed URL/hash pairs, extraction settings, required capabilities |
+| `crates/dokan-core/src/error.rs` | Typed loading, validation, source, graph, and planning errors |
+| `crates/dokan-cli/src/cli.rs` | Typed argument tree, architecture spelling/aliases, generated help |
+| `crates/dokan-cli/src/inspection.rs` | Text/JSON serialization to locked stdout |
+| `crates/dokan-cli/src/main.rs` | Dispatch and exit handling |
+| `crates/dokan-cli/src/error.rs` | CLI output/core errors and broken-pipe classification |
+
+## Source model and reports
+
+`LoadedManifest` retains both the original JSON values and an owned typed model.
+`manifest()` exposes the latter for engine use. `info()` builds a normalized,
+owned summary; the executor should not be built by reparsing that summary.
+
+The parser represents the named fields of the pinned Scoop schema, but only
+implements some constraints. Unknown fields remain available through extension
+maps and original JSON. Cookie/environment maps are currently string-valued.
+Schema metadata/comments are source data and need not appear in a summary.
+
+For inspection, architecture overrides fall back to root values per property.
+Objects such as installer and environment maps replace complete properties.
+This is not host-architecture detection or package eligibility selection.
+Script and template values remain literal. Binary, shortcut, and persistence
+positions are normalized after shape checks. JSON report schema 2 uses
+`downloads`, `installation`, and `unknown_fields`; it is separate from the Scoop
+input schema and is not an executable plan format.
+
+## Intended engine pipeline
+
+```mermaid
+flowchart LR
+    Request[Package request and configuration] --> Sources[Source lookup]
+    Sources --> Graph[Dependency resolution]
+    Graph --> Plan[Internal typed operation plan]
+    Plan --> Transfer[Download and verify]
+    Transfer --> Stage[Private extraction staging]
+    Stage --> Activate[Journaled activation and state]
+    Activate --> Integrate[Shims, environment, persistence, supported hooks]
+```
+
+Local source lookup, explicit dependency resolution, and partial planning exist.
+Transfer, staging, activation, and integration remain planned. Ordering is refined by lifecycle requirements;
+in particular, scripts/integration must be represented in the plan rather than
+bolted on after activation. Full Scoop hook ordering needs compatibility tests.
+
+Use operation-local source caches and deterministic dependency order. Keep
+package identity/source revision separate from display metadata. Plans should
+record supported/unsupported actions and the state/source observations they rely
+on. Revalidate those observations before changing active state.
+
+Current lookup tries registered buckets in order, or only the explicitly named
+bucket. It supports flat manifests in a modern `bucket/` directory or a legacy
+root. Resolution loads each identity once per operation, preserves dependency
+order, and rejects cycles or conflicting bucket sources for one install name.
+Default limits are 1,024 unique packages and 16,384 dependency edges.
+
+`ResolvedGraph` owns manifests; its plans borrow strings and retain bucket IDs
+and source paths. Planning takes an explicit architecture, falls back per property
+to root fields, and never silently chooses another CPU branch. Supplied hashes
+must match URL count; absent hashes remain explicit. Extraction slots are retained
+for archive order, while filename/archive classification is deferred.
+
+Required capability markers identify shims, hooks, installers, and other future
+integration work. They are not concrete actions or a claim of execution support.
+Unknown extensions remain diagnostic data. State observations, source revision
+tracking, digest verification, and executable action planning remain pending.
+
+Transfer and extraction are bounded parallel work; activation has one writer and
+short lock/transaction scopes. A database transaction cannot atomically commit
+filesystem, environment, registry, and external hook changes. Journal intent and
+define recovery boundaries. Search/catalog data is rebuildable; installed state
+and operation journals are durable records.
+
+The state format, catalog backend, root layout, HTTP/TLS/runtime choices, and
+PowerShell adapter are not implemented decisions disguised as existing code.
+Their decision points and acceptance criteria live in PLAN.md.
+
+## Current evidence and limits
+
+The Windows checkout has 48 passing tests (2026-10-21): 45 core integration tests,
+one binary inspection test, and two CLI error unit tests. These cover parsing,
+local lookup, dependency graphs, and partial plans, without installing packages.
+The JSON broken-pipe branch needs a direct
+regression despite the existing general error test name.
+
+There is no CI or measured performance baseline yet. Core strict lint passes;
+workspace strict lint is blocked by two unused CLI error variants. The existing
+named-field test checks an authored fixture/list against a documented upstream
+revision; it does not automatically discover changes to upstream schema.json.

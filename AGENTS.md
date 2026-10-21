@@ -1,0 +1,72 @@
+# Working on Dokan
+
+## Scope and source of truth
+
+- Follow the user's instructions and repository code over earlier chat summaries.
+- Work in the current checkout. Ignored `work/` directories and other Dokan copies
+  are scratch/reference material, not evidence that features exist here.
+- Read README.md, TODO.md, PLAN.md, and ARCHITECTURE.md before substantial changes.
+- TODO.md owns completion status. Update relevant items when behavior changes;
+  update the plan/architecture only when the direction or boundary changes.
+- Keep parsing/modeling, schema validation, and runtime execution distinct.
+  Never mark a feature implemented merely because it has a type or CLI option.
+- Prioritize the core. Preserve Scoop subcommands/flags, but do not reproduce
+  case-insensitive command names, /? help, or --% semantics.
+- Do not introduce a plan CLI command. Keep operation planning in the core.
+- Shell completion is deferred until completion work; use clap_complete then.
+
+## Architecture and Rust conventions
+
+- Keep dependency direction `dokan-cli -> dokan-core`. The core must not depend
+  on Clap, print, prompt, exit, or select global configuration implicitly.
+- Use Clap derives for arguments, validation, help, and completion metadata.
+  Do not add another command registry or custom help/parser implementation.
+- Keep the core architecture type independent of the CLI ValueEnum type.
+- Use PathBuf/OS-native arguments for paths or opaque operands and String for
+  text; use typed values for finite domains such as architecture.
+- Use structured thiserror errors and preserve sources/context. Avoid blanket
+  Box<dyn Error> returns where the error cases can be represented explicitly.
+- Favor ordinary modules and concrete types. Add traits/crates when an actual
+  substitution or build/runtime boundary justifies them.
+- Honor Rust 2024 and the declared Rust 1.85 minimum. Do not adopt newer syntax
+  without updating and verifying the compiler policy deliberately.
+- Preserve literal script/template text and unknown extension data. Inspection
+  must not evaluate recipes or make network/process calls.
+- Treat versions as opaque upstream strings unless a feature requires a more
+  specific interpretation. Do not assume all package versions are SemVer.
+- Validate shapes before positional indexing. Test scalar/list/nested forms,
+  per-property fallback, and whole-object replacement behavior when changing them.
+
+## Dependencies and performance
+
+- Add dependencies when an implemented feature needs them; explain their role
+  and relevant feature/platform/build costs. Keep Cargo.lock current.
+- Shared versions belong in workspace.dependencies; consumers own usage/features.
+- Borrow source data where useful; avoid serializing/reparsing inspection reports
+  to drive the engine or cloning entire manifests for convenience.
+- Bound transfer, extraction, and graph work. Stream large artifacts. Keep
+  blocking extraction/process work away from asynchronous network workers.
+- Async, boxing, and thin LTO are design choices, not evidence of faster execution.
+  Measure representative workloads before making performance claims.
+- Isolate necessary platform-specific/unsafe operations with documented
+  invariants and suitable tests; keep them out of ordinary manifest logic.
+
+## Validation and workflow
+
+See CONTRIBUTING.md for commands and the current lint baseline.
+
+- Run focused tests for behavioral changes and appropriate broader checks when
+  their impact warrants it. Use regressions that protect observable contracts.
+- Documentation-only changes need link/content review; do not add or repeat
+  runtime tests just to validate prose.
+- Keep offline tests deterministic. Use local fixtures and loopback servers for
+  future transfer tests, not live internet services in the default suite.
+- Do not silently skip required hooks, hashes, or unsupported install behavior.
+- Keep downloaded/extracted/staged data in owned paths. A future executor must
+  validate containment and journal activation; do not mutate a user's Scoop root
+  as part of ordinary development tests.
+- Do not discard unrelated user edits or turn partial work into success claims.
+- Commit when requested, using Conventional Commits and focused, reviewable changes.
+  Do not push, publish, or message third parties without the corresponding request.
+- Ignore `target/` and `work/`; do not commit scratch repositories, staged copies,
+  generated build artifacts, credentials, or machine-specific configuration.

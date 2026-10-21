@@ -10,8 +10,15 @@ cargo run -p dokan-cli -- inspect --manifest .\app.json --json
 ```
 
 Omit `--json` for readable output. Inspection reads a local manifest and never
-executes scripts or downloads artifacts. Package-management operations remain
+executes scripts or downloads artifacts. Other package-management commands remain
 unimplemented. There is no `plan` CLI command.
+
+The core library also supports explicitly registered local buckets, validated
+bare/qualified package requests, and stable dependency-first graphs with cycle,
+source-conflict, and resource-limit checks. Architecture-specific previews pair
+URLs and optional hashes, preserve extraction settings, and report required
+integration capabilities. These are partial plans: downloads, integration
+actions, installed-state reconciliation, and execution remain future work.
 
 ## Scoop schema coverage
 
@@ -56,6 +63,14 @@ extraction settings, shortcuts, scripts, suggestions, notes, modules, and update
 recipes. Report schema versions describe Dokan output, not the Scoop input format.
 
 ## Development
+
+Project tracking and contributor guidance:
+
+- [TODO.md](TODO.md): implemented behavior, missing work, and command status.
+- [PLAN.md](PLAN.md): ordered phases, dependencies, and acceptance criteria.
+- [ARCHITECTURE.md](ARCHITECTURE.md): current modules and intended engine pipeline.
+- [CONTRIBUTING.md](CONTRIBUTING.md): development workflow and verification baseline.
+- [AGENTS.md](AGENTS.md): repository instructions for coding agents.
 
 ```powershell
 cargo test --workspace --locked --offline

@@ -1,0 +1,268 @@
+# Implementation checklist
+
+Progress reviewed 2026-10-21; initial scaffold: `51f44f8`. Status is based on this
+checkout, not earlier conversation claims, ignored `work/` projects, or other
+copies of Dokan.
+
+Checked items describe implemented behavior. An unchecked item is unfinished,
+including partially implemented features. Parsing a field does not implement its
+installation behavior. Keep this file as the single completion checklist;
+[PLAN.md](PLAN.md) gives ordering and acceptance criteria.
+
+## Workspace and existing behavior
+
+- [x] Rust 2024 workspace with declared minimum Rust version 1.85.
+- [x] Separate `dokan-core` library and `dokan-cli` executable.
+- [x] Shared dependency versions and committed Cargo.lock.
+- [x] Core uses Serde/serde_json and thiserror; CLI uses Clap derives.
+- [x] Generated CLI help and version handling.
+- [x] Local `inspect --manifest <path>` in text and JSON forms.
+- [x] Explicit operation failure for commands whose execution is unimplemented.
+- [x] Typed core/CLI errors and stdout/stderr separation.
+- [x] Broken-pipe handling in the CLI entry point.
+- [x] Ignore build output and scratch/staging files.
+- [x] Initial Conventional Commit.
+- [ ] Resolve unused CLI error variants; make workspace-wide strict Clippy pass.
+- [ ] Verify the complete dependency graph on the declared minimum Rust version.
+- [ ] Add CI for formatting, tests, linting, and minimum compiler compatibility.
+- [x] Replace the LICENSE year/name placeholders with owner-supplied details.
+
+## Manifest parsing and inspection
+
+- [x] Load explicitly named JSON bytes and local files.
+- [x] Derive names from file stems and retain read-error paths.
+- [x] Enforce the 1 MiB input-size limit.
+- [x] Retain original JSON values, without promising original formatting/key order.
+- [x] Expose typed source data through `manifest()`.
+- [x] Model all 31 named root fields in the referenced Scoop schema.
+- [x] Model known architecture, installer, license, module, update, and hash-source fields.
+- [x] Normalize scalar/list fields while preserving their ordering.
+- [x] Parse binary aliases/arguments and persistence source/target tuples.
+- [x] Preserve literal script lines, including blank lines, and update templates.
+- [x] Detect lifecycle, installer/uninstaller, and checkver script locations.
+- [x] Resolve architecture overrides per property for inspection.
+- [x] Replace whole object properties rather than merging object members.
+- [x] Distinguish 32bit, 64bit, and arm64 in the core model.
+- [x] Preserve and report unknown extension paths, including nested update objects.
+- [x] Parse SourceForge string/object alternatives.
+- [x] Parse autoupdate hash objects/lists and separate `jp`/`jsonpath` keys.
+- [x] Emit deterministic inspection schema version 2.
+
+### Field coverage versus runtime work
+
+Every field below has a source representation. The final column remains future
+work; it is not implied by the parsing checkboxes above.
+
+| Fields | Current representation | Runtime work remaining |
+| --- | --- | --- |
+| `version`, `description`, `homepage`, `license` | Typed metadata; normalized report | Version policy, source selection, homepage action |
+| `$schema`, `##`, `_comment` | Typed source data | No execution expected; optional editing/validation tools |
+| `cookie` | String-valued source map | Request handling and exact supported value policy |
+| `url`, `hash` | Ordered data and paired plan artifacts | Digest parsing/verification, transfers, caching |
+| `architecture` | Typed branches and inspection fallback | Host detection, explicit selection, emulation/fallback policy |
+| `depends`, `suggest` | Resolved explicit dependency graph; suggestion groups | Installed-state reconciliation, implicit helpers, suggestion presentation |
+| `bin` | Binary paths, aliases, argument strings | Native shims and command ownership |
+| `persist` | Source/target mappings | Moving/linking data, upgrades, uninstall/purge behavior |
+| `env_add_path`, `env_set` | Typed effective values | Process/user/global environment integration and rollback |
+| `extract_dir`, `extract_to`, `innosetup` | Effective extraction inputs | Archive selection, extraction backends, containment |
+| `installer`, `uninstaller` | Typed files, arguments, scripts/options | Execution adapter, substitutions, exit handling |
+| `pre_install`, `post_install`, `pre_uninstall`, `post_uninstall` | Literal scripts and hook locations | PowerShell compatibility environment and execution |
+| `shortcuts`, `psmodule` | Typed definitions | Shortcut and module integration/removal |
+| `notes` | Ordered literal text | Installation-time expansion/display |
+| `checkver`, `autoupdate` | Typed rules/templates | Release discovery, extraction, evaluation, recipe generation |
+
+### Remaining schema/conformance decisions
+
+- [ ] Check in the pinned upstream schema and automate comparisons to it; current coverage uses an authored field list and fixture.
+- [ ] Separate tolerant reading from strict schema validation and document when each applies.
+- [ ] Validate version strings against the supported schema/runtime naming rules; do not assume SemVer.
+- [ ] Validate URI forms, accepted schemes, and template restrictions by context.
+- [ ] Parse digest algorithms and verify digest encoding/length.
+- [ ] Enforce hash-extraction `mode` and `type` restrictions where appropriate.
+- [ ] Define support for .NET regex, JSONPath, and XPath validation/evaluation.
+- [ ] Audit array minimum lengths, uniqueness, and explicit empty-list behavior.
+- [ ] Audit optional `null` values versus absent properties.
+- [ ] Implement or explicitly document the uninstaller `file`/`script` oneOf rule.
+- [ ] Audit allowed fields in root, architecture, update, and installer contexts.
+- [ ] Keep extension preservation distinct from strict additionalProperties rejection.
+- [ ] Resolve arbitrary object values versus string-only cookie/environment maps.
+- [ ] Reconcile binary/persist tuple limits with schema and actual Scoop behavior.
+- [ ] Add upstream examples and schema-invalid cases beyond synthetic fixtures.
+
+## Configuration and storage
+
+- [ ] Define a Dokan-owned root, override/config precedence, and per-user/global layouts.
+- [ ] Read/write validated configuration with atomic replacement.
+- [ ] Define bucket, cache, staging, apps, persist, shim, and state paths.
+- [ ] Handle Windows path normalization, long paths, case collisions, and invalid components.
+- [ ] Define installed-package records, ownership, and state schema versioning/migration.
+- [ ] Decide file metadata versus SQLite for authoritative state; keep rebuildable indexes separate.
+- [ ] Define process locking and recovery/journal locations.
+- [ ] Add source/config APIs without initializing global state for help/version.
+
+## Sources and dependency resolution
+
+- [x] Define validated package identities and bare/qualified request parsing.
+- [x] Load explicit local manifest paths and explicitly registered local buckets.
+- [ ] Support and test modern/legacy/nested bucket layouts as selected by the compatibility contract.
+- [x] Use registration order for bare requests and explicit buckets for qualified requests.
+- [ ] Add optional ambiguity reporting beyond the current first-match lookup policy.
+- [x] Return source paths and structured errors for malformed/missing packages.
+- [x] Resolve `depends` into a stable dependency-first graph.
+- [x] Deduplicate shared dependencies and detect cycles and conflicting sources.
+- [x] Bound package/edge counts and use iterative graph traversal.
+- [ ] Infer required extraction/helper dependencies where compatibility requires them.
+- [ ] Reconcile requested packages with installed versions, holds, and sources.
+- [ ] Support remote manifest URLs and version-pinned sources with explicit policies.
+- [ ] Add Git bucket add/update/remove and revision tracking.
+- [ ] Add a rebuildable search/catalog index when lookup requirements justify it.
+
+## Internal operation planning
+
+- [x] Build partial typed previews from resolved local sources, dependencies, and explicit architecture.
+- [ ] Reconcile plans with observed installed state and produce executable actions.
+- [x] Pair each URL with an optional hash and reject supplied hash-count mismatches.
+- [x] Keep extraction settings indexed by extracted archive, including empty placeholders; classification is deferred.
+- [ ] Resolve filenames, including Scoop fragment renaming, without path escape/collisions.
+- [ ] Define host architecture detection and explicit/emulated fallback behavior.
+- [x] Report required hooks, installers, and integration capabilities for the selected recipe.
+- [ ] Produce concrete integration actions and check available execution capabilities.
+- [ ] Reject unsupported required behavior before mutating package state.
+- [ ] Capture source identities/revisions and revalidate state before activation.
+- [x] Keep planning an engine API; do not add a `plan` CLI command.
+
+## Downloads and integrity
+
+- [ ] Reuse an HTTP client with an explicit TLS backend, timeouts, and connection policy.
+- [ ] Stream response bytes with bounded concurrency and memory.
+- [ ] Handle redirects, proxy settings, cookies/headers, and cancellation.
+- [ ] Validate URLs before requests and downloaded filenames before writing.
+- [ ] Hash while streaming and verify supported digest algorithms.
+- [ ] Define absent hashes, nightly recipes, and explicit skip-hash behavior.
+- [ ] Write partial downloads privately and publish only completed/verified artifacts.
+- [ ] Implement content/cache identity, hits, force/no-cache, and cache cleanup.
+- [ ] Define retry/resume rules that cannot silently trust corrupt partial data.
+- [ ] Test timeout, truncation, digest mismatch, cache corruption, and interrupted writes offline.
+
+## Extraction and staging
+
+- [ ] Implement ZIP staging before broadening archive support.
+- [ ] Apply extract_dir/extract_to in extracted-archive order.
+- [ ] Reject traversal, absolute/drive/UNC paths, alternate streams, and unsafe links/reparse points.
+- [ ] Handle overwrite policy, case collisions, missing wrapper folders, and name collisions.
+- [ ] Bound expanded size, file count, and extraction resources.
+- [ ] Define archive detection and additional backends: 7z/tar variants, MSI, Inno Setup.
+- [ ] Keep extraction work bounded and off asynchronous network workers.
+- [ ] Clean owned staging data after errors/cancellation without removing user data.
+
+## Installation state, updates, and recovery
+
+- [ ] Install a first supported portable package into an isolated Dokan root.
+- [ ] Write installed manifest/source/version/architecture records atomically.
+- [ ] Create and manage current-version links with Windows-compatible behavior.
+- [ ] Journal activation and destructive operations before mutation.
+- [ ] Use a short activation lock; download/extract outside that lock.
+- [ ] Recover after process termination at each mutation boundary.
+- [ ] Implement uninstall, purge, upgrade, downgrade, reset, and old-version cleanup.
+- [ ] Preserve holds and persistent data across updates.
+- [ ] Define global installation/elevation boundaries without silently changing user roots.
+- [ ] Preserve unknown installed-state fields and migrate supported state versions.
+
+## Application integration and script compatibility
+
+- [ ] Build fast native shims with aliases and exact argument forwarding.
+- [ ] Support command ownership, conflicts, resolution, listing, and removal.
+- [ ] Implement persistent file/directory mappings and conflict handling.
+- [ ] Apply/remove PATH and environment values with substitutions and ownership tracking.
+- [ ] Create/remove Start Menu shortcuts and PowerShell module integration.
+- [ ] Decide the supported Scoop PowerShell environment and hook/helper contract.
+- [ ] Execute required installer/lifecycle hooks with defined ordering and error handling.
+- [ ] Expand supported template variables at the correct phase.
+- [ ] Document recovery limits for hooks that alter external state.
+- [ ] Add compatibility tests using controlled fixtures before claiming drop-in behavior.
+
+## CLI compatibility and command execution
+
+- [x] Keep Clap definitions as the parser/help source of truth.
+- [x] Use typed architecture values and a separate core architecture type.
+- [x] Keep `inspect` as an existing development extension; do not add a plan command.
+- [ ] Check in a pinned Scoop command/flag contract and test parser parity.
+- [ ] Register `cleanup`; CleanupArgs currently exists without a command variant.
+- [ ] Fix `info` help to match its actual pending execution status, then wire the core API.
+- [ ] Audit config read/set syntax; the current required ConfigAction blocks ordinary forms.
+- [ ] Audit all short/long flags, nested actions, positionals, and architecture aliases/case handling.
+- [ ] Add shell completion with clap_complete when completion work begins.
+- [ ] Define stable exit codes, progress/output behavior, no-color/noninteractive handling, and error context.
+- [ ] Add binary tests for help/version, invalid arguments, pending operations, and closed JSON output pipes.
+
+The table records runtime support, not just whether Clap recognizes a name.
+Every unchecked runtime row needs implementation and command-level tests.
+
+| Command | Current syntax | Runtime |
+| --- | --- | --- |
+| `inspect` | Defined; local path, text/JSON | Implemented |
+| `help`, root help/version | Generated by Clap | Implemented |
+| `alias` | Defined | Pending |
+| `bucket` | Defined | Pending |
+| `cache` | Defined | Pending |
+| `cat` | Defined | Pending |
+| `checkup` | Defined | Pending |
+| `cleanup` | Missing command variant | Pending |
+| `config` | Defined; read/set syntax needs repair | Pending |
+| `create` | Defined | Pending |
+| `depends` | Defined | Pending |
+| `download` | Defined | Pending |
+| `export` | Defined | Pending |
+| `hold` | Defined | Pending |
+| `home` | Defined | Pending |
+| `import` | Defined | Pending |
+| `info` | Defined; help overstates support | Pending |
+| `install` | Defined | Pending |
+| `list` | Defined | Pending |
+| `prefix` | Defined | Pending |
+| `reset` | Defined | Pending |
+| `search` | Defined | Pending |
+| `shim` | Defined | Pending |
+| `status` | Defined | Pending |
+| `unhold` | Defined | Pending |
+| `uninstall` | Defined | Pending |
+| `update` | Defined | Pending |
+| `virustotal` | Defined | Pending |
+| `which` | Defined | Pending |
+
+- [ ] Wire core operations into each pending row without adding business logic to the CLI.
+- [ ] Retain Scoop command/flag names without reproducing /?, --%, or case-insensitive command names.
+- [ ] Distinguish package update, bucket refresh, and Dokan self-update behavior.
+- [ ] Implement import/export format compatibility, aliases, diagnostics, and optional remote integrations.
+
+## Release discovery and maintainer functionality
+
+- [ ] Fetch and evaluate supported checkver sources and rules.
+- [ ] Define PowerShell/.NET-specific matching compatibility before choosing evaluators.
+- [ ] Evaluate autoupdate templates and hash extraction rules.
+- [ ] Generate and validate candidate manifests without changing installed packages.
+- [ ] Test source changes, missing versions, malformed feeds, and unsupported rules.
+
+These follow a working package installation core; parsing the recipes is already
+implemented, while release-discovery execution is not an installation prerequisite.
+
+## Verification, performance, and release readiness
+
+- [x] Manifest input/normalization/size/read-error regression tests.
+- [x] Entry order, alias, argument, persistence, and invalid-shape regression tests.
+- [x] Named schema-field fixture and nested extension-path tests.
+- [x] Binary inspection text/JSON integration test.
+- [x] Local repository, dependency graph, architecture planning, and capability regression tests.
+- [x] Core strict Clippy and workspace formatting passed on 2026-10-21.
+- [x] Most recent recorded workspace test run: 48 passing tests on Windows, 2026-10-21.
+- [ ] Extend parser tests with the pinned upstream contract and representative real recipes.
+- [ ] Add fuzz/property tests at manifest, path, archive, and state boundaries where useful.
+- [ ] Test Windows activation, locked files, permissions, links, and antivirus-related failures.
+- [ ] Add deterministic local HTTP integration tests and mutation failure injection.
+- [ ] Establish cold/warm startup, parsing, lookup, transfer, extraction, and activation benchmarks.
+- [ ] Record peak memory, dependency/build footprint, and representative Windows workloads.
+- [ ] Measure concurrency defaults; do not infer speed from async use or enum layout alone.
+- [ ] Document installation, configuration, supported manifest features, migration, and recovery.
+- [ ] Build/package supported Windows targets and verify artifact checksums.
+- [ ] Define bootstrap, release versioning, changelog, signing, and self-update distribution.
+- [ ] Publish only when explicitly requested; keep release limitations accurate.
