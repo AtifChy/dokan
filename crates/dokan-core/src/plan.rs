@@ -1,7 +1,7 @@
 use serde::Serialize;
 
 use crate::{
-    Architecture, Error, LoadedManifest,
+    Architecture, Error, ExpectedDigest, LoadedManifest,
     manifest::{InstallFields, StringList},
 };
 
@@ -38,7 +38,7 @@ pub enum RequiredCapability {
 #[derive(Debug, PartialEq, Eq, Serialize)]
 pub struct ArtifactPlan<'a> {
     pub url: &'a str,
-    pub hash: Option<&'a str>,
+    pub hash: Option<ExpectedDigest>,
 }
 
 /// List are indexed by extracted archive, not by URL. Plain files must not
@@ -131,11 +131,20 @@ impl LoadedManifest {
         let downloads = urls
             .iter()
             .enumerate()
-            .map(|(i, url)| ArtifactPlan {
-                url,
-                hash: hashes.get(i).map(String::as_str),
+            .map(|(index, url)| {
+                let hash = hashes
+                    .get(index)
+                    .map(|hash| {
+                        hash.parse().map_err(|source| Error::InvalidDigest {
+                            field: field("hash"),
+                            index,
+                            source,
+                        })
+                    })
+                    .transpose()?;
+                Ok(ArtifactPlan { url, hash })
             })
-            .collect();
+            .collect::<Result<Vec<_>, Error>>()?;
         let innosetup = overrides
             .and_then(|v| v.innosetup)
             .or(root.innosetup)

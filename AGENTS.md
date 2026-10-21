@@ -39,6 +39,8 @@
 
 ## Dependencies and performance
 
+- Prefer established crates for standard functionality when they fit the task;
+  assess dependency footprint, allocations, Windows support, and compiler policy.
 - Add dependencies when an implemented feature needs them; explain their role
   and relevant feature/platform/build costs. Keep Cargo.lock current.
 - Shared versions belong in workspace.dependencies; consumers own usage/features.

@@ -32,6 +32,7 @@ commands return an unimplemented-operation error.
 | `crates/dokan-core/src/repository.rs` | Explicit local buckets, source lookup, owned loaded/resolved packages |
 | `crates/dokan-core/src/resolve.rs` | Bounded iterative dependency traversal, cycles/conflicts, source-aware previews |
 | `crates/dokan-core/src/plan.rs` | Borrowed URL/hash pairs, extraction settings, required capabilities |
+| `crates/dokan-core/src/digest.rs` | Algorithm-specific expected digest arrays, hex decoding, canonical display/serialization |
 | `crates/dokan-core/src/error.rs` | Typed loading, validation, source, graph, and planning errors |
 | `crates/dokan-cli/src/cli.rs` | Typed argument tree, architecture spelling/aliases, generated help |
 | `crates/dokan-cli/src/inspection.rs` | Text/JSON serialization to locked stdout |
@@ -92,6 +93,13 @@ to root fields, and never silently chooses another CPU branch. Supplied hashes
 must match URL count; absent hashes remain explicit. Extraction slots are retained
 for archive order, while filename/archive classification is deferred.
 
+Artifact hashes are owned `ExpectedDigest` values with fixed-size arrays. The
+planner validates effective digest syntax/length after count checks and wraps
+`DigestParseError` with field/index context. Hex conversion uses the `hex` crate;
+its error remains available in the source chain. Source/inspection strings remain
+literal, while plan hashes serialize as canonical prefixed hex strings. Parsing
+expected bytes is separate from future file hashing and verification.
+
 Required capability markers identify shims, hooks, installers, and other future
 integration work. They are not concrete actions or a claim of execution support.
 Unknown extensions remain diagnostic data. State observations, source revision
@@ -109,9 +117,9 @@ Their decision points and acceptance criteria live in PLAN.md.
 
 ## Current evidence and limits
 
-The Windows checkout has 48 passing tests (2026-10-21): 45 core integration tests,
+The Windows checkout has 60 passing tests (2026-10-22): 57 core integration tests,
 one binary inspection test, and two CLI error unit tests. These cover parsing,
-local lookup, dependency graphs, and partial plans, without installing packages.
+local lookup, dependency graphs, digest parsing, and partial plans, without installing packages.
 The JSON broken-pipe branch needs a direct
 regression despite the existing general error test name.
 

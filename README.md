@@ -20,6 +20,12 @@ URLs and optional hashes, preserve extraction settings, and report required
 integration capabilities. These are partial plans: downloads, integration
 actions, installed-state reconciliation, and execution remain future work.
 
+Planning parses expected MD5, SHA-1, SHA-256, and SHA-512 digests into fixed-size
+arrays using `hex`, checks their encoding/length, and retains contextual errors.
+Bare hashes mean SHA-256. Inspection preserves the original strings; plan JSON
+normalizes them to `algorithm:lowercase_hex`. File hashing and verification are
+not implemented yet.
+
 ## Scoop schema coverage
 
 The source model represents all **31 named root properties** in Scoop schema.json
@@ -41,7 +47,8 @@ are retained and reported rather than rejected.
 
 Remaining schema differences include:
 
-- URI, hash, regex, JSONPath, and version-pattern validation.
+- URI, regex, JSONPath, and version-pattern validation; digest syntax is checked
+  during planning rather than tolerant inspection.
 - Hash extraction `mode` and algorithm enum restrictions.
 - Array uniqueness and some minimum-length constraints.
 - The uninstaller `oneOf` requirement for `file` versus `script`.

@@ -1,6 +1,6 @@
 # Implementation checklist
 
-Progress reviewed 2026-10-21; initial scaffold: `51f44f8`. Status is based on this
+Progress reviewed 2026-10-22; initial scaffold: `51f44f8`. Status is based on this
 checkout, not earlier conversation claims, ignored `work/` projects, or other
 copies of Dokan.
 
@@ -58,7 +58,7 @@ work; it is not implied by the parsing checkboxes above.
 | `version`, `description`, `homepage`, `license` | Typed metadata; normalized report | Version policy, source selection, homepage action |
 | `$schema`, `##`, `_comment` | Typed source data | No execution expected; optional editing/validation tools |
 | `cookie` | String-valued source map | Request handling and exact supported value policy |
-| `url`, `hash` | Ordered data and paired plan artifacts | Digest parsing/verification, transfers, caching |
+| `url`, `hash` | Paired artifacts with parsed expected digests | File hashing/verification, transfers, caching |
 | `architecture` | Typed branches and inspection fallback | Host detection, explicit selection, emulation/fallback policy |
 | `depends`, `suggest` | Resolved explicit dependency graph; suggestion groups | Installed-state reconciliation, implicit helpers, suggestion presentation |
 | `bin` | Binary paths, aliases, argument strings | Native shims and command ownership |
@@ -77,7 +77,7 @@ work; it is not implied by the parsing checkboxes above.
 - [ ] Separate tolerant reading from strict schema validation and document when each applies.
 - [ ] Validate version strings against the supported schema/runtime naming rules; do not assume SemVer.
 - [ ] Validate URI forms, accepted schemes, and template restrictions by context.
-- [ ] Parse digest algorithms and verify digest encoding/length.
+- [x] Parse effective expected digest algorithms and validate encoding/length during planning.
 - [ ] Enforce hash-extraction `mode` and `type` restrictions where appropriate.
 - [ ] Define support for .NET regex, JSONPath, and XPath validation/evaluation.
 - [ ] Audit array minimum lengths, uniqueness, and explicit empty-list behavior.
@@ -122,6 +122,7 @@ work; it is not implied by the parsing checkboxes above.
 - [x] Build partial typed previews from resolved local sources, dependencies, and explicit architecture.
 - [ ] Reconcile plans with observed installed state and produce executable actions.
 - [x] Pair each URL with an optional hash and reject supplied hash-count mismatches.
+- [x] Decode MD5/SHA-1/SHA-256/SHA-512 hashes with field/index/package error context.
 - [x] Keep extraction settings indexed by extracted archive, including empty placeholders; classification is deferred.
 - [ ] Resolve filenames, including Scoop fragment renaming, without path escape/collisions.
 - [ ] Define host architecture detection and explicit/emulated fallback behavior.
@@ -253,8 +254,9 @@ implemented, while release-discovery execution is not an installation prerequisi
 - [x] Named schema-field fixture and nested extension-path tests.
 - [x] Binary inspection text/JSON integration test.
 - [x] Local repository, dependency graph, architecture planning, and capability regression tests.
-- [x] Core strict Clippy and workspace formatting passed on 2026-10-21.
-- [x] Most recent recorded workspace test run: 48 passing tests on Windows, 2026-10-21.
+- [x] Expected digest parsing, canonical serialization, and selected-architecture error regressions.
+- [x] Core strict Clippy and workspace formatting passed on 2026-10-22.
+- [x] Most recent recorded workspace test run: 60 passing tests on Windows, 2026-10-22.
 - [ ] Extend parser tests with the pinned upstream contract and representative real recipes.
 - [ ] Add fuzz/property tests at manifest, path, archive, and state boundaries where useful.
 - [ ] Test Windows activation, locked files, permissions, links, and antivirus-related failures.

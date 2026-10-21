@@ -75,6 +75,10 @@ required integration capabilities exist.
 
 ## Phase 3: Streaming download, integrity, and cache
 
+Expected digest parsing and planner integration are implemented using `hex`.
+Filename resolution is the next increment, followed by verification policy and
+streaming transfer/cache work; parsed expected bytes do not verify a file.
+
 Tasks: implement reusable request handling, bounded transfers, hashing while
 streaming, cache identity, partial-file handling, cancellation, and explicit
 force/no-cache/skip-hash semantics. Resolve filenames before extraction planning.

@@ -1,3 +1,4 @@
+mod digest;
 mod error;
 pub mod manifest;
 mod package;
@@ -5,6 +6,7 @@ mod plan;
 mod repository;
 mod resolve;
 
+pub use digest::{DigestAlgorithm, DigestParseError, ExpectedDigest};
 pub use error::Error;
 pub use manifest::{
     Architecture, DownloadInfo, InstallationInfo, LoadedManifest, MAX_MANIFEST_SIZE, Manifest,

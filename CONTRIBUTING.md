@@ -21,8 +21,8 @@ cargo clippy -p dokan-core --all-targets --locked --offline -- -D warnings
 cargo clippy --workspace --all-targets --locked --offline
 ```
 
-The current checkout has 48 passing tests on Windows (2026-10-21), including
-local source lookup, dependency graph, and partial planning regressions.
+The current checkout has 60 passing tests on Windows (2026-10-22), including
+local source lookup, dependency graph, digest parsing, and partial planning regressions.
 Workspace Clippy reports unused
 `UrlResolutionNotImplemented` and `BucketResolutionNotImplemented` variants in
 the CLI. Keep that debt visible; do not describe workspace strict lint as passing

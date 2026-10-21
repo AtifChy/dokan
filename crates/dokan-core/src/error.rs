@@ -97,4 +97,12 @@ pub enum Error {
         resource: &'static str,
         limit: usize,
     },
+
+    #[error("invalid digest in manifest field '{field}[{index}]': {source}")]
+    InvalidDigest {
+        field: String,
+        index: usize,
+        #[source]
+        source: crate::DigestParseError,
+    },
 }

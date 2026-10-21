@@ -1,4 +1,7 @@
-use dokan_core::{Architecture, Error, LoadedManifest, RequiredCapability};
+use dokan_core::{
+    Architecture, DigestAlgorithm, DigestParseError, Error, ExpectedDigest, LoadedManifest,
+    RequiredCapability,
+};
 
 #[test]
 fn resolves_each_architecture_property_independently_and_borrows_values() {
@@ -6,7 +9,7 @@ fn resolves_each_architecture_property_independently_and_borrows_values() {
         "app",
         br#"{
         "version":"1", "depends":["git", "7zip"],
-        "url":"https://example.com/common.zip", "hash":"common-hash",
+        "url":"https://example.com/common.zip", "hash":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "extract_dir":"common", "extract_to":"tools",
         "architecture":{"64bit":{"url":"https://example.com/x64.zip","extract_dir":"x64"}}
     }"#,
@@ -15,7 +18,10 @@ fn resolves_each_architecture_property_independently_and_borrows_values() {
     let plan = loaded.plan(Architecture::X64).unwrap();
     assert_eq!(plan.architecture, Architecture::X64);
     assert_eq!(plan.downloads[0].url, "https://example.com/x64.zip");
-    assert_eq!(plan.downloads[0].hash, Some("common-hash"));
+    assert_eq!(
+        plan.downloads[0].hash,
+        Some(ExpectedDigest::Sha256([0xaa; 32]))
+    );
     let archive = plan.extraction.for_archive(0);
     assert_eq!(archive.extract_dir, Some("x64"));
     assert_eq!(archive.extract_to, Some("tools"));
@@ -70,13 +76,20 @@ fn pairs_hashes_by_url_order_and_leaves_missing_hashes_explicit() {
         "app",
         br#"{
         "version":"1", "url":["https://example.com/a.zip","https://example.com/b.zip"],
-        "hash":["hash-a","hash-b"]
+        "hash":["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"]
     }"#,
     )
     .unwrap();
     let plan = loaded.plan(Architecture::X64).unwrap();
-    assert_eq!(plan.downloads[0].hash, Some("hash-a"));
-    assert_eq!(plan.downloads[1].hash, Some("hash-b"));
+    assert_eq!(
+        plan.downloads[0].hash,
+        Some(ExpectedDigest::Sha256([0xaa; 32]))
+    );
+    assert_eq!(
+        plan.downloads[1].hash,
+        Some(ExpectedDigest::Sha256([0xbb; 32]))
+    );
     let loaded = LoadedManifest::from_slice(
         "app",
         br#"{"version":"nightly","url":"https://example.com/a.zip"}"#,
@@ -194,7 +207,7 @@ fn nulls_inherit_but_empty_extraction_lists_and_false_replace_root_values() {
     let loaded = LoadedManifest::from_slice(
         "app",
         br#"{
-        "version":"1", "url":"https://example.com/a.exe", "hash":"root-hash",
+        "version":"1", "url":"https://example.com/a.exe", "hash":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "extract_dir":"root", "extract_to":"tools", "innosetup":true,
         "architecture":{"64bit":{
             "url":null, "hash":null, "extract_dir":[], "extract_to":null, "innosetup":false
@@ -204,7 +217,10 @@ fn nulls_inherit_but_empty_extraction_lists_and_false_replace_root_values() {
     .unwrap();
     let plan = loaded.plan(Architecture::X64).unwrap();
     assert_eq!(plan.downloads[0].url, "https://example.com/a.exe");
-    assert_eq!(plan.downloads[0].hash, Some("root-hash"));
+    assert_eq!(
+        plan.downloads[0].hash,
+        Some(ExpectedDigest::Sha256([0xaa; 32]))
+    );
     assert_eq!(plan.extraction.for_archive(0).extract_dir, None);
     assert_eq!(plan.extraction.for_archive(0).extract_to, Some("tools"));
     assert!(!plan.extraction.innosetup);
@@ -305,4 +321,76 @@ fn requirements_use_selected_branch_and_preserve_explicit_false() {
             .required_capabilities
             .is_empty()
     );
+}
+
+#[test]
+fn malformed_digest_errors_include_effective_field_and_artifact_index() {
+    let root = serde_json::json!({
+        "version":"1", "url":["a.zip", "b.zip"],
+        "hash":["a".repeat(64), "sha256:bad"]
+    });
+    let loaded = LoadedManifest::from_slice("app", &serde_json::to_vec(&root).unwrap()).unwrap();
+    let error = loaded.plan(Architecture::X64).unwrap_err();
+    assert!(matches!(error, Error::InvalidDigest { ref field, index: 1,
+        source: DigestParseError::InvalidLength {
+            algorithm: DigestAlgorithm::Sha256, expected: 64, actual: 3
+        }
+    } if field == "hash"));
+    assert!(std::error::Error::source(&error).is_some());
+
+    let overridden = LoadedManifest::from_slice(
+        "app",
+        br#"{
+        "version":"1", "url":"a.zip",
+        "architecture":{"64bit":{"hash":"sha384:abcd"}}
+    }"#,
+    )
+    .unwrap();
+    assert!(matches!(overridden.plan(Architecture::X64),
+        Err(Error::InvalidDigest { field, index: 0,
+            source: DigestParseError::UnsupportedAlgorithm { algorithm }
+        }) if field == "architecture.64bit.hash" && algorithm == "sha384"));
+}
+
+#[test]
+fn only_the_effective_selected_digest_is_validated_during_planning() {
+    let document = serde_json::json!({
+        "version":"1", "url":"a.zip", "hash":"bad-root-hash",
+        "architecture":{
+            "64bit":{"hash":format!("sha1:{}", "ab".repeat(20))},
+            "arm64":{"hash":"bad-arm-hash"}
+        }
+    });
+    let loaded =
+        LoadedManifest::from_slice("app", &serde_json::to_vec(&document).unwrap()).unwrap();
+    assert_eq!(
+        loaded.plan(Architecture::X64).unwrap().downloads[0].hash,
+        Some(ExpectedDigest::Sha1([0xab; 20]))
+    );
+    assert!(matches!(loaded.plan(Architecture::X86),
+        Err(Error::InvalidDigest { field, .. }) if field == "hash"));
+    assert!(matches!(loaded.plan(Architecture::Arm64),
+        Err(Error::InvalidDigest { field, .. }) if field == "architecture.arm64.hash"));
+    // Inspection remains tolerant and retains the source's literal text.
+    assert_eq!(loaded.document()["hash"], "bad-root-hash");
+    assert_eq!(loaded.info().downloads["default"].hashes, ["bad-root-hash"]);
+}
+
+#[test]
+fn plan_json_keeps_hash_strings_but_normalizes_expected_digests() {
+    let raw = format!("SHA256:{}", "AB".repeat(32));
+    let document = serde_json::json!({"version":"1", "url":"a.zip", "hash":raw});
+    let loaded =
+        LoadedManifest::from_slice("app", &serde_json::to_vec(&document).unwrap()).unwrap();
+    let plan = loaded.plan(Architecture::X64).unwrap();
+    let report = serde_json::to_value(&plan).unwrap();
+    assert_eq!(report["schema_version"], 1);
+    assert_eq!(
+        report["downloads"][0]["hash"],
+        format!("sha256:{}", "ab".repeat(32))
+    );
+    assert_eq!(loaded.info().downloads["default"].hashes, [raw]);
+    let missing = LoadedManifest::from_slice("app", br#"{"version":"1","url":"a.zip"}"#).unwrap();
+    assert!(serde_json::to_value(missing.plan(Architecture::X64).unwrap()).unwrap()
+        ["downloads"][0]["hash"].is_null());
 }
