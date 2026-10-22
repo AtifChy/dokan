@@ -80,15 +80,20 @@ and `percent-encoding`. ASCII names and per-package collision checks are
 implemented. Verification policy now distinguishes required checks from missing,
 nightly, and explicitly skipped hashes, including dependency plans. Streaming
 verification now uses RustCrypto with a chunk API and bounded blocking-reader
-helper. Transfer/cache work remains next. Unicode filenames and broader source
-adapters remain pending compatibility work.
+helper. A bounded native HTTP(S) batch downloader now writes unique temporary
+files, handles redirects/cancellation/timeouts, verifies streams, and returns
+per-artifact outcomes without cancelling independent work. Durable caching and
+CLI execution remain next. Unicode filenames and broader source adapters remain
+pending compatibility work.
 
-Tasks: implement reusable request handling, bounded transfers, hashing while
-streaming, cache identity, partial-file handling, cancellation, and explicit
-force/no-cache/skip-hash semantics. Resolve filenames before extraction planning.
+Remaining tasks: durable cache identity/publication and reuse, recovery of
+partial state, request-input/CLI wiring, bounded retry/resume policy, and explicit
+force/no-cache semantics. Keep completed unverified provenance distinct from
+checked cache entries. Filenames are already resolved before extraction planning.
 
-Use bounded concurrent downloads with one shared client. Hash each native
-transfer as it streams, then compare at completion. Initially finish the download
+The core now uses bounded concurrent downloads with one shared client and hashes
+each native transfer as it streams, then compares at completion. The future
+executor will initially finish the download
 phase before installation, collect per-artifact failures, and install only the
 dependency closures of ready requested roots in stable dependency-first order.
 An artifact failure blocks its package and dependents, while independent work
@@ -97,10 +102,13 @@ cache entries and report partial success honestly; installation is not globally
 atomic. Multi-connection downloads and optional aria2 integration follow the
 initial single-request-per-artifact transport after measurement and testing.
 
-Digest implementations use RustCrypto. Remaining dependencies to evaluate are an
-HTTP client, TLS backend, and async runtime for concurrent transfers. Compare
-Windows proxy/TLS behavior, build size, and maintenance cost. Share a client and
-use backpressure; avoid reading complete artifacts into RAM.
+Digest implementations use RustCrypto. Transfers use Reqwest with native TLS,
+HTTP/2 and system-proxy features, Tokio for I/O/timeouts, futures-util for bounded
+completion polling, tokio-util for cancellation, and tempfile for owned files.
+Axum is used only for loopback fixtures. Measure Windows TLS/proxy behavior and
+build/runtime footprint; controlled HTTPS/proxy/HTTP2 tests remain follow-up work.
+Cache identity/publication, retries/resume, and broader failure recovery remain
+pending. Keep backpressure and avoid reading complete artifacts into RAM.
 
 Acceptance: a local test server exercises valid downloads, redirects, truncation,
 timeouts, corruption, and cancellation. Failed verification never publishes a

@@ -5,12 +5,21 @@ edition.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+futures-util = { workspace = true, features = ["async-await", "std"] }
 hex.workspace = true
 md-5.workspace = true
 percent-encoding.workspace = true
+reqwest = { workspace = true, features = ["http2", "native-tls", "system-proxy"] }
 serde.workspace = true
 serde_json.workspace = true
 sha1.workspace = true
 sha2.workspace = true
+tempfile.workspace = true
 thiserror.workspace = true
+tokio = { workspace = true, features = ["fs", "io-util", "macros", "rt", "time"] }
+tokio-util = { workspace = true, features = ["rt"] }
 url = { workspace = true, features = ["serde"] }
+
+[dev-dependencies]
+axum = { workspace = true, features = ["http1", "tokio"] }
+tokio = { workspace = true, features = ["net", "rt-multi-thread", "sync"] }

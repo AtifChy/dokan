@@ -18,8 +18,10 @@ flowchart LR
 ```
 
 The workspace contains two crates. `dokan-core` provides local bucket lookup,
-explicit dependency resolution, and partial installation previews. It has no
-network, database, async runtime, process execution, or installation subsystem.
+explicit dependency resolution, partial installation previews, and bounded native
+HTTP(S) batch transfers into disposable temporary files. Transfer callers provide
+a Tokio runtime; the core does not initialize one implicitly. It has no durable
+cache, database, process execution, or installation subsystem.
 `dokan-cli` dispatches only inspect plus generated help/version; other declared
 commands return an unimplemented-operation error.
 
@@ -35,6 +37,9 @@ commands return an unimplemented-operation error.
 | `crates/dokan-core/src/digest.rs` | Algorithm-specific expected digest arrays, hex decoding, canonical display/serialization |
 | `crates/dokan-core/src/verification.rs` | Verification requirements, operation policy, and explicit bypass reasons |
 | `crates/dokan-core/src/stream_verification.rs` | Incremental digest comparison, completed outcomes, byte caps, bounded reader verification |
+| `crates/dokan-core/src/download/mod.rs` | Transfer options, native HTTP client, request/result ownership and typed errors |
+| `crates/dokan-core/src/download/scheduler.rs` | Bounded fair host eligibility, per-artifact outcomes, ordered results, redirect rescheduling |
+| `crates/dokan-core/src/download/transfer.rs` | HTTP validation, header/redirect policy, stream hashing/writes, byte budgets, close/cleanup |
 | `crates/dokan-core/src/download_source.rs` | HTTP(S) URL parsing, rename fragments, percent-decoded local basenames, Windows name policy |
 | `crates/dokan-core/src/error.rs` | Typed loading, validation, source, graph, and planning errors |
 | `crates/dokan-cli/src/cli.rs` | Typed argument tree, architecture spelling/aliases, generated help |
@@ -75,7 +80,8 @@ flowchart LR
 ```
 
 Local source lookup, explicit dependency resolution, and partial planning exist.
-Transfer, staging, activation, and integration remain planned. Ordering is refined by lifecycle requirements;
+The native temporary-file transfer slice exists. Durable caching, staging,
+activation, and integration remain planned. Ordering is refined by lifecycle requirements;
 in particular, scripts/integration must be represented in the plan rather than
 bolted on after activation. Full Scoop hook ordering needs compatibility tests.
 
@@ -157,14 +163,51 @@ integration work. They are not concrete actions or a claim of execution support.
 Unknown extensions remain diagnostic data. State observations, source revision
 tracking, transport integration, and executable action planning remain pending.
 
-The intended transfer scheduler uses bounded concurrent files and hashes native
-streams as they arrive. Initially it waits for all download outcomes before
-installing ready requested roots' dependency closures. Artifact failures block
-their owning packages and dependents; independent work continues. Download-phase
-completion is not a requirement that all requests succeed. Preserve checked and
-explicitly unverified outcomes distinctly, and retain reusable completed cache
-work. A future pipeline may install ready packages while transfers continue.
-This scheduler and the cache are not implemented yet.
+`Downloader` reuses one Reqwest client with native TLS (Schannel on Windows),
+HTTP/2 support and explicit system/disabled proxy selection. Redirect following,
+automatic retries and decompression are disabled in the client. The engine
+follows allowed redirects itself so each destination must reenter its hostname
+budget; custom headers are permanently dropped after an origin change. HTTPS
+downgrades and embedded credentials are rejected. Response filenames never
+override the original planned basename. Only full 200 responses with identity
+encoding are accepted; unsolicited ranges are rejected.
+
+The scheduler polls at most the smaller of the file/request limits using
+FuturesUnordered. Eligible queued jobs bypass a saturated hostname without
+reserving a slot while waiting. Host limits group normalized URL hostnames across
+ports/schemes; DNS aliases are separate names. Initial URLs and plans are borrowed;
+redirect URLs become owned. The queue has an explicit artifact-count bound and
+uses a bounded linear eligibility scan. Results remain in input order. Each
+artifact failure remains local; explicit cancellation reaches active and queued
+work while keeping completed results available. A Downloader accepts one batch
+at a time; limits are per batch/instance, not a process-wide global service.
+
+Transfers write unique tempfile paths, never a shared planned basename. Body
+data is hashed and written in <=64 KiB application slices with awaited writes;
+HTTP-client transport buffers remain library managed. Caps cover individual
+artifacts and accepted batch body bytes, including failed work without refunds.
+This is not a total RAM, network-wire-byte, or disk-space reservation guarantee.
+Writes settle and the file closes before final verification and orderly cleanup.
+Completed temporary-file ownership is returned to the caller; owner drop attempts
+removal. Dropping a batch future is not the documented orderly cancellation path;
+signal its token and await the results. Durable cleanup/recovery still needs a
+journal and owned-root lifecycle.
+
+Transfer and test dependencies add 109 all-target lockfile entries
+including development/platform dependencies; 56 new normal/build package nodes
+are selected for the core on Windows x64. Axum is test-only. This is dependency
+selection, not binary-size or performance measurement. The selected Windows TLS
+backend excludes OpenSSL and the Rustls cryptographic backend; Reqwest still
+selects rustls-pki-types for TLS data. Live HTTPS, proxy and HTTP/2 compatibility
+remain untested by the HTTP loopback fixtures.
+
+The future executor will wait for all download outcomes before installing ready
+requested roots' dependency closures. Artifact failures will block their owning
+packages and dependents; independent work continues. Download-phase completion
+will not require all requests to succeed. Preserve checked and explicitly
+unverified outcomes distinctly and later publish reusable cache work. A future
+pipeline may install ready packages while transfers continue. The cache,
+dependency readiness integration and installation executor are not implemented.
 
 Transfer and extraction are bounded parallel work; activation has one writer and
 short lock/transaction scopes. A database transaction cannot atomically commit
@@ -172,16 +215,19 @@ filesystem, environment, registry, and external hook changes. Journal intent and
 define recovery boundaries. Search/catalog data is rebuildable; installed state
 and operation journals are durable records.
 
-The state format, catalog backend, root layout, HTTP/TLS/runtime choices, and
-PowerShell adapter are not implemented decisions disguised as existing code.
-Their decision points and acceptance criteria live in PLAN.md.
+The state format, catalog backend, root layout and PowerShell adapter remain
+unimplemented. Transfer choices above are implemented; their broader platform
+compatibility and performance still need validation. Remaining decision points
+and acceptance criteria live in PLAN.md.
 
 ## Current evidence and limits
 
-The Windows checkout has 108 passing tests (2026-10-22): 105 core integration tests,
-one binary inspection test, and two CLI error unit tests. These cover parsing,
+The Windows checkout has 137 passing tests (2026-10-22): 132 core integration tests,
+two core unit tests, one binary inspection test, and two CLI error unit tests.
+These cover parsing,
 local lookup, dependency graphs, digests, download names, verification policy,
-streaming comparison, and partial plans, without installing packages.
+streaming comparison, concurrent loopback transfers and partial plans, without
+installing packages. Locked workspace tests pass on Rust 1.90.0 for Windows x64.
 The JSON broken-pipe branch needs a direct
 regression despite the existing general error test name.
 

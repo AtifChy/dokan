@@ -135,21 +135,26 @@ work; it is not implied by the parsing checkboxes above.
 
 ## Downloads and integrity
 
-- [ ] Reuse an HTTP client with an explicit TLS backend, timeouts, and connection policy.
-- [ ] Stream response bytes with bounded concurrency and memory.
-- [ ] Handle redirects, proxy settings, cookies/headers, and cancellation.
+- [x] Reuse an HTTP client with explicit native TLS, timeouts, HTTP/2 support, and proxy policy.
+- [x] Stream response bytes with bounded file/request/hostname concurrency and body-byte budgets.
+- [x] Handle manual redirects, explicit request headers, system/disabled proxies, and token cancellation.
+- [ ] Map manifest cookies and CLI/config inputs into request headers and transfer options.
 - [x] Validate selected HTTP(S) URLs and ASCII download names during planning.
-- [ ] Validate redirects, response filename policy, and filesystem destinations before writing.
+- [x] Validate redirect schemes/credentials/downgrades and keep the original planned filename.
+- [x] Write only unique temporary files in an existing caller-owned directory; reject unsolicited ranges/encodings.
+- [ ] Define durable owned-root/cache containment and publication/recovery guarantees.
 - [x] Provide bounded chunk/reader APIs for MD5, SHA-1, SHA-256, and SHA-512 verification.
-- [ ] Integrate streaming verification with HTTP completion checks and successful file writes.
-- [ ] Collect per-artifact results and continue independent requests after failures.
+- [x] Integrate streaming verification with HTTP completion checks and successful file writes/close.
+- [x] Collect per-artifact results and continue independent requests after failures.
 - [ ] Gate installation on each requested root's complete dependency readiness.
 - [x] Define core planning policy for absent hashes, nightly recipes, and explicit skips with distinct unverified reasons.
 - [ ] Wire CLI skip-hash flags and unverified warnings into future transfer execution.
-- [ ] Write partial downloads privately and publish only completed/verified artifacts.
+- [x] Write partial downloads privately, attempt cleanup after orderly failure/cancellation, and return completed file ownership.
+- [ ] Publish durable cache entries with explicit verified/unverified provenance and crash recovery.
 - [ ] Implement content/cache identity, hits, force/no-cache, and cache cleanup.
 - [ ] Define retry/resume rules that cannot silently trust corrupt partial data.
-- [ ] Test timeout, truncation, digest mismatch, cache corruption, and interrupted writes offline.
+- [x] Test timeout, truncation, digest mismatch, byte limits, redirects, cancellation, and independent completion on loopback.
+- [ ] Test controlled HTTPS/proxy/HTTP2 behavior, cache corruption, disk write failures, and crash recovery offline.
 
 ## Extraction and staging
 
@@ -265,11 +270,13 @@ implemented, while release-discovery execution is not an installation prerequisi
 - [x] Verification-policy, nightly/skip precedence, source validation, and per-dependency version regressions.
 - [x] Streaming vectors, chunk boundaries, mismatch, read failure, bypass, and size-limit regressions.
 - [x] Core strict Clippy and workspace formatting passed on 2026-10-22.
-- [x] Most recent recorded workspace test run: 108 passing tests on Windows, 2026-10-22.
+- [x] Concurrent transfer limits, fairness, redirects, local failures, retention, and temporary ownership regressions.
+- [x] Most recent recorded workspace test run: 137 passing tests on Windows, 2026-10-22.
 - [ ] Extend parser tests with the pinned upstream contract and representative real recipes.
 - [ ] Add fuzz/property tests at manifest, path, archive, and state boundaries where useful.
 - [ ] Test Windows activation, locked files, permissions, links, and antivirus-related failures.
-- [ ] Add deterministic local HTTP integration tests and mutation failure injection.
+- [x] Add deterministic local HTTP integration tests without external network requests.
+- [ ] Add mutation failure injection for future cache/staging/activation code.
 - [ ] Establish cold/warm startup, parsing, lookup, transfer, extraction, and activation benchmarks.
 - [ ] Record peak memory, dependency/build footprint, and representative Windows workloads.
 - [ ] Measure concurrency defaults; do not infer speed from async use or enum layout alone.

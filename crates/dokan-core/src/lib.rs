@@ -1,4 +1,5 @@
 mod digest;
+mod download;
 mod download_source;
 mod error;
 pub mod manifest;
@@ -9,7 +10,14 @@ mod resolve;
 mod stream_verification;
 mod verification;
 
+pub use reqwest::header as download_headers;
+pub use tokio_util::sync::CancellationToken;
+
 pub use digest::{DigestAlgorithm, DigestParseError, ExpectedDigest};
+pub use download::{
+    DownloadError, DownloadOptions, DownloadRequest, DownloadResult, DownloadSetupError,
+    DownloadedArtifact, Downloader, ProxyPolicy,
+};
 pub use download_source::{DownloadSource, DownloadSourceError};
 pub use error::Error;
 pub use manifest::{
