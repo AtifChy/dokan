@@ -535,3 +535,90 @@ fn filename_conflicts_are_scoped_to_each_packages_downloads() {
             .all(|plan| plan.install.downloads[0].source.filename() == "same.zip")
     );
 }
+
+#[test]
+fn nightly_root_does_not_disable_stable_dependency_verification() {
+    use dokan_core::{ArtifactVerification, UnverifiedReason};
+    let fixture = Fixture::new();
+    let main = fixture.bucket("main", false);
+    Fixture::write(&main, "helper", &[]);
+    fs::write(
+        main.join("app.json"),
+        br#"{
+        "version":"nightly", "url":"https://example.com/app.zip", "depends":"helper", "hash":"bad"
+    }"#,
+    )
+    .unwrap();
+    let mut repository = LocalRepository::new();
+    repository.add_bucket("main", main).unwrap();
+    let graph = repository.resolve(&[request("app")]).unwrap();
+    let plans = graph.plans(Architecture::X64).unwrap();
+    assert_eq!(plans[0].id.name(), "helper");
+    assert!(matches!(
+        plans[0].install.downloads[0].verification,
+        ArtifactVerification::Verify { .. }
+    ));
+    assert_eq!(plans[1].id.name(), "app");
+    assert_eq!(
+        plans[1].install.downloads[0]
+            .verification
+            .unverified_reason(),
+        Some(UnverifiedReason::Nightly)
+    );
+}
+
+#[test]
+fn explicit_skip_is_forwarded_to_each_dependency_without_hiding_default_errors() {
+    use dokan_core::{UnverifiedReason, VerificationPolicy};
+    let fixture = Fixture::new();
+    let main = fixture.bucket("main", false);
+    Fixture::write(&main, "app", &["helper"]);
+    fs::write(
+        main.join("helper.json"),
+        br#"{
+        "version":"1", "url":"https://example.com/helper.zip", "hash":"bad"
+    }"#,
+    )
+    .unwrap();
+    let mut repository = LocalRepository::new();
+    repository.add_bucket("main", main).unwrap();
+    let graph = repository.resolve(&[request("app")]).unwrap();
+    assert!(matches!(graph.plans(Architecture::X64),
+        Err(Error::PackagePlan { package, source })
+            if package == "main/helper" && matches!(*source, Error::InvalidDigest { .. })));
+    let plans = graph
+        .plans_with_policy(Architecture::X64, VerificationPolicy::Skip)
+        .unwrap();
+    assert_eq!(
+        plans.iter().map(|plan| plan.id.name()).collect::<Vec<_>>(),
+        ["helper", "app"]
+    );
+    assert!(
+        plans
+            .iter()
+            .flat_map(|plan| &plan.install.downloads)
+            .all(|artifact| artifact.verification.unverified_reason()
+                == Some(UnverifiedReason::ExplicitSkip))
+    );
+}
+
+#[test]
+fn graph_skip_keeps_source_error_context() {
+    use dokan_core::VerificationPolicy;
+    let fixture = Fixture::new();
+    let main = fixture.bucket("main", false);
+    Fixture::write(&main, "app", &["helper"]);
+    fs::write(
+        main.join("helper.json"),
+        br#"{"version":"1","url":"relative.zip","hash":"bad"}"#,
+    )
+    .unwrap();
+    let mut repository = LocalRepository::new();
+    repository.add_bucket("main", main).unwrap();
+    let graph = repository.resolve(&[request("app")]).unwrap();
+    assert!(
+        matches!(graph.plans_with_policy(Architecture::X64, VerificationPolicy::Skip),
+        Err(Error::PackagePlan { package, source })
+            if package == "main/helper" && matches!(*source, Error::InvalidDownload { index: 0, .. }))
+    );
+}

@@ -6,6 +6,7 @@ mod package;
 mod plan;
 mod repository;
 mod resolve;
+mod verification;
 
 pub use digest::{DigestAlgorithm, DigestParseError, ExpectedDigest};
 pub use download_source::{DownloadSource, DownloadSourceError};
@@ -18,3 +19,4 @@ pub use package::{PackageId, PackageSpec};
 pub use plan::{ArchiveExtraction, ArtifactPlan, ExtractionPlan, InstallPlan, RequiredCapability};
 pub use repository::{LoadedPackage, LocalBucket, LocalRepository, ResolvedPackage};
 pub use resolve::{ResolutionLimits, ResolvedGraph, ResolvedPlan};
+pub use verification::{ArtifactVerification, UnverifiedReason, VerificationPolicy};

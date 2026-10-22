@@ -3,8 +3,9 @@ use std::collections::HashMap;
 use serde::Serialize;
 
 use crate::{
-    Architecture, DownloadSource, Error, ExpectedDigest, LoadedManifest,
+    Architecture, DownloadSource, Error, LoadedManifest,
     manifest::{InstallFields, StringList},
+    verification::{ArtifactVerification, VerificationPolicy},
 };
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
@@ -43,7 +44,7 @@ pub struct ArtifactPlan<'a> {
     pub url: &'a str,
     /// Parsed request target and local filename; no fragments go to the server.
     pub source: DownloadSource,
-    pub hash: Option<ExpectedDigest>,
+    pub verification: ArtifactVerification,
 }
 
 /// List are indexed by extracted archive, not by URL. Plain files must not
@@ -81,6 +82,16 @@ impl LoadedManifest {
     /// Resolves per-property overrides without filesystem, network, environment,
     /// or process access. Never silenty selects a different CPU architecture.
     pub fn plan(&self, architecture: Architecture) -> Result<InstallPlan<'_>, Error> {
+        self.plan_with_policy(architecture, VerificationPolicy::default())
+    }
+
+    /// Build explicit verification requirements without reading external state.
+    /// Skip only affects hash handling, never URL/filename/collision validation.
+    pub fn plan_with_policy(
+        &self,
+        architecture: Architecture,
+        policy: VerificationPolicy,
+    ) -> Result<InstallPlan<'_>, Error> {
         let manifest = self.manifest();
         let root = &manifest.installation;
 
@@ -113,7 +124,7 @@ impl LoadedManifest {
             }
         };
 
-        if let Some(hashes) = hashes {
+        if let Some(hashes) = hashes.filter(|_| policy.bypass_reason(&manifest.version).is_none()) {
             if hashes.as_slice().len() != urls.len() {
                 return Err(Error::FieldCount {
                     field: field("hash"),
@@ -139,17 +150,6 @@ impl LoadedManifest {
             .iter()
             .enumerate()
             .map(|(index, url)| {
-                let hash = hashes
-                    .get(index)
-                    .map(|hash| {
-                        hash.parse().map_err(|source| Error::InvalidDigest {
-                            field: field("hash"),
-                            index,
-                            source,
-                        })
-                    })
-                    .transpose()?;
-
                 let source =
                     DownloadSource::parse(url).map_err(|source| Error::InvalidDownload {
                         field: field("url"),
@@ -166,7 +166,19 @@ impl LoadedManifest {
                     });
                 }
 
-                Ok(ArtifactPlan { url, source, hash })
+                let verification = policy
+                    .for_artifact(&manifest.version, hashes.get(index).map(String::as_str))
+                    .map_err(|source| Error::InvalidDigest {
+                        field: field("hash"),
+                        index,
+                        source,
+                    })?;
+
+                Ok(ArtifactPlan {
+                    url,
+                    source,
+                    verification,
+                })
             })
             .collect::<Result<Vec<_>, Error>>()?;
         let innosetup = overrides
@@ -221,7 +233,7 @@ impl LoadedManifest {
             .collect();
 
         Ok(InstallPlan {
-            schema_version: 2,
+            schema_version: 3,
             name: self.name(),
             version: &manifest.version,
             architecture,

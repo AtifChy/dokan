@@ -33,6 +33,7 @@ commands return an unimplemented-operation error.
 | `crates/dokan-core/src/resolve.rs` | Bounded iterative dependency traversal, cycles/conflicts, source-aware previews |
 | `crates/dokan-core/src/plan.rs` | Original URLs, parsed sources/digests, filename conflicts, extraction settings, capabilities |
 | `crates/dokan-core/src/digest.rs` | Algorithm-specific expected digest arrays, hex decoding, canonical display/serialization |
+| `crates/dokan-core/src/verification.rs` | Verification requirements, operation policy, and explicit bypass reasons |
 | `crates/dokan-core/src/download_source.rs` | HTTP(S) URL parsing, rename fragments, percent-decoded local basenames, Windows name policy |
 | `crates/dokan-core/src/error.rs` | Typed loading, validation, source, graph, and planning errors |
 | `crates/dokan-cli/src/cli.rs` | Typed argument tree, architecture spelling/aliases, generated help |
@@ -90,9 +91,11 @@ Default limits are 1,024 unique packages and 16,384 dependency edges.
 
 `ResolvedGraph` owns manifests; its plans borrow strings and retain bucket IDs
 and source paths. Planning takes an explicit architecture, falls back per property
-to root fields, and never silently chooses another CPU branch. Supplied hashes
-must match URL count; absent hashes remain explicit. Extraction slots are retained
-for archive order; filenames are resolved, while archive classification is deferred.
+to root fields, and never silently chooses another CPU branch. When checking
+ordinary versions, supplied hashes must match URL count; absent hashes remain
+explicit. Nightly/skip policies bypass hash interpretation and count checks.
+Extraction slots are retained for archive order; filenames are resolved, while
+archive classification is deferred.
 
 Each artifact retains its borrowed recipe URL and owns a `DownloadSource` with
 a fragment-free parsed request URL and validated basename. URL/percent decoding
@@ -103,16 +106,28 @@ ASCII basenames of 1–255 bytes. Unicode filename comparison and broader source
 support remain pending. No filesystem safety or no-overwrite guarantee is implied
 by name validation; staging must enforce those at file creation.
 
-Plan report schema 2 adds structured source data; inspection remains schema 2
-with its existing shape. The two reports have independent contracts. URL parsing
+Plan report schema 3 retains structured source data and replaces optional hashes
+with verification requirements; inspection remains schema 2 with its existing
+shape. The two reports have independent contracts. URL parsing
 adds IDNA/ICU dependencies to the lockfile; it adds no network client or runtime.
 
-Artifact hashes are owned `ExpectedDigest` values with fixed-size arrays. The
-planner validates effective digest syntax/length after count checks and wraps
+Checked artifact hashes are owned `ExpectedDigest` values with fixed-size arrays.
+The planner validates effective digest syntax/length after count checks and wraps
 `DigestParseError` with field/index context. Hex conversion uses the `hex` crate;
 its error remains available in the source chain. Source/inspection strings remain
-literal, while plan hashes serialize as canonical prefixed hex strings. Parsing
-expected bytes is separate from future file hashing and verification.
+literal, while required expected digests serialize as canonical prefixed hex
+strings. Parsing expected bytes is separate from future file hashing and
+verification.
+
+`VerificationPolicy::Check` is the default for `plan()` and graph `plans()`.
+The explicit `*_with_policy()` APIs accept `Check` or operation-wide `Skip`.
+`ArtifactVerification::Verify` owns the expected digest and describes intent;
+it never claims that verification succeeded. `Unverified` records `MissingHash`,
+`Nightly`, or `ExplicitSkip`. Skip takes precedence over the other bypass reasons;
+nightly matching is exact and ASCII case-insensitive. Each dependency's own
+version determines its nightly behavior, so a nightly root does not bypass checks
+for stable dependencies. Skip/nightly preserve source and extraction validation.
+These APIs add no dependencies, file reads, or CLI execution wiring.
 
 Required capability markers identify shims, hooks, installers, and other future
 integration work. They are not concrete actions or a claim of execution support.
@@ -131,10 +146,10 @@ Their decision points and acceptance criteria live in PLAN.md.
 
 ## Current evidence and limits
 
-The Windows checkout has 77 passing tests (2026-10-22): 74 core integration tests,
+The Windows checkout has 90 passing tests (2026-10-22): 87 core integration tests,
 one binary inspection test, and two CLI error unit tests. These cover parsing,
-local lookup, dependency graphs, digests, download names, and partial plans,
-without installing packages.
+local lookup, dependency graphs, digests, download names, verification policy,
+and partial plans, without installing packages.
 The JSON broken-pipe branch needs a direct
 regression despite the existing general error test name.
 

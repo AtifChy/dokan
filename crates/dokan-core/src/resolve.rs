@@ -5,6 +5,7 @@ use std::{
 
 use crate::{
     Architecture, Error, InstallPlan, LocalRepository, PackageId, PackageSpec, ResolvedPackage,
+    VerificationPolicy,
 };
 
 #[derive(Debug, Clone, Copy)]
@@ -48,17 +49,24 @@ impl ResolvedGraph {
     }
 
     pub fn plans(&self, architecture: Architecture) -> Result<Vec<ResolvedPlan<'_>>, Error> {
+        self.plans_with_policy(architecture, VerificationPolicy::default())
+    }
+
+    pub fn plans_with_policy(
+        &self,
+        architecture: Architecture,
+        policy: VerificationPolicy,
+    ) -> Result<Vec<ResolvedPlan<'_>>, Error> {
         self.packages
             .iter()
             .map(|package| {
-                let install =
-                    package
-                        .manifest()
-                        .plan(architecture)
-                        .map_err(|source| Error::PackagePlan {
-                            package: package.id().to_string(),
-                            source: Box::new(source),
-                        })?;
+                let install = package
+                    .manifest()
+                    .plan_with_policy(architecture, policy)
+                    .map_err(|source| Error::PackagePlan {
+                        package: package.id().to_string(),
+                        source: Box::new(source),
+                    })?;
                 Ok(ResolvedPlan {
                     id: package.id(),
                     source: package.path(),

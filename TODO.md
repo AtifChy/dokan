@@ -121,7 +121,7 @@ work; it is not implied by the parsing checkboxes above.
 
 - [x] Build partial typed previews from resolved local sources, dependencies, and explicit architecture.
 - [ ] Reconcile plans with observed installed state and produce executable actions.
-- [x] Pair each URL with an optional hash and reject supplied hash-count mismatches.
+- [x] Pair URLs with verification requirements; reject supplied hash-count mismatches when checking ordinary versions.
 - [x] Decode MD5/SHA-1/SHA-256/SHA-512 hashes with field/index/package error context.
 - [x] Keep extraction settings indexed by extracted archive, including empty placeholders; classification is deferred.
 - [x] Resolve HTTP(S) basenames and #/ renames with ASCII Windows-name checks and per-package collisions.
@@ -141,7 +141,8 @@ work; it is not implied by the parsing checkboxes above.
 - [x] Validate selected HTTP(S) URLs and ASCII download names during planning.
 - [ ] Validate redirects, response filename policy, and filesystem destinations before writing.
 - [ ] Hash while streaming and verify supported digest algorithms.
-- [ ] Define absent hashes, nightly recipes, and explicit skip-hash behavior.
+- [x] Define core planning policy for absent hashes, nightly recipes, and explicit skips with distinct unverified reasons.
+- [ ] Wire CLI skip-hash flags and unverified warnings into future transfer execution.
 - [ ] Write partial downloads privately and publish only completed/verified artifacts.
 - [ ] Implement content/cache identity, hits, force/no-cache, and cache cleanup.
 - [ ] Define retry/resume rules that cannot silently trust corrupt partial data.
@@ -258,8 +259,9 @@ implemented, while release-discovery execution is not an installation prerequisi
 - [x] Local repository, dependency graph, architecture planning, and capability regression tests.
 - [x] Expected digest parsing, canonical serialization, and selected-architecture error regressions.
 - [x] Download source/filename, rename, encoding, collision, and package-context regressions.
+- [x] Verification-policy, nightly/skip precedence, source validation, and per-dependency version regressions.
 - [x] Core strict Clippy and workspace formatting passed on 2026-10-22.
-- [x] Most recent recorded workspace test run: 77 passing tests on Windows, 2026-10-22.
+- [x] Most recent recorded workspace test run: 90 passing tests on Windows, 2026-10-22.
 - [ ] Extend parser tests with the pinned upstream contract and representative real recipes.
 - [ ] Add fuzz/property tests at manifest, path, archive, and state boundaries where useful.
 - [ ] Test Windows activation, locked files, permissions, links, and antivirus-related failures.

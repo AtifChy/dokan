@@ -23,8 +23,17 @@ actions, installed-state reconciliation, and execution remain future work.
 Planning parses expected MD5, SHA-1, SHA-256, and SHA-512 digests into fixed-size
 arrays using `hex`, checks their encoding/length, and retains contextual errors.
 Bare hashes mean SHA-256. Inspection preserves the original strings; plan JSON
-normalizes them to `algorithm:lowercase_hex`. File hashing and verification are
-not implemented yet.
+normalizes expected digests to `algorithm:lowercase_hex`. File hashing and
+verification are not implemented yet.
+
+`plan()` and dependency-graph `plans()` default to `VerificationPolicy::Check`.
+Their `*_with_policy()` counterparts accept an explicit policy. Ordinary supplied
+hashes require verification; missing hashes, exact case-insensitive `nightly`
+versions, and `VerificationPolicy::Skip` carry distinct unverified reasons.
+Nightly/skip bypass hash parsing and count checks; URL, filename, collision, and
+extraction validation still apply. Each dependency uses its own version. These
+are requirements for future execution, not completed verification results; CLI
+skip flags are not wired to execution yet.
 
 Planning also uses `url` and `percent-encoding` to prepare HTTP(S) request URLs
 and local download names. It honors `#/filename` overrides, removes request
@@ -34,8 +43,10 @@ destinations within a package. The initial policy supports ASCII basenames of
 remain unsupported. These crates add IDNA/ICU dependencies; their cost is recorded
 in Cargo.lock, with no performance claim implied.
 
-Plan JSON uses schema version **2**, adding `source.request_url` and
-`source.filename` to each artifact while retaining the original recipe URL.
+Plan JSON uses schema version **3**, replacing each artifact's optional `hash`
+with `verification`: either `mode: "verify"` with an expected digest, or
+`mode: "unverified"` with a reason. It retains the original recipe URL and
+structured `source.request_url` and `source.filename`.
 
 ## Scoop schema coverage
 

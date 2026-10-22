@@ -19,8 +19,8 @@ fn resolves_each_architecture_property_independently_and_borrows_values() {
     assert_eq!(plan.architecture, Architecture::X64);
     assert_eq!(plan.downloads[0].url, "https://example.com/x64.zip");
     assert_eq!(
-        plan.downloads[0].hash,
-        Some(ExpectedDigest::Sha256([0xaa; 32]))
+        plan.downloads[0].verification.expected_digest(),
+        Some(&ExpectedDigest::Sha256([0xaa; 32]))
     );
     let archive = plan.extraction.for_archive(0);
     assert_eq!(archive.extract_dir, Some("x64"));
@@ -83,12 +83,12 @@ fn pairs_hashes_by_url_order_and_leaves_missing_hashes_explicit() {
     .unwrap();
     let plan = loaded.plan(Architecture::X64).unwrap();
     assert_eq!(
-        plan.downloads[0].hash,
-        Some(ExpectedDigest::Sha256([0xaa; 32]))
+        plan.downloads[0].verification.expected_digest(),
+        Some(&ExpectedDigest::Sha256([0xaa; 32]))
     );
     assert_eq!(
-        plan.downloads[1].hash,
-        Some(ExpectedDigest::Sha256([0xbb; 32]))
+        plan.downloads[1].verification.expected_digest(),
+        Some(&ExpectedDigest::Sha256([0xbb; 32]))
     );
     let loaded = LoadedManifest::from_slice(
         "app",
@@ -96,7 +96,9 @@ fn pairs_hashes_by_url_order_and_leaves_missing_hashes_explicit() {
     )
     .unwrap();
     assert_eq!(
-        loaded.plan(Architecture::X64).unwrap().downloads[0].hash,
+        loaded.plan(Architecture::X64).unwrap().downloads[0]
+            .verification
+            .expected_digest(),
         None
     );
 }
@@ -219,8 +221,8 @@ fn nulls_inherit_but_empty_extraction_lists_and_false_replace_root_values() {
     let plan = loaded.plan(Architecture::X64).unwrap();
     assert_eq!(plan.downloads[0].url, "https://example.com/a.exe");
     assert_eq!(
-        plan.downloads[0].hash,
-        Some(ExpectedDigest::Sha256([0xaa; 32]))
+        plan.downloads[0].verification.expected_digest(),
+        Some(&ExpectedDigest::Sha256([0xaa; 32]))
     );
     assert_eq!(plan.extraction.for_archive(0).extract_dir, None);
     assert_eq!(plan.extraction.for_archive(0).extract_to, Some("tools"));
@@ -369,8 +371,10 @@ fn only_the_effective_selected_digest_is_validated_during_planning() {
     let loaded =
         LoadedManifest::from_slice("app", &serde_json::to_vec(&document).unwrap()).unwrap();
     assert_eq!(
-        loaded.plan(Architecture::X64).unwrap().downloads[0].hash,
-        Some(ExpectedDigest::Sha1([0xab; 20]))
+        loaded.plan(Architecture::X64).unwrap().downloads[0]
+            .verification
+            .expected_digest(),
+        Some(&ExpectedDigest::Sha1([0xab; 20]))
     );
     assert!(matches!(loaded.plan(Architecture::X86),
         Err(Error::InvalidDigest { field, .. }) if field == "hash"));
@@ -382,7 +386,7 @@ fn only_the_effective_selected_digest_is_validated_during_planning() {
 }
 
 #[test]
-fn plan_json_keeps_hash_strings_but_normalizes_expected_digests() {
+fn plan_json_records_verification_requirements_and_keeps_inspection_literal() {
     let raw = format!("SHA256:{}", "AB".repeat(32));
     let document =
         serde_json::json!({"version":"1", "url":"https://example.com/a.zip", "hash":raw});
@@ -390,9 +394,9 @@ fn plan_json_keeps_hash_strings_but_normalizes_expected_digests() {
         LoadedManifest::from_slice("app", &serde_json::to_vec(&document).unwrap()).unwrap();
     let plan = loaded.plan(Architecture::X64).unwrap();
     let report = serde_json::to_value(&plan).unwrap();
-    assert_eq!(report["schema_version"], 2);
+    assert_eq!(report["schema_version"], 3);
     assert_eq!(
-        report["downloads"][0]["hash"],
+        report["downloads"][0]["verification"]["expected"],
         format!("sha256:{}", "ab".repeat(32))
     );
     assert_eq!(loaded.info().downloads["default"].hashes, [raw]);
@@ -401,8 +405,21 @@ fn plan_json_keeps_hash_strings_but_normalizes_expected_digests() {
         br#"{"version":"1","url":"https://example.com/a.zip"}"#,
     )
     .unwrap();
-    assert!(serde_json::to_value(missing.plan(Architecture::X64).unwrap()).unwrap()
-        ["downloads"][0]["hash"].is_null());
+    let missing = serde_json::to_value(missing.plan(Architecture::X64).unwrap()).unwrap();
+    assert_eq!(
+        missing["downloads"][0]["verification"]["mode"],
+        "unverified"
+    );
+    assert_eq!(
+        missing["downloads"][0]["verification"]["reason"],
+        "missing_hash"
+    );
+    assert!(missing["downloads"][0].get("hash").is_none());
+    assert!(
+        missing["downloads"][0]["verification"]
+            .get("expected")
+            .is_none()
+    );
 }
 
 #[test]
@@ -420,7 +437,7 @@ fn artifact_source_keeps_recipe_identity_but_prepares_a_fragment_free_request() 
     );
     assert_eq!(artifact.source.filename(), "tool kit.zip");
     let json = serde_json::to_value(&plan).unwrap();
-    assert_eq!(json["schema_version"], 2);
+    assert_eq!(json["schema_version"], 3);
     assert_eq!(json["downloads"][0]["source"]["filename"], "tool kit.zip");
     assert_eq!(loaded.info().downloads["default"].urls, [raw]);
 }
@@ -492,4 +509,137 @@ fn invalid_unselected_sources_do_not_prevent_a_valid_selected_preview() {
     assert!(matches!(loaded.plan(Architecture::Arm64),
         Err(Error::DownloadFilenameConflict { field, .. }) if field == "architecture.arm64.url"));
     assert_eq!(loaded.document()["url"], "bad-root");
+}
+
+#[test]
+fn default_missing_hash_is_unverified_and_default_check_matches_explicit_check() {
+    use dokan_core::{UnverifiedReason, VerificationPolicy};
+    let loaded = LoadedManifest::from_slice(
+        "app",
+        br#"{
+        "version":"1", "url":"https://example.com/a.zip"
+    }"#,
+    )
+    .unwrap();
+    let plan = loaded.plan(Architecture::X64).unwrap();
+    assert_eq!(
+        plan,
+        loaded
+            .plan_with_policy(Architecture::X64, VerificationPolicy::Check)
+            .unwrap()
+    );
+    assert_eq!(
+        plan.downloads[0].verification.unverified_reason(),
+        Some(UnverifiedReason::MissingHash)
+    );
+    assert_eq!(plan.downloads[0].verification.expected_digest(), None);
+}
+
+#[test]
+fn explicit_skip_bypasses_digest_parsing_and_hash_counts_but_keeps_artifacts() {
+    use dokan_core::{UnverifiedReason, VerificationPolicy};
+    for hashes in [
+        serde_json::json!(["sha384:bad"]),
+        serde_json::json!(["bad", "bad", "bad"]),
+    ] {
+        let document = serde_json::json!({"version":"1",
+            "url":["https://example.com/a.zip", "https://example.com/b.zip"], "hash":hashes});
+        let loaded =
+            LoadedManifest::from_slice("app", &serde_json::to_vec(&document).unwrap()).unwrap();
+        assert!(matches!(
+            loaded.plan(Architecture::X64),
+            Err(Error::FieldCount { .. })
+        ));
+        let plan = loaded
+            .plan_with_policy(Architecture::X64, VerificationPolicy::Skip)
+            .unwrap();
+        assert_eq!(plan.downloads.len(), 2);
+        assert!(
+            plan.downloads
+                .iter()
+                .all(|artifact| artifact.verification.unverified_reason()
+                    == Some(UnverifiedReason::ExplicitSkip))
+        );
+    }
+    let loaded = LoadedManifest::from_slice(
+        "app",
+        br#"{
+        "version":"1", "url":"https://example.com/a.zip", "hash":"sha384:bad"
+    }"#,
+    )
+    .unwrap();
+    assert!(matches!(
+        loaded.plan(Architecture::X64),
+        Err(Error::InvalidDigest { .. })
+    ));
+    assert!(
+        loaded
+            .plan_with_policy(Architecture::X64, VerificationPolicy::Skip)
+            .is_ok()
+    );
+}
+
+#[test]
+fn nightly_bypasses_hash_interpretation_without_rewriting_version_or_source() {
+    use dokan_core::{UnverifiedReason, VerificationPolicy};
+    let loaded = LoadedManifest::from_slice(
+        "app",
+        br#"{
+        "version":"Nightly", "url":"https://example.com/a.zip", "hash":["bad", "also-bad"]
+    }"#,
+    )
+    .unwrap();
+    let plan = loaded.plan(Architecture::X64).unwrap();
+    assert_eq!(plan.version, "Nightly");
+    assert_eq!(
+        plan.downloads[0].verification.unverified_reason(),
+        Some(UnverifiedReason::Nightly)
+    );
+    assert_eq!(
+        loaded.info().downloads["default"].hashes,
+        ["bad", "also-bad"]
+    );
+    assert_eq!(loaded.document()["version"], "Nightly");
+    assert_eq!(
+        loaded
+            .plan_with_policy(Architecture::X64, VerificationPolicy::Skip)
+            .unwrap()
+            .downloads[0]
+            .verification
+            .unverified_reason(),
+        Some(UnverifiedReason::ExplicitSkip)
+    );
+}
+
+#[test]
+fn skip_still_rejects_invalid_urls_names_and_duplicate_destinations() {
+    use dokan_core::VerificationPolicy;
+    for url in [
+        "relative.zip",
+        "ftp://example.com/a.zip",
+        "https://example.com/#/../outside.zip",
+    ] {
+        let document = serde_json::json!({"version":"1", "url":url, "hash":"bad"});
+        let loaded =
+            LoadedManifest::from_slice("app", &serde_json::to_vec(&document).unwrap()).unwrap();
+        assert!(matches!(
+            loaded.plan_with_policy(Architecture::X64, VerificationPolicy::Skip),
+            Err(Error::InvalidDownload { .. })
+        ));
+    }
+    let loaded = LoadedManifest::from_slice(
+        "app",
+        br#"{
+        "version":"nightly", "url":["https://example.com/A.zip", "https://example.com/a.zip"]
+    }"#,
+    )
+    .unwrap();
+    assert!(matches!(
+        loaded.plan(Architecture::X64),
+        Err(Error::DownloadFilenameConflict { .. })
+    ));
+    assert!(matches!(
+        loaded.plan_with_policy(Architecture::X64, VerificationPolicy::Skip),
+        Err(Error::DownloadFilenameConflict { .. })
+    ));
 }

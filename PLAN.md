@@ -77,9 +77,11 @@ required integration capabilities exist.
 
 Expected digest parsing uses `hex`; HTTP(S) source/filename resolution uses `url`
 and `percent-encoding`. ASCII names and per-package collision checks are
-implemented. Verification policy and streaming transfer/cache work remain next;
-parsed expected bytes do not verify a file. Unicode filenames and broader source
-adapters remain pending compatibility work.
+implemented. Verification policy now distinguishes required checks from missing,
+nightly, and explicitly skipped hashes, including dependency plans. Streaming
+hashing and transfer/cache work remain next; parsed expected bytes and policy
+requirements do not verify a file. Unicode filenames and broader source adapters
+remain pending compatibility work.
 
 Tasks: implement reusable request handling, bounded transfers, hashing while
 streaming, cache identity, partial-file handling, cancellation, and explicit
