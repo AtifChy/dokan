@@ -19,7 +19,11 @@ thiserror.workspace = true
 tokio = { workspace = true, features = ["fs", "io-util", "macros", "rt", "time"] }
 tokio-util = { workspace = true, features = ["rt"] }
 url = { workspace = true, features = ["serde"] }
+zip = { workspace = true, features = ["deflate-flate2-zlib-rs"] }
 
 [dev-dependencies]
 axum = { workspace = true, features = ["http1", "tokio"] }
 tokio = { workspace = true, features = ["net", "rt-multi-thread", "sync"] }
+
+[target."cfg(windows)".dev-dependencies]
+junction.workspace = true

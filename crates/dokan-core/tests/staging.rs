@@ -1,0 +1,850 @@
+use std::{
+    fs::{self, File},
+    io::{Cursor, Seek, SeekFrom, Write},
+    path::Path,
+};
+
+use dokan_core::{
+    Architecture, ArtifactCache, CacheLookup, CacheMode, CacheOptions, CancellationToken,
+    DownloadOptions, DownloadRequest, Downloader, LoadedManifest, ProxyPolicy, RequiredCapability,
+    StagedPackage, StagingError, StagingLimits, UnverifiedReason, stage_package,
+};
+use serde_json::{Value, json};
+use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
+
+fn archive(entries: &[(&str, &[u8])], method: CompressionMethod) -> Vec<u8> {
+    let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
+    let options = SimpleFileOptions::default().compression_method(method);
+    for &(name, bytes) in entries {
+        if name.ends_with('/') {
+            writer.add_directory(name, options).unwrap();
+        } else {
+            writer.start_file(name, options).unwrap();
+            writer.write_all(bytes).unwrap();
+        }
+    }
+    writer.finish().unwrap().into_inner()
+}
+
+fn document(names: &[&str]) -> Value {
+    json!({ "version": "1", "url": names.iter().map(|name| format!("https://example.test/{name}")).collect::<Vec<_>>() })
+}
+
+fn run(
+    doc: Value,
+    bodies: &[Vec<u8>],
+    parent: &Path,
+    limits: StagingLimits,
+    cancel: &CancellationToken,
+) -> Result<StagedPackage, StagingError> {
+    let loaded = LoadedManifest::from_slice("test", &serde_json::to_vec(&doc).unwrap()).unwrap();
+    let plan = loaded.plan(Architecture::X64).unwrap();
+    let sources = tempfile::tempdir().unwrap();
+    let files = bodies
+        .iter()
+        .enumerate()
+        .map(|(index, bytes)| {
+            let path = sources.path().join(index.to_string());
+            fs::write(&path, bytes).unwrap();
+            let mut file = File::open(path).unwrap();
+            file.seek(SeekFrom::End(0)).unwrap();
+            file
+        })
+        .collect();
+    stage_package(&plan, files, parent, limits, cancel)
+}
+
+fn clean(parent: &Path) {
+    assert_eq!(fs::read_dir(parent).unwrap().count(), 0);
+}
+
+#[test]
+fn stored_and_deflated_zips_stage_into_owned_directories_and_drop_cleans_up() {
+    for method in [CompressionMethod::Stored, CompressionMethod::Deflated] {
+        let parent = tempfile::tempdir().unwrap();
+        let bytes = archive(
+            &[
+                ("wrapper/", b""),
+                ("wrapper/bin/tool.exe", b"executable"),
+                ("wrapper/empty/", b""),
+            ],
+            method,
+        );
+        let mut doc = document(&["app.ZIP"]);
+        doc["extract_dir"] = json!("wrapper");
+        doc["extract_to"] = json!("tools");
+        doc["bin"] = json!("tools/bin/tool.exe");
+        let staged = run(
+            doc,
+            &[bytes],
+            parent.path(),
+            StagingLimits::default(),
+            &CancellationToken::new(),
+        )
+        .unwrap();
+        assert_eq!(
+            fs::read(staged.path().join("tools/bin/tool.exe")).unwrap(),
+            b"executable"
+        );
+        assert!(staged.path().join("tools/empty").is_dir());
+        assert!(!staged.path().join("wrapper").exists());
+        assert_eq!(staged.report().files, 1);
+        assert_eq!(staged.report().bytes, 10);
+        assert_eq!(staged.report().archives, 1);
+        assert_eq!(staged.report().directories, 3);
+        assert_eq!(
+            staged.report().unverified_artifacts,
+            [(0, UnverifiedReason::MissingHash)]
+        );
+        assert!(
+            staged
+                .report()
+                .required_capabilities
+                .contains(&RequiredCapability::Shims)
+        );
+        let path = staged.path().to_owned();
+        drop(staged);
+        assert!(!path.exists());
+        clean(parent.path());
+    }
+}
+
+#[test]
+fn plain_files_do_not_consume_extraction_slots_and_blank_placeholders_remain_positional() {
+    let parent = tempfile::tempdir().unwrap();
+    let bodies = vec![
+        b"plain".to_vec(),
+        archive(&[("first/a", b"one")], CompressionMethod::Stored),
+        b"other".to_vec(),
+        archive(&[("second/b", b"two")], CompressionMethod::Deflated),
+    ];
+    let mut doc = document(&["raw.exe", "first.zip", "data.txt", "second.zip"]);
+    doc["extract_dir"] = json!(["", "second"]);
+    doc["extract_to"] = json!(["left", "right"]);
+    let staged = run(
+        doc,
+        &bodies,
+        parent.path(),
+        StagingLimits::default(),
+        &CancellationToken::new(),
+    )
+    .unwrap();
+    for (name, expected) in [
+        ("raw.exe", b"plain".as_slice()),
+        ("left/first/a", b"one"),
+        ("data.txt", b"other"),
+        ("right/b", b"two"),
+    ] {
+        assert_eq!(fs::read(staged.path().join(name)).unwrap(), expected);
+    }
+    assert_eq!(staged.report().archives, 2);
+    assert_eq!(staged.report().files, 4);
+}
+
+#[test]
+fn unsafe_names_are_rejected_before_output_including_excluded_entries() {
+    for name in [
+        "../escape",
+        "a/../../escape",
+        "/absolute",
+        "C:/drive",
+        "C:drive",
+        "//host/share",
+        "\\\\host\\share",
+        "a\\..\\escape",
+        "a//b",
+        "./a",
+        "a./x",
+        "space /x",
+        "NUL.txt",
+        "NUL .txt",
+        "COM1.exe",
+        "conin$",
+        "a:b",
+        "stream.txt:ads",
+        "bad?.txt",
+        "bad\0name",
+        "café.txt",
+    ] {
+        let parent = tempfile::tempdir().unwrap();
+        let bytes = archive(
+            &[("wrapper/good", b"safe"), (name, b"bad")],
+            CompressionMethod::Stored,
+        );
+        let mut doc = document(&["app.zip"]);
+        doc["extract_dir"] = json!("wrapper");
+        let result = run(
+            doc,
+            &[bytes],
+            parent.path(),
+            StagingLimits::default(),
+            &CancellationToken::new(),
+        );
+        assert!(
+            matches!(result, Err(StagingError::UnsafePath { .. })),
+            "{name:?}: {result:?}"
+        );
+        clean(parent.path());
+    }
+}
+
+#[test]
+fn separators_are_normalized_and_percent_sequences_stay_literal() {
+    let parent = tempfile::tempdir().unwrap();
+    let bytes = archive(
+        &[("Dir\\tool.exe", b"ok"), ("%2e%2e/literal", b"literal")],
+        CompressionMethod::Stored,
+    );
+    let staged = run(
+        document(&["app.zip"]),
+        &[bytes],
+        parent.path(),
+        StagingLimits::default(),
+        &CancellationToken::new(),
+    )
+    .unwrap();
+    assert_eq!(fs::read(staged.path().join("Dir/tool.exe")).unwrap(), b"ok");
+    assert_eq!(
+        fs::read(staged.path().join("%2e%2e/literal")).unwrap(),
+        b"literal"
+    );
+}
+
+#[test]
+fn case_aliases_duplicate_destinations_and_file_directory_conflicts_are_errors() {
+    for names in [
+        vec!["A.txt", "a.txt"],
+        vec!["Dir/a", "dir/b"],
+        vec!["node", "node/child"],
+        vec!["node/child", "node"],
+        vec!["Dir/", "dir/"],
+    ] {
+        let parent = tempfile::tempdir().unwrap();
+        let entries: Vec<_> = names
+            .iter()
+            .map(|&name| {
+                (
+                    name,
+                    if name.ends_with('/') {
+                        b"".as_slice()
+                    } else {
+                        b"x"
+                    },
+                )
+            })
+            .collect();
+        let bytes = archive(&entries, CompressionMethod::Stored);
+        assert!(matches!(
+            run(
+                document(&["app.zip"]),
+                &[bytes],
+                parent.path(),
+                StagingLimits::default(),
+                &CancellationToken::new()
+            ),
+            Err(StagingError::Collision { .. })
+        ));
+        clean(parent.path());
+    }
+}
+
+#[test]
+fn cross_archive_and_plain_file_collisions_do_not_overwrite() {
+    let parent = tempfile::tempdir().unwrap();
+    let zip = archive(&[("tool.exe", b"zip")], CompressionMethod::Stored);
+    assert!(matches!(
+        run(
+            document(&["app.zip", "tool.exe"]),
+            &[zip, b"plain".to_vec()],
+            parent.path(),
+            StagingLimits::default(),
+            &CancellationToken::new()
+        ),
+        Err(StagingError::Collision { .. })
+    ));
+    clean(parent.path());
+    let first = archive(&[("a", b"first")], CompressionMethod::Stored);
+    let second = archive(&[("a", b"second")], CompressionMethod::Stored);
+    assert!(matches!(
+        run(
+            document(&["first.zip", "second.zip"]),
+            &[first, second],
+            parent.path(),
+            StagingLimits::default(),
+            &CancellationToken::new()
+        ),
+        Err(StagingError::Collision { .. })
+    ));
+    clean(parent.path());
+}
+
+#[test]
+fn wrapper_selection_requires_a_directory_and_matches_windows_case() {
+    let parent = tempfile::tempdir().unwrap();
+    let bytes = archive(
+        &[("Wrapper/dir/tool.exe", b"ok"), ("outside", b"ignored")],
+        CompressionMethod::Stored,
+    );
+    let mut doc = document(&["app.zip"]);
+    doc["extract_dir"] = json!("wrapper/dir");
+    let staged = run(
+        doc.clone(),
+        std::slice::from_ref(&bytes),
+        parent.path(),
+        StagingLimits::default(),
+        &CancellationToken::new(),
+    )
+    .unwrap();
+    assert_eq!(fs::read(staged.path().join("tool.exe")).unwrap(), b"ok");
+    assert!(!staged.path().join("outside").exists());
+    drop(staged);
+    for wrapper in ["missing", "outside"] {
+        doc["extract_dir"] = json!(wrapper);
+        assert!(matches!(
+            run(
+                doc.clone(),
+                std::slice::from_ref(&bytes),
+                parent.path(),
+                StagingLimits::default(),
+                &CancellationToken::new()
+            ),
+            Err(StagingError::MissingExtractDir { .. })
+        ));
+        clean(parent.path());
+    }
+}
+
+#[test]
+fn extraction_settings_cannot_escape_or_exceed_composed_path_limits() {
+    let parent = tempfile::tempdir().unwrap();
+    let bytes = archive(&[("wrapper/a/b", b"x")], CompressionMethod::Stored);
+    for field in ["extract_dir", "extract_to"] {
+        for name in ["..", "C:/temp", "NUL", "a//b"] {
+            let mut doc = document(&["app.zip"]);
+            doc[field] = json!(name);
+            assert!(matches!(
+                run(
+                    doc,
+                    std::slice::from_ref(&bytes),
+                    parent.path(),
+                    StagingLimits::default(),
+                    &CancellationToken::new()
+                ),
+                Err(StagingError::UnsafePath { .. })
+            ));
+            clean(parent.path());
+        }
+    }
+    let mut doc = document(&["app.zip"]);
+    doc["extract_to"] = json!("one/two");
+    assert!(matches!(
+        run(
+            doc,
+            &[bytes],
+            parent.path(),
+            StagingLimits {
+                max_path_depth: 4,
+                ..Default::default()
+            },
+            &CancellationToken::new()
+        ),
+        Err(StagingError::UnsafePath { .. })
+    ));
+    clean(parent.path());
+}
+
+#[test]
+fn entry_metadata_path_and_expansion_budgets_are_enforced_before_writing() {
+    let bytes = archive(
+        &[("dir/a", b"aaa"), ("b", b"bbbb")],
+        CompressionMethod::Deflated,
+    );
+    let cases = [
+        StagingLimits {
+            max_artifacts: 0,
+            ..Default::default()
+        },
+        StagingLimits {
+            max_input_bytes: 0,
+            ..Default::default()
+        },
+        StagingLimits {
+            max_total_input_bytes: 0,
+            ..Default::default()
+        },
+        StagingLimits {
+            max_metadata_bytes: 0,
+            ..Default::default()
+        },
+        StagingLimits {
+            max_entries: 1,
+            ..Default::default()
+        },
+        StagingLimits {
+            max_output_nodes: 1,
+            ..Default::default()
+        },
+        StagingLimits {
+            max_file_bytes: 2,
+            ..Default::default()
+        },
+        StagingLimits {
+            max_total_bytes: 6,
+            ..Default::default()
+        },
+        StagingLimits {
+            max_path_bytes: 4,
+            ..Default::default()
+        },
+        StagingLimits {
+            max_total_path_bytes: 5,
+            ..Default::default()
+        },
+        StagingLimits {
+            max_path_depth: 1,
+            ..Default::default()
+        },
+    ];
+    for limits in cases {
+        let parent = tempfile::tempdir().unwrap();
+        assert!(
+            run(
+                document(&["app.zip"]),
+                std::slice::from_ref(&bytes),
+                parent.path(),
+                limits,
+                &CancellationToken::new()
+            )
+            .is_err(),
+            "{limits:?}"
+        );
+        clean(parent.path());
+    }
+}
+
+#[test]
+fn total_budgets_span_multiple_archives_and_plain_files() {
+    let first = archive(
+        &[("first/a", b"aaa"), ("first/b", b"b")],
+        CompressionMethod::Stored,
+    );
+    let second = archive(
+        &[("second/a", b"aaa"), ("second/b", b"b")],
+        CompressionMethod::Stored,
+    );
+    let metadata = (46 + "first/a".len() + 46 + "first/b".len()) as u64;
+    for limits in [
+        StagingLimits {
+            max_entries: 3,
+            ..Default::default()
+        },
+        StagingLimits {
+            max_metadata_bytes: metadata + 5,
+            ..Default::default()
+        },
+        StagingLimits {
+            max_total_bytes: 7,
+            ..Default::default()
+        },
+        StagingLimits {
+            max_total_input_bytes: first.len() as u64 + second.len() as u64 - 1,
+            ..Default::default()
+        },
+    ] {
+        let parent = tempfile::tempdir().unwrap();
+        assert!(matches!(
+            run(
+                document(&["first.zip", "second.zip"]),
+                &[first.clone(), second.clone()],
+                parent.path(),
+                limits,
+                &CancellationToken::new()
+            ),
+            Err(StagingError::Limit { .. })
+        ));
+        clean(parent.path());
+    }
+    let parent = tempfile::tempdir().unwrap();
+    assert!(matches!(
+        run(
+            document(&["a.txt", "b.txt"]),
+            &[b"aaa".to_vec(), b"bbb".to_vec()],
+            parent.path(),
+            StagingLimits {
+                max_total_bytes: 5,
+                ..Default::default()
+            },
+            &CancellationToken::new()
+        ),
+        Err(StagingError::Limit { .. })
+    ));
+}
+
+fn central(bytes: &[u8]) -> usize {
+    bytes.windows(4).position(|s| s == b"PK\x01\x02").unwrap()
+}
+
+#[test]
+fn corrupted_payload_after_a_successful_entry_cleans_the_whole_stage() {
+    let mut bytes = archive(
+        &[("first.txt", b"first"), ("second.txt", b"unique-payload")],
+        CompressionMethod::Stored,
+    );
+    let payload = bytes
+        .windows(14)
+        .position(|s| s == b"unique-payload")
+        .unwrap();
+    bytes[payload] ^= 1;
+    let parent = tempfile::tempdir().unwrap();
+    let error = run(
+        document(&["app.zip"]),
+        &[bytes],
+        parent.path(),
+        StagingLimits::default(),
+        &CancellationToken::new(),
+    )
+    .unwrap_err();
+    assert!(matches!(error, StagingError::Output { .. }), "{error:?}");
+    clean(parent.path());
+}
+
+#[test]
+fn forged_expanded_size_is_not_trusted_during_copy() {
+    let mut bytes = archive(&[("a", b"abcdef")], CompressionMethod::Stored);
+    let center = central(&bytes);
+    bytes[22..26].copy_from_slice(&2u32.to_le_bytes());
+    bytes[center + 24..center + 28].copy_from_slice(&2u32.to_le_bytes());
+    let parent = tempfile::tempdir().unwrap();
+    assert!(
+        run(
+            document(&["app.zip"]),
+            &[bytes],
+            parent.path(),
+            StagingLimits::default(),
+            &CancellationToken::new()
+        )
+        .is_err()
+    );
+    clean(parent.path());
+}
+
+#[test]
+fn symlinks_reparse_attributes_and_special_files_are_rejected() {
+    let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
+    writer
+        .add_symlink("link", "../outside", SimpleFileOptions::default())
+        .unwrap();
+    let symlink = writer.finish().unwrap().into_inner();
+    for kind in [None, Some(0x400u32), Some(0o010644u32 << 16)] {
+        let bytes = if let Some(attributes) = kind {
+            let mut bytes = archive(&[("special", b"x")], CompressionMethod::Stored);
+            let center = central(&bytes);
+            bytes[center + 38..center + 42].copy_from_slice(&attributes.to_le_bytes());
+            bytes[center + 5] = 3; // Unix system: interpret high attribute bits as a mode.
+            bytes
+        } else {
+            symlink.clone()
+        };
+        let parent = tempfile::tempdir().unwrap();
+        let result = run(
+            document(&["app.zip"]),
+            &[bytes],
+            parent.path(),
+            StagingLimits::default(),
+            &CancellationToken::new(),
+        );
+        assert!(
+            matches!(result, Err(StagingError::UnsupportedZip { .. })),
+            "{kind:?}: {result:?}"
+        );
+        clean(parent.path());
+    }
+}
+
+#[test]
+fn encryption_unsupported_codecs_bad_indexes_zip64_and_split_archives_fail_explicitly() {
+    let normal = archive(&[("a", b"abc")], CompressionMethod::Stored);
+    let mut cases = vec![b"not a zip".to_vec(), normal[..normal.len() - 1].to_vec()];
+    let center = central(&normal);
+    let end = normal.len() - 22;
+    for (local, central_offset, value) in [(6, 8, 1u16), (8, 10, 99u16)] {
+        let mut bytes = normal.clone();
+        bytes[local..local + 2].copy_from_slice(&value.to_le_bytes());
+        bytes[center + central_offset..center + central_offset + 2]
+            .copy_from_slice(&value.to_le_bytes());
+        cases.push(bytes);
+    }
+    let mut split = normal.clone();
+    split[end + 4..end + 6].copy_from_slice(&1u16.to_le_bytes());
+    cases.push(split);
+    let mut zip64 = normal.clone();
+    zip64[end + 8..end + 12].fill(255);
+    cases.push(zip64);
+    let mut oversized_variable_fields = normal.clone();
+    oversized_variable_fields[center + 28..center + 30].copy_from_slice(&u16::MAX.to_le_bytes());
+    cases.push(oversized_variable_fields);
+    let mut ambiguous = normal.clone();
+    ambiguous.extend_from_slice(b"PK\x05\x06");
+    ambiguous[end + 20..end + 22].copy_from_slice(&4u16.to_le_bytes());
+    cases.push(ambiguous);
+    let mut sfx = b"MZ".to_vec();
+    sfx.extend_from_slice(&normal);
+    cases.push(sfx);
+    for bytes in cases {
+        let parent = tempfile::tempdir().unwrap();
+        assert!(
+            run(
+                document(&["app.zip"]),
+                &[bytes],
+                parent.path(),
+                StagingLimits::default(),
+                &CancellationToken::new()
+            )
+            .is_err()
+        );
+        clean(parent.path());
+    }
+}
+
+#[test]
+fn input_counts_extraction_counts_innosetup_and_other_archive_formats_are_explicit_errors() {
+    let parent = tempfile::tempdir().unwrap();
+    assert!(matches!(
+        run(
+            document(&["app.zip"]),
+            &[],
+            parent.path(),
+            StagingLimits::default(),
+            &CancellationToken::new()
+        ),
+        Err(StagingError::InputCount { .. })
+    ));
+    for name in ["app.7z", "app.tar.gz", "app.msi", "app.rar"] {
+        assert!(matches!(
+            run(
+                document(&[name]),
+                &[b"x".to_vec()],
+                parent.path(),
+                StagingLimits::default(),
+                &CancellationToken::new()
+            ),
+            Err(StagingError::UnsupportedArchive { .. })
+        ));
+    }
+    let mut doc = document(&["app.exe"]);
+    doc["innosetup"] = json!(true);
+    assert!(matches!(
+        run(
+            doc,
+            &[b"x".to_vec()],
+            parent.path(),
+            StagingLimits::default(),
+            &CancellationToken::new()
+        ),
+        Err(StagingError::InnoSetup)
+    ));
+    let mut doc = document(&["app.exe"]);
+    doc["extract_dir"] = json!("wrapper");
+    assert!(matches!(
+        run(
+            doc,
+            &[b"x".to_vec()],
+            parent.path(),
+            StagingLimits::default(),
+            &CancellationToken::new()
+        ),
+        Err(StagingError::ExtractionCount { .. })
+    ));
+    clean(parent.path());
+}
+
+#[test]
+fn inputs_are_rechecked_against_the_current_plan_and_seek_starts_at_zero() {
+    use sha2::Digest;
+    let parent = tempfile::tempdir().unwrap();
+    let bytes = archive(&[("a", b"abc")], CompressionMethod::Stored);
+    let mut doc = document(&["app.zip"]);
+    doc["hash"] = json!(hex::encode(sha2::Sha256::digest(&bytes)));
+    let stage = run(
+        doc.clone(),
+        std::slice::from_ref(&bytes),
+        parent.path(),
+        StagingLimits::default(),
+        &CancellationToken::new(),
+    )
+    .unwrap();
+    assert!(stage.report().unverified_artifacts.is_empty());
+    drop(stage);
+    let bad = archive(&[("a", b"bad")], CompressionMethod::Stored);
+    assert!(matches!(
+        run(
+            doc,
+            &[bad],
+            parent.path(),
+            StagingLimits::default(),
+            &CancellationToken::new()
+        ),
+        Err(StagingError::Verification { .. })
+    ));
+    clean(parent.path());
+}
+
+#[test]
+fn empty_archives_and_files_work_and_temp_ownership_can_be_transferred() {
+    let parent = tempfile::tempdir().unwrap();
+    let stage = run(
+        document(&["empty.zip", "empty.txt"]),
+        &[archive(&[], CompressionMethod::Stored), Vec::new()],
+        parent.path(),
+        StagingLimits {
+            max_file_bytes: 0,
+            max_total_bytes: 0,
+            ..Default::default()
+        },
+        &CancellationToken::new(),
+    )
+    .unwrap();
+    assert_eq!(stage.report().files, 1);
+    assert_eq!(stage.report().bytes, 0);
+    let directory = stage.into_temp_dir();
+    assert!(directory.path().join("empty.txt").exists());
+    drop(directory);
+    clean(parent.path());
+}
+
+#[test]
+fn precancellation_and_invalid_parents_do_not_create_staging_data() {
+    let parent = tempfile::tempdir().unwrap();
+    let cancel = CancellationToken::new();
+    cancel.cancel();
+    assert!(matches!(
+        run(
+            document(&["app.exe"]),
+            &[b"x".to_vec()],
+            parent.path(),
+            StagingLimits::default(),
+            &cancel
+        ),
+        Err(StagingError::Cancelled)
+    ));
+    clean(parent.path());
+    assert!(
+        run(
+            document(&["app.exe"]),
+            &[b"x".to_vec()],
+            &parent.path().join("absent"),
+            StagingLimits::default(),
+            &CancellationToken::new()
+        )
+        .is_err()
+    );
+    fs::write(parent.path().join("file"), b"keep").unwrap();
+    assert!(
+        run(
+            document(&["app.exe"]),
+            &[b"x".to_vec()],
+            &parent.path().join("file"),
+            StagingLimits::default(),
+            &CancellationToken::new()
+        )
+        .is_err()
+    );
+    assert_eq!(fs::read(parent.path().join("file")).unwrap(), b"keep");
+}
+
+#[tokio::test]
+async fn download_cache_reopen_and_zip_staging_work_without_the_server_or_original_download() {
+    use sha2::Digest;
+    let bytes = archive(
+        &[("release/tool.exe", b"portable executable")],
+        CompressionMethod::Deflated,
+    );
+    let digest = hex::encode(sha2::Sha256::digest(&bytes));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/app.zip", listener.local_addr().unwrap());
+    let app = axum::Router::new().fallback(move || {
+        let bytes = bytes.clone();
+        async move { bytes }
+    });
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let loaded = LoadedManifest::from_slice(
+        "portable",
+        &serde_json::to_vec(
+            &json!({ "version": "1", "url": url, "hash": digest, "extract_dir": "release" }),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let plan = loaded.plan(Architecture::X64).unwrap();
+    let downloads = tempfile::tempdir().unwrap();
+    let cache_root = tempfile::tempdir().unwrap();
+    let cache = ArtifactCache::open(cache_root.path(), CacheOptions::default()).unwrap();
+    let result = Downloader::new(DownloadOptions {
+        proxy: ProxyPolicy::Disabled,
+        ..Default::default()
+    })
+    .unwrap()
+    .download_batch(
+        &[DownloadRequest::new(&plan.downloads[0])],
+        downloads.path(),
+        &CancellationToken::new(),
+    )
+    .await
+    .unwrap()
+    .pop()
+    .unwrap()
+    .result
+    .unwrap();
+    cache
+        .publish(&plan.downloads[0], &result, CacheMode::Use)
+        .unwrap();
+    drop(result);
+    drop(cache);
+    drop(downloads);
+    server.abort();
+    let _ = server.await;
+    let cache = ArtifactCache::open(cache_root.path(), CacheOptions::default()).unwrap();
+    let CacheLookup::Hit(hit) = cache.lookup(&plan.downloads[0], CacheMode::Use).unwrap() else {
+        panic!("expected offline cache hit")
+    };
+    let stage_parent = tempfile::tempdir().unwrap();
+    let stage = stage_package(
+        &plan,
+        vec![hit.into_file()],
+        stage_parent.path(),
+        StagingLimits::default(),
+        &CancellationToken::new(),
+    )
+    .unwrap();
+    assert_eq!(
+        fs::read(stage.path().join("tool.exe")).unwrap(),
+        b"portable executable"
+    );
+    assert!(stage.report().unverified_artifacts.is_empty());
+    drop(stage);
+    clean(stage_parent.path());
+}
+
+#[cfg(windows)]
+#[test]
+fn junction_parent_is_rejected_without_writing_into_its_target() {
+    let root = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    fs::write(outside.path().join("keep"), b"safe").unwrap();
+    let parent = root.path().join("parent");
+    junction::create(outside.path(), &parent).unwrap();
+    assert!(matches!(
+        run(
+            document(&["app.exe"]),
+            &[b"x".to_vec()],
+            &parent,
+            StagingLimits::default(),
+            &CancellationToken::new()
+        ),
+        Err(StagingError::UnsafePath { .. })
+    ));
+    junction::delete(&parent).unwrap();
+    fs::remove_dir(parent).unwrap();
+    assert_eq!(fs::read_dir(outside.path()).unwrap().count(), 1);
+    assert_eq!(fs::read(outside.path().join("keep")).unwrap(), b"safe");
+}

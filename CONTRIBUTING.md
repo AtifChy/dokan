@@ -23,10 +23,12 @@ cargo clippy -p dokan-core --all-targets --locked --offline -- -D warnings
 cargo clippy --workspace --all-targets --locked --offline
 ```
 
-The current checkout has 137 passing tests on Windows (2026-10-22), including
+The current checkout has 176 passing tests on Windows (2026-10-22), including
 local sources, dependency graphs, digests, download filenames, verification
-policy, streaming digest comparison, concurrent loopback downloads, and partial
-plans. Download tests bind ephemeral loopback ports and use explicit disabled
+policy, concurrent loopback downloads, checked caching, ZIP staging and the
+combined pipeline. Cache process tests launch this suite's own test executable,
+including an intentional abrupt-exit fixture. Windows reparse tests use NTFS
+junctions in owned temporary roots without admin elevation. Download tests bind ephemeral loopback ports and use explicit disabled
 proxy settings; they require local socket access but never contact upstream
 services. Tests do not modify the process proxy environment or user Scoop root.
 Workspace Clippy reports unused

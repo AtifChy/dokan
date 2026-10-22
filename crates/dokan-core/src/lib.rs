@@ -1,3 +1,4 @@
+mod cache;
 mod digest;
 mod download;
 mod download_source;
@@ -7,12 +8,17 @@ mod package;
 mod plan;
 mod repository;
 mod resolve;
+mod staging;
 mod stream_verification;
 mod verification;
 
 pub use reqwest::header as download_headers;
 pub use tokio_util::sync::CancellationToken;
 
+pub use cache::{
+    ArtifactCache, CacheBypassReason, CacheError, CacheKey, CacheLookup, CacheMode, CacheOptions,
+    CachePublication, CacheRecovery, CachedArtifact,
+};
 pub use digest::{DigestAlgorithm, DigestParseError, ExpectedDigest};
 pub use download::{
     DownloadError, DownloadOptions, DownloadRequest, DownloadResult, DownloadSetupError,
@@ -28,6 +34,7 @@ pub use package::{PackageId, PackageSpec};
 pub use plan::{ArchiveExtraction, ArtifactPlan, ExtractionPlan, InstallPlan, RequiredCapability};
 pub use repository::{LoadedPackage, LocalBucket, LocalRepository, ResolvedPackage};
 pub use resolve::{ResolutionLimits, ResolvedGraph, ResolvedPlan};
+pub use staging::{StagedPackage, StagingError, StagingLimits, StagingReport, stage_package};
 pub use stream_verification::{
     ArtifactVerifier, VerificationError, VerificationOutcome, verify_reader,
 };

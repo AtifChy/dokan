@@ -15,13 +15,17 @@ flowchart LR
     Repository --> Loader
     Repository --> Graph[ResolvedGraph: dependencies first]
     Graph --> Plan[Borrowed architecture-specific previews]
+    Plan --> Transfer[Bounded HTTP transfers]
+    Transfer --> Cache[Checked artifact cache]
+    Cache --> Staging[Private ZIP/plain-file staging]
 ```
 
 The workspace contains two crates. `dokan-core` provides local bucket lookup,
 explicit dependency resolution, partial installation previews, and bounded native
 HTTP(S) batch transfers into disposable temporary files. Transfer callers provide
-a Tokio runtime; the core does not initialize one implicitly. It has no durable
-cache, database, process execution, or installation subsystem.
+a Tokio runtime; the core does not initialize one implicitly. Explicit blocking
+APIs also provide checked artifact caching and private ZIP/plain-file staging.
+There is no database, process execution, activation or installation subsystem.
 `dokan-cli` dispatches only inspect plus generated help/version; other declared
 commands return an unimplemented-operation error.
 
@@ -40,6 +44,8 @@ commands return an unimplemented-operation error.
 | `crates/dokan-core/src/download/mod.rs` | Transfer options, native HTTP client, request/result ownership and typed errors |
 | `crates/dokan-core/src/download/scheduler.rs` | Bounded fair host eligibility, per-artifact outcomes, ordered results, redirect rescheduling |
 | `crates/dokan-core/src/download/transfer.rs` | HTTP validation, header/redirect policy, stream hashing/writes, byte budgets, close/cleanup |
+| `crates/dokan-core/src/cache/` | Checked-only immutable blobs, revalidated readers, no-overwrite publication, root leases and bounded partial recovery |
+| `crates/dokan-core/src/staging/` | Bounded classic ZIP/plain-file staging, envelope guard and Windows-safe output paths |
 | `crates/dokan-core/src/download_source.rs` | HTTP(S) URL parsing, rename fragments, percent-decoded local basenames, Windows name policy |
 | `crates/dokan-core/src/error.rs` | Typed loading, validation, source, graph, and planning errors |
 | `crates/dokan-cli/src/cli.rs` | Typed argument tree, architecture spelling/aliases, generated help |
@@ -79,9 +85,9 @@ flowchart LR
     Activate --> Integrate[Shims, environment, persistence, supported hooks]
 ```
 
-Local source lookup, explicit dependency resolution, and partial planning exist.
-The native temporary-file transfer slice exists. Durable caching, staging,
-activation, and integration remain planned. Ordering is refined by lifecycle requirements;
+Local source lookup, explicit dependency resolution, partial planning, native
+HTTP(S) transfers, checked caching and ZIP/plain-file staging exist. Activation,
+installed state, integration and CLI execution remain planned. Ordering is refined by lifecycle requirements;
 in particular, scripts/integration must be represented in the plan rather than
 bolted on after activation. Full Scoop hook ordering needs compatibility tests.
 
@@ -205,9 +211,9 @@ The future executor will wait for all download outcomes before installing ready
 requested roots' dependency closures. Artifact failures will block their owning
 packages and dependents; independent work continues. Download-phase completion
 will not require all requests to succeed. Preserve checked and explicitly
-unverified outcomes distinctly and later publish reusable cache work. A future
-pipeline may install ready packages while transfers continue. The cache,
-dependency readiness integration and installation executor are not implemented.
+unverified outcomes distinctly; only checked artifacts are cached in this slice.
+A future pipeline may install ready packages while transfers continue. Dependency
+readiness integration and the installation executor remain unimplemented.
 
 Transfer and extraction are bounded parallel work; activation has one writer and
 short lock/transaction scopes. A database transaction cannot atomically commit
@@ -220,13 +226,80 @@ unimplemented. Transfer choices above are implemented; their broader platform
 compatibility and performance still need validation. Remaining decision points
 and acceptance criteria live in PLAN.md.
 
+## Checked artifact cache and staging
+
+Cache layout is `artifacts-v1/<algorithm>-<expected-hex>` under a caller-created
+private root. Layout version 1 is independent of inspection 2 and plan 3. No URL,
+header, filename or plaintext credential is stored as an identity. Identical
+expected digests share blobs across sources; this is content reuse, not origin
+or publisher authentication. Legacy MD5/SHA-1 have their existing weaknesses.
+Missing/nightly/explicitly skipped checks bypass caching; no unverified freshness
+is inferred. Use/refresh/bypass modes affect entries, not explicit root setup.
+Future CLI no-cache should avoid constructing the cache altogether.
+
+Cache hits verify the current requirement through EOF with the per-artifact cap,
+rewind and return that same read-only handle. Corruption is an error; eviction is
+explicit. Publication borrows a completed checked download, validates copied bytes
+with a fixed 64 KiB buffer, syncs an owned same-directory temporary file and calls
+tempfile's no-overwrite persistence. A valid concurrent winner is reverified; an
+invalid one is never replaced silently. Copying preserves the original download
+on failure and supports cache roots on another volume. It costs an extra read,
+write and hash pass for a new entry; no throughput claim is made. File sync is
+not a guarantee that a directory entry survives power loss. On some filesystems
+persistence can leave an extra temporary hard link, recoverable as a partial.
+
+Standard file leases (stable since Rust 1.89) allow shared cache instances across
+processes. Recovery needs an exclusive lease and returns Busy without waiting for
+active users. It scans at most the caller's budget plus one lookahead, removes
+only ordinary files with reserved exact partial names and never recursively
+removes a path. Completed blobs and unrelated names remain. Existing links,
+junctions and other reparse points at checked roots/entries are rejected.
+This is a private-root contract, not protection against a hostile process
+concurrently replacing ancestors. Total cache quota and age eviction are pending.
+
+`stage_package()` consumes open input handles in URL order, reverifies each
+against the current plan and holds it through staging. It classifies `.zip`
+case-insensitively, rejects known unsupported archive suffixes and preserves
+other downloads as plain files. Plain files consume no extraction slot.
+`extract_dir` selects a wrapper directory, including an implicit one, and strips
+its prefix. `extract_to` adds a validated relative output prefix. Blank slots are
+preserved. All entries are checked for unsafe paths/types, including excluded
+ones; only selected files are decompressed. No permissions, links or attributes
+from the archive are applied, and required integration capabilities remain in
+the staging report for the future executor.
+
+The zip crate owns archive parsing, header/overlap consistency, decompression and
+CRC checking. Its public constructor has no directory allocation cap. A small
+classic-ZIP envelope guard bounds entry counts and total variable metadata before
+construction, fixes the archive offset to zero and rejects ambiguous end records.
+ZIP64, split/encrypted/self-extracting ZIP, additional codecs, and Unicode names
+are explicit pending extensions. Only Stored and Deflate are enabled using
+`deflate-flate2-zlib-rs`, with no C compression toolchain. Windows-only `junction`
+is test-only; its default admin feature is disabled.
+
+Metadata, entry/node/path counts, depth, per-file/total expansion and input bytes
+are bounded across a package. Output collisions include ASCII case aliases and
+file/directory conflicts across archives and plain downloads. A fresh TempDir and
+create-new files prevent overwriting existing payloads. Token cancellation is
+checked during input verification and copying. Normal error/unwind/drop attempts
+cleanup of owned staging data. Abrupt-exit staging cleanup is still pending.
+
+Cache and staging perform blocking work and require caller-bounded workers;
+activation remains a future single-writer operation. Staging revalidation adds
+another input hash/read pass to preserve its standalone API contract. Avoiding
+that pass needs an ownership/provenance contract and measurements, not a trusted
+metadata flag. Inputs must remain stable; held handles do not prevent arbitrary
+external writers. These APIs do not run hooks, activate packages or update state.
+
 ## Current evidence and limits
 
-The Windows checkout has 137 passing tests (2026-10-22): 132 core integration tests,
-two core unit tests, one binary inspection test, and two CLI error unit tests.
+The Windows checkout has 176 passing tests (2026-10-22): 169 core integration tests,
+four core unit tests, one binary inspection test, and two CLI error unit tests.
 These cover parsing,
 local lookup, dependency graphs, digests, download names, verification policy,
-streaming comparison, concurrent loopback transfers and partial plans, without
+streaming comparison, concurrent loopback transfers, cache corruption/leases/
+recovery, real NTFS junctions, ZIP safety/resource limits, and the combined
+download/cache/staging pipeline, without
 installing packages. Locked workspace tests pass on Rust 1.90.0 for Windows x64.
 The JSON broken-pipe branch needs a direct
 regression despite the existing general error test name.

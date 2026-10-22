@@ -1,0 +1,110 @@
+//! Bound classic ZIP metadata before the library allocates its directory index.
+//! zip 9 has no public entry/allocation limit. This small envelope guard does
+//! not decompress or extract; the zip crate performs full archive validation.
+//! ZIP64, split archives, prepended executables and ambiguous end records are
+//! explicitly unsupported in this first slice.
+
+use std::{
+    fs::File,
+    io::{Read, Seek, SeekFrom},
+};
+
+use super::{StagingError, StagingLimits};
+
+pub(super) struct Envelope {
+    pub entries: usize,
+    pub metadata_bytes: u64,
+    pub central_start: u64,
+}
+
+fn invalid() -> StagingError {
+    StagingError::UnsupportedZip {
+        reason: "requires an unambiguous, single-disk classic ZIP without ZIP64 or a prepended executable",
+    }
+}
+
+pub(super) fn inspect(file: &mut File, limits: &StagingLimits) -> Result<Envelope, StagingError> {
+    let size = file.seek(SeekFrom::End(0)).map_err(StagingError::Input)?;
+    let tail_len = size.min(22 + 65_536) as usize;
+    file.seek(SeekFrom::Start(size - tail_len as u64))
+        .map_err(StagingError::Input)?;
+    let mut tail = vec![0; tail_len];
+    file.read_exact(&mut tail).map_err(StagingError::Input)?;
+    let mut positions = tail
+        .windows(4)
+        .enumerate()
+        .filter(|(_, bytes)| *bytes == b"PK\x05\x06");
+    let (position, _) = positions.next().ok_or_else(invalid)?;
+    if positions.next().is_some() || tail.len() - position < 22 {
+        return Err(invalid());
+    }
+    let end = &tail[position..];
+    let u16_at = |offset| u16::from_le_bytes([end[offset], end[offset + 1]]);
+    let u32_at = |offset| u32::from_le_bytes(end[offset..offset + 4].try_into().unwrap());
+    if end.len() != 22 + usize::from(u16_at(20))
+        || u16_at(4) != 0
+        || u16_at(6) != 0
+        || u16_at(8) != u16_at(10)
+        || u16_at(10) == u16::MAX
+        || u32_at(12) == u32::MAX
+        || u32_at(16) == u32::MAX
+        || (position >= 20 && &tail[position - 20..position - 16] == b"PK\x06\x07")
+    {
+        return Err(invalid());
+    }
+    let entries = usize::from(u16_at(10));
+    let metadata_bytes = u64::from(u32_at(12));
+    let central_start = u64::from(u32_at(16));
+    let end_position = size - tail_len as u64 + position as u64;
+    if entries > limits.max_entries {
+        return Err(StagingError::Limit {
+            resource: "archive entries",
+        });
+    }
+    if metadata_bytes > limits.max_metadata_bytes {
+        return Err(StagingError::Limit {
+            resource: "ZIP directory bytes",
+        });
+    }
+    if central_start.checked_add(metadata_bytes) != Some(end_position) {
+        return Err(invalid());
+    }
+
+    // Walk fixed central headers to prove all variable fields fit the bounded
+    // metadata region; do not trust EOCD's advertised byte count alone.
+    file.seek(SeekFrom::Start(central_start))
+        .map_err(StagingError::Input)?;
+    let mut position = central_start;
+    for _ in 0..entries {
+        if end_position.saturating_sub(position) < 46 {
+            return Err(invalid());
+        }
+        let mut header = [0; 46];
+        file.read_exact(&mut header).map_err(StagingError::Input)?;
+        let u16_at = |offset| u16::from_le_bytes([header[offset], header[offset + 1]]);
+        if &header[..4] != b"PK\x01\x02" || u16_at(34) != 0 || u16_at(6) > 20 {
+            return Err(invalid());
+        }
+        let variable = u64::from(u16_at(28)) + u64::from(u16_at(30)) + u64::from(u16_at(32));
+        position = position
+            .checked_add(46 + variable)
+            .filter(|&p| p <= end_position)
+            .ok_or_else(invalid)?;
+        file.seek(SeekFrom::Start(position))
+            .map_err(StagingError::Input)?;
+    }
+    if position != end_position {
+        return Err(invalid());
+    }
+    file.seek(SeekFrom::Start(0)).map_err(StagingError::Input)?;
+    let mut magic = [0; 4];
+    file.read_exact(&mut magic).map_err(StagingError::Input)?;
+    if (entries == 0 && magic != *b"PK\x05\x06") || (entries != 0 && magic != *b"PK\x03\x04") {
+        return Err(invalid());
+    }
+    Ok(Envelope {
+        entries,
+        metadata_bytes,
+        central_start,
+    })
+}

@@ -82,14 +82,15 @@ nightly, and explicitly skipped hashes, including dependency plans. Streaming
 verification now uses RustCrypto with a chunk API and bounded blocking-reader
 helper. A bounded native HTTP(S) batch downloader now writes unique temporary
 files, handles redirects/cancellation/timeouts, verifies streams, and returns
-per-artifact outcomes without cancelling independent work. Durable caching and
-CLI execution remain next. Unicode filenames and broader source adapters remain
+per-artifact outcomes without cancelling independent work. Checked-only cache
+publication/reuse and bounded orphan-partial recovery are now core APIs; CLI
+execution remains pending. Unicode filenames and broader source adapters remain
 pending compatibility work.
 
-Remaining tasks: durable cache identity/publication and reuse, recovery of
-partial state, request-input/CLI wiring, bounded retry/resume policy, and explicit
-force/no-cache semantics. Keep completed unverified provenance distinct from
-checked cache entries. Filenames are already resolved before extraction planning.
+Remaining tasks: request-input/CLI wiring, bounded retry/resume policy, total
+cache quota/age policy, orphan download/staging recovery and unverified freshness.
+Core use/refresh/bypass modes exist; CLI force/no-cache mapping remains pending.
+The cache refuses unverified reuse and never replaces a corrupt entry implicitly. Filenames are already resolved before extraction planning.
 
 The core now uses bounded concurrent downloads with one shared client and hashes
 each native transfer as it streams, then compares at completion. The future
@@ -107,8 +108,10 @@ HTTP/2 and system-proxy features, Tokio for I/O/timeouts, futures-util for bound
 completion polling, tokio-util for cancellation, and tempfile for owned files.
 Axum is used only for loopback fixtures. Measure Windows TLS/proxy behavior and
 build/runtime footprint; controlled HTTPS/proxy/HTTP2 tests remain follow-up work.
-Cache identity/publication, retries/resume, and broader failure recovery remain
-pending. Keep backpressure and avoid reading complete artifacts into RAM.
+Cache identity uses existing digest/hex types; same-directory publication uses
+tempfile and Rust standard file leases. No new cache runtime dependency is needed.
+Retries/resume and broader failure recovery remain pending. Keep backpressure and
+avoid reading complete artifacts into RAM.
 
 Acceptance: a local test server exercises valid downloads, redirects, truncation,
 timeouts, corruption, and cancellation. Failed verification never publishes a
@@ -116,13 +119,20 @@ trusted cache entry. Tests do not require live upstream services.
 
 ## Phase 4: Supported portable archive staging
 
-Tasks: support ZIP first, select extract_dir/extract_to in archive order, enforce
-path/resource limits, handle collisions, and clean only owned temporary state.
-Schedule additional archive/helper backends explicitly after the first slice.
+Implemented: classic ZIP Stored/Deflate and plain-file staging, archive-indexed
+extract_dir/extract_to, Windows-safe ASCII paths, collision/resource checks,
+current-plan revalidation, cancellation and owned temporary cleanup. The combined
+loopback regression covers download, cache publication, offline reuse and ZIP
+staging. This prepares files; it does not install applications.
 
-Dependencies to evaluate: a maintained archive backend and bounded blocking-work
-execution. Windows-specific path/link handling may need platform APIs. No
-database or shell execution is necessary merely to unpack a portable ZIP.
+Remaining: ZIP64/Unicode/broader archive helpers, orphan-stage recovery and
+integration with the operation executor. Advance the portable-package path to
+activation/state next; do not delay it for every archive backend.
+
+Dependencies: zip 9 with only its Rust Deflate backend; tempfile for owned stage
+directories. Windows-only junction is a dev dependency for real reparse-point
+tests, with its admin feature disabled. Callers bound blocking workers. No
+database or shell execution is necessary to unpack the supported ZIP slice.
 
 Acceptance: fixtures cover wrapper folders, multiple archives/plain downloads,
 unsafe paths/links, case collisions, corrupt archives, and oversized expansion.

@@ -17,8 +17,8 @@ The core library also supports explicitly registered local buckets, validated
 bare/qualified package requests, and stable dependency-first graphs with cycle,
 source-conflict, and resource-limit checks. Architecture-specific previews pair
 URLs and optional hashes, preserve extraction settings, and report required
-integration capabilities. These are partial plans: cache publication, integration
-actions, installed-state reconciliation, and execution remain future work.
+integration capabilities. These remain partial plans: integration actions, installed-state reconciliation,
+activation, and CLI execution are still future work.
 
 Planning parses expected MD5, SHA-1, SHA-256, and SHA-512 digests into fixed-size
 arrays using `hex`, checks their encoding/length, and retains contextual errors.
@@ -41,8 +41,30 @@ reenter host budgets, reject HTTPS downgrades, and drop custom headers across
 origins. Cancellation, timeouts, and system/disabled proxy selection are explicit.
 Returned temporary files are deleted on owner drop; this is not a durable cache.
 The caller supplies a Tokio runtime and private existing temporary directory.
-CLI commands, cache publication, retries/resume, segmentation, and installation
-remain unimplemented. Default tests use loopback HTTP servers only.
+CLI commands, retries/resume, segmentation, and installation remain unimplemented.
+Default tests use loopback HTTP servers only.
+
+`ArtifactCache` stores checked artifacts by algorithm and expected digest under an
+explicit private root. Hits are reverified and returned as rewound read-only
+handles. Publication copies into an owned temporary file, verifies and syncs it,
+then persists without overwriting an existing entry. Refresh/bypass modes,
+explicit eviction, shared process leases, and bounded orphan-partial recovery are
+core APIs. Missing-hash/nightly/skipped artifacts bypass caching; no freshness
+policy is implied for mutable URLs. Cache entries are rebuildable, not installed
+state. File-content sync does not guarantee directory durability after power loss.
+
+`stage_package()` accepts open files in plan order and reverifies them before
+staging ZIP and plain-file payloads into an owned temporary directory. It applies
+`extract_dir`/`extract_to` in archive order, rejects unsafe Windows paths, links,
+case collisions and overwrites, and bounds metadata, input/output bytes, entries,
+nodes and paths. Only Stored/Deflate classic ZIP with ASCII names is supported;
+ZIP64, encrypted/split/self-extracting archives and additional archive backends
+remain pending. Cancellation and failures clean up owned staging data on normal
+unwinding. Cache and staging are blocking APIs: callers bound their workers and
+keep roots/input bytes private and stable. No hooks, shims or activation run.
+
+The combined regression downloads a ZIP, caches it, drops the original download,
+stops the loopback server, reopens the cache and stages its payload offline.
 
 `plan()` and dependency-graph `plans()` default to `VerificationPolicy::Check`.
 Their `*_with_policy()` counterparts accept an explicit policy. Ordinary supplied

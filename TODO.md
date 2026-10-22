@@ -58,13 +58,13 @@ work; it is not implied by the parsing checkboxes above.
 | `version`, `description`, `homepage`, `license` | Typed metadata; normalized report | Version policy, source selection, homepage action |
 | `$schema`, `##`, `_comment` | Typed source data | No execution expected; optional editing/validation tools |
 | `cookie` | String-valued source map | Request handling and exact supported value policy |
-| `url`, `hash` | Parsed HTTP(S) sources, ASCII filenames, expected digests, bounded stream/reader verification | Broader sources/names, transfers, caching |
+| `url`, `hash` | Parsed sources, digests, bounded transfers and checked-only caching | Broader sources/names and CLI transfer execution |
 | `architecture` | Typed branches and inspection fallback | Host detection, explicit selection, emulation/fallback policy |
 | `depends`, `suggest` | Resolved explicit dependency graph; suggestion groups | Installed-state reconciliation, implicit helpers, suggestion presentation |
 | `bin` | Binary paths, aliases, argument strings | Native shims and command ownership |
 | `persist` | Source/target mappings | Moving/linking data, upgrades, uninstall/purge behavior |
 | `env_add_path`, `env_set` | Typed effective values | Process/user/global environment integration and rollback |
-| `extract_dir`, `extract_to`, `innosetup` | Effective extraction inputs | Archive selection, extraction backends, containment |
+| `extract_dir`, `extract_to`, `innosetup` | Effective inputs and bounded classic ZIP staging | ZIP64, broader backends and installation wiring |
 | `installer`, `uninstaller` | Typed files, arguments, scripts/options | Execution adapter, substitutions, exit handling |
 | `pre_install`, `post_install`, `pre_uninstall`, `post_uninstall` | Literal scripts and hook locations | PowerShell compatibility environment and execution |
 | `shortcuts`, `psmodule` | Typed definitions | Shortcut and module integration/removal |
@@ -97,7 +97,8 @@ work; it is not implied by the parsing checkboxes above.
 - [ ] Handle Windows path normalization, long paths, case collisions, and invalid components.
 - [ ] Define installed-package records, ownership, and state schema versioning/migration.
 - [ ] Decide file metadata versus SQLite for authoritative state; keep rebuildable indexes separate.
-- [ ] Define process locking and recovery/journal locations.
+- [x] Provide shared/exclusive cache leases and bounded cache-partial recovery.
+- [ ] Define installation process locking and activation journal locations.
 - [ ] Add source/config APIs without initializing global state for help/version.
 
 ## Sources and dependency resolution
@@ -142,7 +143,8 @@ work; it is not implied by the parsing checkboxes above.
 - [x] Validate selected HTTP(S) URLs and ASCII download names during planning.
 - [x] Validate redirect schemes/credentials/downgrades and keep the original planned filename.
 - [x] Write only unique temporary files in an existing caller-owned directory; reject unsolicited ranges/encodings.
-- [ ] Define durable owned-root/cache containment and publication/recovery guarantees.
+- [x] Define private cache-root checks, no-overwrite publication and bounded partial recovery; reject existing links/reparse points.
+- [ ] Harden filesystem operations against hostile concurrent ancestor replacement if shared/untrusted roots become supported.
 - [x] Provide bounded chunk/reader APIs for MD5, SHA-1, SHA-256, and SHA-512 verification.
 - [x] Integrate streaming verification with HTTP completion checks and successful file writes/close.
 - [x] Collect per-artifact results and continue independent requests after failures.
@@ -150,22 +152,30 @@ work; it is not implied by the parsing checkboxes above.
 - [x] Define core planning policy for absent hashes, nightly recipes, and explicit skips with distinct unverified reasons.
 - [ ] Wire CLI skip-hash flags and unverified warnings into future transfer execution.
 - [x] Write partial downloads privately, attempt cleanup after orderly failure/cancellation, and return completed file ownership.
-- [ ] Publish durable cache entries with explicit verified/unverified provenance and crash recovery.
-- [ ] Implement content/cache identity, hits, force/no-cache, and cache cleanup.
+- [x] Publish completed checked cache entries after revalidation and file sync, retaining the original download on cache errors.
+- [x] Identify cache entries by typed algorithm/digest and reverify hits using the same returned read-only handle.
+- [x] Implement core use/refresh/bypass modes, explicit entry eviction, and bounded interrupted-publication cleanup.
+- [x] Bypass unverified artifacts rather than treating nightly/missing/skipped downloads as checked cache hits.
+- [ ] Map CLI force/no-cache flags to operation policy; avoid opening a cache for full CLI bypass.
+- [ ] Define unverified-cache freshness/provenance if persistent reuse is added.
+- [ ] Add total cache quota/age eviction and cache CLI listing/statistics.
+- [ ] Recover orphan download/staging directories after abrupt process termination; cache recovery handles only cache partials.
 - [ ] Define retry/resume rules that cannot silently trust corrupt partial data.
 - [x] Test timeout, truncation, digest mismatch, byte limits, redirects, cancellation, and independent completion on loopback.
-- [ ] Test controlled HTTPS/proxy/HTTP2 behavior, cache corruption, disk write failures, and crash recovery offline.
+- [x] Test cache corruption, concurrent publication, Windows junction rejection, cross-process leases and abrupt-exit partial recovery offline.
+- [ ] Test controlled HTTPS/proxy/HTTP2 behavior, disk-full/writeback failures, and broader crash boundaries offline.
 
 ## Extraction and staging
 
-- [ ] Implement ZIP staging before broadening archive support.
-- [ ] Apply extract_dir/extract_to in extracted-archive order.
-- [ ] Reject traversal, absolute/drive/UNC paths, alternate streams, and unsafe links/reparse points.
-- [ ] Handle overwrite policy, case collisions, missing wrapper folders, and name collisions.
-- [ ] Bound expanded size, file count, and extraction resources.
+- [x] Implement blocking classic ZIP Stored/Deflate and plain-file staging into owned temporary directories.
+- [ ] Support ZIP64, encrypted/multipart/SFX archives, Unicode names and additional archive formats explicitly.
+- [x] Apply extract_dir/extract_to in archive order, including blank slots; plain files consume no slot.
+- [x] Reject traversal, absolute/drive/UNC paths, alternate streams, device names, ZIP links/special files and existing reparse-point roots within the private-root contract.
+- [x] Reject file/directory/case collisions, missing wrappers and duplicate output names before creating a stage; create files without overwriting.
+- [x] Bound input/expanded bytes, classic ZIP directory allocation, entry/node counts, path bytes and depth across a package.
 - [ ] Define archive detection and additional backends: 7z/tar variants, MSI, Inno Setup.
-- [ ] Keep extraction work bounded and off asynchronous network workers.
-- [ ] Clean owned staging data after errors/cancellation without removing user data.
+- [x] Expose synchronous cache/staging APIs for caller-bounded blocking workers; never spawn extraction on network pollers implicitly.
+- [x] Attempt owned TempDir cleanup on errors, token cancellation and owner drop; preserve input/cache/active installation paths.
 
 ## Installation state, updates, and recovery
 
@@ -271,12 +281,13 @@ implemented, while release-discovery execution is not an installation prerequisi
 - [x] Streaming vectors, chunk boundaries, mismatch, read failure, bypass, and size-limit regressions.
 - [x] Core strict Clippy and workspace formatting passed on 2026-10-22.
 - [x] Concurrent transfer limits, fairness, redirects, local failures, retention, and temporary ownership regressions.
-- [x] Most recent recorded workspace test run: 137 passing tests on Windows, 2026-10-22.
+- [x] Most recent recorded workspace test run: 176 passing tests on Windows, 2026-10-22.
 - [ ] Extend parser tests with the pinned upstream contract and representative real recipes.
 - [ ] Add fuzz/property tests at manifest, path, archive, and state boundaries where useful.
 - [ ] Test Windows activation, locked files, permissions, links, and antivirus-related failures.
 - [x] Add deterministic local HTTP integration tests without external network requests.
-- [ ] Add mutation failure injection for future cache/staging/activation code.
+- [x] Add loopback transfer and download-to-cache-to-ZIP-stage regression tests.
+- [ ] Add broader filesystem mutation/writeback failure injection.
 - [ ] Establish cold/warm startup, parsing, lookup, transfer, extraction, and activation benchmarks.
 - [ ] Record peak memory, dependency/build footprint, and representative Windows workloads.
 - [ ] Measure concurrency defaults; do not infer speed from async use or enum layout alone.
