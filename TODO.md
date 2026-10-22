@@ -11,7 +11,7 @@ installation behavior. Keep this file as the single completion checklist;
 
 ## Workspace and existing behavior
 
-- [x] Rust 2024 workspace with declared minimum Rust version 1.85.
+- [x] Rust 2024 workspace with declared minimum Rust version 1.90.
 - [x] Separate `dokan-core` library and `dokan-cli` executable.
 - [x] Shared dependency versions and committed Cargo.lock.
 - [x] Core uses Serde/serde_json and thiserror; CLI uses Clap derives.
@@ -23,7 +23,7 @@ installation behavior. Keep this file as the single completion checklist;
 - [x] Ignore build output and scratch/staging files.
 - [x] Initial Conventional Commit.
 - [ ] Resolve unused CLI error variants; make workspace-wide strict Clippy pass.
-- [ ] Verify the complete dependency graph on the declared minimum Rust version.
+- [x] Run locked workspace tests on minimum Rust 1.90.0 for x86_64-pc-windows-msvc.
 - [ ] Add CI for formatting, tests, linting, and minimum compiler compatibility.
 - [x] Replace the LICENSE year/name placeholders with owner-supplied details.
 
@@ -58,7 +58,7 @@ work; it is not implied by the parsing checkboxes above.
 | `version`, `description`, `homepage`, `license` | Typed metadata; normalized report | Version policy, source selection, homepage action |
 | `$schema`, `##`, `_comment` | Typed source data | No execution expected; optional editing/validation tools |
 | `cookie` | String-valued source map | Request handling and exact supported value policy |
-| `url`, `hash` | Parsed HTTP(S) sources, ASCII filenames, paired expected digests | Broader sources/names, file verification, transfers, caching |
+| `url`, `hash` | Parsed HTTP(S) sources, ASCII filenames, expected digests, bounded stream/reader verification | Broader sources/names, transfers, caching |
 | `architecture` | Typed branches and inspection fallback | Host detection, explicit selection, emulation/fallback policy |
 | `depends`, `suggest` | Resolved explicit dependency graph; suggestion groups | Installed-state reconciliation, implicit helpers, suggestion presentation |
 | `bin` | Binary paths, aliases, argument strings | Native shims and command ownership |
@@ -140,7 +140,10 @@ work; it is not implied by the parsing checkboxes above.
 - [ ] Handle redirects, proxy settings, cookies/headers, and cancellation.
 - [x] Validate selected HTTP(S) URLs and ASCII download names during planning.
 - [ ] Validate redirects, response filename policy, and filesystem destinations before writing.
-- [ ] Hash while streaming and verify supported digest algorithms.
+- [x] Provide bounded chunk/reader APIs for MD5, SHA-1, SHA-256, and SHA-512 verification.
+- [ ] Integrate streaming verification with HTTP completion checks and successful file writes.
+- [ ] Collect per-artifact results and continue independent requests after failures.
+- [ ] Gate installation on each requested root's complete dependency readiness.
 - [x] Define core planning policy for absent hashes, nightly recipes, and explicit skips with distinct unverified reasons.
 - [ ] Wire CLI skip-hash flags and unverified warnings into future transfer execution.
 - [ ] Write partial downloads privately and publish only completed/verified artifacts.
@@ -260,8 +263,9 @@ implemented, while release-discovery execution is not an installation prerequisi
 - [x] Expected digest parsing, canonical serialization, and selected-architecture error regressions.
 - [x] Download source/filename, rename, encoding, collision, and package-context regressions.
 - [x] Verification-policy, nightly/skip precedence, source validation, and per-dependency version regressions.
+- [x] Streaming vectors, chunk boundaries, mismatch, read failure, bypass, and size-limit regressions.
 - [x] Core strict Clippy and workspace formatting passed on 2026-10-22.
-- [x] Most recent recorded workspace test run: 90 passing tests on Windows, 2026-10-22.
+- [x] Most recent recorded workspace test run: 108 passing tests on Windows, 2026-10-22.
 - [ ] Extend parser tests with the pinned upstream contract and representative real recipes.
 - [ ] Add fuzz/property tests at manifest, path, archive, and state boundaries where useful.
 - [ ] Test Windows activation, locked files, permissions, links, and antivirus-related failures.

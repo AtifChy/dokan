@@ -79,18 +79,28 @@ Expected digest parsing uses `hex`; HTTP(S) source/filename resolution uses `url
 and `percent-encoding`. ASCII names and per-package collision checks are
 implemented. Verification policy now distinguishes required checks from missing,
 nightly, and explicitly skipped hashes, including dependency plans. Streaming
-hashing and transfer/cache work remain next; parsed expected bytes and policy
-requirements do not verify a file. Unicode filenames and broader source adapters
-remain pending compatibility work.
+verification now uses RustCrypto with a chunk API and bounded blocking-reader
+helper. Transfer/cache work remains next. Unicode filenames and broader source
+adapters remain pending compatibility work.
 
 Tasks: implement reusable request handling, bounded transfers, hashing while
 streaming, cache identity, partial-file handling, cancellation, and explicit
 force/no-cache/skip-hash semantics. Resolve filenames before extraction planning.
 
-Dependencies to evaluate at implementation: an HTTP client, TLS backend,
-digest implementations, and an async runtime if the selected transfer model
-needs one. Compare Windows proxy/TLS behavior, build size, and maintenance cost.
-Share a client and use backpressure; avoid reading complete artifacts into RAM.
+Use bounded concurrent downloads with one shared client. Hash each native
+transfer as it streams, then compare at completion. Initially finish the download
+phase before installation, collect per-artifact failures, and install only the
+dependency closures of ready requested roots in stable dependency-first order.
+An artifact failure blocks its package and dependents, while independent work
+continues. Explicit cancellation stops the whole operation. Preserve completed
+cache entries and report partial success honestly; installation is not globally
+atomic. Multi-connection downloads and optional aria2 integration follow the
+initial single-request-per-artifact transport after measurement and testing.
+
+Digest implementations use RustCrypto. Remaining dependencies to evaluate are an
+HTTP client, TLS backend, and async runtime for concurrent transfers. Compare
+Windows proxy/TLS behavior, build size, and maintenance cost. Share a client and
+use backpressure; avoid reading complete artifacts into RAM.
 
 Acceptance: a local test server exercises valid downloads, redirects, truncation,
 timeouts, corruption, and cancellation. Failed verification never publishes a

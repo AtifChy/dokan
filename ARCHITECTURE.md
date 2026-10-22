@@ -34,6 +34,7 @@ commands return an unimplemented-operation error.
 | `crates/dokan-core/src/plan.rs` | Original URLs, parsed sources/digests, filename conflicts, extraction settings, capabilities |
 | `crates/dokan-core/src/digest.rs` | Algorithm-specific expected digest arrays, hex decoding, canonical display/serialization |
 | `crates/dokan-core/src/verification.rs` | Verification requirements, operation policy, and explicit bypass reasons |
+| `crates/dokan-core/src/stream_verification.rs` | Incremental digest comparison, completed outcomes, byte caps, bounded reader verification |
 | `crates/dokan-core/src/download_source.rs` | HTTP(S) URL parsing, rename fragments, percent-decoded local basenames, Windows name policy |
 | `crates/dokan-core/src/error.rs` | Typed loading, validation, source, graph, and planning errors |
 | `crates/dokan-cli/src/cli.rs` | Typed argument tree, architecture spelling/aliases, generated help |
@@ -116,8 +117,7 @@ The planner validates effective digest syntax/length after count checks and wrap
 `DigestParseError` with field/index context. Hex conversion uses the `hex` crate;
 its error remains available in the source chain. Source/inspection strings remain
 literal, while required expected digests serialize as canonical prefixed hex
-strings. Parsing expected bytes is separate from future file hashing and
-verification.
+strings. Parsing expected bytes remains separate from runtime comparison.
 
 `VerificationPolicy::Check` is the default for `plan()` and graph `plans()`.
 The explicit `*_with_policy()` APIs accept `Check` or operation-wide `Skip`.
@@ -129,10 +129,42 @@ version determines its nightly behavior, so a nightly root does not bypass check
 for stable dependencies. Skip/nightly preserve source and extraction validation.
 These APIs add no dependencies, file reads, or CLI execution wiring.
 
+Runtime comparison lives in `stream_verification`. Each `ArtifactVerifier`
+borrows a requirement, owns one concrete RustCrypto hasher when checking, and
+accepts chunks without buffering the artifact. Callers supply a maximum byte
+count. Rejected oversized chunks are not hashed or counted, and the verifier
+cannot subsequently finish successfully. `finish()` consumes the state and
+returns `VerificationOutcome::Verified` on a match or `Unverified` with its
+original reason. Mismatches are structured errors with expected/computed values.
+Verified means equality to the recipe digest, not publisher authentication.
+
+`verify_reader()` uses a fixed 64 KiB stack buffer, retries interrupted reads,
+and preserves other I/O errors and accepted byte counts. It reads through EOF
+from the current position and can consume one byte past the cap to detect excess
+input. Callers own file stability, opening paths, and async/blocking scheduling.
+Future HTTP callers must establish successful transfer completion and writes
+before finalizing; the chunk verifier cannot observe those events itself.
+Bypassed checks count bytes but compute no digest or cache fingerprint.
+
+RustCrypto md-5/sha1 0.11.0 and sha2 0.11.1 share Digest 0.11, re-exported
+by each backend. Default alloc/OID features are disabled. The lockfile adds 11
+packages, including platform-specific entries, with no HTTP/TLS runtime. The
+workspace minimum is Rust 1.90; locked workspace tests pass on Rust 1.90.0 for
+x86_64-pc-windows-msvc. Other target builds and automated CI remain pending.
+
 Required capability markers identify shims, hooks, installers, and other future
 integration work. They are not concrete actions or a claim of execution support.
 Unknown extensions remain diagnostic data. State observations, source revision
-tracking, digest verification, and executable action planning remain pending.
+tracking, transport integration, and executable action planning remain pending.
+
+The intended transfer scheduler uses bounded concurrent files and hashes native
+streams as they arrive. Initially it waits for all download outcomes before
+installing ready requested roots' dependency closures. Artifact failures block
+their owning packages and dependents; independent work continues. Download-phase
+completion is not a requirement that all requests succeed. Preserve checked and
+explicitly unverified outcomes distinctly, and retain reusable completed cache
+work. A future pipeline may install ready packages while transfers continue.
+This scheduler and the cache are not implemented yet.
 
 Transfer and extraction are bounded parallel work; activation has one writer and
 short lock/transaction scopes. A database transaction cannot atomically commit
@@ -146,10 +178,10 @@ Their decision points and acceptance criteria live in PLAN.md.
 
 ## Current evidence and limits
 
-The Windows checkout has 90 passing tests (2026-10-22): 87 core integration tests,
+The Windows checkout has 108 passing tests (2026-10-22): 105 core integration tests,
 one binary inspection test, and two CLI error unit tests. These cover parsing,
 local lookup, dependency graphs, digests, download names, verification policy,
-and partial plans, without installing packages.
+streaming comparison, and partial plans, without installing packages.
 The JSON broken-pipe branch needs a direct
 regression despite the existing general error test name.
 

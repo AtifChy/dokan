@@ -6,9 +6,10 @@ in [AGENTS.md](AGENTS.md).
 
 ## Development environment
 
-The workspace declares Rust 1.85 or newer with edition 2024. Windows is the
-primary runtime target. The minimum compiler and additional targets still need
-CI verification; a declared minimum alone does not prove dependency compatibility.
+The workspace declares Rust 1.90 or newer with edition 2024. Locked workspace
+tests pass on Rust 1.90.0 for x86_64-pc-windows-msvc (2026-10-22). Windows is the
+primary runtime target; automated minimum-compiler and additional-target CI
+remain pending.
 
 Use the committed lockfile. The commands below assume dependencies are already
 cached. An initial dependency fetch requires network access; do not remove
@@ -17,13 +18,14 @@ cached. An initial dependency fetch requires network access; do not remove
 ```powershell
 cargo fmt --all --check
 cargo test --workspace --locked --offline
+cargo +1.90.0 test --workspace --locked --offline
 cargo clippy -p dokan-core --all-targets --locked --offline -- -D warnings
 cargo clippy --workspace --all-targets --locked --offline
 ```
 
-The current checkout has 90 passing tests on Windows (2026-10-22), including
+The current checkout has 108 passing tests on Windows (2026-10-22), including
 local sources, dependency graphs, digests, download filenames, verification
-policy, and partial plans.
+policy, streaming digest comparison, and partial plans.
 Workspace Clippy reports unused
 `UrlResolutionNotImplemented` and `BucketResolutionNotImplemented` variants in
 the CLI. Keep that debt visible; do not describe workspace strict lint as passing

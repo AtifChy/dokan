@@ -124,14 +124,14 @@ impl LoadedManifest {
             }
         };
 
-        if let Some(hashes) = hashes.filter(|_| policy.bypass_reason(&manifest.version).is_none()) {
-            if hashes.as_slice().len() != urls.len() {
-                return Err(Error::FieldCount {
-                    field: field("hash"),
-                    expected: urls.len(),
-                    actual: hashes.as_slice().len(),
-                });
-            }
+        if let Some(hashes) = hashes.filter(|_| policy.bypass_reason(&manifest.version).is_none())
+            && hashes.as_slice().len() != urls.len()
+        {
+            return Err(Error::FieldCount {
+                field: field("hash"),
+                expected: urls.len(),
+                actual: hashes.as_slice().len(),
+            });
         }
 
         for (name, value) in [("extract_dir", extract_dir), ("extract_to", extract_to)] {

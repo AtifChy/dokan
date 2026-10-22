@@ -28,8 +28,8 @@
   Box<dyn Error> returns where the error cases can be represented explicitly.
 - Favor ordinary modules and concrete types. Add traits/crates when an actual
   substitution or build/runtime boundary justifies them.
-- Honor Rust 2024 and the declared Rust 1.85 minimum. Do not adopt newer syntax
-  without updating and verifying the compiler policy deliberately.
+- Honor Rust 2024 and the minimum Rust version declared in Cargo.toml. Do not
+  adopt newer syntax without updating and verifying the compiler policy deliberately.
 - Preserve literal script/template text and unknown extension data. Inspection
   must not evaluate recipes or make network/process calls.
 - Treat versions as opaque upstream strings unless a feature requires a more

@@ -64,10 +64,10 @@ pub enum SourceForge {
 
 impl CheckVersion {
     pub(super) fn validate(&self, prefix: &str) -> Result<(), Error> {
-        if let Self::Rules(rules) = self {
-            if let Some(script) = &rules.script {
-                script.validate_script(&format!("{prefix}script"))?;
-            }
+        if let Self::Rules(rules) = self
+            && let Some(script) = &rules.script
+        {
+            script.validate_script(&format!("{prefix}script"))?;
         }
         Ok(())
     }

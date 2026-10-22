@@ -88,12 +88,12 @@ impl LocalRepository {
     }
 
     pub(crate) fn locate(&self, package: &PackageSpec) -> Result<PackageLocation, Error> {
-        if let Some(name) = package.bucket() {
-            if !self.buckets.iter().any(|b| b.name() == name) {
-                return Err(Error::UnknownBucket {
-                    name: name.to_owned(),
-                });
-            }
+        if let Some(name) = package.bucket()
+            && !self.buckets.iter().any(|b| b.name() == name)
+        {
+            return Err(Error::UnknownBucket {
+                name: name.to_owned(),
+            });
         }
 
         for bucket in &self.buckets {

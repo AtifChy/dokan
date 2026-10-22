@@ -23,8 +23,14 @@ actions, installed-state reconciliation, and execution remain future work.
 Planning parses expected MD5, SHA-1, SHA-256, and SHA-512 digests into fixed-size
 arrays using `hex`, checks their encoding/length, and retains contextual errors.
 Bare hashes mean SHA-256. Inspection preserves the original strings; plan JSON
-normalizes expected digests to `algorithm:lowercase_hex`. File hashing and
-verification are not implemented yet.
+normalizes expected digests to `algorithm:lowercase_hex`.
+
+`ArtifactVerifier` accepts byte chunks and verifies MD5, SHA-1, SHA-256, or SHA-512
+using RustCrypto. Each instance borrows its plan requirement and enforces a caller
+supplied byte limit. `finish()` returns a completed `Verified` result only after a
+match, or retains the explicit unverified reason. `verify_reader()` checks a
+blocking reader through EOF with a fixed 64 KiB buffer and contextual read errors.
+No HTTP transfer, cache publication, or installation is implemented yet.
 
 `plan()` and dependency-graph `plans()` default to `VerificationPolicy::Check`.
 Their `*_with_policy()` counterparts accept an explicit policy. Ordinary supplied
