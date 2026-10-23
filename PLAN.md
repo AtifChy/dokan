@@ -35,8 +35,13 @@ This phase can proceed alongside the first core source APIs.
 
 ## Phase 1: Configuration, paths, and local sources
 
-Local bucket registration and bare/qualified lookup are implemented. Global
-configuration, Dokan-owned root layout, and additional source forms remain pending.
+Local lookup and core persistent bucket registration are implemented. BucketStore
+accepts an explicit root, registers external local sources and owns git2 clones
+with fast-forward refresh/removal, revision records, writer leases and atomic
+registry replacement. Bucket CLI wiring/root precedence, search/catalog behavior,
+interrupted-operation recovery, installation/global configuration and additional
+source forms remain pending. redb/postcard dependencies are declared ahead of
+the search cache; their presence does not implement indexing.
 
 Tasks: define a Dokan-owned root and configuration precedence; resolve explicit
 local files and bucket/package identities; register/read local buckets; define

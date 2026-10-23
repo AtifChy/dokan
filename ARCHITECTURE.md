@@ -29,6 +29,16 @@ There is no database, process execution, activation or installation subsystem.
 `dokan-cli` dispatches only inspect plus generated help/version; other declared
 commands return an unimplemented-operation error.
 
+The core `BucketStore` takes an explicit root and stores an ordered schema-1
+registry in `buckets.json`, with managed checkouts in `buckets/<name>`. Native
+git2/libgit2 handles public HTTPS/local cloning and fast-forward-only refresh.
+Writer leases serialize mutations; registry replacement is atomic, and normal
+publication/removal failures attempt rollback. External local buckets are
+registered by reference and their source files are preserved on removal. Git
+tree/transfer budgets and dirty/history checks protect managed operations.
+Checkout and registry updates are not a single crash-safe transaction. CLI wiring,
+search caching and recovery remain pending; redb/postcard are dependencies only.
+
 | File/module | Responsibility |
 | --- | --- |
 | `crates/dokan-core/src/manifest/mod.rs` | Bounded loading, root/architecture model, partial validation, normalized reports |
@@ -36,6 +46,9 @@ commands return an unimplemented-operation error.
 | `crates/dokan-core/src/manifest/updates.rs` | Checkver/autoupdate/hash-source recipe data |
 | `crates/dokan-core/src/package.rs` | Validated requests and canonical bucket/package identities |
 | `crates/dokan-core/src/repository.rs` | Explicit local buckets, source lookup, owned loaded/resolved packages |
+| `crates/dokan-core/src/buckets/mod.rs` | Explicit persistent registrations, bucket lifecycle, records, limits and structured errors |
+| `crates/dokan-core/src/buckets/git.rs` | Native Git source policy, clone/fast-forward, history checks and tree/transfer budgets |
+| `crates/dokan-core/src/buckets/storage.rs` | Bounded schema-1 registry, checked storage paths, writer leases and atomic replacement |
 | `crates/dokan-core/src/resolve.rs` | Bounded iterative dependency traversal, cycles/conflicts, source-aware previews |
 | `crates/dokan-core/src/plan.rs` | Original URLs, parsed sources/digests, filename conflicts, extraction settings, capabilities |
 | `crates/dokan-core/src/digest.rs` | Algorithm-specific expected digest arrays, hex decoding, canonical display/serialization |
@@ -221,8 +234,9 @@ filesystem, environment, registry, and external hook changes. Journal intent and
 define recovery boundaries. Search/catalog data is rebuildable; installed state
 and operation journals are durable records.
 
-The state format, catalog backend, root layout and PowerShell adapter remain
-unimplemented. Transfer choices above are implemented; their broader platform
+The installed-state format, catalog backend, installation/global root layout and
+PowerShell adapter remain unimplemented. The core bucket layout and transfer
+choices above are implemented; their broader platform
 compatibility and performance still need validation. Remaining decision points
 and acceptance criteria live in PLAN.md.
 
@@ -293,7 +307,7 @@ external writers. These APIs do not run hooks, activate packages or update state
 
 ## Current evidence and limits
 
-The Windows checkout has 176 passing tests (2026-10-22): 169 core integration tests,
+The Windows checkout has 186 passing tests (2026-10-23): 179 core integration tests,
 four core unit tests, one binary inspection test, and two CLI error unit tests.
 These cover parsing,
 local lookup, dependency graphs, digests, download names, verification policy,
@@ -301,6 +315,10 @@ streaming comparison, concurrent loopback transfers, cache corruption/leases/
 recovery, real NTFS junctions, ZIP safety/resource limits, and the combined
 download/cache/staging pipeline, without
 installing packages. Locked workspace tests pass on Rust 1.90.0 for Windows x64.
+Ten local bucket tests cover persistent ordering, native clone/refresh/removal,
+local edits/commits, rewritten history, unsupported tree entries, budgets,
+registry validation, writer leases and Windows junctions. They do not validate
+live HTTPS/proxy compatibility or execute a Git binary.
 The JSON broken-pipe branch needs a direct
 regression despite the existing general error test name.
 

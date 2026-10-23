@@ -1,3 +1,4 @@
+mod buckets;
 mod cache;
 mod digest;
 mod download;
@@ -15,6 +16,9 @@ mod verification;
 pub use reqwest::header as download_headers;
 pub use tokio_util::sync::CancellationToken;
 
+pub use buckets::{
+    BucketError, BucketLimits, BucketRecord, BucketSource, BucketStore, KNOWN_BUCKETS, MAX_BUCKETS,
+};
 pub use cache::{
     ArtifactCache, CacheBypassReason, CacheError, CacheKey, CacheLookup, CacheMode, CacheOptions,
     CachePublication, CacheRecovery, CachedArtifact,

@@ -1,0 +1,384 @@
+//! Persistent bucket registrations under an explicit, caller-owned Dokan root.
+//! Git work is blocking and only performed by explicit add/update/remove calls.
+//! Readers never initialize storage or call libgit2. Roots must be private and stable.
+
+mod git;
+mod storage;
+
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
+
+use serde::{Deserialize, Serialize};
+
+use crate::{LocalRepository, package::valid_component};
+use storage::Registry;
+
+pub const MAX_BUCKETS: usize = 256;
+
+#[derive(Debug, Clone, Copy)]
+pub struct BucketLimits {
+    pub max_transfer_bytes: usize,
+    pub max_transfer_objects: usize,
+    pub max_checkout_entries: usize,
+    pub max_checkout_bytes: u64,
+    pub max_checkout_depth: usize,
+}
+
+impl Default for BucketLimits {
+    fn default() -> Self {
+        Self {
+            max_transfer_bytes: 512 * 1024 * 1024,
+            max_transfer_objects: 1_000_000,
+            max_checkout_entries: 100_000,
+            max_checkout_bytes: 256 * 1024 * 1024,
+            max_checkout_depth: 32,
+        }
+    }
+}
+
+/// Snapshot of Scoop's known bucket names. No network lookup is performed.
+/// Source: https://github.com/ScoopInstaller/Scoop/blob/master/buckets.json
+pub const KNOWN_BUCKETS: &[(&str, &str)] = &[
+    ("main", "https://github.com/ScoopInstaller/Main"),
+    ("extras", "https://github.com/ScoopInstaller/Extras"),
+];
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum BucketSource {
+    /// HTTPS URL or local Git repository path, cloned into owned root.
+    Git { repository: PathBuf },
+    /// External directory, registered by reference and never deleted/refreshed.
+    Local { path: PathBuf },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BucketRecord {
+    pub name: String,
+    pub source: BucketSource,
+    /// Last successful recorded Git revision. Local buckets have no revision.
+    pub revision: Option<String>,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum BucketError {
+    #[error(transparent)]
+    Source(#[from] crate::Error),
+
+    #[error("could not {operation} '{}': {source}", path.display())]
+    Io {
+        operation: &'static str,
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+
+    #[error("invalid bucket registry '{}': {source}", path.display())]
+    Json {
+        path: PathBuf,
+        #[source]
+        source: serde_json::Error,
+    },
+
+    #[error("invalid bucket registry: {reason}")]
+    InvalidRegistry { reason: &'static str },
+
+    #[error("bucket storage path '{}' must be an ordinary {expected}", path.display())]
+    UnsafePath {
+        path: PathBuf,
+        expected: &'static str,
+    },
+
+    #[error("another bucket operation is using '{}'", path.display())]
+    Busy { path: PathBuf },
+
+    #[error("bucket limit of {MAX_BUCKETS} exceeded")]
+    Limit,
+
+    #[error("unknown known-bucket name '{name}'; supply a repository or use 'bucket known'")]
+    UnknownKnownBucket { name: String },
+
+    #[error(
+        "repository must be an HTTPS URL without credentials, or an existing local Git directory"
+    )]
+    InvalidRepository,
+
+    #[error("bucket exceeds {resource} limit of {limit}")]
+    GitLimit { resource: &'static str, limit: u64 },
+
+    #[error("bucket tree has an unsupported link, submodule or object type")]
+    UnsupportedTreeEntry,
+
+    #[error("Git {operation} failed for bucket '{bucket}': {source}")]
+    Git {
+        bucket: String,
+        operation: &'static str,
+        #[source]
+        source: git2::Error,
+    },
+
+    #[error(
+        "bucket '{name}' contains local changes or commits; preserve them outside the managed checkout before updating/removing it"
+    )]
+    Dirty { name: String },
+
+    #[error("bucket '{name}' is a local directory; edit or refresh its source directly")]
+    LocalUpdate { name: String },
+}
+
+/// Owns no global configuration and performs no work until a method is called.
+#[derive(Debug)]
+pub struct BucketStore {
+    root: PathBuf,
+    limits: BucketLimits,
+}
+
+impl BucketStore {
+    pub fn new(root: impl Into<PathBuf>) -> Self {
+        Self {
+            root: root.into(),
+            limits: BucketLimits::default(),
+        }
+    }
+
+    pub fn with_limits(root: impl Into<PathBuf>, limits: BucketLimits) -> Self {
+        Self {
+            root: root.into(),
+            limits,
+        }
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    pub fn list(&self) -> Result<Vec<BucketRecord>, BucketError> {
+        Ok(storage::read(&self.root)?.buckets)
+    }
+
+    pub fn path(&self, bucket: &BucketRecord) -> PathBuf {
+        match &bucket.source {
+            BucketSource::Git { .. } => self.root.join("buckets").join(&bucket.name),
+            BucketSource::Local { path } => path.clone(),
+        }
+    }
+
+    /// Explicit local readers only, no process/network work, even for Git buckets.
+    pub fn repository(&self) -> Result<LocalRepository, BucketError> {
+        self.repository_from_records(&self.list()?)
+    }
+
+    pub(crate) fn repository_from_records(
+        &self,
+        records: &[BucketRecord],
+    ) -> Result<LocalRepository, BucketError> {
+        let mut repo = LocalRepository::new();
+        for record in records {
+            let path = self.path(record);
+            if matches!(record.source, BucketSource::Git { .. }) {
+                storage::directory(&self.root.join("buckets"))?;
+                storage::directory(&path)?;
+            }
+            repo.add_bucket(&record.name, path)?;
+        }
+        Ok(repo)
+    }
+
+    pub fn add_known(&self, name: &str) -> Result<BucketRecord, BucketError> {
+        let canonical = name.to_ascii_lowercase();
+        let (_, url) = KNOWN_BUCKETS
+            .iter()
+            .find(|(n, _)| *n == canonical)
+            .ok_or_else(|| BucketError::UnknownKnownBucket {
+                name: name.to_owned(),
+            })?;
+        self.add(
+            name,
+            BucketSource::Git {
+                repository: url.into(),
+            },
+        )
+    }
+
+    pub fn add(&self, name: &str, source: BucketSource) -> Result<BucketRecord, BucketError> {
+        let name = checked_name(name)?;
+        let lease = storage::writer(&self.root)?;
+        let mut registry = storage::read(&lease.root)?;
+        if registry.buckets.iter().any(|b| b.name == name) {
+            return Err(crate::Error::DuplicateBucket { name }.into());
+        }
+        if registry.buckets.len() >= MAX_BUCKETS {
+            return Err(BucketError::Limit);
+        }
+
+        let (source, revision, staged) = match source {
+            BucketSource::Local { path } => {
+                let path = path.canonicalize().map_err(|source| BucketError::Io {
+                    operation: "resolve local bucket",
+                    path,
+                    source,
+                })?;
+                let mut repo = LocalRepository::new();
+                repo.add_bucket(&name, &path)?;
+                (BucketSource::Local { path }, None, None)
+            }
+            BucketSource::Git { repository } => {
+                let repository = git::source(repository)?;
+                let destination = lease.root.join("buckets").join(&name);
+                storage::absent(&destination)?;
+
+                let temp = tempfile::Builder::new()
+                    .prefix(".add-")
+                    .tempdir_in(lease.root.join("buckets"))
+                    .map_err(|source| BucketError::Io {
+                        operation: "stage bucket",
+                        path: destination.clone(),
+                        source,
+                    })?;
+                let checkout = temp.path().join("checkout");
+                git::clone(&name, &repository, &checkout, self.limits)?;
+
+                let revision = git::revision(&name, &checkout)?;
+                let mut reader = LocalRepository::new();
+                reader.add_bucket(&name, &checkout)?;
+
+                fs::rename(&checkout, &destination).map_err(|source| BucketError::Io {
+                    operation: "publish bucket",
+                    path: destination.clone(),
+                    source,
+                })?;
+
+                (
+                    BucketSource::Git { repository },
+                    Some(revision),
+                    Some((temp, checkout, destination)),
+                )
+            }
+        };
+
+        let record = BucketRecord {
+            name,
+            source,
+            revision,
+        };
+        registry.buckets.push(record.clone());
+
+        if let Err(error) = storage::save(&lease.root, &registry) {
+            if let Some((_, checkout, destination)) = &staged {
+                fs::rename(destination, checkout).map_err(|source| BucketError::Io {
+                    operation: "roll back bucket publication",
+                    path: destination.to_owned(),
+                    source,
+                })?;
+            }
+            return Err(error);
+        }
+
+        Ok(record)
+    }
+
+    pub fn update(&self, name: &str) -> Result<BucketRecord, BucketError> {
+        let name = checked_name(name)?;
+        let lease = storage::writer(&self.root)?;
+        let mut registry = storage::read(&lease.root)?;
+        let index = find(&registry, &name)?;
+
+        if matches!(registry.buckets[index].source, BucketSource::Local { .. }) {
+            return Err(BucketError::LocalUpdate { name });
+        }
+
+        let checkout = lease.root.join("buckets").join(&name);
+        storage::directory(&checkout)?;
+        git::update(&name, &checkout, self.limits)?;
+
+        registry.buckets[index].revision = Some(git::revision(&name, &checkout)?);
+        storage::save(&lease.root, &registry)?;
+
+        Ok(registry.buckets.remove(index))
+    }
+
+    pub fn remove(&self, name: &str) -> Result<(), BucketError> {
+        let name = checked_name(name)?;
+        let lease = storage::writer(&self.root)?;
+        let mut registry = storage::read(&lease.root)?;
+        let index = find(&registry, &name)?;
+
+        let moved = if matches!(registry.buckets[index].source, BucketSource::Git { .. }) {
+            let checkout = lease.root.join("buckets").join(&name);
+            storage::directory(&checkout)?;
+            git::clean(&name, &checkout)?;
+
+            // Both paths are canonical children of our checked, private buckets directory.
+            // TempDir deletes only the checkout moved into its unique owned directory.
+            let trash = tempfile::Builder::new()
+                .prefix(".remove-")
+                .tempdir_in(lease.root.join("buckets"))
+                .map_err(|source| BucketError::Io {
+                    operation: "stage removal",
+                    path: checkout.clone(),
+                    source,
+                })?;
+
+            let moved_path = trash.path().join(&name);
+
+            fs::rename(&checkout, &moved_path).map_err(|source| BucketError::Io {
+                operation: "stage removal",
+                path: checkout.clone(),
+                source,
+            })?;
+
+            Some((trash, moved_path, checkout))
+        } else {
+            None
+        };
+
+        registry.buckets.remove(index);
+        if let Err(error) = storage::save(&lease.root, &registry) {
+            if let Some((_, moved_path, checkout)) = &moved {
+                fs::rename(moved_path, checkout).map_err(|source| BucketError::Io {
+                    operation: "roll back bucket removal",
+                    path: checkout.to_owned(),
+                    source,
+                })?;
+            }
+            return Err(error);
+        }
+
+        if let Some((trash, _, _)) = moved {
+            let path = trash.path().to_owned();
+            trash.close().map_err(|source| BucketError::Io {
+                operation: "delete removed bucket",
+                path,
+                source,
+            })?;
+        }
+
+        Ok(())
+    }
+}
+
+fn checked_name(name: &str) -> Result<String, BucketError> {
+    if !valid_component(name) {
+        return Err(crate::Error::InvalidBucketName {
+            name: name.to_owned(),
+        }
+        .into());
+    }
+    Ok(name.to_ascii_lowercase())
+}
+
+fn find(registry: &Registry, name: &str) -> Result<usize, BucketError> {
+    registry
+        .buckets
+        .iter()
+        .position(|b| b.name == name)
+        .ok_or_else(|| {
+            crate::Error::UnknownBucket {
+                name: name.to_owned(),
+            }
+            .into()
+        })
+}

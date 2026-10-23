@@ -20,6 +20,21 @@ URLs and optional hashes, preserve extraction settings, and report required
 integration capabilities. These remain partial plans: integration actions, installed-state reconciliation,
 activation, and CLI execution are still future work.
 
+`BucketStore` now persists ordered registrations under an explicit caller-supplied
+root. It registers external local directories by reference, or clones public
+HTTPS/local Git sources using git2 without a Git executable. Managed buckets
+support fast-forward refresh and removal, with protection for dirty, detached or
+locally committed checkouts. Registry writes use an exclusive process lease and
+atomic replacement; normal publication/removal failures attempt rollback.
+Git transfer/tree budgets are explicit. Crash recovery and a transaction spanning
+both registry and checkout remain pending. The bundled known list currently
+contains `main` and `extras`; bucket CLI commands are not wired yet.
+
+git2 uses bundled libgit2 with HTTPS enabled and needs a native C toolchain/zlib;
+Windows HTTPS uses WinHTTP. SSH/libssh2 and vendored OpenSSL are disabled.
+The declared redb (`std`) and postcard (`alloc`) dependencies prepare future search
+metadata storage. No search database or indexing behavior is implemented yet.
+
 Planning parses expected MD5, SHA-1, SHA-256, and SHA-512 digests into fixed-size
 arrays using `hex`, checks their encoding/length, and retains contextual errors.
 Bare hashes mean SHA-256. Inspection preserves the original strings; plan JSON

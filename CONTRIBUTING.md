@@ -7,7 +7,7 @@ in [AGENTS.md](AGENTS.md).
 ## Development environment
 
 The workspace declares Rust 1.90 or newer with edition 2024. Locked workspace
-tests pass on Rust 1.90.0 for x86_64-pc-windows-msvc (2026-10-22). Windows is the
+tests pass on Rust 1.90.0 for x86_64-pc-windows-msvc (2026-10-23). Windows is the
 primary runtime target; automated minimum-compiler and additional-target CI
 remain pending.
 
@@ -23,10 +23,13 @@ cargo clippy -p dokan-core --all-targets --locked --offline -- -D warnings
 cargo clippy --workspace --all-targets --locked --offline
 ```
 
-The current checkout has 176 passing tests on Windows (2026-10-22), including
+The current checkout has 186 passing tests on Windows (2026-10-23), including
 local sources, dependency graphs, digests, download filenames, verification
 policy, concurrent loopback downloads, checked caching, ZIP staging and the
-combined pipeline. Cache process tests launch this suite's own test executable,
+combined pipeline and core bucket lifecycle/storage. Bucket tests construct local
+Git repositories through git2, require no Git executable and make no remote
+requests. Building bundled libgit2 requires the native C toolchain. Cache process
+tests launch this suite's own test executable,
 including an intentional abrupt-exit fixture. Windows reparse tests use NTFS
 junctions in owned temporary roots without admin elevation. Download tests bind ephemeral loopback ports and use explicit disabled
 proxy settings; they require local socket access but never contact upstream

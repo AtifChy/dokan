@@ -1,6 +1,6 @@
 # Implementation checklist
 
-Progress reviewed 2026-10-22; initial scaffold: `51f44f8`. Status is based on this
+Progress reviewed 2026-10-23; initial scaffold: `51f44f8`. Status is based on this
 checkout, not earlier conversation claims, ignored `work/` projects, or other
 copies of Dokan.
 
@@ -116,7 +116,10 @@ work; it is not implied by the parsing checkboxes above.
 - [ ] Infer required extraction/helper dependencies where compatibility requires them.
 - [ ] Reconcile requested packages with installed versions, holds, and sources.
 - [ ] Support remote manifest URLs and version-pinned sources with explicit policies.
-- [ ] Add Git bucket add/update/remove and revision tracking.
+- [x] Add core Git bucket add/update/remove and revision tracking for public HTTPS/local sources, with dirty/history checks and transfer/tree limits.
+- [x] Persist ordered core bucket registrations with atomic replacement and process writer leases; external local-directory removal preserves source files.
+- [ ] Wire bucket lifecycle APIs into CLI commands and choose CLI root precedence.
+- [ ] Recover interrupted bucket publication/removal and stale registry revisions.
 - [ ] Add a rebuildable search/catalog index when lookup requirements justify it.
 
 ## Internal operation planning
@@ -282,7 +285,7 @@ implemented, while release-discovery execution is not an installation prerequisi
 - [x] Streaming vectors, chunk boundaries, mismatch, read failure, bypass, and size-limit regressions.
 - [x] Core strict Clippy and workspace formatting passed on 2026-10-22.
 - [x] Concurrent transfer limits, fairness, redirects, local failures, retention, and temporary ownership regressions.
-- [x] Most recent recorded workspace test run: 176 passing tests on Windows, 2026-10-22.
+- [x] Most recent recorded workspace test run: 186 passing tests on Windows, 2026-10-23.
 - [ ] Extend parser tests with the pinned upstream contract and representative real recipes.
 - [ ] Add fuzz/property tests at manifest, path, archive, and state boundaries where useful.
 - [ ] Test Windows activation, locked files, permissions, links, and antivirus-related failures.
