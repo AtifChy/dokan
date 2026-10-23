@@ -118,8 +118,8 @@ async fn failures_do_not_cancel_independent_downloads_or_drop_completed_work() {
 }
 
 #[tokio::test]
-async fn active_file_request_and_host_limits_each_bound_concurrency() {
-    for (files, requests, host) in [(2, 8, 8), (8, 2, 8), (8, 8, 2)] {
+async fn global_and_host_limits_each_bound_concurrency() {
+    for (files, host) in [(2, 8), (8, 2)] {
         let server = Server::start().await;
         let root = tempfile::tempdir().unwrap();
         let manifest = manifest(
@@ -132,7 +132,6 @@ async fn active_file_request_and_host_limits_each_bound_concurrency() {
         let jobs: Vec<_> = plan.downloads.iter().map(DownloadRequest::new).collect();
         let mut downloader = Downloader::new(DownloadOptions {
             max_active_files: files,
-            max_active_requests: requests,
             max_requests_per_host: host,
             ..options()
         })
@@ -776,12 +775,11 @@ async fn temporary_ownership_can_be_transferred_and_client_reused_for_another_ba
 #[test]
 fn zero_concurrency_and_timeouts_are_rejected_before_client_construction() {
     let mut invalid = Vec::new();
-    for field in 0..4 {
+    for field in 0..3 {
         let mut config = options();
         match field {
             0 => config.max_active_files = 0,
-            1 => config.max_active_requests = 0,
-            2 => config.max_requests_per_host = 0,
+            1 => config.max_requests_per_host = 0,
             _ => config.max_artifacts = 0,
         }
         invalid.push(config);

@@ -86,10 +86,7 @@ impl Downloader {
         let budget = AtomicU64::new(0);
         let mut running = FuturesUnordered::new();
         let mut hosts: HashMap<String, usize> = HashMap::new();
-        let capacity = self
-            .options
-            .max_active_files
-            .min(self.options.max_active_requests);
+        let capacity = self.options.max_active_files;
 
         loop {
             if cancel.is_cancelled() {

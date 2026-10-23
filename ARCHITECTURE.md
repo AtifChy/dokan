@@ -191,7 +191,7 @@ downgrades and embedded credentials are rejected. Response filenames never
 override the original planned basename. Only full 200 responses with identity
 encoding are accepted; unsolicited ranges are rejected.
 
-The scheduler polls at most the smaller of the file/request limits using
+The scheduler polls at most `max_active_files` concurrent single-request files using
 FuturesUnordered. Eligible queued jobs bypass a saturated hostname without
 reserving a slot while waiting. Host limits group normalized URL hostnames across
 ports/schemes; DNS aliases are separate names. Initial URLs and plans are borrowed;

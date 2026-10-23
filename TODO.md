@@ -142,6 +142,7 @@ work; it is not implied by the parsing checkboxes above.
 
 - [x] Reuse an HTTP client with explicit native TLS, timeouts, HTTP/2 support, and proxy policy.
 - [x] Stream response bytes with bounded file/request/hostname concurrency and body-byte budgets.
+- [x] Use one global limit for single-request downloads, with independent per-host limits.
 - [x] Handle manual redirects, explicit request headers, system/disabled proxies, and token cancellation.
 - [ ] Map manifest cookies and CLI/config inputs into request headers and transfer options.
 - [x] Validate selected HTTP(S) URLs and ASCII download names during planning.

@@ -59,6 +59,11 @@ The caller supplies a Tokio runtime and private existing temporary directory.
 CLI commands, retries/resume, segmentation, and installation remain unimplemented.
 Default tests use loopback HTTP servers only.
 
+`DownloadOptions::max_active_files` is the single global concurrency limit; the
+redundant `max_active_requests` field has been removed. Each active file currently
+has one HTTP request. Per-host limits remain separate and the default global
+concurrency remains four.
+
 `ArtifactCache` stores checked artifacts by algorithm and expected digest under an
 explicit private root. Hits are reverified and returned as rewound read-only
 handles. Publication copies into an owned temporary file, verifies and syncs it,

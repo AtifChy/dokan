@@ -26,8 +26,8 @@ pub enum ProxyPolicy {
 /// Initial transport uses one HTTP request per artifact (no byte-range splitting).
 #[derive(Debug, Clone)]
 pub struct DownloadOptions {
+    /// One active HTTP request per file; segmented requests are not implemented.
     pub max_active_files: usize,
-    pub max_active_requests: usize,
     /// Across all ports/schemes for the same normalized URL hostname.
     pub max_requests_per_host: usize,
     pub max_artifacts: usize,
@@ -47,7 +47,6 @@ impl Default for DownloadOptions {
     fn default() -> Self {
         Self {
             max_active_files: 4,
-            max_active_requests: 8,
             max_requests_per_host: 2,
             max_artifacts: 4096,
             max_artifact_bytes: 4 * 1024 * 1024 * 1024, // 4 GiB
@@ -185,7 +184,6 @@ impl Downloader {
 
         if [
             options.max_active_files,
-            options.max_active_requests,
             options.max_requests_per_host,
             options.max_artifacts,
         ]
