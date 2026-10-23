@@ -8,11 +8,11 @@ in [AGENTS.md](AGENTS.md).
 
 The workspace declares Rust 1.90 or newer with edition 2024. Locked workspace
 tests pass on Rust 1.90.0 for x86_64-pc-windows-msvc (2026-10-23). Windows is the
-primary runtime target; automated minimum-compiler and additional-target CI
+primary runtime target. automated minimum-compiler and additional-target CI
 remain pending.
 
 Use the committed lockfile. The commands below assume dependencies are already
-cached. An initial dependency fetch requires network access; do not remove
+cached. An initial dependency fetch requires network access. do not remove
 `--locked` merely to make an unexpected dependency change pass.
 
 ```powershell
@@ -23,27 +23,33 @@ cargo clippy -p dokan-core --all-targets --locked --offline -- -D warnings
 cargo clippy --workspace --all-targets --locked --offline -- -D warnings
 ```
 
-The current checkout has 218 passing tests on Windows (2026-10-23), including
+The current checkout has 240 passing tests on Windows (2026-10-23), including
 local sources, dependency graphs, digests, download filenames, verification
 policy, concurrent loopback downloads, checked caching, ZIP staging and the
 combined pipeline and core bucket lifecycle/storage. Bucket tests construct local
 Git repositories through git2, require no Git executable and make no remote
-requests. Building bundled libgit2 requires the native C toolchain. Cache process
+requests. Core installation tests exercise download, checked cache, staging,
+activation/removal and offline reuse. Installation state tests
+exercise deliberate abrupt-process exit at each journal mutation boundary.
+Building bundled libgit2 requires the native C toolchain. Cache process
 tests launch this suite's own test executable,
 including an intentional abrupt-exit fixture. Windows reparse tests use NTFS
 junctions in owned temporary roots without admin elevation. Download tests bind ephemeral loopback ports and use explicit disabled
-proxy settings; they require local socket access but never contact upstream
+proxy settings. they require local socket access but never contact upstream
 services. Tests do not modify the process proxy environment or user Scoop root.
+The separate CLI reference adds source management, root selection, cached search
+and portable-command binary tests. Its dependency and lockfile changes are also
+guide-only. The active CLI remains unchanged until the user implements the guide.
 Catalog tests cover direct/cached parity, loose metadata, nested precedence,
 Git/local edits, format migration, corrupt rows/databases, byte budgets and NTFS
 junctions. A Windows test denies reads on recipe files to prove that warm search
 uses cached rows. Deterministic source changes verify that failed indexing keeps
 the committed generation. Cache tests write only owned temporary paths and make
-no remote requests. Workspace strict Clippy now passes; retain `-D warnings`.
+no remote requests. Workspace strict Clippy now passes. retain `-D warnings`.
 
 ## Choosing checks
 
-- Parser/model change: run the affected manifest/entry/schema tests and core lint;
+- Parser/model change: run the affected manifest/entry/schema tests and core lint.
   run broader checks when public types or CLI consumers change.
 - CLI behavior change: run binary integration tests and relevant parser tests.
 - Future transfer/extraction/state change: test failure, cancellation, and recovery
@@ -56,11 +62,21 @@ details. Preserve exact argument/script/template strings. Default tests must not
 install applications, run manifest hooks, contact real remote services, or modify
 existing Scoop installations.
 
+## Rust skills checks
+
+```powershell
+cargo clippy --workspace --all-targets --all-features --locked --offline -- -D warnings -W clippy::redundant_clone -W clippy::needless_collect
+```
+
+Read [RUST_REVIEW.md](RUST_REVIEW.md) for the reviewed scope, fixes, justified
+exceptions and remaining limits. No coverage percentage or performance improvement
+is claimed without measurement.
+
 ## Changes and documentation
 
 - Keep CLI parsing/output separate from engine behavior.
 - Preserve the promised Scoop command/flag surface. Track syntax and execution
-  separately; generated help does not establish runtime support.
+  separately. generated help does not establish runtime support.
 - Explain new dependency features and runtime/platform/build implications.
 - Update the relevant TODO items and public behavior documentation with a change.
 - Keep ignored `work/` scratch files and build output out of commits.
@@ -68,4 +84,4 @@ existing Scoop installations.
   dependencies`, `fix(core): preserve architecture URL fallback`, or
   `docs: document implementation milestones`.
 - Keep commits focused and report tests actually run. A normal task does not
-  authorize pushing or publishing; follow the user's requested Git scope.
+  authorize pushing or publishing. follow the user's requested Git scope.

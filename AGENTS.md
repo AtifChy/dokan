@@ -10,6 +10,9 @@
   update the plan/architecture only when the direction or boundary changes.
 - Keep parsing/modeling, schema validation, and runtime execution distinct.
   Never mark a feature implemented merely because it has a type or CLI option.
+- CLI feature work is guide-based by default. Preserve runnable reference code
+  under ignored `work/` and let the user implement it in `dokan-cli`. Apply CLI
+  source/dependency changes only when the user explicitly asks to apply them.
 - Prioritize the core. Preserve Scoop subcommands/flags, but do not reproduce
   case-insensitive command names, /? help, or --% semantics.
 - Do not introduce a plan CLI command. Keep operation planning in the core.
@@ -17,6 +20,7 @@
 
 ## Architecture and Rust conventions
 
+- Avoid semicolons in comments and user-facing messages.
 - Keep dependency direction `dokan-cli -> dokan-core`. The core must not depend
   on Clap, print, prompt, exit, or select global configuration implicitly.
 - Use Clap derives for arguments, validation, help, and completion metadata.

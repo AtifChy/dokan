@@ -1,12 +1,12 @@
 # Implementation checklist
 
-Progress reviewed 2026-10-23; initial scaffold: `51f44f8`. Status is based on this
+Progress reviewed 2026-10-23. initial scaffold: `51f44f8`. Status is based on this
 checkout, not earlier conversation claims, ignored `work/` projects, or other
 copies of Dokan.
 
 Checked items describe implemented behavior. An unchecked item is unfinished,
 including partially implemented features. Parsing a field does not implement its
-installation behavior. Keep this file as the single completion checklist;
+installation behavior. Keep this file as the single completion checklist.
 [PLAN.md](PLAN.md) gives ordering and acceptance criteria.
 
 ## Workspace and existing behavior
@@ -15,7 +15,7 @@ installation behavior. Keep this file as the single completion checklist;
 - [x] Separate `dokan-core` library and `dokan-cli` executable.
 - [x] Use directory-based `mod.rs` roots for modules with child files.
 - [x] Shared dependency versions and committed Cargo.lock.
-- [x] Core uses Serde/serde_json and thiserror; CLI uses Clap derives.
+- [x] Core uses Serde/serde_json and thiserror. CLI uses Clap derives.
 - [x] Generated CLI help and version handling.
 - [x] Local `inspect --manifest <path>` in text and JSON forms.
 - [x] Explicit operation failure for commands whose execution is unimplemented.
@@ -52,16 +52,16 @@ installation behavior. Keep this file as the single completion checklist;
 ### Field coverage versus runtime work
 
 Every field below has a source representation. The final column remains future
-work; it is not implied by the parsing checkboxes above.
+work. it is not implied by the parsing checkboxes above.
 
 | Fields | Current representation | Runtime work remaining |
 | --- | --- | --- |
-| `version`, `description`, `homepage`, `license` | Typed metadata; normalized report | Version policy, source selection, homepage action |
-| `$schema`, `##`, `_comment` | Typed source data | No execution expected; optional editing/validation tools |
+| `version`, `description`, `homepage`, `license` | Typed metadata. normalized report | Version policy, source selection, homepage action |
+| `$schema`, `##`, `_comment` | Typed source data | No execution expected. optional editing/validation tools |
 | `cookie` | String-valued source map | Request handling and exact supported value policy |
 | `url`, `hash` | Parsed sources, digests, bounded transfers and checked-only caching | Broader sources/names and CLI transfer execution |
 | `architecture` | Typed branches and inspection fallback | Host detection, explicit selection, emulation/fallback policy |
-| `depends`, `suggest` | Resolved explicit dependency graph; suggestion groups | Installed-state reconciliation, implicit helpers, suggestion presentation |
+| `depends`, `suggest` | Resolved explicit dependency graph. suggestion groups | Installed-state reconciliation, implicit helpers, suggestion presentation |
 | `bin` | Binary paths, aliases, argument strings | Native shims and command ownership |
 | `persist` | Source/target mappings | Moving/linking data, upgrades, uninstall/purge behavior |
 | `env_add_path`, `env_set` | Typed effective values | Process/user/global environment integration and rollback |
@@ -74,9 +74,9 @@ work; it is not implied by the parsing checkboxes above.
 
 ### Remaining schema/conformance decisions
 
-- [ ] Check in the pinned upstream schema and automate comparisons to it; current coverage uses an authored field list and fixture.
+- [ ] Check in the pinned upstream schema and automate comparisons to it. current coverage uses an authored field list and fixture.
 - [ ] Separate tolerant reading from strict schema validation and document when each applies.
-- [ ] Validate version strings against the supported schema/runtime naming rules; do not assume SemVer.
+- [ ] Validate version strings against the supported schema/runtime naming rules. do not assume SemVer.
 - [ ] Validate URI forms, accepted schemes, and template restrictions by context.
 - [x] Parse effective expected digest algorithms and validate encoding/length during planning.
 - [ ] Enforce hash-extraction `mode` and `type` restrictions where appropriate.
@@ -97,7 +97,7 @@ work; it is not implied by the parsing checkboxes above.
 - [ ] Define bucket, cache, staging, apps, persist, shim, and state paths.
 - [ ] Handle Windows path normalization, long paths, case collisions, and invalid components.
 - [ ] Define installed-package records, ownership, and state schema versioning/migration.
-- [ ] Decide file metadata versus SQLite for authoritative state; keep rebuildable indexes separate.
+- [ ] Decide file metadata versus SQLite for authoritative state. keep rebuildable indexes separate.
 - [x] Provide shared/exclusive cache leases and bounded cache-partial recovery.
 - [ ] Define installation process locking and activation journal locations.
 - [ ] Add source/config APIs without initializing global state for help/version.
@@ -117,24 +117,25 @@ work; it is not implied by the parsing checkboxes above.
 - [ ] Reconcile requested packages with installed versions, holds, and sources.
 - [ ] Support remote manifest URLs and version-pinned sources with explicit policies.
 - [x] Add core Git bucket add/update/remove and revision tracking for public HTTPS/local sources, with dirty/history checks and transfer/tree limits.
-- [x] Persist ordered core bucket registrations with atomic replacement and process writer leases; external local-directory removal preserves source files.
-- [ ] Wire bucket lifecycle APIs into CLI commands and choose CLI root precedence.
+- [x] Persist ordered core bucket registrations with atomic replacement and process writer leases. external local-directory removal preserves source files.
+- [ ] Apply the manual guide for bucket lifecycle CLI wiring and root precedence.
 - [ ] Recover interrupted bucket publication/removal and stale registry revisions.
+- [ ] Measure shallow HTTPS clones and preserve fast-forward/history protection before changing clone depth.
 - [x] Search metadata with bounded Rust regex, avoiding installation validation and repeated field decoding.
 - [x] Persist redb/postcard search rows, reconcile Git/local edits and publish rows/revision in one transaction.
 - [x] Recover corrupt/incompatible caches or fall back to fresh metadata, preserving diagnostics and incomplete-result errors.
-- [x] Bound source reads across indexing/fallback; keep database, row and aggregate byte limits distinct.
+- [x] Bound source reads across indexing/fallback. keep database, row and aggregate byte limits distinct.
 - [x] Test cold/warm parity, locked-source hits, schema migration, changed/deleted/renamed paths, corruption, limits and junctions.
-- [ ] Wire core search and cache maintenance into CLI commands.
+- [ ] Apply the manual guide for CLI search and explicit cache maintenance.
 - [ ] Add cache disk quota/age policy and corrupt-database quarantine cleanup.
 
 ## Internal operation planning
 
 - [x] Build partial typed previews from resolved local sources, dependencies, and explicit architecture.
 - [ ] Reconcile plans with observed installed state and produce executable actions.
-- [x] Pair URLs with verification requirements; reject supplied hash-count mismatches when checking ordinary versions.
+- [x] Pair URLs with verification requirements. reject supplied hash-count mismatches when checking ordinary versions.
 - [x] Decode MD5/SHA-1/SHA-256/SHA-512 hashes with field/index/package error context.
-- [x] Keep extraction settings indexed by extracted archive, including empty placeholders; classification is deferred.
+- [x] Keep extraction settings indexed by extracted archive, including empty placeholders. classification is deferred.
 - [x] Resolve HTTP(S) basenames and #/ renames with ASCII Windows-name checks and per-package collisions.
 - [ ] Extend filename/source support and enforce filesystem containment/no-overwrite behavior during staging.
 - [ ] Define host architecture detection and explicit/emulated fallback behavior.
@@ -142,7 +143,7 @@ work; it is not implied by the parsing checkboxes above.
 - [ ] Produce concrete integration actions and check available execution capabilities.
 - [ ] Reject unsupported required behavior before mutating package state.
 - [ ] Capture source identities/revisions and revalidate state before activation.
-- [x] Keep planning an engine API; do not add a `plan` CLI command.
+- [x] Keep planning an engine API. do not add a `plan` CLI command.
 
 ## Downloads and integrity
 
@@ -153,24 +154,27 @@ work; it is not implied by the parsing checkboxes above.
 - [ ] Map manifest cookies and CLI/config inputs into request headers and transfer options.
 - [x] Validate selected HTTP(S) URLs and ASCII download names during planning.
 - [x] Validate redirect schemes/credentials/downgrades and keep the original planned filename.
-- [x] Write only unique temporary files in an existing caller-owned directory; reject unsolicited ranges/encodings.
-- [x] Define private cache-root checks, no-overwrite publication and bounded partial recovery; reject existing links/reparse points.
+- [x] Write only unique temporary files in an existing caller-owned directory. reject unsolicited ranges/encodings.
+- [x] Define private cache-root checks, no-overwrite publication and bounded partial recovery. reject existing links/reparse points.
 - [ ] Harden filesystem operations against hostile concurrent ancestor replacement if shared/untrusted roots become supported.
 - [x] Provide bounded chunk/reader APIs for MD5, SHA-1, SHA-256, and SHA-512 verification.
 - [x] Integrate streaming verification with HTTP completion checks and successful file writes/close.
 - [x] Collect per-artifact results and continue independent requests after failures.
 - [ ] Gate installation on each requested root's complete dependency readiness.
 - [x] Define core planning policy for absent hashes, nightly recipes, and explicit skips with distinct unverified reasons.
-- [ ] Wire CLI skip-hash flags and unverified warnings into future transfer execution.
+- [x] Record core portable-install unverified reasons.
+- [ ] Apply the guide for CLI skip-hash mapping and warnings.
 - [x] Write partial downloads privately, attempt cleanup after orderly failure/cancellation, and return completed file ownership.
 - [x] Publish completed checked cache entries after revalidation and file sync, retaining the original download on cache errors.
 - [x] Identify cache entries by typed algorithm/digest and reverify hits using the same returned read-only handle.
 - [x] Implement core use/refresh/bypass modes, explicit entry eviction, and bounded interrupted-publication cleanup.
 - [x] Bypass unverified artifacts rather than treating nightly/missing/skipped downloads as checked cache hits.
-- [ ] Map CLI force/no-cache flags to operation policy; avoid opening a cache for full CLI bypass.
+- [x] Honor core portable-install cache bypass without constructing ArtifactCache.
+- [ ] Apply the guide for CLI no-cache policy mapping.
+- [ ] Map future force/refresh flags to supported update/download operation policy.
 - [ ] Define unverified-cache freshness/provenance if persistent reuse is added.
 - [ ] Add total cache quota/age eviction and cache CLI listing/statistics.
-- [ ] Recover orphan download/staging directories after abrupt process termination; cache recovery handles only cache partials.
+- [ ] Recover orphan download/staging directories after abrupt process termination. cache recovery handles only cache partials.
 - [ ] Define retry/resume rules that cannot silently trust corrupt partial data.
 - [x] Test timeout, truncation, digest mismatch, byte limits, redirects, cancellation, and independent completion on loopback.
 - [x] Test cache corruption, concurrent publication, Windows junction rejection, cross-process leases and abrupt-exit partial recovery offline.
@@ -180,26 +184,30 @@ work; it is not implied by the parsing checkboxes above.
 
 - [x] Implement blocking classic ZIP Stored/Deflate and plain-file staging into owned temporary directories.
 - [ ] Support ZIP64, encrypted/multipart/SFX archives, Unicode names and additional archive formats explicitly.
-- [x] Apply extract_dir/extract_to in archive order, including blank slots; plain files consume no slot.
+- [x] Apply extract_dir/extract_to in archive order, including blank slots. plain files consume no slot.
 - [x] Reject traversal, absolute/drive/UNC paths, alternate streams, device names, ZIP links/special files and existing reparse-point roots within the private-root contract.
-- [x] Reject file/directory/case collisions, missing wrappers and duplicate output names before creating a stage; create files without overwriting.
+- [x] Reject file/directory/case collisions, missing wrappers and duplicate output names before creating a stage. create files without overwriting.
 - [x] Bound input/expanded bytes, classic ZIP directory allocation, entry/node counts, path bytes and depth across a package.
 - [ ] Define archive detection and additional backends: 7z/tar variants, MSI, Inno Setup.
-- [x] Expose synchronous cache/staging APIs for caller-bounded blocking workers; never spawn extraction on network pollers implicitly.
-- [x] Attempt owned TempDir cleanup on errors, token cancellation and owner drop; preserve input/cache/active installation paths.
+- [x] Expose synchronous cache/staging APIs for caller-bounded blocking workers. never spawn extraction on network pollers implicitly.
+- [x] Attempt owned TempDir cleanup on errors, token cancellation and owner drop. preserve input/cache/active installation paths.
 
 ## Installation state, updates, and recovery
 
-- [ ] Install a first supported portable package into an isolated Dokan root.
-- [ ] Write installed manifest/source/version/architecture records atomically.
+- [x] Install a first supported portable package into an isolated Dokan root.
+- [x] Write installed manifest/source/version/architecture records atomically.
 - [ ] Create and manage current-version links with Windows-compatible behavior.
-- [ ] Journal activation and destructive operations before mutation.
-- [ ] Use a short activation lock; download/extract outside that lock.
-- [ ] Recover after process termination at each mutation boundary.
-- [ ] Implement uninstall, purge, upgrade, downgrade, reset, and old-version cleanup.
+- [x] Journal activation and destructive operations before mutation.
+- [x] Use a short activation lock. download/extract outside that lock.
+- [x] Recover after process termination at each mutation boundary.
+- [x] Implement core journaled portable removal and installed listing/lookup.
+- [ ] Apply the manual guide for install/uninstall/list/prefix CLI callers.
+- [ ] Implement upgrade, downgrade, reset and old-version cleanup.
 - [ ] Preserve holds and persistent data across updates.
 - [ ] Define global installation/elevation boundaries without silently changing user roots.
-- [ ] Preserve unknown installed-state fields and migrate supported state versions.
+- [x] Retain unknown installed-record fields and reject unsupported schema versions.
+- [ ] Migrate supported installed-state versions.
+- [ ] Recover orphan preparations and operation workspaces without committed intent.
 
 ## Application integration and script compatibility
 
@@ -218,31 +226,33 @@ work; it is not implied by the parsing checkboxes above.
 
 - [x] Keep Clap definitions as the parser/help source of truth.
 - [x] Use typed architecture values and a separate core architecture type.
-- [x] Keep `inspect` as an existing development extension; do not add a plan command.
+- [x] Keep `inspect` as an existing development extension. do not add a plan command.
 - [ ] Check in a pinned Scoop command/flag contract and test parser parity.
-- [ ] Register `cleanup`; CleanupArgs currently exists without a command variant.
-- [ ] Fix `info` help to match its actual pending execution status, then wire the core API.
-- [ ] Audit config read/set syntax; the current required ConfigAction blocks ordinary forms.
+- [ ] Register `cleanup`. CleanupArgs currently exists without a command variant.
+- [ ] Apply the guide for accurate info help and registered/local recipe info/cat.
+- [ ] Extend info/cat compatibility to required installed-state and remote-source behavior.
+- [ ] Audit config read/set syntax. the current required ConfigAction blocks ordinary forms.
 - [ ] Audit all short/long flags, nested actions, positionals, and architecture aliases/case handling.
 - [ ] Add shell completion with clap_complete when completion work begins.
 - [ ] Define stable exit codes, progress/output behavior, no-color/noninteractive handling, and error context.
 - [x] Test text/JSON broken-pipe classification without masking core read failures.
-- [ ] Add binary tests for help/version, invalid arguments, pending operations, and closed JSON output pipes.
+- [ ] Apply the guide's binary tests for help/version, invalid arguments, pending operations and closed JSON output.
+- [ ] Apply the guide's tested bucket/discovery and portable CLI workflows.
 
 The table records runtime support, not just whether Clap recognizes a name.
 Every unchecked runtime row needs implementation and command-level tests.
 
 | Command | Current syntax | Runtime |
 | --- | --- | --- |
-| `inspect` | Defined; local path, text/JSON | Implemented |
+| `inspect` | Defined. local path, text/JSON | Implemented |
 | `help`, root help/version | Generated by Clap | Implemented |
 | `alias` | Defined | Pending |
-| `bucket` | Defined | Pending |
+| `bucket` | Defined | Pending. Tested manual reference available |
 | `cache` | Defined | Pending |
-| `cat` | Defined | Pending |
+| `cat` | Defined | Pending. Tested manual reference available |
 | `checkup` | Defined | Pending |
 | `cleanup` | Missing command variant | Pending |
-| `config` | Defined; read/set syntax needs repair | Pending |
+| `config` | Defined. read/set syntax needs repair | Pending |
 | `create` | Defined | Pending |
 | `depends` | Defined | Pending |
 | `download` | Defined | Pending |
@@ -250,17 +260,17 @@ Every unchecked runtime row needs implementation and command-level tests.
 | `hold` | Defined | Pending |
 | `home` | Defined | Pending |
 | `import` | Defined | Pending |
-| `info` | Defined; help overstates support | Pending |
-| `install` | Defined | Pending |
-| `list` | Defined | Pending |
-| `prefix` | Defined | Pending |
+| `info` | Defined | Pending. Tested manual reference available |
+| `install` | Defined | Pending. Tested manual reference available |
+| `list` | Defined | Pending. Tested manual reference available |
+| `prefix` | Defined | Pending. Tested manual reference available |
 | `reset` | Defined | Pending |
-| `search` | Defined | Pending |
+| `search` | Defined | Pending. Tested manual reference available |
 | `shim` | Defined | Pending |
 | `status` | Defined | Pending |
 | `unhold` | Defined | Pending |
-| `uninstall` | Defined | Pending |
-| `update` | Defined | Pending |
+| `uninstall` | Defined | Pending. Tested manual reference available |
+| `update` | Defined | Pending. Tested manual reference available |
 | `virustotal` | Defined | Pending |
 | `which` | Defined | Pending |
 
@@ -277,8 +287,16 @@ Every unchecked runtime row needs implementation and command-level tests.
 - [ ] Generate and validate candidate manifests without changing installed packages.
 - [ ] Test source changes, missing versions, malformed feeds, and unsupported rules.
 
-These follow a working package installation core; parsing the recipes is already
+These follow a working package installation core. parsing the recipes is already
 implemented, while release-discovery execution is not an installation prerequisite.
+
+## Rust skills review
+
+- [x] Review ownership, typed errors, enum state, async boundaries and deterministic tests against the supplied Rust skills.
+- [x] Keep artifact cleanup ownership with cache/download inputs and move resolved recipes into the engine.
+- [x] Remove repeated per-artifact plan construction during cache publication.
+- [x] Pair verifier requirements with hash state in one enum.
+- [ ] Measure representative release workloads before further hashing/transport optimization.
 
 ## Verification, performance, and release readiness
 
@@ -293,7 +311,8 @@ implemented, while release-discovery execution is not an installation prerequisi
 - [x] Streaming vectors, chunk boundaries, mismatch, read failure, bypass, and size-limit regressions.
 - [x] Workspace strict Clippy and formatting passed on 2026-10-23.
 - [x] Concurrent transfer limits, fairness, redirects, local failures, retention, and temporary ownership regressions.
-- [x] Most recent recorded workspace test run: 218 passing tests on Windows, 2026-10-23.
+- [x] Most recent active workspace test run: 240 passing tests on Windows, 2026-10-23.
+- [x] Preserve the separately tested CLI reference with 253 workspace tests.
 - [ ] Extend parser tests with the pinned upstream contract and representative real recipes.
 - [ ] Add fuzz/property tests at manifest, path, archive, and state boundaries where useful.
 - [ ] Test Windows activation, locked files, permissions, links, and antivirus-related failures.
@@ -302,8 +321,8 @@ implemented, while release-discovery execution is not an installation prerequisi
 - [ ] Add broader filesystem mutation/writeback failure injection.
 - [ ] Establish cold/warm startup, parsing, lookup, transfer, extraction, and activation benchmarks.
 - [ ] Record peak memory, dependency/build footprint, and representative Windows workloads.
-- [ ] Measure concurrency defaults; do not infer speed from async use or enum layout alone.
+- [ ] Measure concurrency defaults. do not infer speed from async use or enum layout alone.
 - [ ] Document installation, configuration, supported manifest features, migration, and recovery.
 - [ ] Build/package supported Windows targets and verify artifact checksums.
 - [ ] Define bootstrap, release versioning, changelog, signing, and self-update distribution.
-- [ ] Publish only when explicitly requested; keep release limitations accurate.
+- [ ] Publish only when explicitly requested. keep release limitations accurate.

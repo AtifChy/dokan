@@ -10,57 +10,65 @@ cargo run -p dokan-cli -- inspect --manifest .\app.json --json
 ```
 
 Omit `--json` for readable output. Inspection reads a local manifest and never
-executes scripts or downloads artifacts. Other package-management commands remain
-unimplemented. There is no `plan` CLI command.
+executes scripts or downloads artifacts. The active CLI currently runs only
+`inspect` and generated help/version. Other declared commands return an explicit
+unimplemented-operation error. There is no `plan` CLI command.
+
+Bucket/search and portable-install CLI wiring is supplied separately as a manual
+guide with tested reference code. The user applies those CLI changes. Core APIs
+and core tests described below are implemented in this checkout.
 
 The core library also supports explicitly registered local buckets, validated
 bare/qualified package requests, and stable dependency-first graphs with cycle,
 source-conflict, and resource-limit checks. Architecture-specific previews pair
 URLs and optional hashes, preserve extraction settings, and report required
-integration capabilities. These remain partial plans: integration actions, installed-state reconciliation,
-activation, and CLI execution are still future work.
+integration capabilities. The portable executor supports dependency-free recipes
+without integration. Dependency graph execution and integration actions remain
+pending even though the planner can describe their requirements.
 
 `BucketStore` now persists ordered registrations under an explicit caller-supplied
 root. It registers external local directories by reference, or clones public
 HTTPS/local Git sources using git2 without a Git executable. Managed buckets
 support fast-forward refresh and removal, with protection for dirty, detached or
 locally committed checkouts. Registry writes use an exclusive process lease and
-atomic replacement; normal publication/removal failures attempt rollback.
+atomic replacement. normal publication/removal failures attempt rollback.
 Git transfer/tree budgets are explicit. Crash recovery and a transaction spanning
 both registry and checkout remain pending. The bundled known list currently
-contains `main` and `extras`; bucket CLI commands are not wired yet.
+contains `main` and `extras`. Core callers explicitly refresh the derived search
+index after source mutations. The CLI reference demonstrates that orchestration.
 
-git2 uses bundled libgit2 with HTTPS enabled and needs a native C toolchain/zlib;
+git2 uses bundled libgit2 with HTTPS enabled and needs a native C toolchain/zlib.
 Windows HTTPS uses WinHTTP. SSH/libssh2 and vendored OpenSSL are disabled.
 The core now searches modern, legacy and nested buckets through
 `LocalRepository::search`. It decodes only names, opaque versions, descriptions
 and binary filenames/stems/aliases, including architecture branches. Queries are
-bounded case-insensitive Rust regexes; search never validates installation
+bounded case-insensitive Rust regexes. search never validates installation
 recipes or runs hooks. Malformed JSON/read failures remain diagnostics alongside
-valid results. Flat manifests win over nested names; nested ambiguity is an error.
+valid results. Flat manifests win over nested names. nested ambiguity is an error.
 
 `BucketStore::search_cached` uses redb (`std`) and postcard (`alloc`) for derived
 per-bucket metadata under `search-v1/<bucket>.redb`. Warm calls enumerate file
 metadata but never open recipe files. Git tree diffs and size/modified/created
-stamps select changed rows to parse; rows and indexed revision commit together.
+stamps select changed rows to parse. rows and indexed revision commit together.
 `refresh_search_cache` explicitly reconciles one bucket, independently of other
 registrations, and `remove_search_cache` removes only its owned database file.
-Core bucket add/update do not implicitly index. CLI search remains pending.
+Core bucket add/update do not implicitly index. CLI search wiring remains in the
+manual reference.
 
-Corrupt caches rebuild; unavailable/busy caches warn through returned notices and
+Corrupt caches rebuild. unavailable/busy caches warn through returned notices and
 fall back to fresh metadata scans. Source I/O failures abort publication, and a
 source change during indexing preserves the committed cache. The file-stamp
 policy detects ordinary edits, not deliberate edits preserving size/timestamps.
 Future installation must reread/validate source. One bounded reader accounts for
 actual source bytes across indexing and fallback. Cache schema 2 rebuilds older
-rows; its version is independent of inspection and artifact-plan report schemas.
+rows. its version is independent of inspection and artifact-plan report schemas.
 redb has an 8 MiB page-cache budget per opened bucket, plus inventory/decoded
-allocations; no total heap cap or performance claim is implied. Cache disk quota,
+allocations. no total heap cap or performance claim is implied. Cache disk quota,
 quarantine cleanup and immutable source generations remain pending.
 
 Planning parses expected MD5, SHA-1, SHA-256, and SHA-512 digests into fixed-size
 arrays using `hex`, checks their encoding/length, and retains contextual errors.
-Bare hashes mean SHA-256. Inspection preserves the original strings; plan JSON
+Bare hashes mean SHA-256. Inspection preserves the original strings. plan JSON
 normalizes expected digests to `algorithm:lowercase_hex`.
 
 `ArtifactVerifier` accepts byte chunks and verifies MD5, SHA-1, SHA-256, or SHA-512
@@ -77,12 +85,13 @@ a verified or explicitly unverified result, and retains independent successes
 when another artifact fails. Manual redirects preserve the original local name,
 reenter host budgets, reject HTTPS downgrades, and drop custom headers across
 origins. Cancellation, timeouts, and system/disabled proxy selection are explicit.
-Returned temporary files are deleted on owner drop; this is not a durable cache.
+Returned temporary files are deleted on owner drop. this is not a durable cache.
 The caller supplies a Tokio runtime and private existing temporary directory.
-CLI commands, retries/resume, segmentation, and installation remain unimplemented.
+The portable executor connects these transfers to installation. Standalone download
+commands, retries/resume and segmentation remain unimplemented.
 Default tests use loopback HTTP servers only.
 
-`DownloadOptions::max_active_files` is the single global concurrency limit; the
+`DownloadOptions::max_active_files` is the single global concurrency limit. the
 redundant `max_active_requests` field has been removed. Each active file currently
 has one HTTP request. Per-host limits remain separate and the default global
 concurrency remains four.
@@ -92,7 +101,7 @@ explicit private root. Hits are reverified and returned as rewound read-only
 handles. Publication copies into an owned temporary file, verifies and syncs it,
 then persists without overwriting an existing entry. Refresh/bypass modes,
 explicit eviction, shared process leases, and bounded orphan-partial recovery are
-core APIs. Missing-hash/nightly/skipped artifacts bypass caching; no freshness
+core APIs. Missing-hash/nightly/skipped artifacts bypass caching. no freshness
 policy is implied for mutable URLs. Cache entries are rebuildable, not installed
 state. File-content sync does not guarantee directory durability after power loss.
 
@@ -100,7 +109,7 @@ state. File-content sync does not guarantee directory durability after power los
 staging ZIP and plain-file payloads into an owned temporary directory. It applies
 `extract_dir`/`extract_to` in archive order, rejects unsafe Windows paths, links,
 case collisions and overwrites, and bounds metadata, input/output bytes, entries,
-nodes and paths. Only Stored/Deflate classic ZIP with ASCII names is supported;
+nodes and paths. Only Stored/Deflate classic ZIP with ASCII names is supported.
 ZIP64, encrypted/split/self-extracting archives and additional archive backends
 remain pending. Cancellation and failures clean up owned staging data on normal
 unwinding. Cache and staging are blocking APIs: callers bound their workers and
@@ -111,25 +120,79 @@ stops the loopback server, reopens the cache and stages its payload offline.
 
 `plan()` and dependency-graph `plans()` default to `VerificationPolicy::Check`.
 Their `*_with_policy()` counterparts accept an explicit policy. Ordinary supplied
-hashes require verification; missing hashes, exact case-insensitive `nightly`
+hashes require verification. missing hashes, exact case-insensitive `nightly`
 versions, and `VerificationPolicy::Skip` carry distinct unverified reasons.
-Nightly/skip bypass hash parsing and count checks; URL, filename, collision, and
+Nightly/skip bypass hash parsing and count checks. URL, filename, collision, and
 extraction validation still apply. Each dependency uses its own version. These
-are requirements for future execution, not completed verification results; CLI
-skip flags are not wired to execution yet.
+are requirements for execution, not completed verification results. The core
+accepts explicit verification policy. CLI flag mapping is in the manual reference.
 
 Planning also uses `url` and `percent-encoding` to prepare HTTP(S) request URLs
 and local download names. It honors `#/filename` overrides, removes request
 fragments, decodes names once, and rejects Windows-reserved names and duplicate
 destinations within a package. The initial policy supports ASCII basenames of
-1–255 bytes; other source schemes, embedded credentials, and Unicode filenames
-remain unsupported. These crates add IDNA/ICU dependencies; their cost is recorded
+1–255 bytes. other source schemes, embedded credentials, and Unicode filenames
+remain unsupported. These crates add IDNA/ICU dependencies. their cost is recorded
 in Cargo.lock, with no performance claim implied.
 
 Plan JSON uses schema version **3**, replacing each artifact's optional `hash`
 with `verification`: either `mode: "verify"` with an expected digest, or
 `mode: "unverified"` with a reason. It retains the original recipe URL and
 structured `source.request_url` and `source.filename`.
+
+## Portable installation core
+
+`PortableInstaller` connects captured/local recipes to download, verification,
+checked caching, ZIP/plain-file staging and journaled directory activation.
+`InstallationRoot` exposes installed-package listing, lookup, removal and recovery.
+The caller supplies an explicit private root, a Tokio runtime, limits and a
+cancellation token. No core API chooses a global configuration or prints output.
+
+Use dependency-free recipes without hooks, binaries/shims, persistence,
+environment, shortcuts, modules or installers. Required unsupported behavior,
+cookies, installation notes and unknown execution extensions fail before transfer.
+`install_loaded` consumes captured manifests without rereading changed recipe files.
+
+The root supplied to InstallationRoot contains:
+
+```text
+private-root/
+  .dokan-root
+  apps/portable/
+    payload/
+    manifest.json
+    install.json
+  .dokan-v1/
+    lock
+    journal.json
+    transactions/
+    work/
+    cache/artifacts-v1/
+```
+
+The root must be empty or carry the recognized ownership marker. Foreign files
+and reparse points are refused. Versions remain opaque metadata and never become
+path components. Schema-1 records capture name/version/architecture, source path,
+generation, captured-manifest SHA-256 and explicit unverified reasons. Records,
+captured recipe and payload publish in one directory rename. The prefix points
+directly to payload. Current-version links, upgrades/reset and migrations remain
+pending.
+
+Missing artifacts download concurrently. Every outcome settles before successful
+independent packages stage and activate. A failed artifact blocks its own package.
+Successful downloads remain cacheable even if another artifact blocks that package.
+Cache bypass avoids constructing ArtifactCache. Verification skip remains explicit
+in installed records. Blocking preparation/cache/staging/state phases run on
+bounded, awaited blocking workers.
+
+Journal intent precedes activation/removal. Recovery reconciles matching intent
+under the short activation lease. Tests cover abrupt exits at each recorded
+boundary, partial deletion, locked Windows files, corruption and junctions.
+Power-loss durability and orphan preparation/work cleanup remain pending.
+
+No new core dependency is required. CLI runtime, Ctrl-C handling, root selection
+and command output are documented in the separate manual reference and are not
+active CLI features. See [RUST_REVIEW.md](RUST_REVIEW.md) for review evidence.
 
 ## Scoop schema coverage
 
@@ -167,9 +230,9 @@ Remaining schema differences include:
 inspection report. `LoadedManifest::document()` retains original JSON values,
 but not source whitespace or key order. Inputs are limited to 1 MiB.
 
-Inspection JSON uses schema version **2**. Downloads contain URL/hash lists;
+Inspection JSON uses schema version **2**. Downloads contain URL/hash lists.
 `installation` contains effective settings for `default` and each architecture.
-Architecture properties inherit root values individually; objects replace whole
+Architecture properties inherit root values individually. objects replace whole
 properties rather than merging their members. `unknown_fields` contains extension
 paths. Normalized reports include license, binaries, persistence, environment and
 extraction settings, shortcuts, scripts, suggestions, notes, modules, and update

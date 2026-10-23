@@ -18,28 +18,38 @@ flowchart LR
     Plan --> Transfer[Bounded HTTP transfers]
     Transfer --> Cache[Checked artifact cache]
     Cache --> Staging[Private ZIP/plain-file staging]
+    CoreCaller[Explicit core caller] --> Executor[Portable installation executor]
+    Repository --> Executor
+    Executor --> Transfer
+    Executor --> Staging
+    Staging --> Activation[Journaled directory activation and installed records]
 ```
 
 The workspace contains two crates. `dokan-core` provides local bucket lookup,
 explicit dependency resolution, partial installation previews, and bounded native
 HTTP(S) batch transfers into disposable temporary files. Transfer callers provide
-a Tokio runtime; the core does not initialize one implicitly. Explicit blocking
+a Tokio runtime. the core does not initialize one implicitly. Explicit blocking
 APIs also provide checked artifact caching and private ZIP/plain-file staging.
-The search database is rebuildable metadata; recipe process execution, activation
-and installed-state storage remain unimplemented.
-`dokan-cli` dispatches only inspect plus generated help/version; other declared
-commands return an unimplemented-operation error.
+The search database is rebuildable metadata. Portable installed records and
+activation journals are authoritative state. Recipe process execution and package
+integration remain unimplemented.
+`dokan-cli` runs inspect and generated help/version. Other declared commands
+return an unimplemented-operation error. The complete bucket/discovery and portable
+CLI adapters are preserved separately as a manual implementation reference.
+The core executor remains implemented and receives explicit roots and recipes.
 
 The core `BucketStore` takes an explicit root and stores an ordered schema-1
 registry in `buckets.json`, with managed checkouts in `buckets/<name>`. Native
 git2/libgit2 handles public HTTPS/local cloning and fast-forward-only refresh.
-Writer leases serialize mutations; registry replacement is atomic, and normal
+Writer leases serialize mutations. registry replacement is atomic, and normal
 publication/removal failures attempt rollback. External local buckets are
 registered by reference and their source files are preserved on removal. Git
 tree/transfer budgets and dirty/history checks protect managed operations.
-Checkout and registry updates are not a single crash-safe transaction. CLI wiring
-and bucket crash recovery remain pending. Core metadata search and redb/postcard
-cache reconciliation are implemented separately from bucket mutation.
+Checkout and registry updates are not a single crash-safe transaction. bucket
+crash recovery remains pending. Core metadata search and redb/postcard cache
+reconciliation are separate from bucket mutation. The CLI reference explicitly
+maintains the derived index after mutations, preserves independent refresh
+successes and keeps output failures distinct. That adapter is not active CLI code.
 
 | File/module | Responsibility |
 | --- | --- |
@@ -69,13 +79,16 @@ cache reconciliation are implemented separately from bucket mutation.
 | `crates/dokan-cli/src/cli.rs` | Typed argument tree, architecture spelling/aliases, generated help |
 | `crates/dokan-cli/src/inspection.rs` | Text/JSON serialization to locked stdout |
 | `crates/dokan-cli/src/main.rs` | Dispatch and exit handling |
+| `crates/dokan-core/src/installation/engine.rs` | Owned recipe/artifact orchestration through bounded network and blocking phases |
+| `crates/dokan-core/src/installation/state.rs` | Marked root, schema-1 records, activation/removal journal and recovery |
+| `crates/dokan-core/src/installation/fs.rs` | Bounded state reads/tree traversal, containment and filesystem publication |
 | `crates/dokan-cli/src/error.rs` | CLI output/core errors and broken-pipe classification |
 
 ## Source model and reports
 
 `LoadedManifest` retains both the original JSON values and an owned typed model.
 `manifest()` exposes the latter for engine use. `info()` builds a normalized,
-owned summary; the executor should not be built by reparsing that summary.
+owned summary. the executor should not be built by reparsing that summary.
 
 The parser represents the named fields of the pinned Scoop schema, but only
 implements some constraints. Unknown fields remain available through extension
@@ -87,7 +100,7 @@ Objects such as installer and environment maps replace complete properties.
 This is not host-architecture detection or package eligibility selection.
 Script and template values remain literal. Binary, shortcut, and persistence
 positions are normalized after shape checks. JSON report schema 2 uses
-`downloads`, `installation`, and `unknown_fields`; it is separate from the Scoop
+`downloads`, `installation`, and `unknown_fields`. it is separate from the Scoop
 input schema and is not an executable plan format.
 
 ## Intended engine pipeline
@@ -105,7 +118,7 @@ flowchart LR
 
 Local source lookup, explicit dependency resolution, partial planning, native
 HTTP(S) transfers, checked caching and ZIP/plain-file staging exist. Activation,
-installed state, integration and CLI execution remain planned. Ordering is refined by lifecycle requirements;
+broader installed-state reconciliation and integration remain planned. Ordering is refined by lifecycle requirements.
 in particular, scripts/integration must be represented in the plan rather than
 bolted on after activation. Full Scoop hook ordering needs compatibility tests.
 
@@ -116,45 +129,45 @@ on. Revalidate those observations before changing active state.
 
 Current lookup tries registered buckets in order, or only the explicitly named
 bucket. It supports modern `bucket/`, legacy roots and bounded nested discovery.
-Flat recipes take precedence; ambiguous nested identities fail. Resolution loads
+Flat recipes take precedence. ambiguous nested identities fail. Resolution loads
 each identity once per operation, preserves dependency
 order, and rejects cycles or conflicting bucket sources for one install name.
 Default limits are 1,024 unique packages and 16,384 dependency edges.
 
-`ResolvedGraph` owns manifests; its plans borrow strings and retain bucket IDs
+`ResolvedGraph` owns manifests. its plans borrow strings and retain bucket IDs
 and source paths. Planning takes an explicit architecture, falls back per property
 to root fields, and never silently chooses another CPU branch. When checking
-ordinary versions, supplied hashes must match URL count; absent hashes remain
+ordinary versions, supplied hashes must match URL count. absent hashes remain
 explicit. Nightly/skip policies bypass hash interpretation and count checks.
-Extraction slots are retained for archive order; filenames are resolved, while
+Extraction slots are retained for archive order. filenames are resolved, while
 archive classification is deferred.
 
 Each artifact retains its borrowed recipe URL and owns a `DownloadSource` with
 a fragment-free parsed request URL and validated basename. URL/percent decoding
-uses `url` and `percent-encoding`; names are decoded once and compared by ASCII
+uses `url` and `percent-encoding`. names are decoded once and compared by ASCII
 case within one package. Source errors retain field/index/package context. The
 initial policy permits HTTP(S), excludes embedded URL credentials, and accepts
 ASCII basenames of 1–255 bytes. Unicode filename comparison and broader source
 support remain pending. No filesystem safety or no-overwrite guarantee is implied
-by name validation; staging must enforce those at file creation.
+by name validation. staging must enforce those at file creation.
 
 Plan report schema 3 retains structured source data and replaces optional hashes
-with verification requirements; inspection remains schema 2 with its existing
+with verification requirements. inspection remains schema 2 with its existing
 shape. The two reports have independent contracts. URL parsing
-adds IDNA/ICU dependencies to the lockfile; it adds no network client or runtime.
+adds IDNA/ICU dependencies to the lockfile. it adds no network client or runtime.
 
 Checked artifact hashes are owned `ExpectedDigest` values with fixed-size arrays.
 The planner validates effective digest syntax/length after count checks and wraps
-`DigestParseError` with field/index context. Hex conversion uses the `hex` crate;
+`DigestParseError` with field/index context. Hex conversion uses the `hex` crate.
 its error remains available in the source chain. Source/inspection strings remain
 literal, while required expected digests serialize as canonical prefixed hex
 strings. Parsing expected bytes remains separate from runtime comparison.
 
 `VerificationPolicy::Check` is the default for `plan()` and graph `plans()`.
 The explicit `*_with_policy()` APIs accept `Check` or operation-wide `Skip`.
-`ArtifactVerification::Verify` owns the expected digest and describes intent;
+`ArtifactVerification::Verify` owns the expected digest and describes intent.
 it never claims that verification succeeded. `Unverified` records `MissingHash`,
-`Nightly`, or `ExplicitSkip`. Skip takes precedence over the other bypass reasons;
+`Nightly`, or `ExplicitSkip`. Skip takes precedence over the other bypass reasons.
 nightly matching is exact and ASCII case-insensitive. Each dependency's own
 version determines its nightly behavior, so a nightly root does not bypass checks
 for stable dependencies. Skip/nightly preserve source and extraction validation.
@@ -174,13 +187,13 @@ and preserves other I/O errors and accepted byte counts. It reads through EOF
 from the current position and can consume one byte past the cap to detect excess
 input. Callers own file stability, opening paths, and async/blocking scheduling.
 Future HTTP callers must establish successful transfer completion and writes
-before finalizing; the chunk verifier cannot observe those events itself.
+before finalizing. the chunk verifier cannot observe those events itself.
 Bypassed checks count bytes but compute no digest or cache fingerprint.
 
 RustCrypto md-5/sha1 0.11.0 and sha2 0.11.1 share Digest 0.11, re-exported
 by each backend. Default alloc/OID features are disabled. The lockfile adds 11
 packages, including platform-specific entries, with no HTTP/TLS runtime. The
-workspace minimum is Rust 1.90; locked workspace tests pass on Rust 1.90.0 for
+workspace minimum is Rust 1.90. locked workspace tests pass on Rust 1.90.0 for
 x86_64-pc-windows-msvc. Other target builds and automated CI remain pending.
 
 Required capability markers identify shims, hooks, installers, and other future
@@ -192,112 +205,114 @@ tracking, transport integration, and executable action planning remain pending.
 HTTP/2 support and explicit system/disabled proxy selection. Redirect following,
 automatic retries and decompression are disabled in the client. The engine
 follows allowed redirects itself so each destination must reenter its hostname
-budget; custom headers are permanently dropped after an origin change. HTTPS
+budget. custom headers are permanently dropped after an origin change. HTTPS
 downgrades and embedded credentials are rejected. Response filenames never
 override the original planned basename. Only full 200 responses with identity
-encoding are accepted; unsolicited ranges are rejected.
+encoding are accepted. unsolicited ranges are rejected.
 
 The scheduler polls at most `max_active_files` concurrent single-request files using
 FuturesUnordered. Eligible queued jobs bypass a saturated hostname without
 reserving a slot while waiting. Host limits group normalized URL hostnames across
-ports/schemes; DNS aliases are separate names. Initial URLs and plans are borrowed;
+ports/schemes. DNS aliases are separate names. Initial URLs and plans are borrowed.
 redirect URLs become owned. The queue has an explicit artifact-count bound and
 uses a bounded linear eligibility scan. Results remain in input order. Each
-artifact failure remains local; explicit cancellation reaches active and queued
+artifact failure remains local. explicit cancellation reaches active and queued
 work while keeping completed results available. A Downloader accepts one batch
-at a time; limits are per batch/instance, not a process-wide global service.
+at a time. limits are per batch/instance, not a process-wide global service.
 
 Transfers write unique tempfile paths, never a shared planned basename. Body
-data is hashed and written in <=64 KiB application slices with awaited writes;
+data is hashed and written in <=64 KiB application slices with awaited writes.
 HTTP-client transport buffers remain library managed. Caps cover individual
 artifacts and accepted batch body bytes, including failed work without refunds.
 This is not a total RAM, network-wire-byte, or disk-space reservation guarantee.
 Writes settle and the file closes before final verification and orderly cleanup.
-Completed temporary-file ownership is returned to the caller; owner drop attempts
-removal. Dropping a batch future is not the documented orderly cancellation path;
+Completed temporary-file ownership is returned to the caller. owner drop attempts
+removal. Dropping a batch future is not the documented orderly cancellation path.
 signal its token and await the results. Durable cleanup/recovery still needs a
 journal and owned-root lifecycle.
 
 Transfer and test dependencies add 109 all-target lockfile entries
-including development/platform dependencies; 56 new normal/build package nodes
+including development/platform dependencies. 56 new normal/build package nodes
 are selected for the core on Windows x64. Axum is test-only. This is dependency
 selection, not binary-size or performance measurement. The selected Windows TLS
-backend excludes OpenSSL and the Rustls cryptographic backend; Reqwest still
+backend excludes OpenSSL and the Rustls cryptographic backend. Reqwest still
 selects rustls-pki-types for TLS data. Live HTTPS, proxy and HTTP/2 compatibility
 remain untested by the HTTP loopback fixtures.
 
 The future executor will wait for all download outcomes before installing ready
 requested roots' dependency closures. Artifact failures will block their owning
-packages and dependents; independent work continues. Download-phase completion
+packages and dependents. independent work continues. Download-phase completion
 will not require all requests to succeed. Preserve checked and explicitly
-unverified outcomes distinctly; only checked artifacts are cached in this slice.
+unverified outcomes distinctly. only checked artifacts are cached in this slice.
 A future pipeline may install ready packages while transfers continue. Dependency
-readiness integration and the installation executor remain unimplemented.
+readiness integration remains unimplemented. The current portable executor
+implements the same independent-failure policy for dependency-free packages.
 
-Transfer and extraction are bounded parallel work; activation has one writer and
+Transfer and extraction are bounded parallel work. activation has one writer and
 short lock/transaction scopes. A database transaction cannot atomically commit
 filesystem, environment, registry, and external hook changes. Journal intent and
-define recovery boundaries. Search/catalog data is rebuildable; installed state
+define recovery boundaries. Search/catalog data is rebuildable. installed state
 and operation journals are durable records.
 
-The installed-state format, installation/global root layout and
-PowerShell adapter remain unimplemented. The core bucket layout and transfer
-choices above are implemented; their broader platform
+Portable installed state uses schema 1 under an explicit caller-owned root.
+Global roots, current-version links and the PowerShell adapter remain unimplemented. The core bucket layout and transfer
+choices above are implemented. their broader platform
 compatibility and performance still need validation. Remaining decision points
 and acceptance criteria live in PLAN.md.
 
 ## Search cache
 
 Direct and cached search share a search-only metadata reader and result matcher.
-Unrelated recipe fields are skipped through borrowed RawValue fields; no full
+Unrelated recipe fields are skipped through borrowed RawValue fields. no full
 manifest validation or execution occurs. Matching includes names, qualified
 names, descriptions and binary filenames/stems/aliases across architecture
-branches. Malformed JSON is retained as a diagnostic; invalid installation
+branches. Malformed JSON is retained as a diagnostic. invalid installation
 fields do not hide metadata. One reader enforces actual read bytes across all
 selected buckets, incremental indexing and uncached fallback.
 
 Per-bucket databases live in `search-v1/<name>.redb`. State records include source
 directory, inventory fingerprint, actual Git revision and schema. Schema 2 rows
 hold exactly one `Result<Fields, String>` instead of independent optional metadata
-and diagnostic fields; schema 1 is rebuilt before old rows are decoded. Queries
+and diagnostic fields. schema 1 is rebuilt before old rows are decoded. Queries
 and updates share row decoding/size guards. Git diffs force changed paths to be
-reparsed even if stamps match; ordinary local edits use size/mtime/creation time.
+reparsed even if stamps match. ordinary local edits use size/mtime/creation time.
 Timestamp-preserving edits are not cryptographically detected. Mutable sources
-must stay stable during a call; installation must reread and validate recipes.
+must stay stable during a call. installation must reread and validate recipes.
 
 Shared leases permit warm read-only searches. Exclusive leases protect writes
 and database quarantine/removal. Metadata and indexed state commit together,
-after changed sources are read; source changes/I/O failures preserve the prior
+after changed sources are read. source changes/I/O failures preserve the prior
 committed generation. Cache corruption recovers by quarantine/rebuild. Other
 cache failures return notices and use fresh metadata. Source read limits remain
 hard errors, including fallback. Named refresh opens only the selected bucket.
 
 The 512 MiB database opening cap is separate from 2 MiB rows and a 128 MiB
 aggregate encoded catalog cap, enforced before publication. The redb page-cache
-budget is 8 MiB per opened bucket; inventory/decoded strings consume extra memory.
+budget is 8 MiB per opened bucket. inventory/decoded strings consume extra memory.
 This is not a total heap/disk quota. Disk quota, quarantine garbage collection,
-immutable source snapshots and CLI wiring remain pending. Core bucket mutation
-does not implicitly build a search index; callers use explicit cache APIs.
+immutable source snapshots remain pending. The CLI reference uses this cached API and
+reports incomplete results separately from cache notices. Core bucket mutation
+does not implicitly build a search index. callers use explicit cache APIs.
 
 ## Checked artifact cache and staging
 
 Cache layout is `artifacts-v1/<algorithm>-<expected-hex>` under a caller-created
 private root. Layout version 1 is independent of inspection 2 and plan 3. No URL,
 header, filename or plaintext credential is stored as an identity. Identical
-expected digests share blobs across sources; this is content reuse, not origin
+expected digests share blobs across sources. this is content reuse, not origin
 or publisher authentication. Legacy MD5/SHA-1 have their existing weaknesses.
-Missing/nightly/explicitly skipped checks bypass caching; no unverified freshness
+Missing/nightly/explicitly skipped checks bypass caching. no unverified freshness
 is inferred. Use/refresh/bypass modes affect entries, not explicit root setup.
 Future CLI no-cache should avoid constructing the cache altogether.
 
 Cache hits verify the current requirement through EOF with the per-artifact cap,
-rewind and return that same read-only handle. Corruption is an error; eviction is
+rewind and return that same read-only handle. Corruption is an error. eviction is
 explicit. Publication borrows a completed checked download, validates copied bytes
 with a fixed 64 KiB buffer, syncs an owned same-directory temporary file and calls
-tempfile's no-overwrite persistence. A valid concurrent winner is reverified; an
+tempfile's no-overwrite persistence. A valid concurrent winner is reverified. an
 invalid one is never replaced silently. Copying preserves the original download
 on failure and supports cache roots on another volume. It costs an extra read,
-write and hash pass for a new entry; no throughput claim is made. File sync is
+write and hash pass for a new entry. no throughput claim is made. File sync is
 not a guarantee that a directory entry survives power loss. On some filesystems
 persistence can leave an extra temporary hard link, recoverable as a partial.
 
@@ -317,7 +332,7 @@ other downloads as plain files. Plain files consume no extraction slot.
 `extract_dir` selects a wrapper directory, including an implicit one, and strips
 its prefix. `extract_to` adds a validated relative output prefix. Blank slots are
 preserved. All entries are checked for unsafe paths/types, including excluded
-ones; only selected files are decompressed. No permissions, links or attributes
+ones. only selected files are decompressed. No permissions, links or attributes
 from the archive are applied, and required integration capabilities remain in
 the staging report for the future executor.
 
@@ -328,7 +343,7 @@ construction, fixes the archive offset to zero and rejects ambiguous end records
 ZIP64, split/encrypted/self-extracting ZIP, additional codecs, and Unicode names
 are explicit pending extensions. Only Stored and Deflate are enabled using
 `deflate-flate2-zlib-rs`, with no C compression toolchain. Windows-only `junction`
-is test-only; its default admin feature is disabled.
+is test-only. its default admin feature is disabled.
 
 Metadata, entry/node/path counts, depth, per-file/total expansion and input bytes
 are bounded across a package. Output collisions include ASCII case aliases and
@@ -337,16 +352,43 @@ create-new files prevent overwriting existing payloads. Token cancellation is
 checked during input verification and copying. Normal error/unwind/drop attempts
 cleanup of owned staging data. Abrupt-exit staging cleanup is still pending.
 
-Cache and staging perform blocking work and require caller-bounded workers;
-activation remains a future single-writer operation. Staging revalidation adds
+Cache and staging perform blocking work and require caller-bounded workers.
+portable activation is a journaled single-writer operation. Staging revalidation adds
 another input hash/read pass to preserve its standalone API contract. Avoiding
 that pass needs an ownership/provenance contract and measurements, not a trusted
-metadata flag. Inputs must remain stable; held handles do not prevent arbitrary
+metadata flag. Inputs must remain stable. held handles do not prevent arbitrary
 external writers. These APIs do not run hooks, activate packages or update state.
+
+## Portable executor and authoritative state
+
+The core accepts a caller-owned root. The CLI reference proposes shared root
+selection and an installation-v1 namespace for coexisting bucket/install data. A marker prevents adopting foreign
+nonempty installation directories. Apps hold payload, captured manifest and
+schema-1 installed record together. Journal intent records install/uninstall,
+canonical package name and random transaction generation before directory
+mutation. Recovery rolls forward matching intent and refuses conflicts. Payload
+sync/staging happen outside the short activation lease. No directory-sync or
+power-loss atomicity guarantee is made. Preparation/work orphan cleanup is pending.
+
+PortableInstaller accepts explicit paths or already captured LoadedManifest values.
+A captured-recipe caller can consume LoadedPackage::into_parts and move its
+recipe through install_loaded without rereading it. The reference CLI does this. One Input enum owns either the CachedArtifact
+reader or DownloadedArtifact cleanup guard. Borrowed plans live through transfers,
+then manifests move into the awaited blocking stage/state phase. Cache publication
+constructs one plan per package. Cache errors preserve usable downloads. All
+transfer outcomes settle before independent packages stage and activate.
+
+Verifier Check pairs each borrowed expected digest with its inline hasher. The
+large variant is documented and lint-expected to avoid a per-artifact allocation.
+Loaded source enum values box the large manifest at the queue boundary. This
+adds one allocation for a captured recipe rather than inflating every File variant.
+Neither choice is a measured speed claim. Transfer, cache-copy and staging hashes
+retain separate input-integrity contracts.
 
 ## Current evidence and limits
 
-The Windows checkout has 218 passing tests (2026-10-23), including metadata/cache
+The active Windows checkout has 240 passing tests (2026-10-23), including
+installation, activation recovery and metadata/cache
 regressions and the existing core/CLI suites.
 These cover parsing,
 local lookup, dependency graphs, digests, download names, verification policy,
@@ -358,11 +400,13 @@ Local bucket tests cover persistent ordering, native clone/refresh/removal,
 local edits/commits, rewritten history, unsupported tree entries, budgets,
 registry validation, writer leases and Windows junctions. They do not validate
 live HTTPS/proxy compatibility or execute a Git binary.
-The CLI tests directly cover text/JSON broken-pipe classification. New catalog
+The active CLI tests cover inspection and text/JSON broken-pipe classification.
+The separate reference adds 13 CLI integration workflows for discovery and portable
+installation, bringing its workspace to 253 tests. New catalog
 tests cover nested priority, loose metadata shapes, locked-source cache hits,
 Git/local changes, outdated formats, corruption, byte limits and NTFS junctions.
 
 There is no CI or measured performance baseline for this active implementation
 yet. Workspace strict Clippy passes after removal of unused CLI error variants. The existing
 named-field test checks an authored fixture/list against a documented upstream
-revision; it does not automatically discover changes to upstream schema.json.
+revision. it does not automatically discover changes to upstream schema.json.

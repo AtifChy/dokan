@@ -1,7 +1,7 @@
 # Implementation plan
 
-This plan orders work; [TODO.md](TODO.md) owns completion status. The baseline is
-the initial scaffold at `51f44f8`; current completion is tracked in TODO.md.
+This plan orders work. [TODO.md](TODO.md) owns completion status. The baseline is
+the initial scaffold at `51f44f8`. current completion is tracked in TODO.md.
 No deadlines or performance claims are implied.
 
 ## Direction
@@ -12,24 +12,24 @@ They do not establish installation support. Preserve current user choices:
 
 - Focus on the core before implementing the remaining command handlers.
 - Keep Clap responsible for parsing, help, and future completions.
-- Keep planning internal; there is no user-facing plan command.
+- Keep planning internal. there is no user-facing plan command.
 - Support Scoop syntax/behavior deliberately without emulating PowerShell CLI quirks.
 - Defer clap_complete until shell completion work.
-- Measure performance; bound work and memory rather than adding concurrency everywhere.
+- Measure performance. bound work and memory rather than adding concurrency everywhere.
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for current and intended boundaries.
 
 ## Phase 0: Make compatibility expectations testable
 
-Tasks: pin schema and command reference data; document tolerant versus strict
-validation; cover missing command registration, config syntax, and overstated
-help; remove unused-error warnings; verify the minimum Rust toolchain in CI.
+Tasks: pin schema and command reference data. document tolerant versus strict
+validation. cover missing command registration, config syntax, and overstated
+help. remove unused-error warnings. verify the minimum Rust toolchain in CI.
 
 Dependencies: existing Cargo/Clap/Serde/thiserror only. A strict JSON Schema
 validator is a separate choice, not a prerequisite for preserving unknown data.
 
 Acceptance: automated tests identify missing upstream names/flags and known
-schema deviations; help truthfully describes implemented behavior; current
+schema deviations. help truthfully describes implemented behavior. current
 tests/formatting/core lint remain green and workspace strict lint becomes green.
 This phase can proceed alongside the first core source APIs.
 
@@ -41,21 +41,23 @@ with fast-forward refresh/removal, revision records, writer leases and atomic
 registry replacement. Core metadata search now supports modern/legacy/nested
 layouts and a rebuildable redb/postcard cache. A shared reader bounds actual
 source reads across indexing/fallback, while Git diffs and file stamps select
-changed rows. Metadata and revision publish in one transaction; incompatible
+changed rows. Metadata and revision publish in one transaction. incompatible
 schema-1 caches rebuild as schema 2. Search does not validate installation recipes.
-Bucket/search CLI wiring and root precedence, interrupted bucket-operation
-recovery, cache quota/quarantine cleanup, installation/global configuration and
+CLI bucket/search/info/cat wiring and root precedence are prepared in a tested
+manual reference. Their active execution remains pending until the user applies
+the guide. Interrupted
+bucket-operation recovery, cache quota/quarantine cleanup, installation/global configuration and
 additional source forms remain pending. Complete one callable operation before
 expanding policy controls. Artifact verification remains independent at current
 API boundaries until an owned-file contract can justify avoiding extra passes.
 
-Tasks: define a Dokan-owned root and configuration precedence; resolve explicit
-local files and bucket/package identities; register/read local buckets; define
+Tasks: define a Dokan-owned root and configuration precedence. resolve explicit
+local files and bucket/package identities. register/read local buckets. define
 lookup priority, supported layouts, and source errors. Do not scan buckets on
 every lookup when direct lookup or an operation-local index is sufficient.
 
 Dependencies: start with std filesystem/path facilities and existing Serde.
-Evaluate persistent configuration/catalog formats against actual operations;
+Evaluate persistent configuration/catalog formats against actual operations.
 do not introduce a database just to read one local manifest.
 
 Acceptance: callers can load a package from temporary test buckets, resolve
@@ -66,7 +68,7 @@ duplicate names, malformed recipes, and missing/inaccessible sources.
 ## Phase 2: Dependency resolution and internal planning
 
 Explicit local dependency graphs and architecture-specific download/extraction
-previews are implemented. Plans report required capabilities; concrete actions,
+previews are implemented. Plans report required capabilities. concrete actions,
 installed-state reconciliation, and execution support checks remain pending.
 
 Tasks: resolve explicit dependencies, deduplicate shared packages, detect cycles
@@ -79,14 +81,14 @@ whole-report serialization/cloning and recursive traversal of unbounded input.
 No async runtime is needed for graph construction.
 
 Acceptance: a diamond graph yields each package once in stable dependency-first
-order; cycles include the chain; invalid sources/counts/architectures fail before
-mutation; all work has explicit limits. Plans preserve source identities and
+order. cycles include the chain. invalid sources/counts/architectures fail before
+mutation. all work has explicit limits. Plans preserve source identities and
 can be checked again before activation. They remain partial until execution and
 required integration capabilities exist.
 
 ## Phase 3: Streaming download, integrity, and cache
 
-Expected digest parsing uses `hex`; HTTP(S) source/filename resolution uses `url`
+Expected digest parsing uses `hex`. HTTP(S) source/filename resolution uses `url`
 and `percent-encoding`. ASCII names and per-package collision checks are
 implemented. Verification policy now distinguishes required checks from missing,
 nightly, and explicitly skipped hashes, including dependency plans. Streaming
@@ -94,13 +96,14 @@ verification now uses RustCrypto with a chunk API and bounded blocking-reader
 helper. A bounded native HTTP(S) batch downloader now writes unique temporary
 files, handles redirects/cancellation/timeouts, verifies streams, and returns
 per-artifact outcomes without cancelling independent work. Checked-only cache
-publication/reuse and bounded orphan-partial recovery are now core APIs; CLI
+publication/reuse and bounded orphan-partial recovery are now core APIs. CLI
 execution remains pending. Unicode filenames and broader source adapters remain
 pending compatibility work.
 
 Remaining tasks: request-input/CLI wiring, bounded retry/resume policy, total
 cache quota/age policy, orphan download/staging recovery and unverified freshness.
-Core use/refresh/bypass modes exist; CLI force/no-cache mapping remains pending.
+Core use/refresh/bypass modes exist. CLI no-cache mapping is in the manual guide.
+Future update/download force policy remains pending.
 The cache refuses unverified reuse and never replaces a corrupt entry implicitly. Filenames are already resolved before extraction planning.
 
 The core now uses bounded concurrent downloads with one shared client and hashes
@@ -110,7 +113,7 @@ phase before installation, collect per-artifact failures, and install only the
 dependency closures of ready requested roots in stable dependency-first order.
 An artifact failure blocks its package and dependents, while independent work
 continues. Explicit cancellation stops the whole operation. Preserve completed
-cache entries and report partial success honestly; installation is not globally
+cache entries and report partial success honestly. installation is not globally
 atomic. Multi-connection downloads and optional aria2 integration follow the
 initial single-request-per-artifact transport after measurement and testing.
 
@@ -118,8 +121,8 @@ Digest implementations use RustCrypto. Transfers use Reqwest with native TLS,
 HTTP/2 and system-proxy features, Tokio for I/O/timeouts, futures-util for bounded
 completion polling, tokio-util for cancellation, and tempfile for owned files.
 Axum is used only for loopback fixtures. Measure Windows TLS/proxy behavior and
-build/runtime footprint; controlled HTTPS/proxy/HTTP2 tests remain follow-up work.
-Cache identity uses existing digest/hex types; same-directory publication uses
+build/runtime footprint. controlled HTTPS/proxy/HTTP2 tests remain follow-up work.
+Cache identity uses existing digest/hex types. same-directory publication uses
 tempfile and Rust standard file leases. No new cache runtime dependency is needed.
 Retries/resume and broader failure recovery remain pending. Keep backpressure and
 avoid reading complete artifacts into RAM.
@@ -134,13 +137,13 @@ Implemented: classic ZIP Stored/Deflate and plain-file staging, archive-indexed
 extract_dir/extract_to, Windows-safe ASCII paths, collision/resource checks,
 current-plan revalidation, cancellation and owned temporary cleanup. The combined
 loopback regression covers download, cache publication, offline reuse and ZIP
-staging. This prepares files; it does not install applications.
+staging. The portable executor now connects this output to journaled activation.
 
 Remaining: ZIP64/Unicode/broader archive helpers, orphan-stage recovery and
-integration with the operation executor. Advance the portable-package path to
-activation/state next; do not delay it for every archive backend.
+additional executor integrations. Portable activation/state are implemented for
+the first supported recipe slice. Do not delay integration work for every archive backend.
 
-Dependencies: zip 9 with only its Rust Deflate backend; tempfile for owned stage
+Dependencies: zip 9 with only its Rust Deflate backend. tempfile for owned stage
 directories. Windows-only junction is a dev dependency for real reparse-point
 tests, with its admin feature disabled. Callers bound blocking workers. No
 database or shell execution is necessary to unpack the supported ZIP slice.
@@ -151,16 +154,26 @@ Staging never escapes its owned root or alters the active installation on failur
 
 ## Phase 5: First durable installation and removal
 
+Implemented: marked private installation namespace, bounded schema-1 records,
+captured recipe fingerprints, journaled directory activation/removal, short writer
+leases and process-interruption recovery. Core callers install local or captured
+recipes and use installed listing/lookup/removal. The corresponding CLI remains
+guide-only. Required unsupported behavior fails
+before transfer. Dependency execution, current-version links, upgrade/reset and
+orphan cleanup remain pending. Use the real portable caller to refine artifact
+ownership and avoid redundant preparation, without weakening independent API
+verification contracts.
+
 Tasks: define installed state, journaled activation, current-version links, root
 locking, uninstall, and interruption recovery. Start with a supported portable
 recipe and explicit capability limits, then add upgrade/reset/cleanup behavior.
 
 Dependencies to evaluate: atomic-file/state storage and Windows link/filesystem
 APIs. Choose state persistence based on transaction/recovery needs. A cache/index
-may be rebuilt; authoritative installed state and journals must survive failures.
+may be rebuilt. authoritative installed state and journals must survive failures.
 
 Acceptance: isolated-root integration tests install and remove a supported
-package; termination at each mutation boundary can be reconciled. Transfer and
+package. termination at each mutation boundary can be reconciled. Transfer and
 extraction happen outside a short activation lock. Unsupported required hooks
 or integration actions fail before activation.
 
@@ -171,12 +184,12 @@ shortcuts, modules, installers, and lifecycle ordering. Specify the Scoop helper
 environment and substitutions needed by PowerShell recipes before executing them.
 
 Dependencies to evaluate: minimal Windows bindings and a separate lightweight
-shim binary when needed; a process adapter for PowerShell compatibility. Keep
+shim binary when needed. a process adapter for PowerShell compatibility. Keep
 blocking processes away from network workers and avoid pulling the engine into
 the hot path of a shim launch.
 
-Acceptance: integration ownership is reversible for supported native operations;
-persistent data survives updates; command arguments remain exact; controlled
+Acceptance: integration ownership is reversible for supported native operations.
+persistent data survives updates. command arguments remain exact. controlled
 hook tests demonstrate ordering, exit propagation, and documented recovery limits.
 
 ## Phase 7: Complete Scoop-compatible command execution
@@ -189,7 +202,7 @@ for that stage. Do not create a parallel command metadata/parser implementation.
 
 Dependencies to evaluate: Git integration, a rebuildable search catalog if
 needed, and clap_complete for completions. Keep each addition owned by the crate
-that uses it; shared versions can remain in workspace.dependencies.
+that uses it. shared versions can remain in workspace.dependencies.
 
 Acceptance: each implemented command has behavior/exit/output tests, retains
 the promised upstream options, and does not silently accept unfinished actions.
@@ -202,8 +215,8 @@ core works. Add failure injection, performance baselines, documentation,
 packaging, checksum/signing strategy, and supported-target CI. Resolve ownership
 and third-party licensing before release. Publication is a separate explicit action.
 
-Acceptance: the supported feature matrix matches real behavior; release artifacts
-are reproducible/verifiable within the chosen process; startup, memory, and
+Acceptance: the supported feature matrix matches real behavior. release artifacts
+are reproducible/verifiable within the chosen process. startup, memory, and
 throughput claims have measurements on representative Windows systems.
 
 ## Decisions to settle as the corresponding phase begins
