@@ -13,6 +13,7 @@ installation behavior. Keep this file as the single completion checklist;
 
 - [x] Rust 2024 workspace with declared minimum Rust version 1.90.
 - [x] Separate `dokan-core` library and `dokan-cli` executable.
+- [x] Use directory-based `mod.rs` roots for modules with child files.
 - [x] Shared dependency versions and committed Cargo.lock.
 - [x] Core uses Serde/serde_json and thiserror; CLI uses Clap derives.
 - [x] Generated CLI help and version handling.

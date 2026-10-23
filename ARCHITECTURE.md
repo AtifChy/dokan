@@ -31,7 +31,7 @@ commands return an unimplemented-operation error.
 
 | File/module | Responsibility |
 | --- | --- |
-| `crates/dokan-core/src/manifest.rs` | Bounded loading, root/architecture model, partial validation, normalized reports |
+| `crates/dokan-core/src/manifest/mod.rs` | Bounded loading, root/architecture model, partial validation, normalized reports |
 | `crates/dokan-core/src/manifest/fields.rs` | Scalar/list entries, licenses, installers, shortcuts, modules, extensions |
 | `crates/dokan-core/src/manifest/updates.rs` | Checkver/autoupdate/hash-source recipe data |
 | `crates/dokan-core/src/package.rs` | Validated requests and canonical bucket/package identities |

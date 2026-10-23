@@ -26,6 +26,8 @@
   text; use typed values for finite domains such as architecture.
 - Use structured thiserror errors and preserve sources/context. Avoid blanket
   Box<dyn Error> returns where the error cases can be represented explicitly.
+- Use `module/mod.rs` for modules with child files; keep standalone leaf modules
+  as `module.rs`.
 - Favor ordinary modules and concrete types. Add traits/crates when an actual
   substitution or build/runtime boundary justifies them.
 - Honor Rust 2024 and the minimum Rust version declared in Cargo.toml. Do not
