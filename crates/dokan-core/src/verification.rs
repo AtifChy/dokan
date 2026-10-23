@@ -1,7 +1,7 @@
 //! Decide what verification a future transfer must perform.
 //! These are requirements and bypass reasons, never completed verification results.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::{DigestParseError, ExpectedDigest};
 
@@ -15,7 +15,7 @@ pub enum VerificationPolicy {
     Skip,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum UnverifiedReason {
     MissingHash,

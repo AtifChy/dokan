@@ -5,6 +5,7 @@ mod digest;
 mod download;
 mod download_source;
 mod error;
+mod installation;
 pub mod manifest;
 mod package;
 mod plan;
@@ -34,6 +35,10 @@ pub use download::{
 };
 pub use download_source::{DownloadSource, DownloadSourceError};
 pub use error::Error;
+pub use installation::{
+    InstallError, InstallOptions, InstallationRoot, InstalledPackage, InstalledRecord,
+    PackageInstallResult, PortableInstaller, StateError,
+};
 pub use manifest::{
     Architecture, DownloadInfo, InstallationInfo, LoadedManifest, MAX_MANIFEST_BYTES, Manifest,
     ManifestInfo,
