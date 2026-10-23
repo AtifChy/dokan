@@ -63,11 +63,24 @@ pub enum VerificationError {
 /// A failed size check permanently prevents this instance from succeeding.
 /// Dropping before finish produces no result, as required for cancellation.
 pub struct ArtifactVerifier<'a> {
-    requirement: &'a ArtifactVerification,
-    hasher: Option<HashState>,
+    check: Check<'a>,
     max_bytes: u64,
     bytes_processed: u64,
     limit_exceeded: bool,
+}
+
+// A checking requirement always carries its hasher. Keeping the pair together
+// removes the invalid "Verify without hasher" state and its runtime assertion.
+#[expect(
+    clippy::large_enum_variant,
+    reason = "one inline streaming hasher avoids a heap allocation for every verified artifact"
+)]
+enum Check<'a> {
+    Digest {
+        expected: &'a ExpectedDigest,
+        hasher: HashState,
+    },
+    Bypass(UnverifiedReason),
 }
 
 impl<'a> ArtifactVerifier<'a> {
@@ -75,8 +88,13 @@ impl<'a> ArtifactVerifier<'a> {
     /// Zero allows only an empty artifact; u64::MAX effectively disables the cap.
     pub fn new(requirement: &'a ArtifactVerification, max_bytes: u64) -> Self {
         Self {
-            requirement,
-            hasher: requirement.expected_digest().map(HashState::new),
+            check: match requirement {
+                ArtifactVerification::Verify { expected } => Check::Digest {
+                    expected,
+                    hasher: HashState::new(expected),
+                },
+                ArtifactVerification::Unverified { reason } => Check::Bypass(*reason),
+            },
             max_bytes,
             bytes_processed: 0,
             limit_exceeded: false,
@@ -93,18 +111,18 @@ impl<'a> ArtifactVerifier<'a> {
             .ok()
             .and_then(|len| self.bytes_processed.checked_add(len));
 
-        if self.limit_exceeded || next.is_none_or(|next| next > self.max_bytes) {
+        let Some(next) = next.filter(|next| !self.limit_exceeded && *next <= self.max_bytes) else {
             self.limit_exceeded = true;
             return Err(VerificationError::SizeLimitExceeded {
                 limit: self.max_bytes,
             });
-        }
+        };
 
-        if let Some(hasher) = &mut self.hasher {
+        if let Check::Digest { hasher, .. } = &mut self.check {
             hasher.update(chunk);
         }
 
-        self.bytes_processed = next.expect("validated chunk length");
+        self.bytes_processed = next;
         Ok(())
     }
 
@@ -118,12 +136,9 @@ impl<'a> ArtifactVerifier<'a> {
             });
         }
 
-        match self.requirement {
-            ArtifactVerification::Verify { expected } => {
-                let actual = self
-                    .hasher
-                    .expect("checked requirements create a hasher")
-                    .finish();
+        match self.check {
+            Check::Digest { expected, hasher } => {
+                let actual = hasher.finish();
 
                 if &actual != expected {
                     return Err(VerificationError::DigestMismatch {
@@ -136,8 +151,8 @@ impl<'a> ArtifactVerifier<'a> {
                     bytes_processed: self.bytes_processed,
                 })
             }
-            ArtifactVerification::Unverified { reason } => Ok(VerificationOutcome::Unverified {
-                reason: *reason,
+            Check::Bypass(reason) => Ok(VerificationOutcome::Unverified {
+                reason,
                 bytes_processed: self.bytes_processed,
             }),
         }

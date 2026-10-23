@@ -501,7 +501,6 @@ pub fn stage_package(
     })
 }
 
-#[allow(clippy::too_many_arguments)] // explicit bounded operation state, no global config
 fn prepare_zip(
     archive: &ZipArchive<File>,
     artifact: usize,
@@ -638,7 +637,10 @@ fn create_directories(root: &Path, relative: &Path) -> Result<(), StagingError> 
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)] // one copy loop shares per-package budgets
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one copy loop shares the per-package budgets"
+)]
 fn copy_entry(
     input: &mut impl Read,
     output: &mut File,

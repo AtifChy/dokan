@@ -378,6 +378,10 @@ async fn simultaneous_publishers_do_not_overwrite_and_leave_one_complete_entry()
     let plan = manifest.plan(Architecture::X64).unwrap();
     let gate = Arc::new(Barrier::new(2));
     let results = std::thread::scope(|scope| {
+        #[expect(
+            clippy::needless_collect,
+            reason = "spawn both publishers before joining. Joining a lazy iterator would deadlock at the barrier"
+        )]
         let threads: Vec<_> = (0..2)
             .map(|_| {
                 let gate = Arc::clone(&gate);

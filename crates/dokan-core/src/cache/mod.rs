@@ -183,18 +183,22 @@ impl ArtifactCache {
         artifact: &ArtifactPlan<'_>,
         mode: CacheMode,
     ) -> Result<CacheLookup, CacheError> {
-        if let Some(reason) = bypass(artifact, mode) {
-            return Ok(CacheLookup::Bypassed(reason));
-        }
+        let key = match cache_key(artifact, mode) {
+            Ok(key) => key,
+            Err(reason) => return Ok(CacheLookup::Bypassed(reason)),
+        };
         if mode == CacheMode::Refresh {
             return Ok(CacheLookup::Miss);
         }
-        self.checked_lookup(artifact)
+        self.checked_lookup(artifact, &key)
     }
 
-    fn checked_lookup(&self, artifact: &ArtifactPlan<'_>) -> Result<CacheLookup, CacheError> {
+    fn checked_lookup(
+        &self,
+        artifact: &ArtifactPlan<'_>,
+        key: &CacheKey,
+    ) -> Result<CacheLookup, CacheError> {
         storage::directory(&self.directory)?;
-        let key = CacheKey::from_requirement(&artifact.verification).expect("checked requirement");
         let path = self.directory.join(key.to_string());
         let Some(mut file) = entry_file(&path)? else {
             return Ok(CacheLookup::Miss);
@@ -227,10 +231,10 @@ impl ArtifactCache {
         download: &DownloadedArtifact,
         mode: CacheMode,
     ) -> Result<CachePublication, CacheError> {
-        if let Some(reason) = bypass(artifact, mode) {
-            return Ok(CachePublication::Bypassed(reason));
-        }
-        let key = CacheKey::from_requirement(&artifact.verification).expect("checked requirement");
+        let key = match cache_key(artifact, mode) {
+            Ok(key) => key,
+            Err(reason) => return Ok(CachePublication::Bypassed(reason)),
+        };
         match download.verification() {
             VerificationOutcome::Verified { algorithm, .. } if *algorithm == key.0.algorithm() => {}
             _ => {
@@ -239,7 +243,7 @@ impl ArtifactCache {
                 });
             }
         }
-        if matches!(self.checked_lookup(artifact)?, CacheLookup::Hit(_)) {
+        if matches!(self.checked_lookup(artifact, &key)?, CacheLookup::Hit(_)) {
             return Ok(CachePublication::AlreadyPresent);
         }
 
@@ -297,7 +301,7 @@ impl ArtifactCache {
                 } = error;
                 drop(file); // clean our losing partial, never the winner
                 if source.kind() == io::ErrorKind::AlreadyExists {
-                    return match self.checked_lookup(artifact)? {
+                    return match self.checked_lookup(artifact, &key)? {
                         CacheLookup::Hit(_) => Ok(CachePublication::AlreadyPresent),
                         _ => Err(io_error("publish (winner disappeared)", &path, source)),
                     };
@@ -373,13 +377,12 @@ impl ArtifactCache {
     }
 }
 
-fn bypass(artifact: &ArtifactPlan<'_>, mode: CacheMode) -> Option<CacheBypassReason> {
+fn cache_key(artifact: &ArtifactPlan<'_>, mode: CacheMode) -> Result<CacheKey, CacheBypassReason> {
     if mode == CacheMode::Bypass {
-        Some(CacheBypassReason::Policy)
-    } else {
-        artifact
-            .verification
-            .unverified_reason()
-            .map(CacheBypassReason::Unverified)
+        return Err(CacheBypassReason::Policy);
+    }
+    match &artifact.verification {
+        ArtifactVerification::Verify { expected } => Ok(CacheKey(expected.clone())),
+        ArtifactVerification::Unverified { reason } => Err(CacheBypassReason::Unverified(*reason)),
     }
 }
