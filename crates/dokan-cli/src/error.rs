@@ -10,10 +10,6 @@ pub(crate) enum CliError {
     Json(#[from] serde_json::Error),
     #[error("This command is not implemented yet. No operation was performed.")]
     CommandNotImplemented,
-    #[error("URL resolution is not implemented yet.")]
-    UrlResolutionNotImplemented,
-    #[error("Bucket resolution is not implemented yet.")]
-    BucketResolutionNotImplemented,
 }
 
 impl CliError {
@@ -47,6 +43,10 @@ mod tests {
     fn closed_output_pipes_handled_for_text_and_json() {
         let text = CliError::from(io::Error::from(io::ErrorKind::BrokenPipe));
         assert!(text.is_broken_pipe());
+
+        let json =
+            serde_json::to_writer(FailingWriter(io::ErrorKind::BrokenPipe), &"value").unwrap_err();
+        assert!(CliError::from(json).is_broken_pipe());
 
         let json = serde_json::to_writer(FailingWriter(io::ErrorKind::PermissionDenied), &"value")
             .unwrap_err();
