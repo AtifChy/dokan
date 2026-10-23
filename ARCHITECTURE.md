@@ -270,7 +270,7 @@ branches. Malformed JSON is retained as a diagnostic. invalid installation
 fields do not hide metadata. One reader enforces actual read bytes across all
 selected buckets, incremental indexing and uncached fallback.
 
-Per-bucket databases live in `search-v1/<name>.redb`. State records include source
+Per-bucket databases live in `search/<name>.redb`. State records include source
 directory, inventory fingerprint, actual Git revision and schema. Schema 2 rows
 hold exactly one `Result<Fields, String>` instead of independent optional metadata
 and diagnostic fields. schema 1 is rebuilt before old rows are decoded. Queries
@@ -296,8 +296,9 @@ does not implicitly build a search index. callers use explicit cache APIs.
 
 ## Checked artifact cache and staging
 
-Cache layout is `artifacts-v1/<algorithm>-<expected-hex>` under a caller-created
-private root. Layout version 1 is independent of inspection 2 and plan 3. No URL,
+Cache layout is `artifacts/<algorithm>-<expected-hex>` under a caller-created
+private root. Directory names are unversioned during development. Data formats
+and report schema versions remain separate contracts. No URL,
 header, filename or plaintext credential is stored as an identity. Identical
 expected digests share blobs across sources. this is content reuse, not origin
 or publisher authentication. Legacy MD5/SHA-1 have their existing weaknesses.
@@ -362,7 +363,8 @@ external writers. These APIs do not run hooks, activate packages or update state
 ## Portable executor and authoritative state
 
 The core accepts a caller-owned root. The CLI reference proposes shared root
-selection and an installation-v1 namespace for coexisting bucket/install data. A marker prevents adopting foreign
+selection and an `installation/` namespace for coexisting bucket/install data.
+Control files live in `.dokan/` inside that installation root. A marker prevents adopting foreign
 nonempty installation directories. Apps hold payload, captured manifest and
 schema-1 installed record together. Journal intent records install/uninstall,
 canonical package name and random transaction generation before directory
@@ -386,6 +388,11 @@ Neither choice is a measured speed claim. Transfer, cache-copy and staging hashe
 retain separate input-integrity contracts.
 
 ## Current evidence and limits
+
+Development storage uses plain directory names. Incompatible development databases
+can be reset or rebuilt without a migration contract. Schema checks remain in
+place. Directory changes never automatically delete or adopt existing data.
+Released-format migration design is deferred until after release.
 
 The active Windows checkout has 240 passing tests (2026-10-23), including
 installation, activation recovery and metadata/cache

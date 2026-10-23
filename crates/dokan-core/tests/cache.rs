@@ -29,7 +29,7 @@ fn open(root: &Path) -> ArtifactCache {
 
 fn entry(root: &Path, manifest: &LoadedManifest) -> std::path::PathBuf {
     let plan = manifest.plan(Architecture::X64).unwrap();
-    root.join("artifacts-v1").join(
+    root.join("artifacts").join(
         CacheKey::from_requirement(&plan.downloads[0].verification)
             .unwrap()
             .to_string(),
@@ -158,7 +158,7 @@ fn keys_use_typed_digest_bytes_and_ignore_source_names_and_secrets() {
     assert!(!a.to_string().contains(':'));
     let root = tempfile::tempdir().unwrap();
     let cache = open(root.path());
-    fs::write(root.path().join("artifacts-v1").join(a.to_string()), b"abc").unwrap();
+    fs::write(root.path().join("artifacts").join(a.to_string()), b"abc").unwrap();
     let CacheLookup::Hit(hit) = cache.lookup(&second.downloads[0], CacheMode::Use).unwrap() else {
         panic!()
     };
@@ -206,9 +206,7 @@ async fn all_unverified_reasons_bypass_lookup_and_publication() {
             CachePublication::Bypassed(CacheBypassReason::Unverified(reason))
         );
         assert_eq!(
-            fs::read_dir(root.path().join("artifacts-v1"))
-                .unwrap()
-                .count(),
+            fs::read_dir(root.path().join("artifacts")).unwrap().count(),
             1
         ); // lease only
         assert!(downloaded.path().exists());
@@ -294,9 +292,7 @@ async fn publication_revalidates_changed_downloads_and_preserves_them_on_failure
     assert!(downloaded.path().exists());
     assert!(!entry(root.path(), &manifest).exists());
     assert_eq!(
-        fs::read_dir(root.path().join("artifacts-v1"))
-            .unwrap()
-            .count(),
+        fs::read_dir(root.path().join("artifacts")).unwrap().count(),
         1
     );
 }
@@ -418,9 +414,7 @@ async fn simultaneous_publishers_do_not_overwrite_and_leave_one_complete_entry()
     );
     assert_eq!(fs::read(entry(root.path(), &manifest)).unwrap(), bytes);
     assert_eq!(
-        fs::read_dir(root.path().join("artifacts-v1"))
-            .unwrap()
-            .count(),
+        fs::read_dir(root.path().join("artifacts")).unwrap().count(),
         2
     );
 }
@@ -456,13 +450,13 @@ fn recovery_requires_all_users_to_close_and_preserves_complete_and_unrelated_fil
     let second = open(root.path());
     let partial = root
         .path()
-        .join("artifacts-v1/.dokan-cache-0123456789abcdef.part");
+        .join("artifacts/.dokan-cache-0123456789abcdef.part");
     fs::write(&partial, b"interrupted").unwrap();
-    let other = root.path().join("artifacts-v1/do-not-remove.txt");
+    let other = root.path().join("artifacts/do-not-remove.txt");
     fs::write(&other, b"user").unwrap();
     let odd = root
         .path()
-        .join("artifacts-v1/.dokan-cache-not-generated.part");
+        .join("artifacts/.dokan-cache-not-generated.part");
     fs::write(&odd, b"user").unwrap();
     let manifest = manifest("https://example.test/app.zip", Some(ABC), "1");
     fs::write(entry(root.path(), &manifest), b"abc").unwrap();
@@ -492,7 +486,7 @@ fn recovery_scan_is_bounded_and_zero_limit_is_invalid() {
     for i in 0..10 {
         fs::write(
             root.path()
-                .join(format!("artifacts-v1/.dokan-cache-{i:016}.part")),
+                .join(format!("artifacts/.dokan-cache-{i:016}.part")),
             b"x",
         )
         .unwrap();
@@ -519,12 +513,12 @@ fn invalid_root_layout_entries_and_partial_directories_are_rejected() {
         ArtifactCache::open(&root.path().join("file"), CacheOptions::default()),
         Err(CacheError::UnsafePath { .. })
     ));
-    fs::write(root.path().join("artifacts-v1"), b"x").unwrap();
+    fs::write(root.path().join("artifacts"), b"x").unwrap();
     assert!(matches!(
         ArtifactCache::open(root.path(), CacheOptions::default()),
         Err(CacheError::UnsafePath { .. })
     ));
-    fs::remove_file(root.path().join("artifacts-v1")).unwrap();
+    fs::remove_file(root.path().join("artifacts")).unwrap();
     let cache = open(root.path());
     let manifest = manifest("https://example.test/a.zip", Some(ABC), "1");
     let plan = manifest.plan(Architecture::X64).unwrap();
@@ -540,7 +534,7 @@ fn invalid_root_layout_entries_and_partial_directories_are_rejected() {
     drop(cache);
     let partial = root
         .path()
-        .join("artifacts-v1/.dokan-cache-0123456789abcdef.part");
+        .join("artifacts/.dokan-cache-0123456789abcdef.part");
     fs::create_dir(&partial).unwrap();
     fs::write(partial.join("keep"), b"safe").unwrap();
     assert!(matches!(
@@ -553,14 +547,14 @@ fn invalid_root_layout_entries_and_partial_directories_are_rejected() {
 #[test]
 fn invalid_lease_file_is_rejected_and_exclusive_lease_blocks_new_users() {
     let root = tempfile::tempdir().unwrap();
-    fs::create_dir(root.path().join("artifacts-v1")).unwrap();
-    fs::create_dir(root.path().join("artifacts-v1/.lease")).unwrap();
+    fs::create_dir(root.path().join("artifacts")).unwrap();
+    fs::create_dir(root.path().join("artifacts/.lease")).unwrap();
     assert!(matches!(
         ArtifactCache::open(root.path(), CacheOptions::default()),
         Err(CacheError::UnsafePath { .. })
     ));
-    fs::remove_dir(root.path().join("artifacts-v1/.lease")).unwrap();
-    let guard = fs::File::create(root.path().join("artifacts-v1/.lease")).unwrap();
+    fs::remove_dir(root.path().join("artifacts/.lease")).unwrap();
+    let guard = fs::File::create(root.path().join("artifacts/.lease")).unwrap();
     guard.try_lock().unwrap();
     assert!(matches!(
         ArtifactCache::open(root.path(), CacheOptions::default()),
@@ -587,7 +581,7 @@ fn cache_leases_and_crash_recovery_work_across_processes() {
                     .prefix(".dokan-cache-")
                     .suffix(".part")
                     .rand_bytes(16)
-                    .tempfile_in(root.join("artifacts-v1"))
+                    .tempfile_in(root.join("artifacts"))
                     .unwrap();
                 partial.write_all(b"incomplete").unwrap();
                 // Simulate abrupt process termination: no Rust destructors run.
@@ -628,12 +622,12 @@ fn links_are_rejected_without_touching_the_target() {
     use std::os::unix::fs::symlink;
     let root = tempfile::tempdir().unwrap();
     let outside = tempfile::tempdir().unwrap();
-    symlink(outside.path(), root.path().join("artifacts-v1")).unwrap();
+    symlink(outside.path(), root.path().join("artifacts")).unwrap();
     assert!(matches!(
         ArtifactCache::open(root.path(), CacheOptions::default()),
         Err(CacheError::UnsafePath { .. })
     ));
-    fs::remove_file(root.path().join("artifacts-v1")).unwrap();
+    fs::remove_file(root.path().join("artifacts")).unwrap();
     let cache = open(root.path());
     let manifest = manifest("https://example.test/a.zip", Some(ABC), "1");
     let target = outside.path().join("keep");
@@ -650,7 +644,7 @@ fn links_are_rejected_without_touching_the_target() {
     symlink(
         &target,
         root.path()
-            .join("artifacts-v1/.dokan-cache-0123456789abcdef.part"),
+            .join("artifacts/.dokan-cache-0123456789abcdef.part"),
     )
     .unwrap();
     assert!(matches!(
@@ -667,7 +661,7 @@ fn junctions_in_layout_entry_partial_and_root_are_rejected_without_touching_targ
     let outside = tempfile::tempdir().unwrap();
     let sentinel = outside.path().join("keep");
     fs::write(&sentinel, b"safe").unwrap();
-    let layout = root.path().join("artifacts-v1");
+    let layout = root.path().join("artifacts");
     junction::create(outside.path(), &layout).unwrap();
     assert!(matches!(
         ArtifactCache::open(root.path(), CacheOptions::default()),

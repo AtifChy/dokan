@@ -167,7 +167,7 @@ pub struct ArtifactCache {
 
 impl ArtifactCache {
     /// The caller creates and owns `root`; no global root/config is selected.
-    /// Creates only the reserved `artifacts-v1` directory and its lease file.
+    /// Creates only the reserved `artifacts` directory and its lease file.
     pub fn open(root: &Path, options: CacheOptions) -> Result<Self, CacheError> {
         let directory = layout(root)?;
         let guard = lease(&directory, false)?;

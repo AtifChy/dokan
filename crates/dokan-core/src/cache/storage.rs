@@ -62,7 +62,7 @@ pub(super) fn layout(root: &Path) -> Result<PathBuf, CacheError> {
     let root = root
         .canonicalize()
         .map_err(|source| io_error("canonicalize root", root, source))?;
-    let child = root.join("artifacts-v1");
+    let child = root.join("artifacts");
     match fs::create_dir(&child) {
         Ok(()) => (),
         Err(source) if source.kind() == io::ErrorKind::AlreadyExists => (),

@@ -47,7 +47,7 @@ recipes or runs hooks. Malformed JSON/read failures remain diagnostics alongside
 valid results. Flat manifests win over nested names. nested ambiguity is an error.
 
 `BucketStore::search_cached` uses redb (`std`) and postcard (`alloc`) for derived
-per-bucket metadata under `search-v1/<bucket>.redb`. Warm calls enumerate file
+per-bucket metadata under `search/<bucket>.redb`. Warm calls enumerate file
 metadata but never open recipe files. Git tree diffs and size/modified/created
 stamps select changed rows to parse. rows and indexed revision commit together.
 `refresh_search_cache` explicitly reconciles one bucket, independently of other
@@ -162,12 +162,12 @@ private-root/
     payload/
     manifest.json
     install.json
-  .dokan-v1/
+  .dokan/
     lock
     journal.json
     transactions/
     work/
-    cache/artifacts-v1/
+    cache/artifacts/
 ```
 
 The root must be empty or carry the recognized ownership marker. Foreign files
@@ -237,6 +237,18 @@ properties rather than merging their members. `unknown_fields` contains extensio
 paths. Normalized reports include license, binaries, persistence, environment and
 extraction settings, shortcuts, scripts, suggestions, notes, modules, and update
 recipes. Report schema versions describe Dokan output, not the Scoop input format.
+
+## Development storage policy
+
+Storage directories use plain names: `search/`, `artifacts/`, `.dokan/`, and
+`installation/` in the CLI reference. Format/schema versions stay in the data,
+separate from directory names. During development, incompatible development
+databases can be discarded and rebuilt instead of migrated. Released-format
+migrations will be designed after release.
+
+This path change does not migrate, rename or delete existing directories. Reset
+development data manually when needed. Existing installation-state validation
+continues to reject unsupported records rather than silently discarding them.
 
 ## Development
 

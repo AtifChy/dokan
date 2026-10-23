@@ -15,6 +15,7 @@ installation behavior. Keep this file as the single completion checklist.
 - [x] Separate `dokan-core` library and `dokan-cli` executable.
 - [x] Use directory-based `mod.rs` roots for modules with child files.
 - [x] Shared dependency versions and committed Cargo.lock.
+- [x] Use unversioned development storage directory names. Keep schema versions in data.
 - [x] Core uses Serde/serde_json and thiserror. CLI uses Clap derives.
 - [x] Generated CLI help and version handling.
 - [x] Local `inspect --manifest <path>` in text and JSON forms.
@@ -125,7 +126,7 @@ work. it is not implied by the parsing checkboxes above.
 - [x] Persist redb/postcard search rows, reconcile Git/local edits and publish rows/revision in one transaction.
 - [x] Recover corrupt/incompatible caches or fall back to fresh metadata, preserving diagnostics and incomplete-result errors.
 - [x] Bound source reads across indexing/fallback. keep database, row and aggregate byte limits distinct.
-- [x] Test cold/warm parity, locked-source hits, schema migration, changed/deleted/renamed paths, corruption, limits and junctions.
+- [x] Test cold/warm parity, locked-source hits, outdated-schema rebuilds, changed/deleted/renamed paths, corruption, limits and junctions.
 - [ ] Apply the manual guide for CLI search and explicit cache maintenance.
 - [ ] Add cache disk quota/age policy and corrupt-database quarantine cleanup.
 
@@ -206,7 +207,7 @@ work. it is not implied by the parsing checkboxes above.
 - [ ] Preserve holds and persistent data across updates.
 - [ ] Define global installation/elevation boundaries without silently changing user roots.
 - [x] Retain unknown installed-record fields and reject unsupported schema versions.
-- [ ] Migrate supported installed-state versions.
+- [ ] Design installed-state migrations after release when compatibility is needed.
 - [ ] Recover orphan preparations and operation workspaces without committed intent.
 
 ## Application integration and script compatibility

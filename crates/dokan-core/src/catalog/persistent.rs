@@ -282,7 +282,7 @@ fn directory(store: &BucketStore, create: bool) -> Result<PathBuf, SearchCacheEr
     if !ordinary(store.root(), true)? {
         return Err(SearchCacheError::Invalid("missing bucket root"));
     }
-    let path = store.root().join("search-v1");
+    let path = store.root().join("search");
     if create {
         match fs::create_dir(&path) {
             Ok(()) => (),
@@ -746,7 +746,7 @@ mod tests {
         )
         .unwrap();
         let snapshot = Snapshot::new(bucket, &files, &records[0], &store).unwrap();
-        let path = store.root().join("search-v1/main.redb");
+        let path = store.root().join("search/main.redb");
         let before = {
             let database = builder().open_read_only(&path).unwrap();
             postcard::to_allocvec(&state(&database.begin_read().unwrap()).unwrap().unwrap())

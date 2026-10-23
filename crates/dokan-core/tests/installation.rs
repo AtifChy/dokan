@@ -186,10 +186,7 @@ async fn a_failed_artifact_blocks_its_package_but_independent_packages_and_cache
     assert!(
         root_dir
             .path()
-            .join(format!(
-                ".dokan-v1/cache/artifacts-v1/sha256-{}",
-                hash(b"abc")
-            ))
+            .join(format!(".dokan/cache/artifacts/sha256-{}", hash(b"abc")))
             .exists()
     );
     assert_eq!(server.requests.load(Ordering::SeqCst), 3);
@@ -273,12 +270,7 @@ async fn cache_bypass_and_skipped_verification_preserve_provenance_without_cache
             .unverified_artifacts,
         result.record.unverified_artifacts
     );
-    assert!(
-        !root_dir
-            .path()
-            .join(".dokan-v1/cache/artifacts-v1")
-            .exists()
-    );
+    assert!(!root_dir.path().join(".dokan/cache/artifacts").exists());
 }
 
 #[tokio::test]
@@ -347,13 +339,13 @@ async fn cancellation_and_bad_zip_leave_no_installed_or_staged_package() {
     assert!(matches!(result[0].result, Err(InstallError::Stage(_))));
     assert!(root.list().unwrap().is_empty());
     assert_eq!(
-        fs::read_dir(root_dir.path().join(".dokan-v1/work"))
+        fs::read_dir(root_dir.path().join(".dokan/work"))
             .unwrap()
             .count(),
         0
     );
     assert_eq!(
-        fs::read_dir(root_dir.path().join(".dokan-v1/transactions"))
+        fs::read_dir(root_dir.path().join(".dokan/transactions"))
             .unwrap()
             .count(),
         0
@@ -381,10 +373,9 @@ async fn cache_corruption_refetches_and_publication_failure_does_not_discard_a_v
         .result
         .unwrap();
     root.uninstall("good").unwrap();
-    let entry = root_dir.path().join(format!(
-        ".dokan-v1/cache/artifacts-v1/sha256-{}",
-        hash(b"abc")
-    ));
+    let entry = root_dir
+        .path()
+        .join(format!(".dokan/cache/artifacts/sha256-{}", hash(b"abc")));
     fs::write(&entry, b"corrupt").unwrap();
     let result = installer
         .install(&root, vec![source.clone()], &CancellationToken::new())

@@ -45,6 +45,8 @@
 
 ## Dependencies and performance
 
+- Keep development storage directories unversioned. Development databases can be
+  reset or rebuilt when formats change. Defer migration design until after release.
 - Prefer established crates for standard functionality when they fit the task;
   assess dependency footprint, allocations, Windows support, and compiler policy.
 - Add dependencies when an implemented feature needs them; explain their role

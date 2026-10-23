@@ -15,6 +15,8 @@ They do not establish installation support. Preserve current user choices:
 - Keep planning internal. there is no user-facing plan command.
 - Support Scoop syntax/behavior deliberately without emulating PowerShell CLI quirks.
 - Defer clap_complete until shell completion work.
+- Keep development storage directories unversioned. Reset/rebuild development
+  databases as needed and design migrations after release.
 - Measure performance. bound work and memory rather than adding concurrency everywhere.
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for current and intended boundaries.

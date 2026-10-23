@@ -147,7 +147,7 @@ impl InstallationRoot {
         &self.path
     }
     fn control(&self) -> PathBuf {
-        self.path.join(".dokan-v1")
+        self.path.join(".dokan")
     }
     fn apps(&self) -> PathBuf {
         self.path.join("apps")
