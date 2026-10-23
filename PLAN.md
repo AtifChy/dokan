@@ -38,10 +38,16 @@ This phase can proceed alongside the first core source APIs.
 Local lookup and core persistent bucket registration are implemented. BucketStore
 accepts an explicit root, registers external local sources and owns git2 clones
 with fast-forward refresh/removal, revision records, writer leases and atomic
-registry replacement. Bucket CLI wiring/root precedence, search/catalog behavior,
-interrupted-operation recovery, installation/global configuration and additional
-source forms remain pending. redb/postcard dependencies are declared ahead of
-the search cache; their presence does not implement indexing.
+registry replacement. Core metadata search now supports modern/legacy/nested
+layouts and a rebuildable redb/postcard cache. A shared reader bounds actual
+source reads across indexing/fallback, while Git diffs and file stamps select
+changed rows. Metadata and revision publish in one transaction; incompatible
+schema-1 caches rebuild as schema 2. Search does not validate installation recipes.
+Bucket/search CLI wiring and root precedence, interrupted bucket-operation
+recovery, cache quota/quarantine cleanup, installation/global configuration and
+additional source forms remain pending. Complete one callable operation before
+expanding policy controls. Artifact verification remains independent at current
+API boundaries until an owned-file contract can justify avoiding extra passes.
 
 Tasks: define a Dokan-owned root and configuration precedence; resolve explicit
 local files and bucket/package identities; register/read local buckets; define

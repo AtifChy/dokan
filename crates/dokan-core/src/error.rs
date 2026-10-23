@@ -2,6 +2,9 @@ use std::path::PathBuf;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
+    #[error("cached search metadata for '{package}': {message}")]
+    CachedSearchDiagnostic { package: String, message: String },
+
     #[error("invalid download in manifest field '{field}[{index}]': {source}")]
     InvalidDownload {
         field: String,
@@ -85,6 +88,22 @@ pub enum Error {
 
     #[error("manifest '{}' resolves outside its bucket", path.display())]
     ManifestOutsideBucket { path: PathBuf },
+
+    #[error("bucket entry '{}' is a link or reparse point", path.display())]
+    BucketEntryLink { path: PathBuf },
+
+    #[error("package '{package}' has ambiguous manifests '{}' and '{}'", first.display(), second.display())]
+    AmbiguousManifest {
+        package: String,
+        first: PathBuf,
+        second: PathBuf,
+    },
+
+    #[error("catalog exceeds {resource} limit of {limit}")]
+    CatalogLimit { resource: &'static str, limit: u64 },
+
+    #[error("invalid search regular expression: {0}")]
+    SearchPattern(#[source] regex::Error),
 
     #[error("could not load package '{package}': {source}")]
     PackageManifest {

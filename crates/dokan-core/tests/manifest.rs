@@ -1,4 +1,4 @@
-use dokan_core::{Error, LoadedManifest, MAX_MANIFEST_SIZE};
+use dokan_core::{Error, LoadedManifest, MAX_MANIFEST_BYTES};
 
 const PORTABLE: &[u8] = include_bytes!("fixtures/portable.json");
 const ARCHITECTURES: &[u8] = include_bytes!("fixtures/architectures.json");
@@ -106,7 +106,7 @@ fn rejects_empty_versions_and_empty_string_lists() {
 
 #[test]
 fn rejects_oversized_input_before_parsing() {
-    let bytes = vec![b' '; MAX_MANIFEST_SIZE as usize + 1];
+    let bytes = vec![b' '; MAX_MANIFEST_BYTES as usize + 1];
     assert!(matches!(
         LoadedManifest::from_slice("app", &bytes),
         Err(Error::ManifestTooLarge { .. })

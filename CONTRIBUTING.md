@@ -20,10 +20,10 @@ cargo fmt --all --check
 cargo test --workspace --locked --offline
 cargo +1.90.0 test --workspace --locked --offline
 cargo clippy -p dokan-core --all-targets --locked --offline -- -D warnings
-cargo clippy --workspace --all-targets --locked --offline
+cargo clippy --workspace --all-targets --locked --offline -- -D warnings
 ```
 
-The current checkout has 186 passing tests on Windows (2026-10-23), including
+The current checkout has 218 passing tests on Windows (2026-10-23), including
 local sources, dependency graphs, digests, download filenames, verification
 policy, concurrent loopback downloads, checked caching, ZIP staging and the
 combined pipeline and core bucket lifecycle/storage. Bucket tests construct local
@@ -34,11 +34,12 @@ including an intentional abrupt-exit fixture. Windows reparse tests use NTFS
 junctions in owned temporary roots without admin elevation. Download tests bind ephemeral loopback ports and use explicit disabled
 proxy settings; they require local socket access but never contact upstream
 services. Tests do not modify the process proxy environment or user Scoop root.
-Workspace Clippy reports unused
-`UrlResolutionNotImplemented` and `BucketResolutionNotImplemented` variants in
-the CLI. Keep that debt visible; do not describe workspace strict lint as passing
-or suppress warnings broadly. Make workspace `-D warnings` a required check once
-the baseline warning debt is resolved.
+Catalog tests cover direct/cached parity, loose metadata, nested precedence,
+Git/local edits, format migration, corrupt rows/databases, byte budgets and NTFS
+junctions. A Windows test denies reads on recipe files to prove that warm search
+uses cached rows. Deterministic source changes verify that failed indexing keeps
+the committed generation. Cache tests write only owned temporary paths and make
+no remote requests. Workspace strict Clippy now passes; retain `-D warnings`.
 
 ## Choosing checks
 

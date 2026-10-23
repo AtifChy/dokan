@@ -1,4 +1,5 @@
 use std::{
+    collections::HashMap,
     fs, io,
     path::{Path, PathBuf},
 };
@@ -7,8 +8,8 @@ use crate::{Error, LoadedManifest, PackageId, PackageSpec, package::valid_compon
 
 #[derive(Debug)]
 pub struct LocalBucket {
-    name: String,
-    directory: PathBuf,
+    pub(crate) name: String,
+    pub(crate) directory: PathBuf,
 }
 
 impl LocalBucket {
@@ -16,7 +17,7 @@ impl LocalBucket {
         &self.name
     }
 
-    /// Canonical directory containing flat package JSON files.
+    /// Canonical manifest directory (modern bucket/ or legacy root).
     pub fn directory(&self) -> &PathBuf {
         &self.directory
     }
@@ -26,7 +27,7 @@ impl LocalBucket {
 /// No Git, network, installed-state lookup, or global configuration is consulted.
 #[derive(Debug, Default)]
 pub struct LocalRepository {
-    buckets: Vec<LocalBucket>,
+    pub(crate) buckets: Vec<LocalBucket>,
 }
 
 impl LocalRepository {
@@ -58,7 +59,10 @@ impl LocalRepository {
         }
 
         let nested = root.join("bucket");
-        let directory = match fs::metadata(&nested) {
+        let directory = match fs::symlink_metadata(&nested) {
+            Ok(metadata) if crate::catalog::is_link(&metadata) => {
+                return Err(Error::BucketEntryLink { path: nested });
+            }
             Ok(metadata) if metadata.is_dir() => {
                 nested.canonicalize().map_err(|source| Error::ReadBucket {
                     path: nested,
@@ -84,10 +88,14 @@ impl LocalRepository {
     }
 
     pub fn load(&self, package: &PackageSpec) -> Result<LoadedPackage, Error> {
-        self.locate(package)?.load()
+        self.locate(package, &mut HashMap::new())?.load()
     }
 
-    pub(crate) fn locate(&self, package: &PackageSpec) -> Result<PackageLocation, Error> {
+    pub(crate) fn locate(
+        &self,
+        package: &PackageSpec,
+        catalogs: &mut HashMap<String, Vec<PackageLocation>>,
+    ) -> Result<PackageLocation, Error> {
         if let Some(name) = package.bucket()
             && !self.buckets.iter().any(|b| b.name() == name)
         {
@@ -104,7 +112,23 @@ impl LocalRepository {
             let path = bucket.directory.join(format!("{}.json", package.name()));
             let metadata = match fs::metadata(&path) {
                 Ok(metadata) => metadata,
-                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    // Discovery is cached only within this lookup/graph operation.
+                    if !catalogs.contains_key(&bucket.name) {
+                        let catalog = crate::catalog::bucket_catalog(
+                            bucket,
+                            crate::CatalogLimits::default(),
+                        )?;
+                        catalogs.insert(bucket.name.clone(), catalog);
+                    }
+                    if let Some(location) = catalogs
+                        .get(&bucket.name)
+                        .and_then(|entries| entries.iter().find(|e| e.id.name() == package.name()))
+                    {
+                        return Ok(location.clone());
+                    }
+                    continue;
+                }
                 Err(source) => return Err(Error::ReadBucket { path, source }),
             };
             if !metadata.is_file() {
@@ -141,6 +165,10 @@ pub struct LoadedPackage {
 }
 
 impl LoadedPackage {
+    pub fn into_parts(self) -> (PackageId, PathBuf, LoadedManifest) {
+        (self.id, self.path, self.manifest)
+    }
+
     pub fn id(&self) -> &PackageId {
         &self.id
     }
@@ -180,9 +208,10 @@ impl ResolvedPackage {
     }
 }
 
+#[derive(Debug, Clone)]
 pub(crate) struct PackageLocation {
     pub(crate) id: PackageId,
-    path: PathBuf,
+    pub(crate) path: PathBuf,
 }
 
 impl PackageLocation {

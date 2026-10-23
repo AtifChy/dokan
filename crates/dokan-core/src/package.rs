@@ -1,6 +1,8 @@
 use core::fmt;
 use std::str::FromStr;
 
+use serde::Serialize;
+
 use crate::Error;
 
 /// A bare package name or an explicit bucket/package request. Paths, URLs, and
@@ -53,7 +55,7 @@ impl fmt::Display for PackageSpec {
 }
 
 /// Canonical identifier after resolving a package to a registered bucket.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize)]
 pub struct PackageId {
     pub(crate) bucket: String,
     pub(crate) name: String,

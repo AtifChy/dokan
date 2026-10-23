@@ -1,6 +1,6 @@
 //! Persistent bucket registrations under an explicit, caller-owned Dokan root.
 //! Git work is blocking and only performed by explicit add/update/remove calls.
-//! Readers never initialize storage or call libgit2. Roots must be private and stable.
+//! Listing/constructing repositories never synchronizes Git. Roots must be private and stable.
 
 mod git;
 mod storage;

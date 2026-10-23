@@ -1,5 +1,6 @@
 mod buckets;
 mod cache;
+mod catalog;
 mod digest;
 mod download;
 mod download_source;
@@ -23,6 +24,9 @@ pub use cache::{
     ArtifactCache, CacheBypassReason, CacheError, CacheKey, CacheLookup, CacheMode, CacheOptions,
     CachePublication, CacheRecovery, CachedArtifact,
 };
+pub use catalog::{
+    CachedSearch, CatalogCacheStats, CatalogLimits, SearchCacheError, SearchMatch, SearchReport,
+};
 pub use digest::{DigestAlgorithm, DigestParseError, ExpectedDigest};
 pub use download::{
     DownloadError, DownloadOptions, DownloadRequest, DownloadResult, DownloadSetupError,
@@ -31,7 +35,7 @@ pub use download::{
 pub use download_source::{DownloadSource, DownloadSourceError};
 pub use error::Error;
 pub use manifest::{
-    Architecture, DownloadInfo, InstallationInfo, LoadedManifest, MAX_MANIFEST_SIZE, Manifest,
+    Architecture, DownloadInfo, InstallationInfo, LoadedManifest, MAX_MANIFEST_BYTES, Manifest,
     ManifestInfo,
 };
 pub use package::{PackageId, PackageSpec};

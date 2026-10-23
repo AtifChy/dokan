@@ -25,7 +25,8 @@ explicit dependency resolution, partial installation previews, and bounded nativ
 HTTP(S) batch transfers into disposable temporary files. Transfer callers provide
 a Tokio runtime; the core does not initialize one implicitly. Explicit blocking
 APIs also provide checked artifact caching and private ZIP/plain-file staging.
-There is no database, process execution, activation or installation subsystem.
+The search database is rebuildable metadata; recipe process execution, activation
+and installed-state storage remain unimplemented.
 `dokan-cli` dispatches only inspect plus generated help/version; other declared
 commands return an unimplemented-operation error.
 
@@ -36,8 +37,9 @@ Writer leases serialize mutations; registry replacement is atomic, and normal
 publication/removal failures attempt rollback. External local buckets are
 registered by reference and their source files are preserved on removal. Git
 tree/transfer budgets and dirty/history checks protect managed operations.
-Checkout and registry updates are not a single crash-safe transaction. CLI wiring,
-search caching and recovery remain pending; redb/postcard are dependencies only.
+Checkout and registry updates are not a single crash-safe transaction. CLI wiring
+and bucket crash recovery remain pending. Core metadata search and redb/postcard
+cache reconciliation are implemented separately from bucket mutation.
 
 | File/module | Responsibility |
 | --- | --- |
@@ -49,6 +51,9 @@ search caching and recovery remain pending; redb/postcard are dependencies only.
 | `crates/dokan-core/src/buckets/mod.rs` | Explicit persistent registrations, bucket lifecycle, records, limits and structured errors |
 | `crates/dokan-core/src/buckets/git.rs` | Native Git source policy, clone/fast-forward, history checks and tree/transfer budgets |
 | `crates/dokan-core/src/buckets/storage.rs` | Bounded schema-1 registry, checked storage paths, writer leases and atomic replacement |
+| `crates/dokan-core/src/catalog/mod.rs` | Bounded nested discovery, path selection, query compilation and direct metadata search |
+| `crates/dokan-core/src/catalog/metadata.rs` | Borrowed JSON projection, shared source-read budget, owned cache fields and common result matching |
+| `crates/dokan-core/src/catalog/persistent.rs` | redb transactions, shared row decoding, Git/local reconciliation, recovery/fallback and cache cleanup |
 | `crates/dokan-core/src/resolve.rs` | Bounded iterative dependency traversal, cycles/conflicts, source-aware previews |
 | `crates/dokan-core/src/plan.rs` | Original URLs, parsed sources/digests, filename conflicts, extraction settings, capabilities |
 | `crates/dokan-core/src/digest.rs` | Algorithm-specific expected digest arrays, hex decoding, canonical display/serialization |
@@ -110,8 +115,9 @@ record supported/unsupported actions and the state/source observations they rely
 on. Revalidate those observations before changing active state.
 
 Current lookup tries registered buckets in order, or only the explicitly named
-bucket. It supports flat manifests in a modern `bucket/` directory or a legacy
-root. Resolution loads each identity once per operation, preserves dependency
+bucket. It supports modern `bucket/`, legacy roots and bounded nested discovery.
+Flat recipes take precedence; ambiguous nested identities fail. Resolution loads
+each identity once per operation, preserves dependency
 order, and rejects cycles or conflicting bucket sources for one install name.
 Default limits are 1,024 unique packages and 16,384 dependency edges.
 
@@ -234,11 +240,44 @@ filesystem, environment, registry, and external hook changes. Journal intent and
 define recovery boundaries. Search/catalog data is rebuildable; installed state
 and operation journals are durable records.
 
-The installed-state format, catalog backend, installation/global root layout and
+The installed-state format, installation/global root layout and
 PowerShell adapter remain unimplemented. The core bucket layout and transfer
 choices above are implemented; their broader platform
 compatibility and performance still need validation. Remaining decision points
 and acceptance criteria live in PLAN.md.
+
+## Search cache
+
+Direct and cached search share a search-only metadata reader and result matcher.
+Unrelated recipe fields are skipped through borrowed RawValue fields; no full
+manifest validation or execution occurs. Matching includes names, qualified
+names, descriptions and binary filenames/stems/aliases across architecture
+branches. Malformed JSON is retained as a diagnostic; invalid installation
+fields do not hide metadata. One reader enforces actual read bytes across all
+selected buckets, incremental indexing and uncached fallback.
+
+Per-bucket databases live in `search-v1/<name>.redb`. State records include source
+directory, inventory fingerprint, actual Git revision and schema. Schema 2 rows
+hold exactly one `Result<Fields, String>` instead of independent optional metadata
+and diagnostic fields; schema 1 is rebuilt before old rows are decoded. Queries
+and updates share row decoding/size guards. Git diffs force changed paths to be
+reparsed even if stamps match; ordinary local edits use size/mtime/creation time.
+Timestamp-preserving edits are not cryptographically detected. Mutable sources
+must stay stable during a call; installation must reread and validate recipes.
+
+Shared leases permit warm read-only searches. Exclusive leases protect writes
+and database quarantine/removal. Metadata and indexed state commit together,
+after changed sources are read; source changes/I/O failures preserve the prior
+committed generation. Cache corruption recovers by quarantine/rebuild. Other
+cache failures return notices and use fresh metadata. Source read limits remain
+hard errors, including fallback. Named refresh opens only the selected bucket.
+
+The 512 MiB database opening cap is separate from 2 MiB rows and a 128 MiB
+aggregate encoded catalog cap, enforced before publication. The redb page-cache
+budget is 8 MiB per opened bucket; inventory/decoded strings consume extra memory.
+This is not a total heap/disk quota. Disk quota, quarantine garbage collection,
+immutable source snapshots and CLI wiring remain pending. Core bucket mutation
+does not implicitly build a search index; callers use explicit cache APIs.
 
 ## Checked artifact cache and staging
 
@@ -307,22 +346,23 @@ external writers. These APIs do not run hooks, activate packages or update state
 
 ## Current evidence and limits
 
-The Windows checkout has 186 passing tests (2026-10-23): 179 core integration tests,
-four core unit tests, one binary inspection test, and two CLI error unit tests.
+The Windows checkout has 218 passing tests (2026-10-23), including metadata/cache
+regressions and the existing core/CLI suites.
 These cover parsing,
 local lookup, dependency graphs, digests, download names, verification policy,
 streaming comparison, concurrent loopback transfers, cache corruption/leases/
 recovery, real NTFS junctions, ZIP safety/resource limits, and the combined
 download/cache/staging pipeline, without
 installing packages. Locked workspace tests pass on Rust 1.90.0 for Windows x64.
-Ten local bucket tests cover persistent ordering, native clone/refresh/removal,
+Local bucket tests cover persistent ordering, native clone/refresh/removal,
 local edits/commits, rewritten history, unsupported tree entries, budgets,
 registry validation, writer leases and Windows junctions. They do not validate
 live HTTPS/proxy compatibility or execute a Git binary.
-The JSON broken-pipe branch needs a direct
-regression despite the existing general error test name.
+The CLI tests directly cover text/JSON broken-pipe classification. New catalog
+tests cover nested priority, loose metadata shapes, locked-source cache hits,
+Git/local changes, outdated formats, corruption, byte limits and NTFS junctions.
 
-There is no CI or measured performance baseline yet. Core strict lint passes;
-workspace strict lint is blocked by two unused CLI error variants. The existing
+There is no CI or measured performance baseline for this active implementation
+yet. Workspace strict Clippy passes after removal of unused CLI error variants. The existing
 named-field test checks an authored fixture/list against a documented upstream
 revision; it does not automatically discover changes to upstream schema.json.

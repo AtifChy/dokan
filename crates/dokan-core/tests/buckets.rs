@@ -52,6 +52,30 @@ fn read_only_empty_store_does_not_initialize_storage() {
     assert!(!root.exists());
 }
 
+#[cfg(windows)]
+#[test]
+fn bucket_layout_junction_is_rejected_before_mutation() {
+    let fixture = TempDir::new().unwrap();
+    let root = fixture.path().join("dokan");
+    let outside = fixture.path().join("outside");
+    let source = fixture.path().join("local");
+    fs::create_dir(&root).unwrap();
+    fs::create_dir(&outside).unwrap();
+    fs::create_dir(&source).unwrap();
+    fs::write(outside.join("keep"), b"untouched").unwrap();
+    junction::create(&outside, root.join("buckets")).unwrap();
+    let store = BucketStore::new(&root);
+    assert!(matches!(
+        store.add("main", BucketSource::Local { path: source }),
+        Err(BucketError::UnsafePath { .. })
+    ));
+    assert!(!root.join("buckets.json").exists());
+    assert!(!root.join("buckets.lock").exists());
+    assert_eq!(fs::read(outside.join("keep")).unwrap(), b"untouched");
+    assert_eq!(fs::read_dir(&outside).unwrap().count(), 1);
+    junction::delete(root.join("buckets")).unwrap();
+}
+
 #[test]
 fn local_registrations_persist_order_and_removal_preserves_source() {
     let fixture = TempDir::new().unwrap();

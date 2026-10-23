@@ -97,6 +97,7 @@ impl LocalRepository {
             requests: HashMap::new(),
             names: HashMap::new(),
             dependency_count: 0,
+            catalogs: HashMap::new(),
         };
         let mut roots = Vec::new();
         let mut seen_roots = HashSet::new();
@@ -147,6 +148,7 @@ struct Builder<'a> {
     requests: HashMap<PackageSpec, usize>,
     names: HashMap<String, usize>,
     dependency_count: usize,
+    catalogs: HashMap<String, Vec<crate::repository::PackageLocation>>,
 }
 
 impl Builder<'_> {
@@ -155,7 +157,7 @@ impl Builder<'_> {
             return Ok(index);
         }
 
-        let location = self.repository.locate(request)?;
+        let location = self.repository.locate(request, &mut self.catalogs)?;
         if let Some(&index) = self.identities.get(&location.id) {
             self.requests.insert(request.clone(), index);
             return Ok(index);

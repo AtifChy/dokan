@@ -32,8 +32,31 @@ contains `main` and `extras`; bucket CLI commands are not wired yet.
 
 git2 uses bundled libgit2 with HTTPS enabled and needs a native C toolchain/zlib;
 Windows HTTPS uses WinHTTP. SSH/libssh2 and vendored OpenSSL are disabled.
-The declared redb (`std`) and postcard (`alloc`) dependencies prepare future search
-metadata storage. No search database or indexing behavior is implemented yet.
+The core now searches modern, legacy and nested buckets through
+`LocalRepository::search`. It decodes only names, opaque versions, descriptions
+and binary filenames/stems/aliases, including architecture branches. Queries are
+bounded case-insensitive Rust regexes; search never validates installation
+recipes or runs hooks. Malformed JSON/read failures remain diagnostics alongside
+valid results. Flat manifests win over nested names; nested ambiguity is an error.
+
+`BucketStore::search_cached` uses redb (`std`) and postcard (`alloc`) for derived
+per-bucket metadata under `search-v1/<bucket>.redb`. Warm calls enumerate file
+metadata but never open recipe files. Git tree diffs and size/modified/created
+stamps select changed rows to parse; rows and indexed revision commit together.
+`refresh_search_cache` explicitly reconciles one bucket, independently of other
+registrations, and `remove_search_cache` removes only its owned database file.
+Core bucket add/update do not implicitly index. CLI search remains pending.
+
+Corrupt caches rebuild; unavailable/busy caches warn through returned notices and
+fall back to fresh metadata scans. Source I/O failures abort publication, and a
+source change during indexing preserves the committed cache. The file-stamp
+policy detects ordinary edits, not deliberate edits preserving size/timestamps.
+Future installation must reread/validate source. One bounded reader accounts for
+actual source bytes across indexing and fallback. Cache schema 2 rebuilds older
+rows; its version is independent of inspection and artifact-plan report schemas.
+redb has an 8 MiB page-cache budget per opened bucket, plus inventory/decoded
+allocations; no total heap cap or performance claim is implied. Cache disk quota,
+quarantine cleanup and immutable source generations remain pending.
 
 Planning parses expected MD5, SHA-1, SHA-256, and SHA-512 digests into fixed-size
 arrays using `hex`, checks their encoding/length, and retains contextual errors.

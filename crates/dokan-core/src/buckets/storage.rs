@@ -171,6 +171,7 @@ pub(super) fn writer(root: &Path) -> Result<Writer, BucketError> {
             }
         }
     }
+    directory(&root.join("buckets"))?;
     let path = root.join("buckets.lock");
     if metadata(&path)?.is_some_and(|m| !m.is_file()) {
         return Err(BucketError::UnsafePath {

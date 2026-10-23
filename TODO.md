@@ -23,7 +23,7 @@ installation behavior. Keep this file as the single completion checklist;
 - [x] Broken-pipe handling in the CLI entry point.
 - [x] Ignore build output and scratch/staging files.
 - [x] Initial Conventional Commit.
-- [ ] Resolve unused CLI error variants; make workspace-wide strict Clippy pass.
+- [x] Remove unused CLI error variants and pass workspace-wide strict Clippy.
 - [x] Run locked workspace tests on minimum Rust 1.90.0 for x86_64-pc-windows-msvc.
 - [ ] Add CI for formatting, tests, linting, and minimum compiler compatibility.
 - [x] Replace the LICENSE year/name placeholders with owner-supplied details.
@@ -106,7 +106,7 @@ work; it is not implied by the parsing checkboxes above.
 
 - [x] Define validated package identities and bare/qualified request parsing.
 - [x] Load explicit local manifest paths and explicitly registered local buckets.
-- [ ] Support and test modern/legacy/nested bucket layouts as selected by the compatibility contract.
+- [x] Support modern/legacy/nested buckets with flat precedence, ambiguity errors and per-operation graph discovery caches.
 - [x] Use registration order for bare requests and explicit buckets for qualified requests.
 - [ ] Add optional ambiguity reporting beyond the current first-match lookup policy.
 - [x] Return source paths and structured errors for malformed/missing packages.
@@ -120,7 +120,13 @@ work; it is not implied by the parsing checkboxes above.
 - [x] Persist ordered core bucket registrations with atomic replacement and process writer leases; external local-directory removal preserves source files.
 - [ ] Wire bucket lifecycle APIs into CLI commands and choose CLI root precedence.
 - [ ] Recover interrupted bucket publication/removal and stale registry revisions.
-- [ ] Add a rebuildable search/catalog index when lookup requirements justify it.
+- [x] Search metadata with bounded Rust regex, avoiding installation validation and repeated field decoding.
+- [x] Persist redb/postcard search rows, reconcile Git/local edits and publish rows/revision in one transaction.
+- [x] Recover corrupt/incompatible caches or fall back to fresh metadata, preserving diagnostics and incomplete-result errors.
+- [x] Bound source reads across indexing/fallback; keep database, row and aggregate byte limits distinct.
+- [x] Test cold/warm parity, locked-source hits, schema migration, changed/deleted/renamed paths, corruption, limits and junctions.
+- [ ] Wire core search and cache maintenance into CLI commands.
+- [ ] Add cache disk quota/age policy and corrupt-database quarantine cleanup.
 
 ## Internal operation planning
 
@@ -220,6 +226,7 @@ work; it is not implied by the parsing checkboxes above.
 - [ ] Audit all short/long flags, nested actions, positionals, and architecture aliases/case handling.
 - [ ] Add shell completion with clap_complete when completion work begins.
 - [ ] Define stable exit codes, progress/output behavior, no-color/noninteractive handling, and error context.
+- [x] Test text/JSON broken-pipe classification without masking core read failures.
 - [ ] Add binary tests for help/version, invalid arguments, pending operations, and closed JSON output pipes.
 
 The table records runtime support, not just whether Clap recognizes a name.
@@ -284,9 +291,9 @@ implemented, while release-discovery execution is not an installation prerequisi
 - [x] Download source/filename, rename, encoding, collision, and package-context regressions.
 - [x] Verification-policy, nightly/skip precedence, source validation, and per-dependency version regressions.
 - [x] Streaming vectors, chunk boundaries, mismatch, read failure, bypass, and size-limit regressions.
-- [x] Core strict Clippy and workspace formatting passed on 2026-10-22.
+- [x] Workspace strict Clippy and formatting passed on 2026-10-23.
 - [x] Concurrent transfer limits, fairness, redirects, local failures, retention, and temporary ownership regressions.
-- [x] Most recent recorded workspace test run: 186 passing tests on Windows, 2026-10-23.
+- [x] Most recent recorded workspace test run: 218 passing tests on Windows, 2026-10-23.
 - [ ] Extend parser tests with the pinned upstream contract and representative real recipes.
 - [ ] Add fuzz/property tests at manifest, path, archive, and state boundaries where useful.
 - [ ] Test Windows activation, locked files, permissions, links, and antivirus-related failures.

@@ -19,7 +19,7 @@ use crate::{
     },
 };
 
-pub const MAX_MANIFEST_SIZE: u64 = 1024 * 1024; // 1 MB
+pub const MAX_MANIFEST_BYTES: u64 = 1024 * 1024; // 1 MB
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Architecture {
@@ -294,7 +294,7 @@ impl LoadedManifest {
     pub(crate) fn from_named_path(name: &str, path: &Path) -> Result<Self, Error> {
         let mut bytes = Vec::new();
         File::open(path)
-            .and_then(|file| file.take(MAX_MANIFEST_SIZE + 1).read_to_end(&mut bytes))
+            .and_then(|file| file.take(MAX_MANIFEST_BYTES + 1).read_to_end(&mut bytes))
             .map_err(|source| Error::ReadManifest {
                 path: path.to_owned(),
                 source,
@@ -307,9 +307,9 @@ impl LoadedManifest {
         if name.trim().is_empty() {
             return Err(Error::InvalidName);
         }
-        if bytes.len() as u64 > MAX_MANIFEST_SIZE {
+        if bytes.len() as u64 > MAX_MANIFEST_BYTES {
             return Err(Error::ManifestTooLarge {
-                limit: MAX_MANIFEST_SIZE,
+                limit: MAX_MANIFEST_BYTES,
             });
         }
         let document: Value = serde_json::from_slice(bytes)?;
