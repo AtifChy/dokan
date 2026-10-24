@@ -216,11 +216,9 @@ impl BucketStore {
 
         let (source, revision, staged) = match source {
             BucketSource::Local { path } => {
-                let path = path.canonicalize().map_err(|source| BucketError::Io {
-                    operation: "resolve local bucket",
-                    path,
-                    source,
-                })?;
+                let path = path
+                    .canonicalize()
+                    .map_err(|e| io_error("resolve local bucket", &path, e))?;
                 let mut repo = LocalRepository::new();
                 repo.add_bucket(&name, &path)?;
                 (BucketSource::Local { path }, None, None)
@@ -233,11 +231,7 @@ impl BucketStore {
                 let temp = tempfile::Builder::new()
                     .prefix(".add-")
                     .tempdir_in(lease.root.join("buckets"))
-                    .map_err(|source| BucketError::Io {
-                        operation: "stage bucket",
-                        path: destination.clone(),
-                        source,
-                    })?;
+                    .map_err(|e| io_error("stage bucket", &destination, e))?;
                 let checkout = temp.path().join("checkout");
                 git::clone(&name, &repository, &checkout, self.limits)?;
 
@@ -245,11 +239,8 @@ impl BucketStore {
                 let mut reader = LocalRepository::new();
                 reader.add_bucket(&name, &checkout)?;
 
-                fs::rename(&checkout, &destination).map_err(|source| BucketError::Io {
-                    operation: "publish bucket",
-                    path: destination.clone(),
-                    source,
-                })?;
+                fs::rename(&checkout, &destination)
+                    .map_err(|e| io_error("publish bucket", &destination, e))?;
 
                 (
                     BucketSource::Git { repository },
@@ -268,11 +259,8 @@ impl BucketStore {
 
         if let Err(error) = storage::save(&lease.root, &registry) {
             if let Some((_, checkout, destination)) = &staged {
-                fs::rename(destination, checkout).map_err(|source| BucketError::Io {
-                    operation: "roll back bucket publication",
-                    path: destination.to_owned(),
-                    source,
-                })?;
+                fs::rename(destination, checkout)
+                    .map_err(|e| io_error("roll back bucket publication", destination, e))?;
             }
             return Err(error);
         }
@@ -316,19 +304,12 @@ impl BucketStore {
             let trash = tempfile::Builder::new()
                 .prefix(".remove-")
                 .tempdir_in(lease.root.join("buckets"))
-                .map_err(|source| BucketError::Io {
-                    operation: "stage removal",
-                    path: checkout.clone(),
-                    source,
-                })?;
+                .map_err(|e| io_error("stage removal", &checkout, e))?;
 
             let moved_path = trash.path().join(&name);
 
-            fs::rename(&checkout, &moved_path).map_err(|source| BucketError::Io {
-                operation: "stage removal",
-                path: checkout.clone(),
-                source,
-            })?;
+            fs::rename(&checkout, &moved_path)
+                .map_err(|e| io_error("stage removal", &checkout, e))?;
 
             Some((trash, moved_path, checkout))
         } else {
@@ -338,22 +319,17 @@ impl BucketStore {
         registry.buckets.remove(index);
         if let Err(error) = storage::save(&lease.root, &registry) {
             if let Some((_, moved_path, checkout)) = &moved {
-                fs::rename(moved_path, checkout).map_err(|source| BucketError::Io {
-                    operation: "roll back bucket removal",
-                    path: checkout.to_owned(),
-                    source,
-                })?;
+                fs::rename(moved_path, checkout)
+                    .map_err(|e| io_error("roll back bucket removal", checkout, e))?;
             }
             return Err(error);
         }
 
         if let Some((trash, _, _)) = moved {
             let path = trash.path().to_owned();
-            trash.close().map_err(|source| BucketError::Io {
-                operation: "delete removed bucket",
-                path,
-                source,
-            })?;
+            trash
+                .close()
+                .map_err(|e| io_error("delete removed bucket", &path, e))?;
         }
 
         Ok(())
@@ -381,4 +357,12 @@ fn find(registry: &Registry, name: &str) -> Result<usize, BucketError> {
             }
             .into()
         })
+}
+
+fn io_error(operation: &'static str, path: &Path, source: std::io::Error) -> BucketError {
+    BucketError::Io {
+        operation,
+        path: path.to_owned(),
+        source,
+    }
 }

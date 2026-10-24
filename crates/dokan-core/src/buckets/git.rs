@@ -6,15 +6,13 @@ use git2::{
 };
 use url::Url;
 
-use super::{BucketError, BucketLimits, storage};
+use super::{BucketError, BucketLimits, io_error, storage};
 
 pub(super) fn source(repository: PathBuf) -> Result<PathBuf, BucketError> {
     if repository.is_dir() {
-        return repository.canonicalize().map_err(|source| BucketError::Io {
-            operation: "resolve Git source",
-            path: repository.clone(),
-            source,
-        });
+        return repository
+            .canonicalize()
+            .map_err(|e| io_error("resolve Git source", &repository, e));
     }
 
     let Some(text) = repository.to_str() else {

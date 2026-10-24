@@ -7,7 +7,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-use super::{BucketError, BucketRecord, BucketSource, MAX_BUCKETS, checked_name};
+use super::{BucketError, BucketRecord, BucketSource, MAX_BUCKETS, checked_name, io_error};
 
 const MAX_REGISTRY_BYTES: u64 = 1024 * 1024; // 1 MiB
 
@@ -47,11 +47,7 @@ fn metadata(path: &Path) -> Result<Option<fs::Metadata>, BucketError> {
             Ok(Some(metadata))
         }
         Err(source) if source.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(source) => Err(BucketError::Io {
-            operation: "inspect bucket storage",
-            path: path.to_owned(),
-            source,
-        }),
+        Err(source) => Err(io_error("inspect bucket storage", path, source)),
     }
 }
 
@@ -98,11 +94,7 @@ pub(super) fn read(root: &Path) -> Result<Registry, BucketError> {
     let mut bytes = Vec::new();
     File::open(&path)
         .and_then(|f| f.take(MAX_REGISTRY_BYTES + 1).read_to_end(&mut bytes))
-        .map_err(|source| BucketError::Io {
-            operation: "read registry",
-            path: path.clone(),
-            source,
-        })?;
+        .map_err(|e| io_error("read registry", &path, e))?;
     if bytes.len() as u64 > MAX_REGISTRY_BYTES {
         return Err(BucketError::InvalidRegistry {
             reason: "exceeds 1 MiB",
@@ -145,29 +137,19 @@ pub(super) struct Writer {
 }
 
 pub(super) fn writer(root: &Path) -> Result<Writer, BucketError> {
-    fs::create_dir_all(root).map_err(|source| BucketError::Io {
-        operation: "create dokan root",
-        path: root.to_owned(),
-        source,
-    })?;
+    fs::create_dir_all(root).map_err(|e| io_error("create dokan root", root, e))?;
     directory(root)?;
 
-    let root = root.canonicalize().map_err(|source| BucketError::Io {
-        operation: "resolve dokan root",
-        path: root.to_owned(),
-        source,
-    })?;
+    let root = root
+        .canonicalize()
+        .map_err(|e| io_error("resolve dokan root", root, e))?;
     {
         let path = root.join("buckets");
         match fs::create_dir(&path) {
             Ok(()) => (),
             Err(source) if source.kind() == io::ErrorKind::AlreadyExists => (),
             Err(source) => {
-                return Err(BucketError::Io {
-                    operation: "create bucket layout",
-                    path,
-                    source,
-                });
+                return Err(io_error("create bucket layout", &path, source));
             }
         }
     }
@@ -186,22 +168,14 @@ pub(super) fn writer(root: &Path) -> Result<Writer, BucketError> {
         .create(true)
         .truncate(false)
         .open(&path)
-        .map_err(|source| BucketError::Io {
-            operation: "open bucket lock",
-            path: path.clone(),
-            source,
-        })?;
+        .map_err(|e| io_error("open bucket lock", &path, e))?;
     match lease.try_lock() {
         Ok(()) => Ok(Writer {
             root,
             _lease: lease,
         }),
         Err(TryLockError::WouldBlock) => Err(BucketError::Busy { path }),
-        Err(TryLockError::Error(source)) => Err(BucketError::Io {
-            operation: "lock buckets",
-            path,
-            source,
-        }),
+        Err(TryLockError::Error(source)) => Err(io_error("lock buckets", &path, source)),
     }
 }
 
@@ -217,23 +191,13 @@ pub(super) fn save(root: &Path, registry: &Registry) -> Result<(), BucketError> 
         });
     }
 
-    let mut file = tempfile::NamedTempFile::new_in(root).map_err(|source| BucketError::Io {
-        operation: "create registry temporary file",
-        path: root.to_owned(),
-        source,
-    })?;
+    let mut file = tempfile::NamedTempFile::new_in(root)
+        .map_err(|e| io_error("create registry temporary file", root, e))?;
     file.write_all(&bytes)
         .and_then(|()| file.as_file().sync_all())
-        .map_err(|source| BucketError::Io {
-            operation: "write registry",
-            path: path.clone(),
-            source,
-        })?;
-    file.persist(&path).map_err(|source| BucketError::Io {
-        operation: "replace registry",
-        path,
-        source: source.error,
-    })?;
+        .map_err(|e| io_error("write registry", &path, e))?;
+    file.persist(&path)
+        .map_err(|e| io_error("replace registry", &path, e.error))?;
 
     Ok(())
 }
