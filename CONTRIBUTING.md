@@ -24,10 +24,13 @@ cargo clippy -p dokan-core --all-targets --locked --offline -- -D warnings
 cargo clippy --workspace --all-targets --locked --offline -- -D warnings
 ```
 
-The current checkout has 339 passing tests on Windows (2026-10-25), including
+The current checkout has 351 passing tests on Windows (2026-10-25), including
 local sources, dependency graphs, digests, download filenames, verification
 policy, concurrent loopback downloads, checked caching, ZIP staging and the
-combined pipeline and core bucket lifecycle/storage. Bucket tests construct local
+combined pipeline and core bucket lifecycle/storage. Layout tests assert the
+seven top-level directories, initialization order and rejection of redirected
+shared parents. Bucket regressions cover real abrupt clone exits, callback
+cancellation and writer-locked temporary recovery. Bucket tests construct local
 Git repositories through git2, require no Git executable and make no remote
 requests. Core installation tests exercise download, checked cache, staging,
 activation/removal and offline reuse. Installation state tests

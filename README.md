@@ -20,7 +20,8 @@ the user can apply them manually.
 Root selection uses `--root`, then `DOKAN_ROOT`, `%LOCALAPPDATA%\dokan`, and
 `%USERPROFILE%\.dokan`. Buckets and installation state share that selected root.
 Package prefixes are `<root>/apps/<name>/current`. Native commands live in
-`<root>/shims`, and installation control files live in `<root>/.dokan`.
+`<root>/shims`. Journals and locks live in `<root>/state`, reusable data in
+`<root>/cache` and disposable work in `<root>/temp`.
 
 Canonical filesystem paths in text output and errors use `dunce` to display
 ordinary Windows drive paths without the `\\?\` prefix. Original command operands
@@ -35,16 +36,17 @@ source-conflict, and resource-limit checks. Architecture-specific previews pair
 URLs and optional hashes, preserve extraction settings, and report required
 integration capabilities. The portable executor supports dependency-free recipes
 with owned native EXE/COM `bin` entries. Dependency graph execution and other
-integration actions remain pending even though the planner describes their requirements.
+integration actions beyond pre-install, persistence and environment values remain
+pending even though the planner describes their requirements.
 
-`BucketStore` now persists ordered registrations under an explicit caller-supplied
-root. It registers external local directories by reference, or clones public
+`BucketStore` now persists ordered registrations in `state/buckets.json` under an
+explicit caller-supplied root. It registers external local directories by reference, or clones public
 HTTPS/local Git sources using git2 without a Git executable. Managed buckets
 support fast-forward refresh and removal, with protection for dirty, detached or
 locally committed checkouts. Registry writes use an exclusive process lease and
 atomic replacement. normal publication/removal failures attempt rollback.
-Git transfer/tree budgets are explicit. Crash recovery and a transaction spanning
-both registry and checkout remain pending. View the bundled known list with
+Git transfer/tree budgets are explicit. A crash-safe transaction spanning
+both registry and checkout publication/removal remains pending. View the bundled known list with
 `dokan bucket known`. Core callers explicitly refresh the derived search
 index after source mutations. The CLI performs that orchestration.
 
@@ -53,6 +55,18 @@ libgit2's local transport does not support shallow fetches. Refresh fetches use
 the existing shallow boundary and retain connecting commits so fast-forward
 checks can work. Existing full-history buckets are not converted or discarded.
 Historical manifest lookup and deliberate history expansion remain pending.
+
+Unpublished clones and registry temporary files live under `<root>/temp/buckets`.
+`bucket add` handles Ctrl+C by cancelling Git callbacks and awaiting cleanup.
+The next bucket mutation removes recognized abandoned clone/registry work under
+its exclusive writer lease, with bounded traversal and rejection of links.
+Read-only commands leave staging untouched. Connection/server waits can delay
+cancellation until libgit2 invokes a callback. Once checkout publication starts,
+the short registry commit finishes before returning. Removal work that can still
+hold registered data stays under `state/bucket-removals`, outside disposable cleanup.
+Installation metadata replacement files use `temp/install`, with abandoned-file
+cleanup protected by both installation leases. Existing development
+`.add-*` leftovers under `buckets/` are not relocated or deleted automatically.
 
 git2 uses bundled libgit2 with HTTPS enabled and needs a native C toolchain/zlib.
 Windows HTTPS uses WinHTTP. SSH/libssh2 and vendored OpenSSL are disabled.
@@ -64,7 +78,7 @@ recipes or runs hooks. Malformed JSON/read failures remain diagnostics alongside
 valid results. Flat manifests win over nested names. nested ambiguity is an error.
 
 `BucketStore::search_cached` uses redb (`std`) and postcard (`alloc`) for derived
-per-bucket metadata under `search/<bucket>.redb`. Warm calls enumerate file
+per-bucket metadata under `cache/search/<bucket>.redb`. Warm calls enumerate file
 metadata but never open recipe files. Git tree diffs and size/modified/created
 stamps select changed rows to parse. rows and indexed revision commit together.
 `refresh_search_cache` explicitly reconciles one bucket, independently of other
@@ -165,23 +179,23 @@ checked caching, ZIP/plain-file staging and journaled directory activation.
 The caller supplies an explicit private root, a Tokio runtime, limits and a
 cancellation token. No core API chooses a global configuration or prints output.
 
-Use dependency-free recipes without hooks, persistence, environment, shortcuts,
-modules or installers. Native EXE/COM `bin` entries support aliases and fixed
+Dependency-free recipes support `pre_install`, `persist` and `env_set`, alongside
+native commands. Other hooks, PATH edits, shortcuts, modules and installers remain
+unsupported. Native EXE/COM `bin` entries support aliases and fixed
 arguments. Required unsupported behavior,
 cookies, installation notes and unknown execution extensions fail before transfer.
 `install_loaded` consumes captured manifests without rereading changed recipe files.
 
 Install failures identify the requested operand and list the actual unsupported
-manifest fields, such as `bat: unsupported features: pre_install, persist, env_set`.
+manifest fields, such as `app: unsupported features: post_install, shortcuts`.
 Each failure is reported once and the command exits unsuccessfully. The resolved
-manifest path is retained in CLI debug diagnostics. These messages do not enable
-the missing lifecycle, persistence or environment operations.
+manifest path is retained in CLI debug diagnostics. The three features used by
+`bat` now execute through the installation lifecycle.
 
 The root supplied to `InstallStore` contains:
 
 ```text
 private-root/
-  .dokan-root
   apps/portable/
     generations/txn-<nonce>/
       payload/
@@ -193,26 +207,59 @@ private-root/
   shims/
     <command>.exe
     <command>.shim
-  .dokan/
-    lock
-    journal.json
-    transactions/
-    work/
-    cache/artifacts/
+  persist/<package>/
+  buckets/<name>/
+  state/
+    buckets.json
+    buckets.lock
+    bucket-removals/
+    install/
+      operation.lock
+      lock
+      journal.json
+      transactions/
+  cache/
+    artifacts/
+    search/<bucket>.redb
+  temp/
+    buckets/
+    install/
 ```
 
-The selected parent may already contain buckets or unrelated files. Installation
-claims only its marker and reserved `apps`, `shims` and `.dokan` namespaces.
-Without a recognized marker these directories must be absent or empty. Existing
-nonempty installation directories and reparse points are refused except for the
-verified `current` junction after initialization. Versions
-remain opaque metadata and never become path components. Schema-2 records capture
-name/version/architecture, source path, generation, captured-manifest SHA-256,
-explicit unverified reasons and shim ownership fingerprints. A journal coordinates
-generation publication, the current link and command publication/removal. Upgrades,
-reset and migrations remain pending. Marker text identifies ownership, independently
-of record schema versions. Clear incompatible development installation data
-manually when formats or layouts change. Migrations remain deferred until release.
+The selected parent may already contain buckets or unrelated files. The explicit
+root and validated `apps`, `shims`, `persist`, `state`, `cache` and `temp` namespaces
+identify the store.
+There is no root marker file. Initialization refuses occupied installation
+namespaces without an established control layout. Schema-3 records retain the installed
+recipe fingerprint, shim ownership, persistence mappings and
+conditional environment undo data. Versions remain opaque metadata. Development
+roots with incompatible records can be reset manually. Migrations remain deferred.
+
+Each generation keeps one `manifest.json` containing the final validated recipe.
+Hook changes replace the captured recipe atomically before native commit intent,
+and `install.json` stores its single `manifest_sha256` fingerprint.
+
+Hooks run after extraction at a stable generation path. An operation lease blocks
+concurrent recovery while the short writer lock remains available. The current
+path exists when `env_set` expressions expand in the retained PowerShell scope.
+Rust publishes registry values and then persistent file hard links or directory
+junctions. Existing saved data wins and packaged defaults receive `.original`
+backups. Ordinary uninstall preserves data under `persist/<package>`. Use
+`uninstall --purge` to remove it. Environment removal restores captured prior
+values only when the package still owns the current value.
+
+The CLI prefers `pwsh.exe`, then `powershell.exe` on PATH, without retrying a failed
+script on another engine. Core callers supply the engine, environment and registry
+target explicitly. `winreg` is a Windows-only registry dependency with default
+features disabled. PowerShell retains its own console formatting, and the CLI
+forwards bounded final raw output. Open a new shell for persisted environment
+changes. Existing parent shells cannot be updated by a child executable.
+
+Interrupted scripts are never replayed. Recovery removes unfinished owned
+preparation and reconciles journaled native changes. Arbitrary effects a recipe
+makes outside the Dokan generation cannot be rolled back. Successful PowerShell
+teardown is required before final native publication. Other lifecycle phases,
+installers, upgrades, reset and PATH integration remain pending.
 
 Build both executables and keep `dokan.exe` and `dokan-shim.exe` together:
 
@@ -250,7 +297,8 @@ boundary, partial deletion, locked Windows files, corruption and junctions.
 Power-loss durability and orphan preparation/work cleanup remain pending.
 
 The portable executor reuses existing core dependencies. The CLI uses Tokio for its installation
-runtime and Ctrl-C cancellation. Other supported commands run synchronously.
+runtime and Ctrl-C cancellation. Bucket add also uses an awaited blocking worker
+with Ctrl-C cancellation. Other supported commands run synchronously.
 See [RUST_REVIEW.md](RUST_REVIEW.md) for review evidence.
 
 ## Subprocess foundation
@@ -276,9 +324,9 @@ PowerShell owns helper text, colors and information-stream behavior. Structured
 events supply Rust diagnostics alongside those console captures. Custom Rust
 rendering is deferred until there is an installation lifecycle caller.
 This is a tested subset, not full Scoop compatibility. Live raw output events,
-native helper dispatch and installation lifecycle integration remain pending.
-Portable installation still rejects recipes requiring scripts or integrations
-beyond the supported native commands.
+native helper dispatch and the remaining lifecycle phases remain pending.
+Installation connects pre-install, persistence and user environment settings.
+Recipes requiring other hooks or unsupported integrations still fail explicitly.
 
 ## Scoop schema coverage
 
@@ -350,9 +398,9 @@ messages when libgit2 has no new progress to report.
 
 ## Development storage policy
 
-Storage directories use plain names: `search/`, `artifacts/`, `.dokan/`,
-`generations/`, `shims/` and `apps/`. Names are constants in their owning modules.
-Format/schema versions stay in the data,
+Storage directories use plain names: `apps/`, `buckets/`, `shims/`, `persist/`,
+`state/`, `cache/` and `temp/`. Shared top-level names are constants in `layout.rs`,
+and each owner defines its child names. Format/schema versions stay in the data,
 separate from directory names. During development, incompatible development
 databases can be discarded and rebuilt instead of migrated. Released-format
 migrations will be designed after release.

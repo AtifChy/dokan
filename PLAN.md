@@ -49,8 +49,11 @@ source reads across indexing/fallback, while Git diffs and file stamps select
 changed rows. Metadata and revision publish in one transaction. incompatible
 schema-1 caches rebuild as schema 2. Search does not validate installation recipes.
 CLI bucket/search/info/cat wiring and root precedence are implemented and tested.
-Future CLI additions remain guide-based for the user to apply. Interrupted
-bucket-operation recovery, cache quota/quarantine cleanup, installation/global configuration and
+Future CLI additions remain guide-based for the user to apply. Unpublished bucket
+clones and registry temporary files now use `temp/buckets`, with cooperative
+add cancellation and writer-locked orphan cleanup. The root uses apps, buckets,
+shims, persist, state, cache and temp, with search indexes under cache/search. Interrupted publication/removal
+recovery, cache quota/quarantine cleanup, installation/global configuration and
 additional source forms remain pending. Complete one callable operation before
 expanding policy controls. Artifact verification remains independent at current
 API boundaries until an owned-file contract can justify avoiding extra passes.
@@ -159,8 +162,8 @@ Staging never escapes its owned root or alters the active installation on failur
 
 ## Phase 5: First durable installation and removal
 
-Implemented: marked private installation namespace, bounded schema-2 records,
-captured recipe fingerprints, stable generations, verified current links,
+Implemented: explicit validated installation layout, bounded schema-3 records,
+one validated installed recipe and fingerprint, stable generations, verified current links,
 journaled activation/removal, short writer leases and process-interruption
 recovery. Core callers install local or captured
 recipes and use installed listing/lookup/removal through `InstallStore`.
@@ -206,19 +209,19 @@ Terminal failures retain that metadata even if display events are dropped.
 PowerShell owns helper console formatting and stream behavior. Typed events
 supply Rust diagnostic metadata. Custom Rust rendering is deferred until an
 installation lifecycle caller exists.
-Live raw output events, native helper dispatch and installation lifecycle connection remain
-pending. The adapter does not schedule hooks or activate installations.
+Pre-install execution, persistence and user env_set are connected to installation.
+Live raw events, native helper dispatch and the remaining lifecycle phases are pending.
 
 Implement in reviewable slices:
 
 1. Bounded process runner, explicit engine options, output handling and awaited cleanup.
 2. Dedicated control pipe, engine handshake, whole-block execution and basic helpers.
-3. Stable generations and current links are implemented. Add an operation lease
-   and hook-phase recovery before scheduling scripts.
+3. Stable generations, current links, the operation lease and pre-install phase
+   recovery are implemented. Continue with the remaining lifecycle phases.
 4. Native EXE/COM shims and owned aliases/arguments are implemented in a separate
-   launcher crate. Continue with persistence, environment/PATH, shortcuts and
+   launcher crate. Persistence and user env_set are implemented. Continue with PATH, shortcuts and
    modules, followed by helper dispatch and retained bucket execution assets.
-5. Installer/lifecycle connection with validated mutations and a CLI guide.
+5. Continue the remaining installer/lifecycle phases with validated mutations and a CLI guide.
 
 Process-wrap now uses only its Tokio/Windows wrappers, with the windows bindings
 for creation flags, pipe ACLs and snapshot handle checks. Tokio process/net/sync
@@ -228,7 +231,7 @@ Keep platform-specific pipe setup narrow.
 `dokan-shim` is a separate launcher binary with a small shared sidecar library.
 The core uses that library and owns command preparation/publication/removal.
 The CLI locates the helper beside itself and renders the PATH hint. Build the
-workspace and distribute both EXEs. No additional registry package was added.
+workspace and distribute both EXEs. Windows-only winreg now handles registry values.
 The existing junction crate now runs in production for verified current links.
 Keep script supervision asynchronous and extraction/filesystem work on bounded
 blocking workers. The core does not select a runtime implicitly.
@@ -236,8 +239,8 @@ blocking workers. The core does not select a runtime implicitly.
 Acceptance: integration ownership is reversible for supported native operations.
 persistent data survives updates. command arguments remain exact. controlled
 hook tests demonstrate ordering, exit propagation, and documented recovery limits.
-Installation hooks remain disabled until stable paths, required native features
-and interrupted-phase handling are complete. Do not automatically replay hooks
+Pre-install now runs after extraction with stable paths and interrupted-phase
+handling. Other lifecycle hooks remain disabled until their integrations exist. Do not automatically replay hooks
 after a crash or claim completion from a successful worker exit alone.
 
 ## Phase 7: Complete Scoop-compatible command execution

@@ -72,11 +72,11 @@ work. it is not implied by the parsing checkboxes above.
 | `architecture` | Typed branches and inspection fallback | Host detection, explicit selection, emulation/fallback policy |
 | `depends`, `suggest` | Resolved explicit dependency graph. suggestion groups | Installed-state reconciliation, implicit helpers, suggestion presentation |
 | `bin` | Binary paths, aliases, argument strings | Owned native EXE/COM aliases and fixed arguments implemented. Script/external targets pending |
-| `persist` | Source/target mappings | Moving/linking data, upgrades, uninstall/purge behavior |
-| `env_add_path`, `env_set` | Typed effective values | Process/user/global environment integration and rollback |
+| `persist` | File hard links, directory junctions, saved-data precedence and uninstall/purge | Upgrades and reset |
+| `env_add_path`, `env_set` | User env_set expansion, registry ownership and conditional undo | PATH and global environment integration |
 | `extract_dir`, `extract_to`, `innosetup` | Effective inputs and bounded classic ZIP staging | ZIP64, broader backends and installation wiring |
 | `installer`, `uninstaller` | Typed files, arguments, scripts/options | Execution adapter, substitutions, exit handling |
-| `pre_install`, `post_install`, `pre_uninstall`, `post_uninstall` | Literal scripts and hook locations | PowerShell compatibility environment and execution |
+| `pre_install`, `post_install`, `pre_uninstall`, `post_uninstall` | Pre-install execution with stable paths and interrupted-phase recovery | Remaining lifecycle phases |
 | `shortcuts`, `psmodule` | Typed definitions | Shortcut and module integration/removal |
 | `notes` | Ordered literal text | Installation-time expansion/display |
 | `checkver`, `autoupdate` | Typed rules/templates | Release discovery, extraction, evaluation, recipe generation |
@@ -103,7 +103,7 @@ work. it is not implied by the parsing checkboxes above.
 
 - [ ] Define a Dokan-owned root, override/config precedence, and per-user/global layouts.
 - [ ] Read/write validated configuration with atomic replacement.
-- [ ] Define bucket, cache, staging, apps, persist, shim, and state paths.
+- [x] Use apps/buckets/shims/persist/state/cache/temp at the selected root, with shared top-level constants and owner-specific children.
 - [ ] Handle Windows path normalization, long paths, case collisions, and invalid components.
 - [ ] Define installed-package records, ownership, and state schema versioning/migration.
 - [ ] Decide file metadata versus SQLite for authoritative state. keep rebuildable indexes separate.
@@ -128,6 +128,11 @@ work. it is not implied by the parsing checkboxes above.
 - [x] Add core Git bucket add/update/remove and revision tracking for public HTTPS/local sources, with dirty/history checks and transfer/tree limits.
 - [x] Persist ordered core bucket registrations with atomic replacement and process writer leases. external local-directory removal preserves source files.
 - [x] Wire bucket lifecycle commands and explicit/environment/default root precedence.
+- [x] Stage new bucket clones and registry writes under root/temp/buckets.
+- [x] Cancel bucket add through explicit tokens and CLI Ctrl+C, awaiting the blocking worker before returning.
+- [x] Recover abandoned unpublished clone/registry work under the writer lease with bounded containment checks.
+- [x] Publish installation metadata from temp/install and recover abandoned metadata files only under both installation leases.
+- [x] Test abrupt exits during transfer/checkout/validation, cancellation, reader/busy-writer behavior and temporary-path junctions.
 - [ ] Recover interrupted bucket publication/removal and stale registry revisions.
 - [x] Request depth-1 HTTPS clones, keep local clones full-depth and preserve incremental refresh/history checks.
 - [x] Validate shallow multi-commit/no-op refresh and preservation of dirty/local/rewritten history with an isolated smart HTTP fixture.
@@ -207,13 +212,15 @@ work. it is not implied by the parsing checkboxes above.
 
 - [x] Install a first supported portable package into an isolated Dokan root.
 - [x] Write installed manifest/source/version/architecture records atomically.
+- [x] Keep one installed manifest with validated hook changes and a single record fingerprint.
 - [x] Create and verify Windows current junctions over stable nonce-named generations.
 - [x] Journal activation and destructive operations before mutation.
 - [x] Use a short activation lock. download/extract outside that lock.
 - [x] Recover after process termination at each mutation boundary.
 - [x] Implement core journaled portable removal and installed listing/lookup.
 - [x] Wire portable install/uninstall/list/prefix CLI callers through `InstallStore`.
-- [x] Share the selected bucket/install root with one apps directory and root-level shims/control storage.
+- [x] Identify installation state from its explicit validated layout without a root marker file.
+- [x] Share the selected root with apps/buckets/shims/persist, authoritative state, reusable cache and disposable temp namespaces.
 - [x] Test root-level apps/shims paths and preservation of occupied namespaces/sibling data.
 - [ ] Implement upgrade, downgrade, reset and old-version cleanup.
 - [ ] Preserve holds and persistent data across updates.
@@ -239,20 +246,22 @@ work. it is not implied by the parsing checkboxes above.
 - [x] Reuse one PowerShell process across explicit hook phases with cancellation, timeout and failed-session handling.
 - [x] Preserve empty hook arrays so Scoop's truthiness fallback remains available during execution.
 - [x] Add stable generation paths and journaled current-link publication/removal.
-- [ ] Add operation leases and hook-phase recovery before enabling installation hooks.
+- [x] Add an operation lease and pre-install phase recovery without script replay.
 - [x] Build separate native EXE/COM shims with aliases, fixed arguments and raw argument forwarding.
 - [x] Track native command ownership, reject conflicts and remove only matching command files.
 - [x] Test abrupt exits, partial shim pairs, changed command files and redirected current links.
 - [x] Exercise bucket ZIP install, two native aliases, conflicts, uninstall and offline cache reinstall through the CLI.
 - [ ] Add shim command listing/resolution, conflict backup/restore and script wrapper support.
-- [ ] Implement persistent file/directory mappings and conflict handling.
-- [ ] Apply/remove PATH and environment values with substitutions and ownership tracking.
+- [x] Implement persistent file/directory mappings, saved-data precedence, backups and uninstall/purge.
+- [x] Expand user env_set in PowerShell scope and apply/remove registry values with conditional ownership undo.
+- [ ] Apply/remove PATH and global environment integration.
 - [ ] Create/remove Start Menu shortcuts and PowerShell module integration.
 - [x] Implement and test the documented Scoop variable, scope and basic helper subset against pinned upstream functions.
 - [ ] Dispatch mutating Scoop helpers through journaled native integration operations.
-- [ ] Execute required installer/lifecycle hooks with defined ordering and error handling.
+- [x] Execute pre_install after extraction and validate effective changes before native integrations.
+- [ ] Connect the remaining installer/lifecycle hooks with defined ordering and error handling.
 - [ ] Expand supported template variables at the correct phase.
-- [ ] Document recovery limits for hooks that alter external state.
+- [x] Document recovery limits for hooks that alter external state.
 - [ ] Retain required bucket execution assets and record source identity for uninstall.
 - [x] Compare controlled context, hook selection, scope, mutation and output fixtures against pinned Scoop functions on both local PowerShell engines.
 - [ ] Expand compatibility coverage to real installation/uninstall operations before claiming drop-in behavior.
@@ -346,7 +355,7 @@ implemented, while release-discovery execution is not an installation prerequisi
 - [x] Streaming vectors, chunk boundaries, mismatch, read failure, bypass, and size-limit regressions.
 - [x] Workspace strict Clippy and formatting passed on 2026-10-25.
 - [x] Concurrent transfer limits, fairness, redirects, local failures, retention, and temporary ownership regressions.
-- [x] Most recent active workspace test run: 325 passing tests on Windows, including precise installation rejections, readable path output/errors, shared-root layout/ownership, native shims/current-link recovery, CLI bucket-to-command execution, structured diagnostics, PATH-discovered PowerShell and pinned Scoop differential tests, 2026-10-25.
+- [x] Most recent active workspace test run: 351 passing tests on Windows, including precise installation rejections, readable path output/errors, shared-root layout/ownership, native shims/current-link recovery, CLI bucket-to-command execution, structured diagnostics, PATH-discovered PowerShell and pinned Scoop differential tests, 2026-10-25.
 - [x] Apply CLI discovery/portable workflows and keep future CLI additions guide-based.
 - [ ] Extend parser tests with the pinned upstream contract and representative real recipes.
 - [ ] Add fuzz/property tests at manifest, path, archive, and state boundaries where useful.

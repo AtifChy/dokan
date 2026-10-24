@@ -38,20 +38,21 @@ a Tokio runtime. the core does not initialize one implicitly. Explicit blocking
 APIs also provide checked artifact caching and private ZIP/plain-file staging.
 The search database is rebuildable metadata. Portable installed records and
 activation journals are authoritative state. Owned native EXE/COM command
-integration is implemented. Installation hook scheduling and other package
-integrations remain pending. `dokan-shim` contains a shared JSON sidecar type and
+integration, pre-install scheduling, persistence and user env_set are implemented.
+Other lifecycle phases and integrations remain pending. `dokan-shim` contains a shared JSON sidecar type and
 an independent launcher binary. The core depends on its library. The launcher
 does not link the core, Clap, Tokio or Git. `dokan-cli` locates the built launcher
 beside itself, so release builds and distribution include both executables.
 The separate `run_process` core API supervises explicit Windows commands through
 Tokio/process-wrap, with closed stdin, caller-supplied environment, bounded output
 tails, cancellation/timeouts and Job Object cleanup. It is the shared foundation
-for future PowerShell/native installer callers and does not enable recipe hooks.
+for PowerShell and future native installer callers. Lifecycle scheduling belongs
+to the install module.
 `run_powershell` now uses that runner to launch a caller-selected engine with
 `-NoLogo -NoProfile -NonInteractive -File` and a caller-owned script path.
 `PowerShellSession` adds explicit Scoop context, a private local control pipe,
-persistent hook phases and validated effective snapshots. The installer still
-rejects recipes requiring these hooks until stable paths and recovery exist.
+persistent hook phases and validated effective snapshots. The installer connects pre-install, persistence and user environment values.
+Other hook phases remain explicitly unsupported.
 Typed helper-message/error events use a bounded receiver with drop and byte
 counters. Terminal failures carry their own ErrorRecord projection. Console
 streams remain raw bounded captures, rather than parsed control data.
@@ -71,7 +72,7 @@ device and UNC syntax is preserved. The dependency has no transitive packages or
 build script and performs no I/O for display simplification.
 
 The core `BucketStore` takes an explicit root and stores an ordered schema-1
-registry in `buckets.json`, with managed checkouts in `buckets/<name>`. Native
+registry in `state/buckets.json`, with managed checkouts in `buckets/<name>`. Native
 git2/libgit2 handles public HTTPS/local cloning and fast-forward-only refresh.
 New HTTPS clones request depth 1. Local clones remain full-depth because that
 transport rejects shallow fetch requests. Refresh retains the shallow boundary
@@ -81,8 +82,18 @@ Writer leases serialize mutations. registry replacement is atomic, and normal
 publication/removal failures attempt rollback. External local buckets are
 registered by reference and their source files are preserved on removal. Git
 tree/transfer budgets and dirty/history checks protect managed operations.
-Checkout and registry updates are not a single crash-safe transaction. bucket
-crash recovery remains pending. Core metadata search and redb/postcard cache
+Unpublished clone and registry temporary files live under `temp/buckets` on the
+same filesystem as their destinations. Bucket add accepts an explicit cancellation
+token. The CLI registers Ctrl+C before starting the blocking worker and awaits
+its cleanup. Transfer/checkout callbacks and tree traversal observe cancellation.
+After checkout publication begins, the bounded registry commit completes.
+Installation metadata publication uses `temp/install`, and both installation
+leases protect abandoned metadata cleanup. Recoverable bucket removal work stays
+in `state/bucket-removals`, separate from disposable clone cleanup.
+Writer-locked recovery removes exact owned temporary names with bounded traversal,
+rejecting links and preserving unrelated work. Read-only calls never recover.
+Checkout and registry updates are not a single crash-safe transaction. Recovery
+of interrupted publication/removal and stale recorded revisions remains pending. Core metadata search and redb/postcard cache
 reconciliation are separate from bucket mutation. The CLI explicitly
 maintains the derived index after mutations, preserves independent refresh
 successes and keeps output failures distinct.
@@ -97,6 +108,8 @@ successes and keeps output failures distinct.
 | `crates/dokan-core/src/buckets/mod.rs` | Explicit persistent registrations, bucket lifecycle, records, limits and structured errors |
 | `crates/dokan-core/src/buckets/git.rs` | Native Git source policy, clone/fast-forward, history checks and tree/transfer budgets |
 | `crates/dokan-core/src/buckets/storage.rs` | Bounded schema-1 registry, checked storage paths, writer leases and atomic replacement |
+| `crates/dokan-core/src/layout.rs` | Shared top-level names for apps, buckets, shims, persist, state, cache and temp |
+| `crates/dokan-core/src/buckets/work.rs` | Private same-filesystem temporary storage and bounded recovery of unpublished clone/registry work |
 | `crates/dokan-core/src/catalog/mod.rs` | Bounded nested discovery, path selection, query compilation and direct metadata search |
 | `crates/dokan-core/src/catalog/metadata.rs` | Borrowed JSON projection, shared source-read budget, owned cache fields and common result matching |
 | `crates/dokan-core/src/catalog/persistent.rs` | redb transactions, shared row decoding, Git/local reconciliation, recovery/fallback and cache cleanup |
@@ -117,6 +130,9 @@ successes and keeps output failures distinct.
 | `crates/dokan-core/src/error.rs` | Typed loading, validation, source, graph, and planning errors |
 | `crates/dokan-core/src/process/mod.rs` | Explicit subprocess requests/limits, captured stream tails and structured failures |
 | `crates/dokan-core/src/process/windows.rs` | Tokio/process-wrap Windows jobs, concurrent pipe reads, timeout/cancellation and cleanup |
+| `crates/dokan-core/src/install/lifecycle.rs` | Stable pre-install scheduling, effective validation, context and awaited teardown |
+| `crates/dokan-core/src/install/persist.rs` | Owned persistence mappings, link validation and unlinking |
+| `crates/dokan-core/src/install/environment.rs` | Explicit user registry values and conditional ownership undo |
 | `crates/dokan-core/src/powershell/mod.rs` | Explicit PowerShell .ps1 invocation and hook session exports |
 | `crates/dokan-core/src/powershell/session.rs` | Persistent operation context, phase requests, snapshots and awaited cleanup |
 | `crates/dokan-core/src/powershell/events.rs` | Typed hook phases, helper levels, ErrorRecord projections and event counters |
@@ -132,7 +148,7 @@ successes and keeps output failures distinct.
 | `crates/dokan-cli/src/commands/install.rs` | Portable core callers, runtime/cancellation and output |
 | `crates/dokan-cli/src/main.rs` | Dispatch and exit handling |
 | `crates/dokan-core/src/install/engine.rs` | Owned recipe/artifact orchestration through bounded network and blocking phases |
-| `crates/dokan-core/src/install/state.rs` | InstallStore, marked root, schema-1 records, activation/removal journal and recovery |
+| `crates/dokan-core/src/install/state.rs` | InstallStore, validated layout, schema-3 records, activation/removal journal and recovery |
 | `crates/dokan-core/src/install/fs.rs` | Bounded state reads/tree traversal, containment and filesystem publication |
 | `crates/dokan-cli/src/error.rs` | CLI output/core errors and broken-pipe classification |
 
@@ -359,7 +375,7 @@ branches. Malformed JSON is retained as a diagnostic. invalid installation
 fields do not hide metadata. One reader enforces actual read bytes across all
 selected buckets, incremental indexing and uncached fallback.
 
-Per-bucket databases live in `search/<name>.redb`. State records include source
+Per-bucket databases live in `cache/search/<name>.redb`. State records include source
 directory, inventory fingerprint, actual Git revision and schema. Schema 2 rows
 hold exactly one `Result<Fields, String>` instead of independent optional metadata
 and diagnostic fields. schema 1 is rebuilt before old rows are decoded. Queries
@@ -455,21 +471,33 @@ The core `InstallStore` accepts a caller-owned root. CLI root selection uses
 `--root`, `DOKAN_ROOT`, `%LOCALAPPDATA%\dokan`, then `%USERPROFILE%\.dokan`.
 The CLI and core use the same selected root for installation and bucket storage.
 Prefixes are `<root>/apps/<name>/current`, commands live in `<root>/shims`, and
-control files live in `<root>/.dokan`. Names are constants in their owning modules.
-Only the reserved installation namespaces are claimed. Before writing a marker,
-initialization requires those namespaces to be absent or empty, while preserving
-unrelated sibling data. A marker prevents adopting foreign nonempty installation
-directories. Each `apps/<name>/generations/<nonce>/`
-contains payload, captured manifest, schema-2 installed record and optional
-prepared shim files. Versions remain metadata. A verified Windows junction named
-`current` selects that generation's payload. Only this explicit link boundary
-allows reparse points. Journal intent records install/uninstall,
-canonical package name and random transaction generation before directory
-mutation. Recovery rolls forward matching intent and refuses conflicts. It covers
-generation rename, current publication, shim pairs, removal and partial deletion.
-Payload
-sync/staging happen outside the short activation lease. No directory-sync or
-power-loss atomicity guarantee is made. Preparation/work orphan cleanup is pending.
+installation journals and leases live in `<root>/state/install`, with the bucket
+registry and writer lease in `<root>/state`. Recoverable bucket removal work lives
+in `<root>/state/bucket-removals`. Reusable artifacts and search indexes live in
+`<root>/cache`, and disposable bucket/install work uses `<root>/temp`.
+Shared top-level names are constants in `layout.rs`. Owners define their child names.
+Only reserved installation namespaces are claimed. The explicit root and validated
+control layout replace the root marker file. Initialization refuses occupied
+apps, shims and persistence namespaces without established control state. Each
+`apps/<name>/generations/<nonce>/` contains payload, one installed `manifest.json`,
+schema-3 ownership/undo records and prepared commands. The manifest contains
+validated hook changes and has one fingerprint in `install.json`. Versions
+remain metadata. Verified current and persistence junctions are the only intentional
+reparse points. Tree traversal skips recorded persistence links only after checking
+their ownership. Saved data is never traversed during ordinary package deletion.
+
+The operation lease serializes mutations and blocks automatic recovery during a
+live script. The short writer lease covers state publication, never PowerShell
+awaits or payload sync. Pre-install runs at its final generation path. Current is
+published for environment expansion in that retained PowerShell scope. Successful
+worker teardown and validated effective inputs precede native commit intent.
+Recovery discards unfinished preparation without script replay and rolls native
+publication/removal forward idempotently. Registry values retain exact prior type
+and bytes, and uninstall restores them only while the recorded value still matches.
+Persistence uses file hard links and directory junctions, retaining existing saved
+data and `.original` defaults. Explicit purge is journaled independently of ordinary
+removal. External script effects and power-loss durability are not transactional.
+Orphan preparations without committed intent and update/reset remain pending.
 
 The install store's `shims/` directory holds lowercased native aliases and bounded
 JSON sidecars. One staged launcher per generation backs alias EXEs via hard links.
@@ -490,14 +518,14 @@ The supported native subset uses only EXE/COM targets inside owned payloads,
 aliases and literal `$dir`/`$original_dir` argument substitution. Script wrappers,
 external targets, conflict backup/restore, persistent PATH changes and shim
 management commands remain pending. The CLI prints the shim directory PATH hint.
-The private JSON sidecar format differs from Scoop's on-disk format. Ownership
-markers are independent of record schema versions. Incompatible development
+The private JSON sidecar format differs from Scoop's on-disk format. Incompatible development
 installation data can be cleared manually. Migration and legacy-layout handling
 are deferred until release. No installation data is deleted automatically.
 
 PortableInstaller accepts explicit paths or already captured LoadedManifest values.
 A captured-recipe caller can consume LoadedPackage::into_parts and move its
-recipe through install_loaded without rereading it. The CLI does this. One Input enum owns either the CachedArtifact
+recipe through install_loaded without rereading it. The CLI uses install_recipes
+to retain explicit bucket context as well. One Input enum owns either the CachedArtifact
 reader or DownloadedArtifact cleanup guard. Borrowed plans live through transfers,
 then manifests move into the awaited blocking stage/state phase. Cache publication
 constructs one plan per package. Cache errors preserve usable downloads. All
@@ -517,7 +545,7 @@ can be reset or rebuilt without a migration contract. Schema checks remain in
 place. Directory changes never automatically delete or adopt existing data.
 Released-format migration design is deferred until after release.
 
-The active Windows checkout has 325 passing tests (2026-10-25), including
+The active Windows checkout has 351 passing tests (2026-10-25), including
 installation, activation recovery and metadata/cache
 regressions and the existing core/CLI suites.
 These cover parsing,
