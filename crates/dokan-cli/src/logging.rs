@@ -15,7 +15,7 @@ pub(crate) enum LoggingError {
     #[error("invalid {var}: {0}", var = FILTER_ENV)]
     Filter(#[from] tracing_subscriber::filter::ParseError),
 
-    #[error("count not initialize logging: {0}")]
+    #[error("could not initialize logging: {0}")]
     Subscriber(#[from] tracing::subscriber::SetGlobalDefaultError),
 }
 
