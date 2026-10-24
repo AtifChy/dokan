@@ -155,7 +155,7 @@ fn native_bucket_to_search_info_cat_refresh_and_remove_workflow() {
         ],
     ));
     assert!(success(cli(&root, &["bucket", "list"])).contains("main"));
-    assert!(root.join("search/main.redb").is_file());
+    assert!(root.join("cache/search/main.redb").is_file());
     let result: Value =
         serde_json::from_str(&success(cli(&root, &["search", "^rg$", "--json"]))).unwrap();
     assert_eq!(result["matches"][0]["id"]["bucket"], "main");
@@ -194,7 +194,7 @@ fn native_bucket_to_search_info_cat_refresh_and_remove_workflow() {
     success(cli(&root, &["bucket", "rm", "main"]));
     assert!(source.join("bucket/r/ripgrep.json").exists());
     assert!(!root.join("buckets/main").exists());
-    assert!(!root.join("search/main.redb").exists());
+    assert!(!root.join("cache/search/main.redb").exists());
     assert!(!cli(&root, &["info", "ripgrep"]).status.success());
 }
 
@@ -427,7 +427,7 @@ fn root_fallbacks_are_cli_policy_and_local_reads_need_no_root() {
                 .output()
                 .unwrap(),
         );
-        assert!(selected.join(suffix).join("buckets.json").is_file());
+        assert!(selected.join(suffix).join("state/buckets.json").is_file());
     }
     let missing = without_root_env()
         .args(["bucket", "list"])
@@ -496,7 +496,8 @@ fn cache_failure_warns_without_undoing_registration_or_contaminating_json() {
     let recipes = fixture.path().join("recipes");
     fs::create_dir(&root).unwrap();
     fs::create_dir(&recipes).unwrap();
-    fs::write(root.join("search"), "occupied").unwrap();
+    fs::create_dir_all(root.join("cache")).unwrap();
+    fs::write(root.join("cache/search"), "occupied").unwrap();
     fs::write(
         recipes.join("tool.json"),
         r#"{"version":"1","bin":"tool.exe"}"#,
@@ -514,7 +515,7 @@ fn cache_failure_warns_without_undoing_registration_or_contaminating_json() {
     );
     assert!(added.status.success());
     assert!(String::from_utf8_lossy(&added.stderr).contains("warning:"));
-    assert!(root.join("buckets.json").is_file());
+    assert!(root.join("state/buckets.json").is_file());
     let searched = cli(&root, &["search", "tool", "--json"]);
     assert!(searched.status.success());
     assert!(String::from_utf8_lossy(&searched.stderr).contains("warning:"));
@@ -522,5 +523,70 @@ fn cache_failure_warns_without_undoing_registration_or_contaminating_json() {
     assert_eq!(report["matches"][0]["id"]["name"], "tool");
     assert_eq!(report["errors"], serde_json::json!([]));
     success(closed_stdout(&root, &["search", "--json"]));
-    assert_eq!(fs::read_to_string(root.join("search")).unwrap(), "occupied");
+    assert_eq!(
+        fs::read_to_string(root.join("cache/search")).unwrap(),
+        "occupied"
+    );
+}
+
+/// Readers leave staging alone while the next bucket writer reclaims only owned temporary work.
+#[test]
+fn bucket_mutation_cleans_abandoned_work_and_failed_clones_leave_no_staging() {
+    let fixture = TempDir::new().unwrap();
+    let root = fixture.path().join("dokan");
+    let source = fixture.path().join("local");
+    fs::create_dir(&source).unwrap();
+    fs::write(source.join("app.json"), r#"{"version":"1"}"#).unwrap();
+    success(run(
+        &root,
+        &[
+            "bucket".as_ref(),
+            "add".as_ref(),
+            "local".as_ref(),
+            source.as_os_str(),
+            "--local".as_ref(),
+        ],
+    ));
+    let registry = fs::read(root.join("state/buckets.json")).unwrap();
+    let temp = root.join("temp/buckets");
+    let abandoned = temp.join("add-ABCDEFGHIJKLMNOP");
+    fs::create_dir_all(abandoned.join("checkout/.git/objects")).unwrap();
+    fs::write(
+        abandoned.join("checkout/.git/objects/partial"),
+        b"unfinished clone",
+    )
+    .unwrap();
+    fs::write(temp.join("keep.txt"), b"unrelated").unwrap();
+    success(cli(&root, &["bucket", "list"]));
+    assert!(abandoned.exists());
+    let duplicate = run(
+        &root,
+        &[
+            "bucket".as_ref(),
+            "add".as_ref(),
+            "local".as_ref(),
+            source.as_os_str(),
+            "--local".as_ref(),
+        ],
+    );
+    assert!(!duplicate.status.success());
+    assert!(!abandoned.exists());
+    assert_eq!(fs::read(root.join("state/buckets.json")).unwrap(), registry);
+    let failed = run(
+        &root,
+        &[
+            "bucket".as_ref(),
+            "add".as_ref(),
+            "broken".as_ref(),
+            source.as_os_str(),
+        ],
+    );
+    assert!(!failed.status.success());
+    assert_eq!(fs::read_dir(root.join("buckets")).unwrap().count(), 0);
+    assert_eq!(fs::read_dir(&temp).unwrap().count(), 1);
+    assert_eq!(fs::read(temp.join("keep.txt")).unwrap(), b"unrelated");
+    assert_eq!(
+        fs::read(source.join("app.json")).unwrap(),
+        br#"{"version":"1"}"#
+    );
 }

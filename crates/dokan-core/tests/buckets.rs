@@ -69,8 +69,8 @@ fn bucket_layout_junction_is_rejected_before_mutation() {
         store.add("main", BucketSource::Local { path: source }),
         Err(BucketError::UnsafePath { .. })
     ));
-    assert!(!root.join("buckets.json").exists());
-    assert!(!root.join("buckets.lock").exists());
+    assert!(!root.join("state/buckets.json").exists());
+    assert!(!root.join("state/buckets.lock").exists());
     assert_eq!(fs::read(outside.join("keep")).unwrap(), b"untouched");
     assert_eq!(fs::read_dir(&outside).unwrap().count(), 1);
     junction::delete(root.join("buckets")).unwrap();
@@ -301,6 +301,12 @@ fn failed_clone_never_publishes_a_registration_or_checkout() {
     assert!(store.list().unwrap().is_empty());
     assert!(!store.root().join("buckets/broken").exists());
     assert_eq!(
+        fs::read_dir(store.root().join("temp/buckets"))
+            .unwrap()
+            .count(),
+        0
+    );
+    assert_eq!(
         fs::read_dir(store.root().join("buckets")).unwrap().count(),
         0
     );
@@ -405,7 +411,7 @@ fn names_registry_versions_and_writer_lock_are_validated() {
     let lease = fs::OpenOptions::new()
         .read(true)
         .write(true)
-        .open(store.root().join("buckets.lock"))
+        .open(store.root().join("state/buckets.lock"))
         .unwrap();
     lease.try_lock().unwrap();
     assert!(matches!(
@@ -415,7 +421,7 @@ fn names_registry_versions_and_writer_lock_are_validated() {
     assert_eq!(store.list().unwrap().len(), 1);
     drop(lease);
     fs::write(
-        store.root().join("buckets.json"),
+        store.root().join("state/buckets.json"),
         r#"{"schema_version":99,"buckets":[]}"#,
     )
     .unwrap();
@@ -423,7 +429,7 @@ fn names_registry_versions_and_writer_lock_are_validated() {
         store.list(),
         Err(BucketError::InvalidRegistry { .. })
     ));
-    fs::write(store.root().join("buckets.json"), "invalid JSON").unwrap();
+    fs::write(store.root().join("state/buckets.json"), "invalid JSON").unwrap();
     assert!(matches!(
         store.remove("main"),
         Err(BucketError::Json { .. })
@@ -438,7 +444,8 @@ fn managed_bucket_junction_is_not_removed_or_read() {
     fs::create_dir(&source).unwrap();
     let root = fixture.path().join("dokan");
     fs::create_dir_all(root.join("buckets")).unwrap();
-    fs::write(root.join("buckets.json"), r#"{"schema_version":1,"buckets":[{"name":"main","source":{"kind":"git","repository":"https://example.invalid/repo"},"revision":null}]}"#).unwrap();
+    fs::create_dir_all(root.join("state")).unwrap();
+    fs::write(root.join("state/buckets.json"), r#"{"schema_version":1,"buckets":[{"name":"main","source":{"kind":"git","repository":"https://example.invalid/repo"},"revision":null}]}"#).unwrap();
     junction::create(&source, root.join("buckets/main")).unwrap();
     let store = BucketStore::new(&root);
     assert!(matches!(
@@ -451,4 +458,359 @@ fn managed_bucket_junction_is_not_removed_or_read() {
     ));
     assert!(source.exists());
     junction::delete(root.join("buckets/main")).unwrap();
+}
+
+const INTERRUPTED_CLONE_ROOT: &str = "DOKAN_TEST_INTERRUPTED_CLONE_ROOT";
+const INTERRUPTED_CLONE_PHASE: &str = "DOKAN_TEST_INTERRUPTED_CLONE_PHASE";
+
+struct AtClonePhase {
+    phase: &'static str,
+    cancel: Option<dokan_core::CancellationToken>,
+}
+
+impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for AtClonePhase {
+    // Trigger cancellation or abrupt exit at a real Git progress boundary without sleeps.
+    fn on_event(&self, event: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
+        struct Message(String);
+        impl tracing::field::Visit for Message {
+            // Capture only the message used to select the deterministic interruption phase.
+            fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+                if field.name() == "message" {
+                    self.0 = format!("{value:?}");
+                }
+            }
+        }
+        let mut message = Message(String::new());
+        event.record(&mut message);
+        let transfer = self.phase == "transfer"
+            && (message.0.starts_with("Receiving objects:")
+                || message.0.starts_with("Git transfer complete:"));
+        if transfer || message.0.starts_with(self.phase) {
+            if let Some(cancel) = &self.cancel {
+                cancel.cancel();
+            } else {
+                std::process::exit(0);
+            }
+        }
+    }
+}
+
+/// Run only in the parent's owned fixture and terminate without dropping the clone guard.
+#[test]
+fn interrupted_clone_child() {
+    use tracing_subscriber::prelude::*;
+    let Some(root) = std::env::var_os(INTERRUPTED_CLONE_ROOT) else {
+        return;
+    };
+    let root = std::path::PathBuf::from(root);
+    let source = root.parent().unwrap().join("upstream");
+    let phase = std::env::var(INTERRUPTED_CLONE_PHASE).unwrap();
+    let phase = match phase.as_str() {
+        "transfer" => "transfer",
+        "checkout" => "Checking out files:",
+        "validated" => "Bucket clone complete",
+        other => panic!("unexpected clone interruption phase: {other}"),
+    };
+    tracing::subscriber::with_default(
+        tracing_subscriber::registry().with(AtClonePhase {
+            phase,
+            cancel: None,
+        }),
+        || {
+            BucketStore::new(root)
+                .add("main", BucketSource::Git { repository: source })
+                .unwrap();
+        },
+    );
+    panic!("clone interruption fixture did not exit");
+}
+
+/// Recover abruptly abandoned clones only under the next exclusive mutation lease.
+#[test]
+fn interrupted_clone_stays_in_temp_and_is_recovered_by_the_next_writer() {
+    let fixture = TempDir::new().unwrap();
+    let repo = upstream(&fixture.path().join("upstream"));
+    commit(&repo, "1");
+    for phase in ["transfer", "checkout", "validated"] {
+        let store = BucketStore::new(fixture.path().join(format!("dokan-{phase}")));
+        store
+            .add(
+                "keep",
+                BucketSource::Local {
+                    path: fixture.path().to_owned(),
+                },
+            )
+            .unwrap();
+        let registry = fs::read(store.root().join("state/buckets.json")).unwrap();
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "interrupted_clone_child"])
+            .env(INTERRUPTED_CLONE_ROOT, store.root())
+            .env(INTERRUPTED_CLONE_PHASE, phase)
+            .output()
+            .unwrap();
+        assert!(child.status.success(), "{child:?}");
+        assert_eq!(
+            fs::read_dir(store.root().join("buckets")).unwrap().count(),
+            0
+        );
+        let temp = store.root().join("temp/buckets");
+        let abandoned: Vec<_> = fs::read_dir(&temp)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .collect();
+        assert_eq!(abandoned.len(), 1);
+        assert!(
+            abandoned[0]
+                .file_name()
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .starts_with("add-")
+        );
+        assert_eq!(store.list().unwrap().len(), 1);
+        assert!(abandoned[0].exists(), "readers must not mutate staging");
+
+        let lock = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(store.root().join("state/buckets.lock"))
+            .unwrap();
+        lock.try_lock().unwrap();
+        assert!(matches!(
+            store.remove("missing"),
+            Err(BucketError::Busy { .. })
+        ));
+        assert!(
+            abandoned[0].exists(),
+            "another writer must not remove active staging"
+        );
+        drop(lock);
+
+        fs::write(temp.join("keep.txt"), b"foreign temporary work").unwrap();
+        let registry_partial = temp.join("registry-ABCDEFGHIJKLMNOP.tmp");
+        fs::write(&registry_partial, b"unfinished JSON").unwrap();
+        assert!(store.remove("missing").is_err());
+        assert!(!registry_partial.exists());
+        assert!(!abandoned[0].exists());
+        assert_eq!(
+            fs::read(temp.join("keep.txt")).unwrap(),
+            b"foreign temporary work"
+        );
+        assert_eq!(
+            fs::read(store.root().join("state/buckets.json")).unwrap(),
+            registry
+        );
+        assert!(repo.workdir().unwrap().join("bucket/app.json").exists());
+    }
+}
+
+/// Refuse links anywhere inside recognized clone work without deleting external contents.
+#[cfg(windows)]
+#[test]
+fn temporary_bucket_junctions_are_rejected_without_touching_their_targets() {
+    for nested in [false, true] {
+        let fixture = TempDir::new().unwrap();
+        let root = fixture.path().join("dokan");
+        let outside = fixture.path().join("outside");
+        fs::create_dir(&outside).unwrap();
+        fs::write(outside.join("keep"), b"untouched").unwrap();
+        let parent = root.join("temp/buckets");
+        fs::create_dir_all(&parent).unwrap();
+        let link = if nested {
+            let staging = parent.join("add-ABCDEFGHIJKLMNOP");
+            fs::create_dir(&staging).unwrap();
+            staging.join("redirected")
+        } else {
+            parent.join("add-ABCDEFGHIJKLMNOP")
+        };
+        junction::create(&outside, &link).unwrap();
+        let store = BucketStore::new(&root);
+        assert!(matches!(
+            store.add(
+                "local",
+                BucketSource::Local {
+                    path: outside.clone()
+                }
+            ),
+            Err(BucketError::UnsafePath { .. })
+        ));
+        assert_eq!(fs::read(outside.join("keep")).unwrap(), b"untouched");
+        assert!(!root.join("state/buckets.json").exists());
+        junction::delete(&link).unwrap();
+    }
+}
+
+/// Cancellation before startup must not create or recover any storage.
+#[test]
+fn cancelled_bucket_add_does_not_initialize_storage() {
+    let fixture = TempDir::new().unwrap();
+    let store = BucketStore::new(fixture.path().join("absent"));
+    let cancel = dokan_core::CancellationToken::new();
+    cancel.cancel();
+    assert!(matches!(
+        store.add_with_cancel(
+            "local",
+            BucketSource::Local {
+                path: fixture.path().to_owned(),
+            },
+            &cancel
+        ),
+        Err(BucketError::Cancelled)
+    ));
+    assert!(matches!(
+        store.add_known_with_cancel("main", &cancel),
+        Err(BucketError::Cancelled)
+    ));
+    assert!(!store.root().exists());
+}
+
+/// Real transfer, traversal and checkout callbacks must unwind unpublished clone ownership.
+#[test]
+fn cancelled_clone_phases_remove_staging_and_never_publish_a_bucket() {
+    use tracing_subscriber::prelude::*;
+    let fixture = TempDir::new().unwrap();
+    let repo = upstream(&fixture.path().join("upstream"));
+    commit(&repo, "1");
+    for (index, phase) in [
+        "transfer",
+        "Checking bucket tree",
+        "Checking out files:",
+        "Bucket clone complete",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let store = BucketStore::new(fixture.path().join(format!("phase-{index}")));
+        let cancel = dokan_core::CancellationToken::new();
+        let subscriber = tracing_subscriber::registry().with(AtClonePhase {
+            phase,
+            cancel: Some(cancel.clone()),
+        });
+        let result = tracing::subscriber::with_default(subscriber, || {
+            store.add_with_cancel(
+                "main",
+                BucketSource::Git {
+                    repository: repo.workdir().unwrap().to_owned(),
+                },
+                &cancel,
+            )
+        });
+        assert!(cancel.is_cancelled(), "phase was not reached: {phase}");
+        assert!(
+            matches!(result, Err(BucketError::Cancelled)),
+            "{phase}: {result:?}"
+        );
+        assert!(store.list().unwrap().is_empty());
+        assert_eq!(
+            fs::read_dir(store.root().join("buckets")).unwrap().count(),
+            0
+        );
+        assert_eq!(
+            fs::read_dir(store.root().join("temp/buckets"))
+                .unwrap()
+                .count(),
+            0
+        );
+    }
+    assert!(repo.workdir().unwrap().join("bucket/app.json").exists());
+}
+
+/// A cancellation arriving after commit must not report a successfully registered bucket as failed.
+#[test]
+fn cancellation_after_bucket_commit_preserves_success() {
+    use tracing_subscriber::prelude::*;
+    let fixture = TempDir::new().unwrap();
+    let repo = upstream(&fixture.path().join("upstream"));
+    commit(&repo, "1");
+    let store = BucketStore::new(fixture.path().join("dokan"));
+    let cancel = dokan_core::CancellationToken::new();
+    let subscriber = tracing_subscriber::registry().with(AtClonePhase {
+        phase: "Bucket added",
+        cancel: Some(cancel.clone()),
+    });
+    let record = tracing::subscriber::with_default(subscriber, || {
+        store.add_with_cancel(
+            "main",
+            BucketSource::Git {
+                repository: repo.workdir().unwrap().to_owned(),
+            },
+            &cancel,
+        )
+    })
+    .unwrap();
+    assert!(cancel.is_cancelled());
+    assert_eq!(store.list().unwrap()[0].name, record.name);
+    assert!(store.path(&record).join("bucket/app.json").exists());
+    assert_eq!(
+        fs::read_dir(store.root().join("temp/buckets"))
+            .unwrap()
+            .count(),
+        0
+    );
+}
+
+/// Refuse redirected temporary parents before creating clone or registry files outside the root.
+#[cfg(windows)]
+#[test]
+fn redirected_bucket_temporary_parents_are_rejected() {
+    for nested in [false, true] {
+        let fixture = TempDir::new().unwrap();
+        let root = fixture.path().join("dokan");
+        let outside = fixture.path().join("outside");
+        fs::create_dir(&outside).unwrap();
+        fs::write(outside.join("keep"), b"untouched").unwrap();
+        let parent = if nested {
+            root.join("temp")
+        } else {
+            root.clone()
+        };
+        fs::create_dir_all(&parent).unwrap();
+        let link = parent.join(if nested { "buckets" } else { "temp" });
+        junction::create(&outside, &link).unwrap();
+        let store = BucketStore::new(&root);
+        assert!(matches!(
+            store.add(
+                "local",
+                BucketSource::Local {
+                    path: outside.clone()
+                }
+            ),
+            Err(BucketError::UnsafePath { .. })
+        ));
+        assert_eq!(fs::read_dir(&outside).unwrap().count(), 1);
+        assert_eq!(fs::read(outside.join("keep")).unwrap(), b"untouched");
+        junction::delete(&link).unwrap();
+    }
+}
+
+/// A redirected removal workspace must not move or delete a registered checkout.
+#[cfg(windows)]
+#[test]
+fn bucket_removal_workspace_rejects_redirected_storage() {
+    let fixture = TempDir::new().unwrap();
+    let repo = upstream(&fixture.path().join("upstream"));
+    commit(&repo, "1");
+    let store = BucketStore::new(fixture.path().join("dokan"));
+    let record = store
+        .add(
+            "main",
+            BucketSource::Git {
+                repository: repo.workdir().unwrap().to_owned(),
+            },
+        )
+        .unwrap();
+    let outside = fixture.path().join("outside");
+    fs::create_dir(&outside).unwrap();
+    fs::write(outside.join("keep"), b"untouched").unwrap();
+    let link = store.root().join("state/bucket-removals");
+    junction::create(&outside, &link).unwrap();
+    assert!(matches!(
+        store.remove("main"),
+        Err(BucketError::UnsafePath { .. })
+    ));
+    assert_eq!(store.list().unwrap()[0].name, "main");
+    assert!(store.path(&record).join("bucket/app.json").exists());
+    assert_eq!(fs::read_dir(&outside).unwrap().count(), 1);
+    assert_eq!(fs::read(outside.join("keep")).unwrap(), b"untouched");
+    junction::delete(&link).unwrap();
 }

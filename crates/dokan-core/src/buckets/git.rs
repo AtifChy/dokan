@@ -10,7 +10,8 @@ use git2::{
 };
 use url::Url;
 
-use super::{BucketError, BucketLimits, io_error, storage};
+use super::{BucketError, BucketLimits, check_cancelled, io_error, storage};
+use crate::CancellationToken;
 
 const GIT_DIR: &str = ".git";
 const PROGRESS_INTERVAL: Duration = Duration::from_secs(1);
@@ -40,9 +41,13 @@ impl ProgressLog {
     }
 }
 
-fn checkout_options() -> CheckoutBuilder<'static> {
+/// Observe cancellation between checkout entries while preserving throttled progress.
+fn checkout_options(cancel: &CancellationToken) -> CheckoutBuilder<'_> {
     let mut options = CheckoutBuilder::new();
     let mut progress = ProgressLog::default();
+    options
+        .notify_on(git2::CheckoutNotificationType::all())
+        .notify(move |_, _, _, _, _| !cancel.is_cancelled());
     options.safe().progress(move |_, completed, total| {
         if tracing::enabled!(tracing::Level::DEBUG)
             && progress.ready(Instant::now(), total > 0 && completed == total)
@@ -81,7 +86,8 @@ pub(super) fn source(repository: PathBuf) -> Result<PathBuf, BucketError> {
     Ok(repository)
 }
 
-fn fetch_options(limits: BucketLimits) -> git2::FetchOptions<'static> {
+/// Bound transfer progress and stop libgit2 callbacks after caller cancellation.
+fn fetch_options(limits: BucketLimits, cancel: &CancellationToken) -> git2::FetchOptions<'_> {
     let mut options = git2::FetchOptions::new();
 
     // Retain certificate validation. No credential callback, helper or prompts.
@@ -90,9 +96,12 @@ fn fetch_options(limits: BucketLimits) -> git2::FetchOptions<'static> {
     let mut callbacks = git2::RemoteCallbacks::new();
     let mut logging = ProgressLog::default();
 
+    callbacks.sideband_progress(move |_| !cancel.is_cancelled());
+
     // Bounds accepted pack progress, not transport buffers or network-wire bytes.
     callbacks.transfer_progress(move |progress| {
-        if progress.received_bytes() > limits.max_transfer_bytes
+        if cancel.is_cancelled()
+            || progress.received_bytes() > limits.max_transfer_bytes
             || progress.received_objects() > limits.max_transfer_objects
         {
             return false;
@@ -140,14 +149,17 @@ fn fetch_options(limits: BucketLimits) -> git2::FetchOptions<'static> {
     options
 }
 
+/// Clone and check an unpublished workspace, unwinding temporary ownership on cancellation.
 pub(super) fn clone(
     bucket: &str,
     repository: &Path,
     checkout: &Path,
     limits: BucketLimits,
+    cancel: &CancellationToken,
 ) -> Result<(), BucketError> {
+    check_cancelled(cancel)?;
     let shallow = !repository.is_absolute();
-    let mut fetch = fetch_options(limits);
+    let mut fetch = fetch_options(limits, cancel);
     if shallow {
         fetch.depth(INITIAL_CLONE_DEPTH);
     }
@@ -171,11 +183,8 @@ pub(super) fn clone(
         .fetch_options(fetch)
         .with_checkout(dry_checkout)
         .clone(&source, checkout)
-        .map_err(|source| BucketError::Git {
-            bucket: bucket.to_owned(),
-            operation: "clone",
-            source,
-        })?;
+        .map_err(|source| clone_error(bucket, "clone", source, cancel))?;
+    check_cancelled(cancel)?;
     let tree = repo
         .head()
         .and_then(|h| h.peel_to_tree())
@@ -184,18 +193,34 @@ pub(super) fn clone(
             operation: "read cloned tree",
             source,
         })?;
-    check_tree(bucket, &repo, &tree, limits)?;
+    check_tree(bucket, &repo, &tree, limits, cancel)?;
+    check_cancelled(cancel)?;
 
     tracing::debug!("Checking out bucket");
-    repo.checkout_head(Some(checkout_options().recreate_missing(true)))
-        .map_err(|source| BucketError::Git {
-            bucket: bucket.to_owned(),
-            operation: "checkout cloned tree",
-            source,
-        })?;
+    repo.checkout_head(Some(checkout_options(cancel).recreate_missing(true)))
+        .map_err(|source| clone_error(bucket, "checkout cloned tree", source, cancel))?;
+    check_cancelled(cancel)?;
 
     tracing::debug!("Bucket clone complete");
     Ok(())
+}
+
+/// Keep explicit cancellation separate from ordinary Git transport and checkout errors.
+fn clone_error(
+    bucket: &str,
+    operation: &'static str,
+    source: git2::Error,
+    cancel: &CancellationToken,
+) -> BucketError {
+    if cancel.is_cancelled() {
+        BucketError::Cancelled
+    } else {
+        BucketError::Git {
+            bucket: bucket.to_owned(),
+            operation,
+            source,
+        }
+    }
 }
 
 fn open(bucket: &str, path: &Path) -> Result<Repository, BucketError> {
@@ -308,6 +333,7 @@ pub(super) fn update(
     checkout: &Path,
     limits: BucketLimits,
 ) -> Result<(), BucketError> {
+    let cancel = CancellationToken::new();
     tracing::debug!("Checking local bucket changes");
     let repo = open(bucket, checkout)?;
     check_clean(bucket, &repo)?;
@@ -333,7 +359,11 @@ pub(super) fn update(
 
         tracing::debug!("Fetching bucket");
         remote
-            .fetch(&[] as &[&str], Some(&mut fetch_options(limits)), None)
+            .fetch(
+                &[] as &[&str],
+                Some(&mut fetch_options(limits, &cancel)),
+                None,
+            )
             .map_err(|source| BucketError::Git {
                 bucket: bucket.to_owned(),
                 operation: "fetch",
@@ -387,11 +417,11 @@ pub(super) fn update(
         source,
     })?;
 
-    check_tree(bucket, &repo, &tree, limits)?;
+    check_tree(bucket, &repo, &tree, limits, &cancel)?;
 
     // Safe checkout refuses collisions/edits. Advance the branch only after success.
     tracing::debug!("Checking out bucket");
-    repo.checkout_tree(&target, Some(&mut checkout_options()))
+    repo.checkout_tree(&target, Some(&mut checkout_options(&cancel)))
         .map_err(|source| BucketError::Git {
             bucket: bucket.to_owned(),
             operation: "checkout fetched tree",
@@ -409,12 +439,15 @@ pub(super) fn update(
     Ok(())
 }
 
+/// Validate bounded checkout contents and observe cancellation during tree traversal.
 fn check_tree(
     bucket: &str,
     repo: &Repository,
     tree: &Tree<'_>,
     limits: BucketLimits,
+    cancel: &CancellationToken,
 ) -> Result<(), BucketError> {
+    check_cancelled(cancel)?;
     tracing::debug!("Checking bucket tree");
     let odb = repo.odb().map_err(|source| BucketError::Git {
         bucket: bucket.to_owned(),
@@ -434,6 +467,7 @@ fn check_tree(
         })?;
 
         for entry in tree.iter() {
+            check_cancelled(cancel)?;
             entries += 1;
             if entries > limits.max_checkout_entries {
                 return Err(BucketError::GitLimit {

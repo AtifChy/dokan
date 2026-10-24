@@ -191,7 +191,7 @@ async fn a_failed_artifact_blocks_its_package_but_independent_packages_and_cache
     assert!(
         root_dir
             .path()
-            .join(format!(".dokan/cache/artifacts/sha256-{}", hash(b"abc")))
+            .join(format!("cache/artifacts/sha256-{}", hash(b"abc")))
             .exists()
     );
     assert_eq!(server.requests.load(Ordering::SeqCst), 3);
@@ -323,7 +323,7 @@ async fn cache_bypass_and_skipped_verification_preserve_provenance_without_cache
             .unverified_artifacts,
         result.record.unverified_artifacts
     );
-    assert!(!root_dir.path().join(".dokan/cache/artifacts").exists());
+    assert!(!root_dir.path().join("cache/artifacts").exists());
 }
 
 #[tokio::test]
@@ -392,13 +392,13 @@ async fn cancellation_and_bad_zip_leave_no_installed_or_staged_package() {
     assert!(matches!(result[0].result, Err(InstallError::Stage(_))));
     assert!(root.list().unwrap().is_empty());
     assert_eq!(
-        fs::read_dir(root_dir.path().join(".dokan/work"))
+        fs::read_dir(root_dir.path().join("temp/install"))
             .unwrap()
             .count(),
         0
     );
     assert_eq!(
-        fs::read_dir(root_dir.path().join(".dokan/transactions"))
+        fs::read_dir(root_dir.path().join("state/install/transactions"))
             .unwrap()
             .count(),
         0
@@ -428,7 +428,7 @@ async fn cache_corruption_refetches_and_publication_failure_does_not_discard_a_v
     root.uninstall("good").unwrap();
     let entry = root_dir
         .path()
-        .join(format!(".dokan/cache/artifacts/sha256-{}", hash(b"abc")));
+        .join(format!("cache/artifacts/sha256-{}", hash(b"abc")));
     fs::write(&entry, b"corrupt").unwrap();
     let result = installer
         .install(&root, vec![source.clone()], &CancellationToken::new())
@@ -739,7 +739,7 @@ async fn failed_or_invalid_pre_install_never_publishes_native_integration() {
             assert!(root.list().unwrap().is_empty());
             assert!(!root.persist().join("broken/data").exists());
             assert!(registry.open().get_raw_value("DOKAN_FIXTURE").is_err());
-            assert!(!root.path().join(".dokan/journal.json").exists());
+            assert!(!root.path().join("state/install/journal.json").exists());
         }
     }
 }

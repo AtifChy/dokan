@@ -6,6 +6,7 @@ use super::{
     metadata::{Fields, Reader},
     scan, search_location,
 };
+use crate::layout::CACHE_DIR;
 use crate::{BucketError, BucketRecord, BucketSource, BucketStore, Error, LocalBucket};
 use redb::{Database, ReadTransaction, ReadableDatabase, ReadableTable, TableDefinition};
 use regex::Regex;
@@ -282,19 +283,25 @@ fn database_file(path: &Path) -> Result<bool, SearchCacheError> {
     }
     Ok(true)
 }
+/// Validate each parent before using the rebuildable search namespace under cache.
 fn directory(store: &BucketStore, create: bool) -> Result<PathBuf, SearchCacheError> {
     if !ordinary(store.root(), true)? {
         return Err(SearchCacheError::Invalid("missing bucket root"));
     }
-    let path = store.root().join(SEARCH_DIR);
-    if create {
-        match fs::create_dir(&path) {
-            Ok(()) => (),
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => (),
-            Err(error) => return Err(io_error("create directory", &path, error)),
+    let cache = store.root().join(CACHE_DIR);
+    let path = cache.join(SEARCH_DIR);
+    for directory in [&cache, &path] {
+        if create {
+            match fs::create_dir(directory) {
+                Ok(()) => (),
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => (),
+                Err(error) => return Err(io_error("create directory", directory, error)),
+            }
+        }
+        if !ordinary(directory, true)? {
+            break;
         }
     }
-    ordinary(&path, true)?;
     Ok(path)
 }
 fn lease(path: &Path, exclusive: bool) -> Result<File, SearchCacheError> {
@@ -766,7 +773,7 @@ mod tests {
         )
         .unwrap();
         let snapshot = Snapshot::new(bucket, &files, &records[0], &store).unwrap();
-        let path = store.root().join("search/main.redb");
+        let path = store.root().join("cache/search/main.redb");
         let before = {
             let database = builder().open_read_only(&path).unwrap();
             postcard::to_allocvec(&state(&database.begin_read().unwrap()).unwrap().unwrap())

@@ -9,7 +9,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const JOURNAL_PREFIX: &str = ".journal-";
+const METADATA_PREFIX: &str = "metadata-";
+const METADATA_SUFFIX: &str = ".tmp";
+const METADATA_RANDOM_LENGTH: usize = 16;
+const MAX_TEMP_ENTRIES: usize = 1024;
 // Allow 20,000 payload nodes plus metadata, 64 shim configs and 64 persisted links.
 const TREE_NODE_LIMIT: usize = 20_256;
 
@@ -86,18 +89,17 @@ pub(super) fn write_new(path: &Path, bytes: &[u8]) -> Result<(), StateError> {
         .and_then(|()| file.sync_all())
         .map_err(|source| error("write/sync", path, source))
 }
-pub(super) fn publish_json(path: &Path, value: &impl Serialize) -> Result<(), StateError> {
+/// Publish journal intent using the caller's same-filesystem temporary namespace.
+pub(super) fn publish_json(
+    path: &Path,
+    value: &impl Serialize,
+    temp_root: &Path,
+) -> Result<(), StateError> {
     let bytes = serde_json::to_vec(value).map_err(|source| StateError::Json {
         path: path.to_owned(),
         source,
     })?;
-    let mut temp = tempfile::Builder::new()
-        .prefix(JOURNAL_PREFIX)
-        .tempfile_in(
-            path.parent()
-                .ok_or_else(|| invalid(path, "journal has no parent"))?,
-        )
-        .map_err(|source| error("create journal temporary", path, source))?;
+    let mut temp = metadata_temporary(temp_root)?;
     temp.write_all(&bytes)
         .and_then(|()| temp.as_file().sync_all())
         .map_err(|source| error("sync journal", path, source))?;
@@ -174,26 +176,70 @@ pub(super) fn remove_tree(path: &Path) -> Result<(), StateError> {
     fs::remove_dir_all(path).map_err(|source| error("remove owned tree", path, source))
 }
 
-/// Atomically replace an owned metadata file in its existing directory.
-pub(super) fn replace_json(path: &Path, value: &impl Serialize) -> Result<(), StateError> {
+/// Atomically replace owned JSON metadata from same-filesystem temporary storage.
+pub(super) fn replace_json(
+    path: &Path,
+    value: &impl Serialize,
+    temp_root: &Path,
+) -> Result<(), StateError> {
     let bytes = serde_json::to_vec(value).map_err(|source| StateError::Json {
         path: path.to_owned(),
         source,
     })?;
-    replace_bytes(path, &bytes)
+    replace_bytes(path, &bytes, temp_root)
 }
 
 /// Replace bounded serialized metadata without allocating a second JSON buffer.
-pub(super) fn replace_bytes(path: &Path, bytes: &[u8]) -> Result<(), StateError> {
-    let parent = path
-        .parent()
-        .ok_or_else(|| invalid(path, "metadata has no parent"))?;
-    let mut temp = tempfile::NamedTempFile::new_in(parent)
-        .map_err(|source| error("prepare metadata", path, source))?;
+pub(super) fn replace_bytes(path: &Path, bytes: &[u8], temp_root: &Path) -> Result<(), StateError> {
+    let mut temp = metadata_temporary(temp_root)?;
     temp.write_all(bytes)
         .and_then(|()| temp.as_file().sync_all())
         .map_err(|source| error("sync metadata", path, source))?;
     temp.persist(path)
         .map_err(|source| error("replace metadata", path, source.error))?;
+    Ok(())
+}
+
+/// Create a recognizable metadata temporary without scattering files beside installed manifests.
+pub(super) fn metadata_temporary(root: &Path) -> Result<tempfile::NamedTempFile, StateError> {
+    directory(root)?;
+    tempfile::Builder::new()
+        .prefix(METADATA_PREFIX)
+        .suffix(METADATA_SUFFIX)
+        .rand_bytes(METADATA_RANDOM_LENGTH)
+        .tempfile_in(root)
+        .map_err(|source| error("prepare metadata", root, source))
+}
+
+/// Remove abandoned metadata files only while the caller holds both operation and writer leases.
+pub(super) fn recover_metadata(root: &Path) -> Result<(), StateError> {
+    directory(root)?;
+    for (index, entry) in fs::read_dir(root)
+        .map_err(|source| error("read metadata temporary directory", root, source))?
+        .enumerate()
+    {
+        if index >= MAX_TEMP_ENTRIES {
+            return Err(invalid(root, "metadata temporary entry limit exceeded"));
+        }
+        let entry = entry.map_err(|source| error("read metadata temporary entry", root, source))?;
+        let name = entry.file_name();
+        let owned = name
+            .to_str()
+            .and_then(|name| name.strip_prefix(METADATA_PREFIX))
+            .and_then(|name| name.strip_suffix(METADATA_SUFFIX))
+            .is_some_and(|random| {
+                random.len() == METADATA_RANDOM_LENGTH
+                    && random.bytes().all(|b| b.is_ascii_alphanumeric())
+            });
+        if !owned {
+            continue;
+        }
+        let path = entry.path();
+        if !metadata(&path)?.is_some_and(|meta| meta.is_file()) {
+            return Err(invalid(&path, "expected ordinary metadata temporary file"));
+        }
+        fs::remove_file(&path)
+            .map_err(|source| error("remove abandoned metadata temporary", &path, source))?;
+    }
     Ok(())
 }

@@ -306,14 +306,14 @@ fn installation_claims_only_empty_reserved_namespaces_in_a_shared_root() {
     let directory = tempfile::tempdir().unwrap();
     for child in [
         APPS_DIR,
-        CONTROL_DIR,
+        "state/install",
         super::super::shims::SHIMS_DIR,
         "buckets",
     ] {
-        fs::create_dir(directory.path().join(child)).unwrap();
+        fs::create_dir_all(directory.path().join(child)).unwrap();
     }
     fs::write(
-        directory.path().join("buckets.json"),
+        directory.path().join("state/buckets.json"),
         b"bucket registry contents",
     )
     .unwrap();
@@ -329,7 +329,7 @@ fn installation_claims_only_empty_reserved_namespaces_in_a_shared_root() {
         b"unrelated file"
     );
     assert_eq!(
-        fs::read(directory.path().join("buckets.json")).unwrap(),
+        fs::read(directory.path().join("state/buckets.json")).unwrap(),
         b"bucket registry contents"
     );
 }
@@ -337,10 +337,10 @@ fn installation_claims_only_empty_reserved_namespaces_in_a_shared_root() {
 /// Refuse each occupied reserved namespace even when the parent contains valid bucket data.
 #[test]
 fn nonempty_reserved_directories_are_never_adopted_without_ownership() {
-    for child in [APPS_DIR, CONTROL_DIR, super::super::shims::SHIMS_DIR] {
+    for child in [APPS_DIR, "state/install", super::super::shims::SHIMS_DIR] {
         let directory = tempfile::tempdir().unwrap();
         let occupied = directory.path().join(child);
-        fs::create_dir(&occupied).unwrap();
+        fs::create_dir_all(&occupied).unwrap();
         fs::write(occupied.join("keep"), b"foreign").unwrap();
         assert!(InstallStore::initialize(directory.path()).is_err());
         assert!(!directory.path().join(".dokan-root").exists());
@@ -557,6 +557,7 @@ fn recovery_preserves_conflicting_active_and_transaction_paths() {
             name: "other".to_owned(),
             generation: journal.generation.clone(),
         },
+        &root.work(),
     )
     .unwrap();
     assert!(root.recover().is_err());
@@ -780,7 +781,7 @@ fn persistence_recovery_reconciles_partial_links_and_purge_without_deleting_save
         generation: installed.record.generation,
         purge: false,
     };
-    owned::publish_json(&root.journal(), &journal).unwrap();
+    owned::publish_json(&root.journal(), &journal, &root.work()).unwrap();
     assert!(
         root.settle(&journal, |point| {
             if point == Boundary::InstallPersistenceApplied {
@@ -848,6 +849,7 @@ fn interrupted_preparation_cleanup_does_not_require_deleted_record_files() {
             generation: record.generation,
             purge: false,
         },
+        &root.work(),
     )
     .unwrap();
     fs::remove_file(base.join(RECORD_FILE)).unwrap();
@@ -908,6 +910,7 @@ fn interrupted_manifest_replacement_abandons_preparation_without_replaying_hooks
     owned::replace_bytes(
         &base.join(MANIFEST_FILE),
         br#"{"version":"1","url":"https://example.test/tool.txt","description":"changed by hook"}"#,
+        &root.work(),
     )
     .unwrap();
     drop(lease);
@@ -915,4 +918,28 @@ fn interrupted_manifest_replacement_abandons_preparation_without_replaying_hooks
     assert!(!root.recover().unwrap());
     assert!(root.list().unwrap().is_empty());
     assert!(!base.exists());
+}
+
+/// Metadata temporaries belong to temp/install and survive an active lease until safe recovery.
+#[test]
+fn metadata_work_is_recovered_only_when_the_installation_operation_is_idle() {
+    let fixture = tempfile::tempdir().unwrap();
+    let root = InstallStore::initialize(fixture.path()).unwrap();
+    let temporary = owned::metadata_temporary(&root.work()).unwrap();
+    assert_eq!(temporary.path().parent(), Some(root.work().as_path()));
+    let (file, abandoned) = temporary.keep().unwrap();
+    drop(file);
+    let unrelated = root.work().join("keep.txt");
+    fs::write(&unrelated, b"unrelated").unwrap();
+    let lease = root.operation_lock().unwrap();
+    assert!(matches!(
+        InstallStore::initialize(root.path()),
+        Err(StateError::Busy)
+    ));
+    assert!(abandoned.exists());
+    drop(lease);
+    InstallStore::initialize(root.path()).unwrap();
+    assert!(!abandoned.exists());
+    assert_eq!(fs::read(&unrelated).unwrap(), b"unrelated");
+    assert_eq!(fs::read_dir(root.state()).unwrap().count(), 3);
 }

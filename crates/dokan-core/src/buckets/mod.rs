@@ -4,6 +4,7 @@
 
 mod git;
 mod storage;
+mod work;
 
 use std::{
     fs,
@@ -12,14 +13,14 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-use crate::{LocalRepository, package::valid_component};
+use crate::{CancellationToken, LocalRepository, package::valid_component};
 use storage::Registry;
 
 pub const MAX_BUCKETS: usize = 256;
-const BUCKETS_DIR: &str = "buckets";
+use crate::layout::{BUCKETS_DIR, STATE_DIR};
 const CHECKOUT_DIR: &str = "checkout";
-const ADD_PREFIX: &str = ".add-";
-const REMOVE_PREFIX: &str = ".remove-";
+const REMOVE_PREFIX: &str = "remove-";
+const REMOVALS_DIR: &str = "bucket-removals";
 
 #[derive(Debug, Clone, Copy)]
 pub struct BucketLimits {
@@ -116,6 +117,9 @@ pub enum BucketError {
     #[error("another bucket operation is using '{}'", dunce::simplified(path).display())]
     Busy { path: PathBuf },
 
+    #[error("bucket operation cancelled")]
+    Cancelled,
+
     #[error("bucket limit of {MAX_BUCKETS} exceeded")]
     Limit,
 
@@ -208,7 +212,18 @@ impl BucketStore {
         Ok(repo)
     }
 
+    /// Add a bundled known bucket with ordinary failure cleanup.
     pub fn add_known(&self, name: &str) -> Result<BucketRecord, BucketError> {
+        self.add_known_with_cancel(name, &CancellationToken::new())
+    }
+
+    /// Add a known bucket with caller-controlled cooperative cancellation.
+    pub fn add_known_with_cancel(
+        &self,
+        name: &str,
+        cancel: &CancellationToken,
+    ) -> Result<BucketRecord, BucketError> {
+        check_cancelled(cancel)?;
         let canonical = name.to_ascii_lowercase();
         let (_, url) = KNOWN_BUCKETS
             .iter()
@@ -216,15 +231,28 @@ impl BucketStore {
             .ok_or_else(|| BucketError::UnknownKnownBucket {
                 name: name.to_owned(),
             })?;
-        self.add(
+        self.add_with_cancel(
             name,
             BucketSource::Git {
                 repository: url.into(),
             },
+            cancel,
         )
     }
 
+    /// Add a local reference or validated managed clone under the writer lease.
     pub fn add(&self, name: &str, source: BucketSource) -> Result<BucketRecord, BucketError> {
+        self.add_with_cancel(name, source, &CancellationToken::new())
+    }
+
+    /// Cancel preparation before publication, then finish the short registry commit without interruption.
+    pub fn add_with_cancel(
+        &self,
+        name: &str,
+        source: BucketSource,
+        cancel: &CancellationToken,
+    ) -> Result<BucketRecord, BucketError> {
+        check_cancelled(cancel)?;
         let name = checked_name(name)?;
         let _span = tracing::debug_span!("bucket_add", bucket = %name).entered();
         tracing::debug!(
@@ -255,16 +283,18 @@ impl BucketStore {
                 storage::absent(&destination)?;
 
                 let temp = tempfile::Builder::new()
-                    .prefix(ADD_PREFIX)
-                    .tempdir_in(lease.root.join(BUCKETS_DIR))
+                    .prefix(work::ADD_PREFIX)
+                    .rand_bytes(work::RANDOM_LENGTH)
+                    .tempdir_in(&lease.temp)
                     .map_err(|e| io_error("stage bucket", &destination, e))?;
                 let checkout = temp.path().join(CHECKOUT_DIR);
-                git::clone(&name, &repository, &checkout, self.limits)?;
+                git::clone(&name, &repository, &checkout, self.limits, cancel)?;
 
                 let revision = git::revision(&name, &checkout)?;
                 let mut reader = LocalRepository::new();
                 reader.add_bucket(&name, &checkout)?;
 
+                check_cancelled(cancel)?;
                 fs::rename(&checkout, &destination)
                     .map_err(|e| io_error("publish bucket", &destination, e))?;
 
@@ -276,6 +306,11 @@ impl BucketStore {
             }
         };
 
+        // Once a managed checkout is published, finish its bounded registry commit.
+        // Local references have no checkout publication and can still be cancelled here.
+        if staged.is_none() {
+            check_cancelled(cancel)?;
+        }
         let record = BucketRecord {
             name,
             source,
@@ -283,7 +318,7 @@ impl BucketStore {
         };
         registry.buckets.push(record.clone());
 
-        if let Err(error) = storage::save(&lease.root, &registry) {
+        if let Err(error) = storage::save(&lease, &registry) {
             if let Some((_, checkout, destination)) = &staged {
                 fs::rename(destination, checkout)
                     .map_err(|e| io_error("roll back bucket publication", destination, e))?;
@@ -312,7 +347,7 @@ impl BucketStore {
         git::update(&name, &checkout, self.limits)?;
 
         registry.buckets[index].revision = Some(git::revision(&name, &checkout)?);
-        storage::save(&lease.root, &registry)?;
+        storage::save(&lease, &registry)?;
 
         tracing::debug!("Bucket updated");
         Ok(registry.buckets.remove(index))
@@ -331,11 +366,14 @@ impl BucketStore {
             storage::directory(&checkout)?;
             git::clean(&name, &checkout)?;
 
-            // Both paths are canonical children of our checked, private buckets directory.
-            // TempDir deletes only the checkout moved into its unique owned directory.
+            // Removal staging can contain registered data until the registry commit.
+            // Keep it in state and exclude it from disposable clone recovery.
+            let removals = lease.root.join(STATE_DIR).join(REMOVALS_DIR);
+            storage::ensure_directory(&removals)?;
             let trash = tempfile::Builder::new()
                 .prefix(REMOVE_PREFIX)
-                .tempdir_in(lease.root.join(BUCKETS_DIR))
+                .rand_bytes(work::RANDOM_LENGTH)
+                .tempdir_in(&removals)
                 .map_err(|e| io_error("stage removal", &checkout, e))?;
 
             let moved_path = trash.path().join(&name);
@@ -349,7 +387,7 @@ impl BucketStore {
         };
 
         registry.buckets.remove(index);
-        if let Err(error) = storage::save(&lease.root, &registry) {
+        if let Err(error) = storage::save(&lease, &registry) {
             if let Some((_, moved_path, checkout)) = &moved {
                 fs::rename(moved_path, checkout)
                     .map_err(|e| io_error("roll back bucket removal", checkout, e))?;
@@ -365,6 +403,15 @@ impl BucketStore {
         }
 
         tracing::debug!("Bucket removed");
+        Ok(())
+    }
+}
+
+/// Stop preparation at explicit boundaries without leaving published bucket metadata.
+fn check_cancelled(cancel: &CancellationToken) -> Result<(), BucketError> {
+    if cancel.is_cancelled() {
+        Err(BucketError::Cancelled)
+    } else {
         Ok(())
     }
 }

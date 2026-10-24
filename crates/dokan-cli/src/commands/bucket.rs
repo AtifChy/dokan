@@ -3,7 +3,7 @@ use std::{
     path::PathBuf,
 };
 
-use dokan_core::{BucketSource, KNOWN_BUCKETS};
+use dokan_core::{BucketRecord, BucketSource, BucketStore, CancellationToken, KNOWN_BUCKETS};
 
 use crate::{
     cli::{BucketAction, BucketArgs},
@@ -31,12 +31,7 @@ pub(crate) fn bucket(root: Option<PathBuf>, args: BucketArgs) -> Result<(), CliE
     let mut out = io::stdout().lock();
     match args.action {
         BucketAction::Add { name, repo, local } => {
-            let record = match (repo, local) {
-                (Some(path), true) => store.add(&name, BucketSource::Local { path })?,
-                (Some(repository), false) => store.add(&name, BucketSource::Git { repository })?,
-                (None, false) => store.add_known(&name)?,
-                (None, true) => unreachable!("Clap requires a local path"),
-            };
+            let (store, record) = add(store, name, repo, local)?;
             warnings(refresh_catalog(&store, &record.name))?;
             writeln!(
                 out,
@@ -82,6 +77,53 @@ pub(crate) fn bucket(root: Option<PathBuf>, args: BucketArgs) -> Result<(), CliE
     }
 
     Ok(())
+}
+
+/// Register Ctrl+C before starting blocking Git work, then await cleanup after cancellation.
+fn add(
+    store: BucketStore,
+    name: String,
+    repo: Option<PathBuf>,
+    local: bool,
+) -> Result<(BucketStore, BucketRecord), CliError> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    runtime.block_on(async move {
+        let cancel = CancellationToken::new();
+        let worker_cancel = cancel.clone();
+        let worker = async move {
+            tokio::task::spawn_blocking(move || {
+                let record = match (repo, local) {
+                    (Some(path), true) => store.add_with_cancel(
+                        &name,
+                        BucketSource::Local { path },
+                        &worker_cancel,
+                    )?,
+                    (Some(repository), false) => store.add_with_cancel(
+                        &name,
+                        BucketSource::Git { repository },
+                        &worker_cancel,
+                    )?,
+                    (None, false) => store.add_known_with_cancel(&name, &worker_cancel)?,
+                    (None, true) => unreachable!("Clap requires a local path"),
+                };
+                Ok((store, record))
+            })
+            .await?
+        };
+        tokio::pin!(worker);
+        tokio::select! {
+            biased;
+            signal = tokio::signal::ctrl_c() => {
+                cancel.cancel();
+                let result = worker.await;
+                signal?;
+                result
+            }
+            result = &mut worker => result,
+        }
+    })
 }
 
 pub(crate) fn refresh(root: Option<PathBuf>, name: Option<String>) -> Result<(), CliError> {

@@ -208,7 +208,7 @@ fn cached_and_direct_search_share_binary_deduplication() {
     }
 }
 fn cache(store: &BucketStore) -> PathBuf {
-    store.root().join("search/main.redb")
+    store.root().join("cache/search/main.redb")
 }
 fn indexed_state(store: &BucketStore) -> Vec<u8> {
     let database = redb::Database::builder()
@@ -479,7 +479,7 @@ fn corrupt_database_and_corrupt_rows_rebuild_without_losing_source() {
     assert_eq!(result.stats.parsed, 2);
     assert!(source.join("a.json").is_file());
     assert!(
-        fs::read_dir(store.root().join("search"))
+        fs::read_dir(store.root().join("cache/search"))
             .unwrap()
             .filter_map(Result::ok)
             .any(|entry| entry.file_name().to_string_lossy().starts_with("corrupt-"))
@@ -494,7 +494,7 @@ fn busy_cache_falls_back_to_fresh_metadata_and_shared_readers_can_use_cache() {
     let lease = fs::File::options()
         .read(true)
         .write(true)
-        .open(store.root().join("search/main.lock"))
+        .open(store.root().join("cache/search/main.lock"))
         .unwrap();
     lease.try_lock_shared().unwrap();
     assert_eq!(
@@ -608,11 +608,12 @@ fn cache_directory_reparse_points_are_not_followed() {
     let outside = fixture.path().join("outside");
     fs::create_dir(&outside).unwrap();
     write(&outside.join("keep"), "user");
-    junction::create(&outside, store.root().join("search")).unwrap();
+    fs::create_dir_all(store.root().join("cache")).unwrap();
+    junction::create(&outside, store.root().join("cache/search")).unwrap();
     let result = store.search_cached(None, CatalogLimits::default()).unwrap();
     assert!(!result.notices.is_empty());
     assert_eq!(result.report.matches.len(), 2);
     assert_eq!(fs::read(outside.join("keep")).unwrap(), b"user");
     assert!(!outside.join("main.redb").exists());
-    junction::delete(store.root().join("search")).unwrap();
+    junction::delete(store.root().join("cache/search")).unwrap();
 }

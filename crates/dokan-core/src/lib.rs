@@ -6,6 +6,7 @@ mod download;
 mod download_source;
 mod error;
 mod install;
+mod layout;
 pub mod manifest;
 mod package;
 mod plan;

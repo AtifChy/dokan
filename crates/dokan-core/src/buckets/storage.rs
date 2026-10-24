@@ -5,10 +5,11 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use crate::layout::STATE_DIR;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    BUCKETS_DIR, BucketError, BucketRecord, BucketSource, MAX_BUCKETS, checked_name, io_error,
+    BUCKETS_DIR, BucketError, BucketRecord, BucketSource, MAX_BUCKETS, checked_name, io_error, work,
 };
 
 const REGISTRY_FILE: &str = "buckets.json";
@@ -31,7 +32,7 @@ impl Default for Registry {
     }
 }
 
-fn metadata(path: &Path) -> Result<Option<fs::Metadata>, BucketError> {
+pub(super) fn metadata(path: &Path) -> Result<Option<fs::Metadata>, BucketError> {
     match fs::symlink_metadata(path) {
         Ok(metadata) => {
             #[cfg(windows)]
@@ -65,6 +66,16 @@ pub(super) fn directory(path: &Path) -> Result<(), BucketError> {
     })
 }
 
+/// Create one checked directory without following an existing reparse point.
+pub(super) fn ensure_directory(path: &Path) -> Result<(), BucketError> {
+    match fs::create_dir(path) {
+        Ok(()) => (),
+        Err(source) if source.kind() == io::ErrorKind::AlreadyExists => (),
+        Err(source) => return Err(io_error("create bucket layout", path, source)),
+    }
+    directory(path)
+}
+
 pub(super) fn absent(path: &Path) -> Result<(), BucketError> {
     if metadata(path)?.is_none() {
         return Ok(());
@@ -81,7 +92,12 @@ pub(super) fn read(root: &Path) -> Result<Registry, BucketError> {
     }
 
     directory(root)?;
-    let path = root.join(REGISTRY_FILE);
+    let state = root.join(STATE_DIR);
+    if metadata(&state)?.is_none() {
+        return Ok(Registry::default());
+    }
+    directory(&state)?;
+    let path = state.join(REGISTRY_FILE);
     match metadata(&path)? {
         None => {
             return Ok(Registry::default());
@@ -137,9 +153,11 @@ pub(super) fn read(root: &Path) -> Result<Registry, BucketError> {
 
 pub(super) struct Writer {
     pub root: PathBuf,
+    pub temp: PathBuf,
     _lease: File,
 }
 
+/// Lock bucket mutations before recovering abandoned temporary work.
 pub(super) fn writer(root: &Path) -> Result<Writer, BucketError> {
     fs::create_dir_all(root).map_err(|e| io_error("create dokan root", root, e))?;
     directory(root)?;
@@ -147,18 +165,10 @@ pub(super) fn writer(root: &Path) -> Result<Writer, BucketError> {
     let root = root
         .canonicalize()
         .map_err(|e| io_error("resolve dokan root", root, e))?;
-    {
-        let path = root.join(BUCKETS_DIR);
-        match fs::create_dir(&path) {
-            Ok(()) => (),
-            Err(source) if source.kind() == io::ErrorKind::AlreadyExists => (),
-            Err(source) => {
-                return Err(io_error("create bucket layout", &path, source));
-            }
-        }
-    }
-    directory(&root.join(BUCKETS_DIR))?;
-    let path = root.join(LOCK_FILE);
+    ensure_directory(&root.join(BUCKETS_DIR))?;
+    let state = root.join(STATE_DIR);
+    ensure_directory(&state)?;
+    let path = state.join(LOCK_FILE);
     if metadata(&path)?.is_some_and(|m| !m.is_file()) {
         return Err(BucketError::UnsafePath {
             path,
@@ -174,17 +184,22 @@ pub(super) fn writer(root: &Path) -> Result<Writer, BucketError> {
         .open(&path)
         .map_err(|e| io_error("open bucket lock", &path, e))?;
     match lease.try_lock() {
-        Ok(()) => Ok(Writer {
-            root,
-            _lease: lease,
-        }),
+        Ok(()) => {
+            let temp = work::recover(&root)?;
+            Ok(Writer {
+                root,
+                temp,
+                _lease: lease,
+            })
+        }
         Err(TryLockError::WouldBlock) => Err(BucketError::Busy { path }),
         Err(TryLockError::Error(source)) => Err(io_error("lock buckets", &path, source)),
     }
 }
 
-pub(super) fn save(root: &Path, registry: &Registry) -> Result<(), BucketError> {
-    let path = root.join(REGISTRY_FILE);
+/// Sync and atomically replace registry metadata from private bucket temporary storage.
+pub(super) fn save(writer: &Writer, registry: &Registry) -> Result<(), BucketError> {
+    let path = writer.root.join(STATE_DIR).join(REGISTRY_FILE);
     let bytes = serde_json::to_vec_pretty(registry).map_err(|source| BucketError::Json {
         path: path.clone(),
         source,
@@ -195,8 +210,12 @@ pub(super) fn save(root: &Path, registry: &Registry) -> Result<(), BucketError> 
         });
     }
 
-    let mut file = tempfile::NamedTempFile::new_in(root)
-        .map_err(|e| io_error("create registry temporary file", root, e))?;
+    let mut file = tempfile::Builder::new()
+        .prefix(work::REGISTRY_PREFIX)
+        .suffix(work::REGISTRY_SUFFIX)
+        .rand_bytes(work::RANDOM_LENGTH)
+        .tempfile_in(&writer.temp)
+        .map_err(|e| io_error("create registry temporary file", &writer.temp, e))?;
     file.write_all(&bytes)
         .and_then(|()| file.as_file().sync_all())
         .map_err(|e| io_error("write registry", &path, e))?;

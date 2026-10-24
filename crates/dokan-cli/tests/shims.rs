@@ -144,7 +144,7 @@ async fn bucket_zip_install_run_aliases_conflict_and_uninstall_complete_the_nati
     }
     assert!(!prefix.parent().unwrap().exists());
     assert!(success(cli(&root, &["list".as_ref()])).is_empty());
-    assert!(root.join(".dokan/cache/artifacts").exists());
+    assert!(root.join("cache/artifacts").exists());
     server.abort();
     success(cli(&root, &["install".as_ref(), "local/conflict".as_ref()]));
     assert!(shimdir.join("demo.exe").exists());

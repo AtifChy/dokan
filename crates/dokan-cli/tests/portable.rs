@@ -380,7 +380,7 @@ async fn cli_hash_skip_and_no_cache_flags_have_observable_effects() {
     );
     assert!(prefix.is_dir());
     let install_root = prefix.parent().unwrap().parent().unwrap().parent().unwrap();
-    assert!(!install_root.join(".dokan/cache/artifacts").exists());
+    assert!(!install_root.join("cache/artifacts").exists());
     // A closed success-output pipe must not turn partial removal failure into
     // exit status zero. All authorized removals still finish first.
     let mut child = Command::new(env!("CARGO_BIN_EXE_dokan"))

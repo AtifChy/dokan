@@ -9,11 +9,11 @@ use std::{
 };
 use tempfile::TempDir;
 
-const CONTROL_DIR: &str = ".dokan";
-pub(super) const APPS_DIR: &str = "apps";
+pub(super) use crate::layout::APPS_DIR;
+use crate::layout::{CACHE_DIR, PERSIST_DIR, STATE_DIR, TEMP_DIR};
+const INSTALL_STATE_DIR: &str = "install";
 const TRANSACTIONS_DIR: &str = "transactions";
-const WORK_DIR: &str = "work";
-const CACHE_DIR: &str = "cache";
+const INSTALL_WORK_DIR: &str = "install";
 const JOURNAL_FILE: &str = "journal.json";
 const LOCK_FILE: &str = "lock";
 pub(super) const PAYLOAD_DIR: &str = "payload";
@@ -24,7 +24,6 @@ const STATE_SCHEMA: u32 = 3;
 const RECORD_FILE: &str = "install.json";
 const MANIFEST_FILE: &str = "manifest.json";
 const TRANSACTION_PREFIX: &str = "txn-";
-const PERSIST_DIR: &str = "persist";
 const OPERATION_LOCK: &str = "operation.lock";
 const RECORD_LIMIT: u64 = 64 * 1024;
 const MANIFEST_LIMIT: u64 = 2 * 1024 * 1024;
@@ -147,16 +146,22 @@ impl InstallStore {
             fs::create_dir(path).map_err(|e| error("create root", path, e))?;
         }
         let root = Self::open_base(path)?;
-        let established = metadata(&root.control())?.is_some()
-            && fs::read_dir(root.control())
-                .map_err(|e| error("inspect control directory", &root.control(), e))?
+        for parent in [STATE_DIR, CACHE_DIR, TEMP_DIR] {
+            let path = root.path.join(parent);
+            if metadata(&path)?.is_some() {
+                directory(&path)?;
+            }
+        }
+        let established = metadata(&root.state())?.is_some()
+            && fs::read_dir(root.state())
+                .map_err(|e| error("inspect control directory", &root.state(), e))?
                 .next()
                 .transpose()
-                .map_err(|e| error("inspect control directory", &root.control(), e))?
+                .map_err(|e| error("inspect control directory", &root.state(), e))?
                 .is_some();
         if established {
             for path in [
-                root.control(),
+                root.state(),
                 root.apps(),
                 root.transactions(),
                 root.work(),
@@ -169,12 +174,21 @@ impl InstallStore {
             let _writer = root.lock()?;
             owned::ensure_directory(&root.persist())?;
             root.check_layout()?;
+            owned::recover_metadata(&root.work())?;
             return Ok(root);
         }
-        for path in [root.apps(), root.control(), root.shims(), root.persist()] {
+        for path in [
+            root.apps(),
+            root.state(),
+            root.shims(),
+            root.persist(),
+            root.work(),
+        ] {
             unclaimed_directory(&path)?;
         }
-        owned::ensure_directory(&root.control())?;
+        owned::ensure_directory(&root.path.join(STATE_DIR))?;
+        owned::ensure_directory(&root.state())?;
+        owned::ensure_directory(&root.path.join(TEMP_DIR))?;
         let _guard = root.lock()?;
         for path in [
             root.apps(),
@@ -205,37 +219,42 @@ impl InstallStore {
     pub fn path(&self) -> &Path {
         &self.path
     }
-    fn control(&self) -> PathBuf {
-        self.path.join(CONTROL_DIR)
+    /// Isolate installation journals and leases from other state owners.
+    fn state(&self) -> PathBuf {
+        self.path.join(STATE_DIR).join(INSTALL_STATE_DIR)
     }
     fn apps(&self) -> PathBuf {
         self.path.join(APPS_DIR)
     }
     fn transactions(&self) -> PathBuf {
-        self.control().join(TRANSACTIONS_DIR)
+        self.state().join(TRANSACTIONS_DIR)
     }
     /// Return the owned command directory that callers can add to PATH.
     pub fn shims(&self) -> PathBuf {
         self.path.join(super::shims::SHIMS_DIR)
     }
+    /// Keep disposable installation work on the selected root's filesystem.
     pub(super) fn work(&self) -> PathBuf {
-        self.control().join(WORK_DIR)
+        self.path.join(TEMP_DIR).join(INSTALL_WORK_DIR)
     }
+    /// Share the root-level cache with other rebuildable data owners.
     pub(super) fn cache(&self) -> PathBuf {
-        self.control().join(CACHE_DIR)
+        self.path.join(CACHE_DIR)
     }
     /// Return the owned persistent-data namespace.
     pub fn persist(&self) -> PathBuf {
         self.path.join(PERSIST_DIR)
     }
     fn journal(&self) -> PathBuf {
-        self.control().join(JOURNAL_FILE)
+        self.state().join(JOURNAL_FILE)
     }
     /// Revalidate the owned namespace before operations that read or mutate it.
     fn check_layout(&self) -> Result<(), StateError> {
         Self::open_base(&self.path)?;
         for path in [
-            self.control(),
+            self.path.join(STATE_DIR),
+            self.path.join(TEMP_DIR),
+            self.state(),
             self.apps(),
             self.transactions(),
             self.work(),
@@ -250,8 +269,8 @@ impl InstallStore {
         Ok(())
     }
     fn lock(&self) -> Result<File, StateError> {
-        directory(&self.control())?;
-        let path = self.control().join(LOCK_FILE);
+        directory(&self.state())?;
+        let path = self.state().join(LOCK_FILE);
         if metadata(&path)?.is_some_and(|meta| !meta.is_file()) {
             return Err(invalid(&path, "invalid lock file"));
         }
@@ -270,8 +289,8 @@ impl InstallStore {
     }
     /// Serialize mutation lifecycles without holding the short state writer lock over scripts.
     pub(super) fn operation_lock(&self) -> Result<File, StateError> {
-        directory(&self.control())?;
-        let path = self.control().join(OPERATION_LOCK);
+        directory(&self.state())?;
+        let path = self.state().join(OPERATION_LOCK);
         if metadata(&path)?.is_some_and(|m| !m.is_file()) {
             return Err(invalid(&path, "invalid operation lock"));
         }
@@ -383,6 +402,7 @@ impl InstallStore {
         let _operation = self.operation_lock()?;
         self.check_layout()?;
         let _guard = self.lock()?;
+        owned::recover_metadata(&self.work())?;
         self.recover_locked()
     }
     fn recover_locked(&self) -> Result<bool, StateError> {
@@ -456,7 +476,7 @@ impl InstallStore {
                         generation: journal.generation.clone(),
                         purge: false,
                     };
-                    owned::replace_json(&self.journal(), &cleanup)?;
+                    owned::replace_json(&self.journal(), &cleanup, &self.work())?;
                 }
                 // Cleanup intent remains sufficient if an interrupted delete already removed records.
                 if t {
@@ -600,6 +620,7 @@ impl InstallStore {
         let package = name(package)?;
         self.check_layout()?;
         let _guard = self.lock()?;
+        owned::recover_metadata(&self.work())?;
         self.recover_locked()?;
         let path = self.apps().join(&package);
         if metadata(&path)?.is_none() {
@@ -611,6 +632,7 @@ impl InstallStore {
         let _operation = self.operation_lock()?;
         self.check_layout()?;
         let _guard = self.lock()?;
+        owned::recover_metadata(&self.work())?;
         self.recover_locked()?;
         let apps = self.apps();
         let mut packages = Vec::new();
@@ -752,7 +774,7 @@ impl InstallStore {
             purge: false,
         };
         let transaction = prepared.directory.keep();
-        owned::publish_json(&self.journal(), &journal)?;
+        owned::publish_json(&self.journal(), &journal, &self.work())?;
         owned::ensure_directory(&active)?;
         owned::ensure_directory(&active.join(GENERATIONS_DIR))?;
         let selected = self.generation_path(&record.name, &record.generation);
@@ -790,7 +812,7 @@ impl InstallStore {
         if bytes.len() as u64 > RECORD_LIMIT {
             return Err(invalid(base, "installed record too large"));
         }
-        owned::replace_bytes(&base.join(RECORD_FILE), &bytes)
+        owned::replace_bytes(&base.join(RECORD_FILE), &bytes, &self.work())
     }
     /// Expose the current path for Scoop environment expansion after the pre-install phase.
     pub(super) fn environment_scope(
@@ -805,7 +827,7 @@ impl InstallStore {
             generation: record.generation.clone(),
             purge: false,
         };
-        owned::replace_json(&self.journal(), &journal)?;
+        owned::replace_json(&self.journal(), &journal, &self.work())?;
         let active = self.apps().join(&record.name);
         let current = active.join(CURRENT_DIR);
         super::current::publish(
@@ -904,7 +926,7 @@ impl InstallStore {
         if bytes.len() as u64 > MANIFEST_LIMIT {
             return Err(invalid(base, "installed manifest too large"));
         }
-        owned::replace_bytes(&base.join(MANIFEST_FILE), &bytes)?;
+        owned::replace_bytes(&base.join(MANIFEST_FILE), &bytes, &self.work())?;
         record.manifest_sha256 = owned::digest(&bytes);
         let record_bytes = serde_json::to_vec(&record).map_err(|source| StateError::Json {
             path: base.to_owned(),
@@ -913,7 +935,7 @@ impl InstallStore {
         if record_bytes.len() as u64 > RECORD_LIMIT {
             return Err(invalid(base, "installed record too large"));
         }
-        owned::replace_bytes(&base.join(RECORD_FILE), &record_bytes)?;
+        owned::replace_bytes(&base.join(RECORD_FILE), &record_bytes, &self.work())?;
         let _writer = self.lock()?;
         owned::replace_json(
             &self.journal(),
@@ -924,6 +946,7 @@ impl InstallStore {
                 generation: record.generation.clone(),
                 purge: false,
             },
+            &self.work(),
         )?;
         let journal = Journal {
             schema_version: STATE_SCHEMA,
@@ -932,7 +955,7 @@ impl InstallStore {
             generation: record.generation.clone(),
             purge: false,
         };
-        owned::replace_json(&self.journal(), &journal)?;
+        owned::replace_json(&self.journal(), &journal, &self.work())?;
         self.settle(&journal, |_| Ok(()))?;
         self.read_package(&self.apps().join(&record.name), &record.name)
     }
@@ -961,6 +984,7 @@ impl InstallStore {
         let _operation = self.operation_lock()?;
         self.check_layout()?;
         let _guard = self.lock()?;
+        owned::recover_metadata(&self.work())?;
         self.recover_locked()?;
         if prepared.directory.path().parent() != Some(self.transactions().as_path()) {
             return Err(invalid(
@@ -984,7 +1008,7 @@ impl InstallStore {
         // Retain prepared data before publishing intent, so an error/unwind after
         // publication cannot delete a payload that recovery needs.
         let _retained = prepared.directory.keep();
-        owned::publish_json(&self.journal(), &journal)?;
+        owned::publish_json(&self.journal(), &journal, &self.work())?;
         checkpoint(Boundary::InstallIntent)?;
         self.settle(&journal, checkpoint)?;
         let installed = self.read_package(&target, &record.name)?;
@@ -1020,6 +1044,7 @@ impl InstallStore {
         tracing::debug!("Removing package");
         self.check_layout()?;
         let _guard = self.lock()?;
+        owned::recover_metadata(&self.work())?;
         self.recover_locked()?;
         let active = self.apps().join(&package);
         if metadata(&active)?.is_none() {
@@ -1042,7 +1067,7 @@ impl InstallStore {
         if metadata(&self.transactions().join(&journal.generation))?.is_some() {
             return Err(invalid(&active, "transaction path already exists"));
         }
-        owned::publish_json(&self.journal(), &journal)?;
+        owned::publish_json(&self.journal(), &journal, &self.work())?;
         checkpoint(Boundary::UninstallIntent)?;
         self.settle(&journal, checkpoint)?;
         tracing::debug!("Package removed");
