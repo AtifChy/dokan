@@ -31,16 +31,6 @@ impl StringList {
         }
         Ok(())
     }
-
-    pub(super) fn validate_script(&self, field: &str) -> Result<(), Error> {
-        if matches!(self, Self::Many(lines) if lines.is_empty()) {
-            return invalid(
-                field,
-                "script arrays must contain at least one non-empty string",
-            );
-        }
-        Ok(())
-    }
 }
 
 pub(super) fn strings(value: Option<&StringList>) -> Vec<String> {
@@ -201,9 +191,6 @@ impl Installer {
     pub(super) fn validate(&self, prefix: &str) -> Result<(), Error> {
         if let Some(file) = &self.file {
             nonempty(file, &format!("{prefix}file"))?;
-        }
-        if let Some(script) = &self.script {
-            script.validate_script(&format!("{prefix}script"))?;
         }
         Ok(())
     }

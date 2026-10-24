@@ -1,0 +1,1123 @@
+#![cfg(windows)]
+
+use std::{
+    collections::BTreeMap,
+    env, fs,
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+use dokan_core::{
+    Architecture, CancellationToken, HookContext, HookOperation, HookPhase, LoadedManifest,
+    PhaseContext, PowerShellEventKind, PowerShellExecutionPolicy, PowerShellMessageLevel,
+    PowerShellScript, PowerShellSession, SessionFailure, SessionOptions, run_powershell,
+};
+use serde_json::{Value, json};
+use tempfile::TempDir;
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::TcpListener,
+};
+
+fn engines() -> Vec<PathBuf> {
+    let path = env::var_os("PATH").expect("PowerShell tests require PATH");
+    let engines: Vec<_> = ["powershell.exe", "pwsh.exe"]
+        .into_iter()
+        .filter_map(|name| {
+            env::split_paths(&path)
+                .map(|directory| directory.join(name))
+                .find(|path| path.is_file())
+                .map(|path| fs::canonicalize(path).unwrap())
+        })
+        .collect();
+    assert!(
+        !engines.is_empty(),
+        "PowerShell tests require powershell.exe or pwsh.exe on PATH"
+    );
+    engines
+}
+
+fn options(engine: &Path, root: &Path) -> SessionOptions {
+    let mut options = SessionOptions::new(engine.to_owned(), root.to_owned(), root.to_owned());
+    options.environment = env::vars_os()
+        .filter(|(key, _)| !key.to_string_lossy().starts_with("DOKAN_SESSION_"))
+        .collect();
+    options.execution_policy = PowerShellExecutionPolicy::Bypass;
+    options.process_limits.timeout = Duration::from_secs(60);
+    options.startup_timeout = Duration::from_secs(30);
+    options.phase_timeout = Duration::from_secs(20);
+    options
+}
+
+fn context(root: &Path, architecture: Architecture, global: bool) -> HookContext {
+    HookContext {
+        app: "fixture".into(),
+        architecture,
+        global,
+        cmd: HookOperation::Install,
+        dir: root.join("apps/fixture/generation"),
+        original_dir: root.join("apps/fixture/generation"),
+        persist_dir: root.join("persist/fixture"),
+        app_dir: root.join("apps/fixture"),
+        scoop_dir: root.join("user"),
+        global_dir: root.join("global"),
+        cache_dir: root.join("cache"),
+        config_file: root.join("config.json"),
+        config: json!({"flag": false, "empty": "", "null": null, "text": "日本語"}),
+        bucket: Some("test-bucket".into()),
+        url: Some("https://example.invalid/fixture.json".into()),
+        filenames: vec!["archive with spaces.zip".into()],
+        install_info: json!({"architecture": architecture}),
+    }
+}
+
+fn phase(root: &Path) -> PhaseContext {
+    PhaseContext {
+        dir: root.join("apps/fixture/current"),
+        environment: BTreeMap::new(),
+    }
+}
+
+const OBSERVE: &str = r#"
+$manifest._test.rows += [pscustomobject]@{
+    phase = $HookType
+    processor = $ProcessorArchitecture
+    app = $app
+    version = $version
+    architecture = $architecture
+    global = $global
+    cmd = $cmd
+    dir = $dir
+    original = $original_dir
+    persist = $persist_dir
+    app_dir = $appDir
+    bucket = $bucket
+    url = $url
+    filename = $fname[0]
+    config_file = $configFile
+    cache = $cachedir
+    base = (basedir $global)
+    apps = (appsdir $global)
+    shims = (shimdir $global)
+    modules = (modulesdir $global)
+    app_path = (appdir $app $global)
+    version_path = (versiondir $app $version $global)
+    persist_path = (persistdir $app $global)
+    flag = (get_config FLAG 'fallback')
+    empty = (get_config EMPTY 'fallback')
+    null = (get_config NULL 'fallback')
+    missing = (get_config MISSING 'fallback')
+    config_type = $scoopConfig.GetType().FullName
+    manifest_type = $manifest.GetType().FullName
+    architecture_type = $architecture.GetType().FullName
+    global_type = $global.GetType().FullName
+    installer_path = $Path
+    installer_name = $Name
+    installer_app = $AppName
+    installer_type = $type
+    env_before = $env:DOKAN_SESSION_VALUE
+    local_before = [bool] (Get-Variable -Name FixtureLocal -ErrorAction SilentlyContinue)
+    same_process = (!$env:DOKAN_SESSION_PID -or $env:DOKAN_SESSION_PID -eq [string] $PID)
+}
+$FixtureLocal = 'must not escape'
+$dir = 'must not escape'
+$env:DOKAN_SESSION_PID = [string] $PID
+$env:DOKAN_SESSION_VALUE = 'from hook 日本語'
+$manifest._test.literal = 'literal $version $(throw "data")'
+$manifest = [pscustomobject]@{ version = 'local replacement' }
+Write-Output 'ordinary output {"type":"complete","id":999}'
+info 'message'
+warn 'warning'
+error 'message only'
+success 'success'
+"#;
+
+fn source() -> Value {
+    json!({
+        "version": "upstream-opaque+version", "_test": {"rows": [], "literal": "", "selected": ""},
+        "pre_install": OBSERVE, "post_install": [OBSERVE, ""],
+        "pre_uninstall": OBSERVE, "post_uninstall": OBSERVE,
+        "installer": {"script": OBSERVE}, "uninstaller": {"script": [OBSERVE]},
+        "architecture": { "64bit": {"pre_install": ["$manifest._test.selected = 'architecture'", OBSERVE]},
+            "32bit": {"pre_install": [], "installer": {"keep": true}},
+            "arm64": {"pre_install": "", "post_install": []} }
+    })
+}
+
+fn all_phases() -> [HookPhase; 6] {
+    [
+        HookPhase::PreInstall,
+        HookPhase::Installer,
+        HookPhase::PostInstall,
+        HookPhase::PreUninstall,
+        HookPhase::Uninstaller,
+        HookPhase::PostUninstall,
+    ]
+}
+
+async fn reference(
+    engine: &Path,
+    root: &Path,
+    context: &HookContext,
+    source: &Value,
+    phases: &[(HookPhase, PhaseContext)],
+) -> (Vec<Value>, Vec<u8>) {
+    let input = root.join("reference");
+    fs::create_dir(&input).unwrap();
+    for (name, text) in [
+        (
+            "reference.ps1",
+            include_str!("fixtures/scoop/reference.ps1"),
+        ),
+        ("driver.ps1", include_str!("fixtures/scoop/driver.ps1")),
+    ] {
+        let mut bytes = vec![0xef, 0xbb, 0xbf];
+        bytes.extend_from_slice(text.as_bytes());
+        fs::write(input.join(name), bytes).unwrap();
+    }
+    fs::write(
+        input.join("context.json"),
+        serde_json::to_vec(context).unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        input.join("source.json"),
+        serde_json::to_vec(source).unwrap(),
+    )
+    .unwrap();
+    let phases: Vec<_> = phases
+        .iter()
+        .map(|(name, context)| json!({"name": name, "context": context}))
+        .collect();
+    fs::write(
+        input.join("phases.json"),
+        serde_json::to_vec(&phases).unwrap(),
+    )
+    .unwrap();
+    let options = options(engine, root);
+    let mut script =
+        PowerShellScript::new(engine.to_owned(), input.join("driver.ps1"), root.to_owned());
+    script.args.push(input.clone().into_os_string());
+    script.environment = options.environment;
+    script.execution_policy = options.execution_policy;
+    let output = run_powershell(script, options.process_limits, &CancellationToken::new())
+        .await
+        .unwrap();
+    let snapshots: Vec<String> =
+        serde_json::from_slice(&fs::read(input.join("snapshots.json")).unwrap()).unwrap();
+    (
+        snapshots
+            .iter()
+            .map(|source| serde_json::from_str(source).unwrap())
+            .collect(),
+        output.stdout.tail,
+    )
+}
+
+#[tokio::test]
+async fn session_matches_pinned_scoop_context_scope_helpers_and_all_hook_phases() {
+    for engine in engines() {
+        for (architecture, global, operation) in [
+            (Architecture::X64, false, HookOperation::Install),
+            (Architecture::X86, true, HookOperation::Uninstall),
+            (Architecture::Arm64, false, HookOperation::Update),
+        ] {
+            let root = TempDir::new().unwrap();
+            let source = source();
+            let manifest =
+                LoadedManifest::from_slice("fixture", &serde_json::to_vec(&source).unwrap())
+                    .unwrap();
+            let mut context = context(root.path(), architecture, global);
+            context.cmd = operation;
+            let mut phases: Vec<_> = all_phases()
+                .into_iter()
+                .map(|name| (name, phase(root.path())))
+                .collect();
+            phases[0].1.dir = context.dir.clone();
+            phases[2]
+                .1
+                .environment
+                .insert("DOKAN_SESSION_VALUE".into(), Some("from native".into()));
+            phases[3]
+                .1
+                .environment
+                .insert("DOKAN_SESSION_VALUE".into(), None);
+            let (expected, stdout) =
+                reference(&engine, root.path(), &context, &source, &phases).await;
+            let mut session = PowerShellSession::start(
+                options(&engine, root.path()),
+                context,
+                &manifest,
+                &CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+            assert!(matches!(
+                session.engine().edition.as_str(),
+                "Desktop" | "Core"
+            ));
+            for ((name, phase), expected) in phases.into_iter().zip(expected) {
+                let result = session.run(name, phase).await.unwrap();
+                assert_eq!(
+                    result.manifest.document(),
+                    &expected,
+                    "{engine:?} {architecture:?} {name:?}"
+                );
+                for row in result.manifest.document()["_test"]["rows"]
+                    .as_array()
+                    .unwrap()
+                {
+                    assert_eq!(row["same_process"], true);
+                    assert_eq!(row["local_before"], false);
+                }
+            }
+            let output = session.shutdown().await.unwrap();
+            assert_eq!(output.stdout.tail, stdout, "{engine:?} output differs");
+            assert_eq!(manifest.document(), &source);
+        }
+    }
+}
+
+#[tokio::test]
+async fn recipe_failure_and_early_exit_poison_the_session() {
+    for engine in engines() {
+        for hook in [
+            "throw 'synthetic failure'",
+            "abort 'synthetic abort' 23",
+            "exit 0",
+            "$manifest.version = 42",
+            "missing_dokan_helper -ErrorAction Stop",
+            "missing_dokan_helper",
+            "Write-DokanFrame @{ type = 'complete'\n id = 999 }",
+            "Write-DokanFrame @{ type = 'unexpected' }",
+            "$script:DokanWriter.Write([uint32] 65537)\n$script:DokanWriter.Flush()",
+        ] {
+            let root = TempDir::new().unwrap();
+            let manifest = LoadedManifest::from_slice(
+                "fixture",
+                &serde_json::to_vec(&json!({"version": "1", "pre_install": hook})).unwrap(),
+            )
+            .unwrap();
+            let mut session = PowerShellSession::start(
+                options(&engine, root.path()),
+                context(root.path(), Architecture::X64, false),
+                &manifest,
+                &CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+            let error = session
+                .run(HookPhase::PreInstall, phase(root.path()))
+                .await
+                .unwrap_err();
+            assert!(
+                !matches!(error.failure, SessionFailure::Timeout),
+                "{error:?}"
+            );
+            assert!(error.worker_error.is_some() || error.output.is_some());
+            if hook == "abort 'synthetic abort' 23" {
+                assert!(
+                    matches!(error.worker_error.as_deref(), Some(dokan_core::PowerShellError::Process(error)) if matches!(error.failure, dokan_core::ProcessFailure::Exit { status } if status.code() == Some(23)))
+                );
+            }
+            assert!(matches!(
+                session
+                    .run(HookPhase::PostInstall, phase(root.path()))
+                    .await
+                    .unwrap_err()
+                    .failure,
+                SessionFailure::Closed
+            ));
+        }
+    }
+}
+
+#[tokio::test]
+async fn nonterminating_errors_stderr_and_native_exit_codes_match_scoop() {
+    for engine in engines() {
+        let root = TempDir::new().unwrap();
+        let source = json!({"version": "1", "_test": {"last": 0}, "pre_install": [
+            "& $env:ComSpec /d /c exit 23",
+            "$manifest._test.last = $LASTEXITCODE",
+            "Write-Error 'deliberate nonterminating error'",
+            "[Console]::Error.WriteLine('native stderr')",
+            "Write-Output 'continued after errors'"
+        ]});
+        let context = context(root.path(), Architecture::X64, false);
+        let manifest =
+            LoadedManifest::from_slice("fixture", &serde_json::to_vec(&source).unwrap()).unwrap();
+        let phases = [(HookPhase::PreInstall, phase(root.path()))];
+        let (expected, stdout) = reference(&engine, root.path(), &context, &source, &phases).await;
+        let mut session = PowerShellSession::start(
+            options(&engine, root.path()),
+            context,
+            &manifest,
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        let result = session
+            .run(HookPhase::PreInstall, phase(root.path()))
+            .await
+            .unwrap();
+        assert_eq!(result.manifest.document(), &expected[0]);
+        assert_eq!(result.manifest.document()["_test"]["last"], 23);
+        let output = session.shutdown().await.unwrap();
+        assert_eq!(output.stdout.tail, stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr.tail);
+        assert!(stderr.contains("deliberate nonterminating error"));
+        assert!(stderr.contains("native stderr"));
+    }
+}
+
+#[tokio::test]
+async fn effective_recipe_changes_are_visible_to_later_phases_and_preserve_the_source() {
+    for engine in engines() {
+        let root = TempDir::new().unwrap();
+        let source = json!({
+            "version": "opaque", "bin": "original.exe", "_test": {"observed": "", "literal": ""},
+            "pre_install": [
+                "$manifest._test.literal = @'",
+                "literal $version $(throw 'not evaluated')",
+                "日本語",
+                "'@",
+                "$manifest.bin = ,@('new.exe', 'alias', '--literal=$version')",
+                "$manifest.post_install = '$manifest._test.observed = $manifest.bin[0][1]'",
+                "$manifest | Add-Member extra @{ nested = @(1, '日本語', $false, $null) }"
+            ],
+            "post_install": "throw 'must be replaced before execution'"
+        });
+        let context = context(root.path(), Architecture::X64, false);
+        let manifest =
+            LoadedManifest::from_slice("fixture", &serde_json::to_vec(&source).unwrap()).unwrap();
+        let phases = [
+            (HookPhase::PreInstall, phase(root.path())),
+            (HookPhase::PostInstall, phase(root.path())),
+        ];
+        let (expected, stdout) = reference(&engine, root.path(), &context, &source, &phases).await;
+        let mut session = PowerShellSession::start(
+            options(&engine, root.path()),
+            context,
+            &manifest,
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        for ((name, context), expected) in phases.into_iter().zip(expected) {
+            assert_eq!(
+                session
+                    .run(name, context)
+                    .await
+                    .unwrap()
+                    .manifest
+                    .document(),
+                &expected
+            );
+        }
+        assert_eq!(session.shutdown().await.unwrap().stdout.tail, stdout);
+        assert_eq!(manifest.document(), &source);
+    }
+}
+
+#[tokio::test]
+async fn cancelled_startup_invalid_context_and_missing_engine_fail_without_reuse() {
+    let root = TempDir::new().unwrap();
+    let manifest = LoadedManifest::from_slice("fixture", br#"{"version":"1"}"#).unwrap();
+    let cancel = CancellationToken::new();
+    cancel.cancel();
+    let result = PowerShellSession::start(
+        options(&root.path().join("absent.exe"), root.path()),
+        context(root.path(), Architecture::X64, false),
+        &manifest,
+        &cancel,
+    )
+    .await;
+    assert!(matches!(
+        result.err().unwrap().failure,
+        SessionFailure::Cancelled
+    ));
+    assert_eq!(fs::read_dir(root.path()).unwrap().count(), 0);
+    let mut invalid = context(root.path(), Architecture::X64, false);
+    invalid.dir = "relative".into();
+    let result = PowerShellSession::start(
+        options(&root.path().join("absent.exe"), root.path()),
+        invalid,
+        &manifest,
+        &CancellationToken::new(),
+    )
+    .await;
+    assert!(matches!(
+        result.err().unwrap().failure,
+        SessionFailure::Options(_)
+    ));
+    let result = PowerShellSession::start(
+        options(&root.path().join("absent.exe"), root.path()),
+        context(root.path(), Architecture::X64, false),
+        &manifest,
+        &CancellationToken::new(),
+    )
+    .await;
+    let error = result.err().unwrap();
+    assert!(matches!(error.failure, SessionFailure::WorkerExited));
+    assert!(
+        matches!(error.worker_error.as_deref(), Some(dokan_core::PowerShellError::Process(error)) if matches!(error.failure, dokan_core::ProcessFailure::Spawn { .. }))
+    );
+    assert_eq!(fs::read_dir(root.path()).unwrap().count(), 0);
+}
+
+#[tokio::test]
+async fn dropping_a_phase_future_cancels_the_worker_and_poisons_the_session() {
+    for engine in engines() {
+        let root = TempDir::new().unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let hook = format!(
+            "$client = New-Object Net.Sockets.TcpClient('127.0.0.1', {port})\n$client.GetStream().WriteByte(1)\n[Threading.Thread]::Sleep(-1)"
+        );
+        let manifest = LoadedManifest::from_slice(
+            "fixture",
+            &serde_json::to_vec(&json!({"version": "1", "pre_install": hook})).unwrap(),
+        )
+        .unwrap();
+        let mut session = PowerShellSession::start(
+            options(&engine, root.path()),
+            context(root.path(), Architecture::X64, false),
+            &manifest,
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        let mut run = Box::pin(session.run(HookPhase::PreInstall, phase(root.path())));
+        let mut socket = tokio::select! {
+            result = &mut run => panic!("hook ended before readiness: {result:?}"),
+            ready = listener.accept() => ready.unwrap().0,
+        };
+        assert_eq!(socket.read_u8().await.unwrap(), 1);
+        drop(run);
+        assert!(matches!(
+            session
+                .run(HookPhase::PostInstall, phase(root.path()))
+                .await
+                .unwrap_err()
+                .failure,
+            SessionFailure::Closed
+        ));
+        session.cancel().await;
+        let mut byte = [0];
+        match tokio::time::timeout(Duration::from_secs(5), socket.read(&mut byte))
+            .await
+            .unwrap()
+        {
+            Ok(count) => assert_eq!(count, 0),
+            Err(error) => assert_eq!(error.kind(), std::io::ErrorKind::ConnectionReset),
+        }
+    }
+}
+
+#[tokio::test]
+async fn cancelling_a_running_hook_cleans_up_and_prevents_reuse() {
+    for engine in engines() {
+        let root = TempDir::new().unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let hook = format!(
+            "$client = New-Object Net.Sockets.TcpClient('127.0.0.1', {port})\n$client.GetStream().WriteByte(1)\n[Threading.Thread]::Sleep(-1)"
+        );
+        let manifest = LoadedManifest::from_slice(
+            "fixture",
+            &serde_json::to_vec(&json!({"version": "1", "pre_install": hook})).unwrap(),
+        )
+        .unwrap();
+        let cancel = CancellationToken::new();
+        let mut session = PowerShellSession::start(
+            options(&engine, root.path()),
+            context(root.path(), Architecture::X64, false),
+            &manifest,
+            &cancel,
+        )
+        .await
+        .unwrap();
+        let ready = async {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            assert_eq!(socket.read_u8().await.unwrap(), 1);
+            cancel.cancel();
+            let mut byte = [0];
+            match socket.read(&mut byte).await {
+                Ok(count) => assert_eq!(count, 0),
+                Err(error) => assert_eq!(error.kind(), std::io::ErrorKind::ConnectionReset),
+            }
+        };
+        let (result, ()) = tokio::time::timeout(Duration::from_secs(15), async {
+            tokio::join!(
+                session.run(HookPhase::PreInstall, phase(root.path())),
+                ready
+            )
+        })
+        .await
+        .unwrap();
+        assert!(matches!(
+            result.unwrap_err().failure,
+            SessionFailure::Cancelled
+        ));
+    }
+}
+
+#[tokio::test]
+async fn timeout_and_snapshot_and_output_budgets_are_enforced() {
+    for engine in engines() {
+        for (hook, kind) in [
+            ("[Threading.Thread]::Sleep(-1)", "timeout"),
+            ("$manifest | Add-Member extra ('x' * 1048576)", "snapshot"),
+            (
+                "[Console]::Write(('x' * 65536))\n[Threading.Thread]::Sleep(-1)",
+                "output",
+            ),
+        ] {
+            let root = TempDir::new().unwrap();
+            let manifest = LoadedManifest::from_slice(
+                "fixture",
+                &serde_json::to_vec(&json!({"version": "1", "pre_install": hook})).unwrap(),
+            )
+            .unwrap();
+            let mut options = options(&engine, root.path());
+            if kind == "timeout" {
+                options.phase_timeout = Duration::from_millis(100);
+            }
+            if kind == "output" {
+                options.process_limits.max_output_bytes = 4096;
+                options.process_limits.tail_bytes = 1024;
+            }
+            let mut session = PowerShellSession::start(
+                options,
+                context(root.path(), Architecture::X64, false),
+                &manifest,
+                &CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+            let error = session
+                .run(HookPhase::PreInstall, phase(root.path()))
+                .await
+                .unwrap_err();
+            match kind {
+                "timeout" => assert!(matches!(error.failure, SessionFailure::Timeout)),
+                "snapshot" => assert!(matches!(error.failure, SessionFailure::Script(_))),
+                "output" => assert!(
+                    matches!(error.worker_error.as_deref(), Some(dokan_core::PowerShellError::Process(error)) if matches!(error.failure, dokan_core::ProcessFailure::OutputLimit { .. }))
+                ),
+                _ => unreachable!(),
+            }
+        }
+    }
+}
+
+#[test]
+fn pinned_scoop_fixture_has_recorded_provenance_and_an_unchanged_excerpt() {
+    use sha2::{Digest, Sha256};
+    let metadata: Value =
+        serde_json::from_str(include_str!("fixtures/scoop/provenance.json")).unwrap();
+    assert_eq!(
+        metadata["revision"],
+        "e6aa3b366bdee8ed138c1e0f7b85192ebdd35d0f"
+    );
+    assert_eq!(
+        metadata["excerpt_sha256"],
+        hex::encode(Sha256::digest(include_bytes!(
+            "fixtures/scoop/reference.ps1"
+        )))
+    );
+}
+
+#[tokio::test]
+async fn typed_helper_messages_arrive_during_execution_and_keep_console_output() {
+    for engine in engines() {
+        let root = TempDir::new().unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let hook = format!(
+            r#"info 'ready 日本語 $version'
+$client = New-Object Net.Sockets.TcpClient('127.0.0.1', {port})
+$null = $client.GetStream().ReadByte()
+$client.Dispose()
+warn 'warning'
+error 'message only'
+success 'finished'
+[Console]::WriteLine('{{"type":"message","id":999,"level":"info","text":"console only"}}')
+"#
+        );
+        let manifest = LoadedManifest::from_slice(
+            "fixture",
+            &serde_json::to_vec(&json!({
+                "version": "1", "pre_install": hook, "post_install": "info 'next phase'"
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let mut session = PowerShellSession::start(
+            options(&engine, root.path()),
+            context(root.path(), Architecture::X64, false),
+            &manifest,
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        let mut receiver = session.take_events().unwrap();
+        assert!(session.take_events().is_none());
+        let work = async {
+            let first = session
+                .run(HookPhase::PreInstall, phase(root.path()))
+                .await
+                .unwrap();
+            assert_eq!(first.events.received_events, 4);
+            let second = session
+                .run(HookPhase::PostInstall, phase(root.path()))
+                .await
+                .unwrap();
+            assert_eq!(second.events, session.event_stats());
+            assert_eq!(second.events.received_events, 5);
+            assert_eq!(second.events.dropped_events, 0);
+            session.shutdown().await.unwrap()
+        };
+        let consume = async {
+            let first = receiver.recv().await.unwrap();
+            assert!(
+                matches!(&first.kind, PowerShellEventKind::Message { level: PowerShellMessageLevel::Info, text, truncated: false } if text == "ready 日本語 $version")
+            );
+            let (mut socket, _) = listener.accept().await.unwrap();
+            socket.write_u8(1).await.unwrap();
+            let mut events = vec![first];
+            while let Some(event) = receiver.recv().await {
+                events.push(event);
+            }
+            events
+        };
+        let (output, events) = tokio::time::timeout(Duration::from_secs(20), async {
+            tokio::join!(work, consume)
+        })
+        .await
+        .unwrap();
+        assert_eq!(events.len(), 5);
+        for (event, expected) in events.iter().zip([
+            PowerShellMessageLevel::Info,
+            PowerShellMessageLevel::Warn,
+            PowerShellMessageLevel::Error,
+            PowerShellMessageLevel::Success,
+            PowerShellMessageLevel::Info,
+        ]) {
+            assert!(
+                matches!(&event.kind, PowerShellEventKind::Message { level, .. } if *level == expected)
+            );
+        }
+        assert!(
+            events[..4]
+                .iter()
+                .all(|event| event.request_id == 1 && event.phase == HookPhase::PreInstall)
+        );
+        assert_eq!(events[4].request_id, 2);
+        assert_eq!(events[4].phase, HookPhase::PostInstall);
+        let stdout = String::from_utf8(output.stdout.tail).unwrap();
+        assert!(stdout.contains("INFO  ready 日本語 $version"));
+        assert!(stdout.contains("WARN  warning"));
+        assert!(stdout.contains("ERROR message only"));
+        assert!(stdout.contains("finished"));
+        assert!(stdout.contains("next phase"));
+        assert!(stdout.contains("console only"));
+    }
+}
+
+#[tokio::test]
+async fn structured_metadata_preserves_helper_and_native_information_stream_redirection() {
+    for engine in engines() {
+        let root = TempDir::new().unwrap();
+        let manifest = LoadedManifest::from_slice("fixture", &serde_json::to_vec(&json!({
+            "version": "1", "_test": {"helper_count": 0, "native_count": 0},
+            "pre_install": [
+                "$manifest._test.helper_count = @(info 'redirected helper' 6>&1).Count",
+                "$manifest._test.native_count = @(Write-Host 'redirected native host' 6>&1).Count",
+                "[Console]::WriteLine('native stdout')"
+            ]
+        })).unwrap()).unwrap();
+        let context = context(root.path(), Architecture::X64, false);
+        let (expected, reference_stdout) = reference(
+            &engine,
+            root.path(),
+            &context,
+            manifest.document(),
+            &[(HookPhase::PreInstall, phase(root.path()))],
+        )
+        .await;
+        let mut session = PowerShellSession::start(
+            options(&engine, root.path()),
+            context,
+            &manifest,
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        let mut events = session.take_events().unwrap();
+        let result = session
+            .run(HookPhase::PreInstall, phase(root.path()))
+            .await
+            .unwrap();
+        assert_eq!(result.manifest.document()["_test"]["helper_count"], 1);
+        assert_eq!(result.manifest.document(), &expected[0]);
+        assert_eq!(result.manifest.document()["_test"]["native_count"], 1);
+        assert!(
+            matches!(events.try_recv().unwrap().kind, PowerShellEventKind::Message { text, .. } if text == "redirected helper")
+        );
+        assert_eq!(result.events.received_events, 1);
+        let output = session.shutdown().await.unwrap();
+        assert_eq!(output.stdout.tail, reference_stdout);
+        let stdout = String::from_utf8(output.stdout.tail).unwrap();
+        assert!(stdout.contains("native stdout"));
+        assert!(!stdout.contains("redirected helper"));
+        assert!(!stdout.contains("redirected native host"));
+    }
+}
+
+#[tokio::test]
+async fn abort_console_output_and_exit_code_survive_a_full_metadata_queue() {
+    for engine in engines() {
+        let root = TempDir::new().unwrap();
+        let hook = "info 'queued message'\nabort 'stopped 日本語' 23";
+        let manifest = LoadedManifest::from_slice(
+            "fixture",
+            &serde_json::to_vec(&json!({"version": "1", "pre_install": hook})).unwrap(),
+        )
+        .unwrap();
+        let mut options = options(&engine, root.path());
+        options.event_capacity = 1;
+        let mut session = PowerShellSession::start(
+            options,
+            context(root.path(), Architecture::X64, false),
+            &manifest,
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        let error = session
+            .run(HookPhase::PreInstall, phase(root.path()))
+            .await
+            .unwrap_err();
+        assert_eq!(error.events.received_events, 2);
+        assert_eq!(error.events.dropped_events, 1);
+        let Some(dokan_core::PowerShellError::Process(worker)) = error.worker_error.as_deref()
+        else {
+            panic!("expected process exit details")
+        };
+        assert!(
+            matches!(worker.failure, dokan_core::ProcessFailure::Exit { status } if status.code() == Some(23)),
+            "{engine:?}: {:?}",
+            worker.failure
+        );
+        let stdout = String::from_utf8_lossy(&worker.output.stdout.tail);
+        assert!(stdout.contains("stopped 日本語"));
+        assert!(stdout.contains("INFO  queued message"));
+    }
+}
+
+#[tokio::test]
+async fn script_errors_export_error_records_without_parsing_rendered_stderr() {
+    for engine in engines() {
+        for terminating in [false, true] {
+            let root = TempDir::new().unwrap();
+            let hook = if terminating {
+                r#"$exception = [InvalidOperationException]::new('structured 日本語 failure')
+$record = [Management.Automation.ErrorRecord]::new($exception, 'Dokan.Fixture', 'InvalidData', 'target object is not exported')
+throw $record"#
+            } else {
+                "Write-Error -Message 'structured 日本語 failure' -ErrorId 'Dokan.Fixture' -Category InvalidData"
+            };
+            let manifest = LoadedManifest::from_slice(
+                "fixture",
+                &serde_json::to_vec(&json!({"version": "1", "pre_install": hook})).unwrap(),
+            )
+            .unwrap();
+            let mut session = PowerShellSession::start(
+                options(&engine, root.path()),
+                context(root.path(), Architecture::X64, false),
+                &manifest,
+                &CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+            let mut receiver = session.take_events().unwrap();
+            let result = session.run(HookPhase::PreInstall, phase(root.path())).await;
+            let event = receiver.try_recv().expect("structured ErrorRecord event");
+            let PowerShellEventKind::Error {
+                record,
+                terminating: actual,
+            } = event.kind
+            else {
+                panic!("expected ErrorRecord")
+            };
+            assert_eq!(actual, terminating);
+            assert_eq!(record.message, "structured 日本語 failure");
+            assert!(record.error_id.starts_with("Dokan.Fixture"), "{record:?}");
+            assert_eq!(record.category, "InvalidData");
+            assert!(!record.exception_type.is_empty());
+            assert!(record.position.as_ref().unwrap().line.unwrap() > 0);
+            assert!(
+                record
+                    .stack_trace
+                    .as_ref()
+                    .unwrap()
+                    .contains("Invoke-HookScript")
+            );
+            assert!(!record.truncated);
+            assert!(
+                !serde_json::to_string(&record)
+                    .unwrap()
+                    .contains("target object is not exported")
+            );
+            if terminating {
+                let error = result.unwrap_err();
+                assert!(
+                    matches!(&error.failure, SessionFailure::Script(failure) if **failure == record)
+                );
+                assert_eq!(error.events.received_events, 1);
+            } else {
+                assert_eq!(result.unwrap().events.received_events, 1);
+                let output = session.shutdown().await.unwrap();
+                assert!(
+                    String::from_utf8_lossy(&output.stderr.tail)
+                        .contains("structured 日本語 failure")
+                );
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn earlier_nonterminating_error_metadata_survives_a_later_terminating_error() {
+    for engine in engines() {
+        let root = TempDir::new().unwrap();
+        let manifest = LoadedManifest::from_slice(
+            "fixture",
+            &serde_json::to_vec(&json!({
+                "version": "1", "pre_install": [
+                    "Write-Error -Message 'earlier diagnostic' -ErrorId Earlier.Fixture",
+                    "throw 'terminal diagnostic'"
+                ]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let mut session = PowerShellSession::start(
+            options(&engine, root.path()),
+            context(root.path(), Architecture::X64, false),
+            &manifest,
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        let mut receiver = session.take_events().unwrap();
+        let error = session
+            .run(HookPhase::PreInstall, phase(root.path()))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error.failure, SessionFailure::Script(record) if record.message == "terminal diagnostic")
+        );
+        let mut records = Vec::new();
+        while let Some(event) = receiver.recv().await {
+            if let PowerShellEventKind::Error {
+                record,
+                terminating,
+            } = event.kind
+            {
+                records.push((record.message, terminating));
+            }
+        }
+        assert_eq!(
+            records,
+            [
+                ("earlier diagnostic".into(), false),
+                ("terminal diagnostic".into(), true)
+            ]
+        );
+    }
+}
+
+#[tokio::test]
+async fn full_or_closed_event_queues_preserve_completion_and_terminal_error_metadata() {
+    for engine in engines() {
+        for closed in [false, true] {
+            let root = TempDir::new().unwrap();
+            let manifest = LoadedManifest::from_slice(
+                "fixture",
+                &serde_json::to_vec(&json!({
+                    "version": "1", "pre_install": "1..10 | ForEach-Object { info \"message $_\" }",
+                    "post_install": "throw 'terminal metadata survives'"
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+            let mut options = options(&engine, root.path());
+            options.event_capacity = 1;
+            let mut session = PowerShellSession::start(
+                options,
+                context(root.path(), Architecture::X64, false),
+                &manifest,
+                &CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+            let receiver = session.take_events().unwrap();
+            let receiver = if closed {
+                drop(receiver);
+                None
+            } else {
+                Some(receiver)
+            };
+            let result = session
+                .run(HookPhase::PreInstall, phase(root.path()))
+                .await
+                .unwrap();
+            assert_eq!(result.events.received_events, 10);
+            assert_eq!(result.events.dropped_events, if closed { 10 } else { 9 });
+            let error = session
+                .run(HookPhase::PostInstall, phase(root.path()))
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(error.failure, SessionFailure::Script(record) if record.message == "terminal metadata survives")
+            );
+            assert_eq!(error.events.received_events, 11);
+            assert_eq!(error.events.dropped_events, if closed { 11 } else { 10 });
+            drop(receiver);
+        }
+    }
+}
+
+#[tokio::test]
+async fn diagnostic_text_is_bounded_without_splitting_unicode_surrogate_pairs() {
+    for engine in engines() {
+        let root = TempDir::new().unwrap();
+        let manifest = LoadedManifest::from_slice("fixture", &serde_json::to_vec(&json!({
+            "version": "1", "pre_install": "info (('x' * 8191) + [char]::ConvertFromUtf32(128512))",
+            "post_install": "throw (('日本語' + [char]::ConvertFromUtf32(128512)) * 10000)"
+        })).unwrap()).unwrap();
+        let mut session = PowerShellSession::start(
+            options(&engine, root.path()),
+            context(root.path(), Architecture::X64, false),
+            &manifest,
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        let mut receiver = session.take_events().unwrap();
+        session
+            .run(HookPhase::PreInstall, phase(root.path()))
+            .await
+            .unwrap();
+        assert!(
+            matches!(receiver.try_recv().unwrap().kind, PowerShellEventKind::Message { text, truncated: true, .. } if text == "x".repeat(8191))
+        );
+        let error = session
+            .run(HookPhase::PostInstall, phase(root.path()))
+            .await
+            .unwrap_err();
+        let SessionFailure::Script(record) = error.failure else {
+            panic!(
+                "expected bounded script failure for {engine:?}: {:?}",
+                error.failure
+            )
+        };
+        assert!(record.truncated);
+        assert!(record.message.encode_utf16().count() <= 4096);
+        assert!(record.error_id.encode_utf16().count() <= 512);
+        assert!(serde_json::to_vec(&record).unwrap().len() < 65536);
+    }
+}
+
+#[tokio::test]
+async fn diagnostic_byte_budgets_stop_floods_but_keep_terminal_failure_details() {
+    for engine in engines() {
+        for terminal in [false, true] {
+            let root = TempDir::new().unwrap();
+            let hook = if terminal {
+                "throw 'terminal failure'"
+            } else {
+                "1..100 | ForEach-Object { info ('x' * 512) }"
+            };
+            let manifest = LoadedManifest::from_slice(
+                "fixture",
+                &serde_json::to_vec(&json!({"version": "1", "pre_install": hook})).unwrap(),
+            )
+            .unwrap();
+            let mut options = options(&engine, root.path());
+            options.max_event_bytes = if terminal { 1 } else { 1024 };
+            let mut session = PowerShellSession::start(
+                options,
+                context(root.path(), Architecture::X64, false),
+                &manifest,
+                &CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+            let error = session
+                .run(HookPhase::PreInstall, phase(root.path()))
+                .await
+                .unwrap_err();
+            if terminal {
+                assert!(
+                    matches!(error.failure, SessionFailure::Script(record) if record.message == "terminal failure")
+                );
+                assert_eq!(error.events.dropped_events, 1);
+            } else {
+                assert!(matches!(
+                    error.failure,
+                    SessionFailure::EventLimit { limit: 1024 }
+                ));
+                assert!(error.events.received_bytes > 1024);
+                assert!(error.events.dropped_events > 0);
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn diagnostic_frames_reject_wrong_ids_unknown_levels_and_incomplete_error_records() {
+    for engine in engines() {
+        for hook in [
+            "Write-DokanFrame @{ type = 'message'\n id = 999\n level = 'info'\n text = 'stale'\n truncated = $false }",
+            "Write-DokanFrame @{ type = 'message'\n id = 1\n level = 'invalid'\n text = 'bad level'\n truncated = $false }",
+            "Write-DokanFrame @{ type = 'failed'\n id = 1\n error = @{ message = 'missing metadata' } }",
+        ] {
+            let root = TempDir::new().unwrap();
+            let manifest = LoadedManifest::from_slice(
+                "fixture",
+                &serde_json::to_vec(&json!({"version": "1", "pre_install": hook})).unwrap(),
+            )
+            .unwrap();
+            let mut session = PowerShellSession::start(
+                options(&engine, root.path()),
+                context(root.path(), Architecture::X64, false),
+                &manifest,
+                &CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+            let error = session
+                .run(HookPhase::PreInstall, phase(root.path()))
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(
+                    error.failure,
+                    SessionFailure::Protocol(_) | SessionFailure::Json(_)
+                ),
+                "{error:?}"
+            );
+            assert!(matches!(
+                session
+                    .run(HookPhase::PostInstall, phase(root.path()))
+                    .await
+                    .unwrap_err()
+                    .failure,
+                SessionFailure::Closed
+            ));
+        }
+    }
+}

@@ -1,0 +1,22 @@
+# Pinned Scoop hook reference
+
+`reference.ps1` contains unmodified function extents extracted with PowerShell's
+parser from Scoop revision `e6aa3b366bdee8ed138c1e0f7b85192ebdd35d0f`.
+`provenance.json` records upstream source hashes, function names and the combined
+excerpt hash. LF endings are enforced by the repository's `.gitattributes`.
+The accompanying upstream license permits distribution under MIT or Unlicense.
+
+Source links:
+
+- [core.ps1](https://github.com/ScoopInstaller/Scoop/blob/e6aa3b366bdee8ed138c1e0f7b85192ebdd35d0f/lib/core.ps1)
+- [install.ps1](https://github.com/ScoopInstaller/Scoop/blob/e6aa3b366bdee8ed138c1e0f7b85192ebdd35d0f/lib/install.ps1)
+- [manifest.ps1](https://github.com/ScoopInstaller/Scoop/blob/e6aa3b366bdee8ed138c1e0f7b85192ebdd35d0f/lib/manifest.ps1)
+
+`driver.ps1` is Dokan's test harness. It supplies an explicit operation scope and
+calls these upstream functions. Tests compare it with Dokan's independently
+implemented session and helper subset using the same engine, inputs and phase
+sequence. They compare effective JSON and stdout, with separate assertions for
+stderr and failures. No user Scoop installation or remote service is used.
+
+This establishes parity for the tested subset. It does not test the full Scoop
+installer, native installer files, dependency execution or integration helpers.

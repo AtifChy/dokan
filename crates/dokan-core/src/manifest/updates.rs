@@ -66,8 +66,12 @@ impl CheckVersion {
     pub(super) fn validate(&self, prefix: &str) -> Result<(), Error> {
         if let Self::Rules(rules) = self
             && let Some(script) = &rules.script
+            && script.as_slice().is_empty()
         {
-            script.validate_script(&format!("{prefix}script"))?;
+            return Err(Error::InvalidField {
+                field: format!("{prefix}script"),
+                reason: "checkver script arrays must contain at least one string",
+            });
         }
         Ok(())
     }

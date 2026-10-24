@@ -1,5 +1,23 @@
 //! Explicit PowerShell file invocation through the managed subprocess runner.
-//! This does not load Scoop manifests or supply the future compatibility bridge.
+//! File invocation and an explicitly configured Scoop hook session.
+
+mod events;
+#[cfg(windows)]
+mod pipe;
+#[cfg(any(windows, test))]
+mod protocol;
+#[cfg(windows)]
+mod session;
+
+pub use events::{
+    HookPhase, PowerShellErrorRecord, PowerShellEvent, PowerShellEventKind, PowerShellEventStats,
+    PowerShellMessageLevel, PowerShellPosition,
+};
+#[cfg(windows)]
+pub use session::{
+    HookContext, HookOperation, HookResult, PhaseContext, PowerShellEngine, PowerShellSession,
+    PowerShellSessionError, SessionFailure, SessionOptions,
+};
 
 use std::{ffi::OsString, path::PathBuf};
 

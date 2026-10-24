@@ -1,0 +1,3 @@
+# Keep pinned fixture hashes and embedded scripts independent of Git settings.
+crates/dokan-core/tests/fixtures/scoop/* text eol=lf
+crates/dokan-core/src/powershell/*.ps1 text eol=lf

@@ -1,0 +1,42 @@
+{
+  "repository": "https://github.com/ScoopInstaller/Scoop",
+  "revision": "e6aa3b366bdee8ed138c1e0f7b85192ebdd35d0f",
+  "excerpt_sha256": "b179f5cedb86e38e35d13ff8f2614dfa9cabbe25c7ab238b7bb8cbe624ad22e4",
+  "files": [
+    {
+      "source": "lib/core.ps1",
+      "sha256": "b9e3d44ed444fba9f8e4934d5631ad6b1f1c2b573001955564c42c54756c3679",
+      "functions": [
+        "get_config",
+        "coalesce",
+        "abort",
+        "error",
+        "warn",
+        "info",
+        "success",
+        "basedir",
+        "appsdir",
+        "shimdir",
+        "modulesdir",
+        "appdir",
+        "versiondir",
+        "persistdir"
+      ]
+    },
+    {
+      "source": "lib/install.ps1",
+      "sha256": "a4aad174a6d8360ceace9cf1e3a3ca0239531b8e0c17c8f7086f74133e010129",
+      "functions": [
+        "Invoke-HookScript",
+        "Invoke-Installer"
+      ]
+    },
+    {
+      "source": "lib/manifest.ps1",
+      "sha256": "919103aeacd8f815242b7867df73355bc2088e4ab94798df7848b12ed5a1f7ae",
+      "functions": [
+        "arch_specific"
+      ]
+    }
+  ]
+}

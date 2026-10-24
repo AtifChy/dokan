@@ -47,8 +47,15 @@ pub use manifest::{
 };
 pub use package::{PackageId, PackageSpec};
 pub use plan::{ArchiveExtraction, ArtifactPlan, ExtractionPlan, InstallPlan, RequiredCapability};
+#[cfg(windows)]
 pub use powershell::{
-    PowerShellError, PowerShellExecutionPolicy, PowerShellScript, run_powershell,
+    HookContext, HookOperation, HookResult, PhaseContext, PowerShellEngine, PowerShellSession,
+    PowerShellSessionError, SessionFailure, SessionOptions,
+};
+pub use powershell::{
+    HookPhase, PowerShellError, PowerShellErrorRecord, PowerShellEvent, PowerShellEventKind,
+    PowerShellEventStats, PowerShellExecutionPolicy, PowerShellMessageLevel, PowerShellPosition,
+    PowerShellScript, run_powershell,
 };
 pub use process::{
     CapturedOutput, ProcessCommand, ProcessError, ProcessFailure, ProcessLimits, ProcessOutput,

@@ -1,0 +1,858 @@
+use std::{
+    collections::BTreeMap, ffi::OsString, io, os::windows::fs::MetadataExt, path::PathBuf,
+    sync::Arc, time::Duration,
+};
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use tempfile::TempDir;
+use tokio::{
+    io::AsyncReadExt,
+    net::windows::named_pipe::NamedPipeServer,
+    sync::mpsc,
+    task::JoinHandle,
+    time::{Instant, timeout},
+};
+use tracing::Instrument;
+
+use super::{
+    HookPhase, PowerShellError, PowerShellErrorRecord, PowerShellEvent, PowerShellEventKind,
+    PowerShellEventStats, PowerShellExecutionPolicy, PowerShellScript, pipe, protocol,
+    run_powershell,
+};
+use crate::{
+    Architecture, CancellationToken, LoadedManifest, MAX_MANIFEST_BYTES, ProcessLimits,
+    ProcessOutput,
+};
+
+const WORKSPACE_PREFIX: &str = "dokan-powershell-";
+const BOOTSTRAP_FILE: &str = "bootstrap.json";
+const MANIFEST_FILE: &str = "manifest.json";
+const PHASE_FILE: &str = "phase.json";
+const EFFECTIVE_FILE: &str = "effective.json";
+const BRIDGE_FILE: &str = "bridge.ps1";
+const COMPAT_FILE: &str = "compat.ps1";
+const SNAPSHOT_LIMIT: u64 = MAX_MANIFEST_BYTES;
+const REPARSE_POINT: u32 = 0x400;
+const UTF8_BOM: &[u8] = &[0xef, 0xbb, 0xbf];
+const DEFAULT_EVENT_CAPACITY: usize = 32;
+const MAX_EVENT_CAPACITY: usize = 1024;
+const DEFAULT_EVENT_BYTES: u64 = 8 * 1024 * 1024;
+
+/// Explicit Scoop context for one package operation. No configuration is read.
+/// Paths describe the caller's lifecycle state rather than inferred version paths.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct HookContext {
+    pub app: String,
+    pub architecture: Architecture,
+    pub global: bool,
+    pub cmd: HookOperation,
+    pub dir: PathBuf,
+    pub original_dir: PathBuf,
+    pub persist_dir: PathBuf,
+    pub app_dir: PathBuf,
+    pub scoop_dir: PathBuf,
+    pub global_dir: PathBuf,
+    pub cache_dir: PathBuf,
+    pub config_file: PathBuf,
+    pub config: Value,
+    pub bucket: Option<String>,
+    pub url: Option<String>,
+    pub filenames: Vec<String>,
+    pub install_info: Value,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum HookOperation {
+    Install,
+    Update,
+    Uninstall,
+}
+
+/// Native integration can change $dir and selected environment entries between hooks.
+/// Entries absent from this patch retain any changes made by earlier hooks.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct PhaseContext {
+    pub dir: PathBuf,
+    pub environment: BTreeMap<String, Option<String>>,
+}
+
+/// Process limits apply to the entire session, phase_timeout to each hook exchange.
+#[derive(Debug)]
+pub struct SessionOptions {
+    pub engine: PathBuf,
+    pub directory: PathBuf,
+    pub workspace_parent: PathBuf,
+    pub environment: Vec<(OsString, OsString)>,
+    pub execution_policy: PowerShellExecutionPolicy,
+    pub process_limits: ProcessLimits,
+    pub startup_timeout: Duration,
+    pub phase_timeout: Duration,
+    /// Bounded diagnostic queue. Full or closed receivers never stall control I/O.
+    pub event_capacity: usize,
+    /// Aggregate diagnostic frame bytes for the session, including frame headers.
+    pub max_event_bytes: u64,
+}
+
+impl SessionOptions {
+    pub fn new(engine: PathBuf, directory: PathBuf, workspace_parent: PathBuf) -> Self {
+        Self {
+            engine,
+            directory,
+            workspace_parent,
+            environment: Vec::new(),
+            execution_policy: PowerShellExecutionPolicy::Inherit,
+            process_limits: ProcessLimits::default(),
+            startup_timeout: Duration::from_secs(15),
+            phase_timeout: Duration::from_secs(15 * 60),
+            event_capacity: DEFAULT_EVENT_CAPACITY,
+            max_event_bytes: DEFAULT_EVENT_BYTES,
+        }
+    }
+}
+
+#[derive(Debug)]
+pub struct PowerShellEngine {
+    pub edition: String,
+    pub version: String,
+    pub pointer_bits: u32,
+}
+
+#[derive(Debug)]
+pub struct HookResult {
+    /// A validated snapshot. The original source document is never replaced.
+    pub manifest: LoadedManifest,
+    pub events: PowerShellEventStats,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum SessionFailure {
+    #[error("invalid PowerShell session options: {0}")]
+    Options(&'static str),
+    #[error("PowerShell session I/O failed: {0}")]
+    Io(#[from] io::Error),
+    #[error("PowerShell session JSON failed: {0}")]
+    Json(#[from] serde_json::Error),
+    #[error("PowerShell session randomness failed: {0}")]
+    Random(#[from] getrandom::Error),
+    #[error("invalid PowerShell control protocol: {0}")]
+    Protocol(&'static str),
+    #[error("PowerShell session timed out")]
+    Timeout,
+    #[error("PowerShell session cleanup timed out")]
+    CleanupTimeout,
+    #[error("PowerShell session cancelled")]
+    Cancelled,
+    #[error("PowerShell hook failed: {0}")]
+    Script(#[source] Box<PowerShellErrorRecord>),
+    #[error("PowerShell diagnostics exceeded the {limit}-byte budget")]
+    EventLimit { limit: u64 },
+    #[error("PowerShell worker exited before completing the request")]
+    WorkerExited,
+    #[error("PowerShell worker task failed: {0}")]
+    Task(#[from] tokio::task::JoinError),
+    #[error("PowerShell session is closed or failed")]
+    Closed,
+    #[error("PowerShell snapshot exceeds 1 MiB")]
+    SnapshotLimit,
+    #[error("PowerShell snapshot must be an owned regular file")]
+    SnapshotPath,
+    #[error("invalid effective manifest: {0}")]
+    Manifest(#[source] Box<crate::Error>),
+}
+
+/// Keeps the primary bridge failure and final bounded process diagnostics.
+#[derive(Debug, thiserror::Error)]
+#[error("{failure}")]
+pub struct PowerShellSessionError {
+    #[source]
+    pub failure: SessionFailure,
+    pub output: Option<Box<ProcessOutput>>,
+    pub worker_error: Option<Box<PowerShellError>>,
+    pub cleanup_failure: Option<Box<SessionFailure>>,
+    pub events: PowerShellEventStats,
+}
+
+impl From<SessionFailure> for PowerShellSessionError {
+    fn from(failure: SessionFailure) -> Self {
+        Self {
+            failure,
+            output: None,
+            worker_error: None,
+            cleanup_failure: None,
+            events: PowerShellEventStats::default(),
+        }
+    }
+}
+
+impl From<protocol::FrameError> for SessionFailure {
+    fn from(error: protocol::FrameError) -> Self {
+        match error {
+            protocol::FrameError::Io(error) => Self::Io(error),
+            protocol::FrameError::Json(error) => Self::Json(error),
+            protocol::FrameError::Length => Self::Protocol("invalid frame length"),
+        }
+    }
+}
+
+type WorkerResult = Result<ProcessOutput, PowerShellError>;
+
+/// One persistent process, one package and one phase at a time.
+/// Await shutdown or a failed run for cleanup. Drop cancels and aborts as fallback.
+pub struct PowerShellSession {
+    workspace: Arc<TempDir>,
+    pipe: NamedPipeServer,
+    worker: Option<JoinHandle<WorkerResult>>,
+    cancel: CancellationToken,
+    phase_timeout: Duration,
+    cleanup_timeout: Duration,
+    id: u64,
+    name: String,
+    engine: PowerShellEngine,
+    closed: bool,
+    exited: CancellationToken,
+    event_sender: Option<mpsc::Sender<PowerShellEvent>>,
+    event_receiver: Option<mpsc::Receiver<PowerShellEvent>>,
+    event_stats: PowerShellEventStats,
+    max_event_bytes: u64,
+}
+
+struct CancelOnDrop(Option<CancellationToken>);
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        if let Some(token) = &self.0 {
+            token.cancel();
+        }
+    }
+}
+
+impl PowerShellSession {
+    pub async fn start(
+        options: SessionOptions,
+        context: HookContext,
+        manifest: &LoadedManifest,
+        cancel: &CancellationToken,
+    ) -> Result<Self, PowerShellSessionError> {
+        validate_options(&options, &context, manifest).map_err(PowerShellSessionError::from)?;
+        let deadline = Instant::now() + options.startup_timeout.min(Duration::from_secs(86400));
+        let prepared = guarded(
+            cancel,
+            &CancellationToken::new(),
+            deadline,
+            prepare(&options, &context, manifest),
+        )
+        .await
+        .map_err(PowerShellSessionError::from)?;
+        if cancel.is_cancelled() {
+            return Err(SessionFailure::Cancelled.into());
+        }
+        let (workspace, nonce, pipe) = prepared;
+        let mut script = PowerShellScript::new(
+            options.engine,
+            workspace.path().join(BRIDGE_FILE),
+            options.directory,
+        );
+        script
+            .args
+            .push(workspace.path().join(BOOTSTRAP_FILE).into_os_string());
+        script.environment = options.environment;
+        script.execution_policy = options.execution_policy;
+        let worker_cancel = cancel.child_token();
+        let task_cancel = worker_cancel.clone();
+        let task_workspace = Arc::clone(&workspace);
+        let limits = options.process_limits;
+        let exited = CancellationToken::new();
+        let task_exited = exited.clone();
+        let worker = tokio::spawn(
+            async move {
+                let _workspace = task_workspace;
+                let _exited = CancelOnDrop(Some(task_exited));
+                run_powershell(script, limits, &task_cancel).await
+            }
+            .instrument(tracing::debug_span!(
+                "powershell_worker",
+                package = manifest.name()
+            )),
+        );
+        let (event_sender, event_receiver) = mpsc::channel(options.event_capacity);
+        let mut session = Self {
+            workspace,
+            pipe,
+            worker: Some(worker),
+            cancel: worker_cancel,
+            phase_timeout: options.phase_timeout,
+            cleanup_timeout: limits.cleanup_timeout,
+            id: 0,
+            name: manifest.name().to_owned(),
+            engine: PowerShellEngine {
+                edition: String::new(),
+                version: String::new(),
+                pointer_bits: 0,
+            },
+            closed: false,
+            exited,
+            event_sender: Some(event_sender),
+            event_receiver: Some(event_receiver),
+            event_stats: PowerShellEventStats::default(),
+            max_event_bytes: options.max_event_bytes,
+        };
+        let result = session.handshake(&nonce, deadline).await;
+        match result {
+            Ok(engine) => {
+                tracing::debug!(
+                    edition = engine.edition,
+                    version = engine.version,
+                    "PowerShell session ready"
+                );
+                session.engine = engine;
+                Ok(session)
+            }
+            Err(error) => Err(session.fail(error).await),
+        }
+    }
+
+    pub fn engine(&self) -> &PowerShellEngine {
+        &self.engine
+    }
+
+    /// Take the live diagnostic receiver once. Drain it concurrently with run to
+    /// avoid metadata drops. PowerShell owns the ordinary console output.
+    pub fn take_events(&mut self) -> Option<mpsc::Receiver<PowerShellEvent>> {
+        self.event_receiver.take()
+    }
+
+    pub fn event_stats(&self) -> PowerShellEventStats {
+        self.event_stats
+    }
+
+    /// Run the selected manifest hook, including installer.script/uninstaller.script.
+    /// This adapter does not execute installer.file or schedule lifecycle phases.
+    pub async fn run(
+        &mut self,
+        phase: HookPhase,
+        context: PhaseContext,
+    ) -> Result<HookResult, PowerShellSessionError> {
+        if self.closed {
+            return Err(self.error(SessionFailure::Closed));
+        }
+        self.closed = true;
+        let mut cancellation = CancelOnDrop(Some(self.cancel.clone()));
+        let deadline = Instant::now() + self.phase_timeout;
+        let result = self.run_inner(phase, context, deadline).await;
+        cancellation.0 = None;
+        match result {
+            Ok(result) => {
+                self.closed = false;
+                Ok(result)
+            }
+            Err(error) => Err(self.fail(error).await),
+        }
+    }
+
+    async fn run_inner(
+        &mut self,
+        phase: HookPhase,
+        context: PhaseContext,
+        deadline: Instant,
+    ) -> Result<HookResult, SessionFailure> {
+        if !context.dir.is_absolute()
+            || context.environment.iter().any(|(key, value)| {
+                key.is_empty()
+                    || key.contains(['=', '\0'])
+                    || value.as_ref().is_some_and(|value| value.contains('\0'))
+            })
+        {
+            return Err(SessionFailure::Options(
+                "phase paths and environment entries are invalid",
+            ));
+        }
+        guarded(&self.cancel, &self.exited, deadline, async {
+            write_json(self.workspace.path().join(PHASE_FILE), &context).await?;
+            match tokio::fs::remove_file(self.workspace.path().join(EFFECTIVE_FILE)).await {
+                Ok(()) => (),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => (),
+                Err(error) => return Err(error.into()),
+            }
+            Ok(())
+        })
+        .await?;
+        self.id += 1;
+        let request = protocol::Request::Run {
+            id: self.id,
+            phase: phase.as_str(),
+        };
+        tracing::debug!(
+            phase = phase.as_str(),
+            request_id = self.id,
+            "Running PowerShell hook"
+        );
+        match self.exchange(&request, deadline, Some(phase)).await? {
+            protocol::Response::Complete { id } if id == self.id => (),
+            protocol::Response::Failed { id, error } if id == self.id => {
+                return Err(SessionFailure::Script(error));
+            }
+            _ => {
+                return Err(SessionFailure::Protocol(
+                    "unexpected phase response or request ID",
+                ));
+            }
+        }
+        let bytes = guarded(
+            &self.cancel,
+            &self.exited,
+            deadline,
+            read_snapshot(self.workspace.path().join(EFFECTIVE_FILE)),
+        )
+        .await?;
+        let manifest = LoadedManifest::from_slice(&self.name, &bytes)
+            .map_err(|error| SessionFailure::Manifest(Box::new(error)))?;
+        Ok(HookResult {
+            manifest,
+            events: self.event_stats,
+        })
+    }
+
+    /// Send shutdown and require both acknowledgment and a successful worker exit.
+    pub async fn shutdown(mut self) -> Result<ProcessOutput, PowerShellSessionError> {
+        if self.closed {
+            return Err(self.error(SessionFailure::Closed));
+        }
+        self.id += 1;
+        let deadline = Instant::now() + self.cleanup_timeout;
+        let result = self
+            .exchange(&protocol::Request::Shutdown { id: self.id }, deadline, None)
+            .await;
+        if !matches!(result, Ok(protocol::Response::Bye { id }) if id == self.id) {
+            let error = result
+                .err()
+                .unwrap_or(SessionFailure::Protocol("unexpected shutdown response"));
+            return Err(self.fail(error).await);
+        }
+        self.closed = true;
+        let Some(mut worker) = self.worker.take() else {
+            return Err(self.error(SessionFailure::Closed));
+        };
+        match timeout(
+            deadline.saturating_duration_since(Instant::now()),
+            &mut worker,
+        )
+        .await
+        {
+            Ok(Ok(Ok(output))) => Ok(output),
+            Ok(Ok(Err(error))) => {
+                let mut failure = self.error(SessionFailure::WorkerExited);
+                failure.worker_error = Some(Box::new(error));
+                Err(failure)
+            }
+            Ok(Err(error)) => Err(self.error(SessionFailure::Task(error))),
+            Err(_) => {
+                self.worker = Some(worker);
+                Err(self.fail(SessionFailure::Timeout).await)
+            }
+        }
+    }
+
+    /// Explicitly terminate a session and await managed descendant cleanup.
+    pub async fn cancel(mut self) -> PowerShellSessionError {
+        self.fail(SessionFailure::Cancelled).await
+    }
+
+    async fn handshake(
+        &mut self,
+        nonce: &str,
+        deadline: Instant,
+    ) -> Result<PowerShellEngine, SessionFailure> {
+        guarded(&self.cancel, &self.exited, deadline, async {
+            self.pipe.connect().await.map_err(Into::into)
+        })
+        .await?;
+        let response = guarded(&self.cancel, &self.exited, deadline, async {
+            protocol::read(&mut self.pipe).await.map_err(Into::into)
+        })
+        .await?;
+        accept_hello(response, nonce)
+    }
+
+    async fn exchange(
+        &mut self,
+        request: &protocol::Request<'_>,
+        deadline: Instant,
+        phase: Option<HookPhase>,
+    ) -> Result<protocol::Response, SessionFailure> {
+        guarded(&self.cancel, &self.exited, deadline, async {
+            Ok(protocol::write(&mut self.pipe, request).await?)
+        })
+        .await?;
+        loop {
+            let (response, bytes) = guarded(&self.cancel, &self.exited, deadline, async {
+                Ok(protocol::read_counted::<protocol::Response>(&mut self.pipe).await?)
+            })
+            .await?;
+            let (id, kind) = match response {
+                protocol::Response::Message {
+                    id,
+                    level,
+                    text,
+                    truncated,
+                } => (
+                    id,
+                    PowerShellEventKind::Message {
+                        level,
+                        text,
+                        truncated,
+                    },
+                ),
+                protocol::Response::Error { id, error } => (
+                    id,
+                    PowerShellEventKind::Error {
+                        record: error,
+                        terminating: false,
+                    },
+                ),
+                protocol::Response::Failed { id, error } if id == self.id => {
+                    if let Some(phase) = phase {
+                        self.record_event(
+                            phase,
+                            PowerShellEventKind::Error {
+                                record: (*error).clone(),
+                                terminating: true,
+                            },
+                            bytes,
+                        );
+                    }
+                    return Ok(protocol::Response::Failed { id, error });
+                }
+                response => return Ok(response),
+            };
+            if id != self.id {
+                return Err(SessionFailure::Protocol("unexpected diagnostic request ID"));
+            }
+            let phase = phase.ok_or(SessionFailure::Protocol(
+                "diagnostic outside an active hook",
+            ))?;
+            if !self.record_event(phase, kind, bytes) {
+                return Err(SessionFailure::EventLimit {
+                    limit: self.max_event_bytes,
+                });
+            }
+        }
+    }
+
+    fn record_event(&mut self, phase: HookPhase, kind: PowerShellEventKind, bytes: usize) -> bool {
+        self.event_stats.received_events = self.event_stats.received_events.saturating_add(1);
+        self.event_stats.received_bytes =
+            self.event_stats.received_bytes.saturating_add(bytes as u64);
+        let within_budget = self.event_stats.received_bytes <= self.max_event_bytes;
+        if !within_budget
+            || self.event_sender.as_ref().is_none_or(|sender| {
+                sender
+                    .try_send(PowerShellEvent {
+                        request_id: self.id,
+                        phase,
+                        kind,
+                    })
+                    .is_err()
+            })
+        {
+            self.event_stats.dropped_events = self.event_stats.dropped_events.saturating_add(1);
+        }
+        within_budget
+    }
+
+    async fn fail(&mut self, failure: SessionFailure) -> PowerShellSessionError {
+        self.closed = true;
+        let exiting = matches!(
+            &failure,
+            SessionFailure::Script(_) | SessionFailure::WorkerExited
+        ) || matches!(&failure, SessionFailure::Io(error) if matches!(error.kind(), io::ErrorKind::UnexpectedEof | io::ErrorKind::BrokenPipe));
+        let mut error = self.error(failure);
+        self.event_sender.take();
+        if let Some(mut worker) = self.worker.take() {
+            // A terminal frame or closed pipe can precede process reaping.
+            // Await natural exit within the cleanup deadline to retain status.
+            let completed = if exiting {
+                tokio::select! {
+                    biased;
+                    _ = self.cancel.cancelled() => None,
+                    result = timeout(self.cleanup_timeout, &mut worker) => result.ok(),
+                }
+            } else {
+                None
+            };
+            self.cancel.cancel();
+            let result = match completed {
+                Some(result) => Ok(result),
+                None => timeout(self.cleanup_timeout + Duration::from_secs(1), &mut worker).await,
+            };
+            match result {
+                Ok(Ok(Ok(output))) => error.output = Some(Box::new(output)),
+                Ok(Ok(Err(source))) => error.worker_error = Some(Box::new(source)),
+                Ok(Err(source)) => {
+                    error.cleanup_failure = Some(Box::new(SessionFailure::Task(source)))
+                }
+                Err(_) => {
+                    error.cleanup_failure = Some(Box::new(SessionFailure::CleanupTimeout));
+                    worker.abort();
+                    let _ = worker.await;
+                }
+            }
+        }
+        error
+    }
+
+    fn error(&self, failure: SessionFailure) -> PowerShellSessionError {
+        let mut error = PowerShellSessionError::from(failure);
+        error.events = self.event_stats;
+        error
+    }
+}
+
+fn accept_hello(
+    response: protocol::Response,
+    nonce: &str,
+) -> Result<PowerShellEngine, SessionFailure> {
+    if let protocol::Response::Hello {
+        protocol,
+        nonce: actual,
+        edition,
+        version,
+        pointer_bits,
+    } = response
+    {
+        let mut parts = version.split('.');
+        let major = parts.next().and_then(|part| part.parse::<u32>().ok());
+        let minor = parts.next().and_then(|part| part.parse::<u32>().ok());
+        let supported = matches!(
+            (edition.as_str(), major, minor),
+            ("Desktop", Some(5), Some(1..)) | ("Core", Some(7..), Some(_))
+        );
+        if protocol == protocol::PROTOCOL_VERSION
+            && actual == nonce
+            && supported
+            && matches!(pointer_bits, 32 | 64)
+        {
+            return Ok(PowerShellEngine {
+                edition,
+                version,
+                pointer_bits,
+            });
+        }
+    }
+    Err(SessionFailure::Protocol("invalid startup handshake"))
+}
+
+async fn guarded<T>(
+    cancel: &CancellationToken,
+    exited: &CancellationToken,
+    deadline: Instant,
+    operation: impl Future<Output = Result<T, SessionFailure>>,
+) -> Result<T, SessionFailure> {
+    tokio::select! {
+        biased;
+        _ = cancel.cancelled() => Err(SessionFailure::Cancelled),
+        _ = tokio::time::sleep_until(deadline) => Err(SessionFailure::Timeout),
+        result = operation => result,
+        _ = exited.cancelled() => Err(SessionFailure::WorkerExited),
+    }
+}
+
+impl Drop for PowerShellSession {
+    fn drop(&mut self) {
+        self.cancel.cancel();
+        if let Some(worker) = &self.worker {
+            worker.abort();
+        }
+    }
+}
+
+async fn prepare(
+    options: &SessionOptions,
+    context: &HookContext,
+    manifest: &LoadedManifest,
+) -> Result<(Arc<TempDir>, String, NamedPipeServer), SessionFailure> {
+    let parent = options.workspace_parent.clone();
+    let workspace = Arc::new(
+        tokio::task::spawn_blocking(move || {
+            tempfile::Builder::new()
+                .prefix(WORKSPACE_PREFIX)
+                .tempdir_in(parent)
+        })
+        .await??,
+    );
+    let mut random = [0_u8; 32];
+    getrandom::fill(&mut random)?;
+    let nonce = hex::encode(random);
+    getrandom::fill(&mut random)?;
+    let pipe_name = format!("dokan-{}", hex::encode(random));
+    let pipe = pipe::create(&pipe_name)?;
+    let bootstrap = serde_json::json!({ "pipe": pipe_name, "nonce": nonce, "context": context });
+    write_json(workspace.path().join(BOOTSTRAP_FILE), &bootstrap).await?;
+    write_json(workspace.path().join(MANIFEST_FILE), manifest.document()).await?;
+    for (name, source) in [
+        (BRIDGE_FILE, include_str!("bridge.ps1")),
+        (COMPAT_FILE, include_str!("compat.ps1")),
+    ] {
+        let mut bytes = UTF8_BOM.to_vec();
+        bytes.extend_from_slice(source.as_bytes());
+        tokio::fs::write(workspace.path().join(name), bytes).await?;
+    }
+    Ok((workspace, nonce, pipe))
+}
+
+fn validate_options(
+    options: &SessionOptions,
+    context: &HookContext,
+    manifest: &LoadedManifest,
+) -> Result<(), SessionFailure> {
+    if context.app != manifest.name()
+        || !(1..=MAX_EVENT_CAPACITY).contains(&options.event_capacity)
+        || options.max_event_bytes == 0
+        || !(context.config.is_object() || context.config.is_null())
+        || [options.startup_timeout, options.phase_timeout]
+            .iter()
+            .any(|limit| limit.is_zero() || *limit > Duration::from_secs(86400))
+        || [
+            &options.engine,
+            &options.directory,
+            &options.workspace_parent,
+            &context.dir,
+            &context.original_dir,
+            &context.persist_dir,
+            &context.app_dir,
+            &context.scoop_dir,
+            &context.global_dir,
+            &context.cache_dir,
+            &context.config_file,
+        ]
+        .iter()
+        .any(|path| !path.is_absolute())
+    {
+        return Err(SessionFailure::Options(
+            "context identity, paths, configuration or timeouts are invalid",
+        ));
+    }
+    Ok(())
+}
+
+async fn write_json(path: PathBuf, value: &impl Serialize) -> Result<(), SessionFailure> {
+    let bytes = serde_json::to_vec(value)?;
+    if bytes.len() as u64 > SNAPSHOT_LIMIT {
+        return Err(SessionFailure::SnapshotLimit);
+    }
+    tokio::fs::write(path, bytes).await?;
+    Ok(())
+}
+
+async fn read_snapshot(path: PathBuf) -> Result<Vec<u8>, SessionFailure> {
+    use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+    use windows::Win32::{
+        Foundation::HANDLE,
+        Storage::FileSystem::{
+            BY_HANDLE_FILE_INFORMATION, FILE_FLAG_OPEN_REPARSE_POINT, GetFileInformationByHandle,
+        },
+    };
+    let (file, metadata, links) = tokio::task::spawn_blocking(move || -> io::Result<_> {
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0)
+            .open(path)?;
+        let metadata = file.metadata()?;
+        let mut information = BY_HANDLE_FILE_INFORMATION::default();
+        // SAFETY: file owns a live handle for the entire call, and information
+        // is writable storage of the exact type required by the Windows API.
+        unsafe {
+            GetFileInformationByHandle(HANDLE(file.as_raw_handle()), &mut information)?;
+        }
+        Ok((file, metadata, information.nNumberOfLinks))
+    })
+    .await??;
+    if !metadata.is_file() || metadata.file_attributes() & REPARSE_POINT != 0 || links != 1 {
+        return Err(SessionFailure::SnapshotPath);
+    }
+    if metadata.len() > SNAPSHOT_LIMIT {
+        return Err(SessionFailure::SnapshotLimit);
+    }
+    let file = tokio::fs::File::from_std(file);
+    let mut bytes = Vec::with_capacity(metadata.len() as usize);
+    file.take(SNAPSHOT_LIMIT + 1)
+        .read_to_end(&mut bytes)
+        .await?;
+    if bytes.len() as u64 > SNAPSHOT_LIMIT {
+        return Err(SessionFailure::SnapshotLimit);
+    }
+    Ok(bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn hello(
+        protocol: u32,
+        nonce: &str,
+        edition: &str,
+        version: &str,
+        pointer_bits: u32,
+    ) -> protocol::Response {
+        protocol::Response::Hello {
+            protocol,
+            nonce: nonce.into(),
+            edition: edition.into(),
+            version: version.into(),
+            pointer_bits,
+        }
+    }
+
+    #[test]
+    fn handshake_requires_the_session_nonce_protocol_and_supported_engine_profile() {
+        for response in [
+            hello(1, "nonce", "Desktop", "5.1.123.456", 64),
+            hello(1, "nonce", "Core", "7.6.0", 32),
+        ] {
+            assert!(accept_hello(response, "nonce").is_ok());
+        }
+        for response in [
+            hello(2, "nonce", "Core", "7.0", 64),
+            hello(1, "other", "Core", "7.0", 64),
+            hello(1, "nonce", "Other", "7.0", 64),
+            hello(1, "nonce", "Desktop", "5.0", 64),
+            hello(1, "nonce", "Core", "6.0", 64),
+            hello(1, "nonce", "Core", "invalid", 64),
+            hello(1, "nonce", "Core", "7.0", 128),
+            protocol::Response::Complete { id: 0 },
+        ] {
+            assert!(matches!(
+                accept_hello(response, "nonce"),
+                Err(SessionFailure::Protocol(_))
+            ));
+        }
+    }
+
+    #[tokio::test]
+    async fn snapshots_reject_hard_links_directories_and_oversized_files() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join(EFFECTIVE_FILE);
+        tokio::fs::write(&path, b"{\"version\":\"1\"}")
+            .await
+            .unwrap();
+        assert_eq!(
+            read_snapshot(path.clone()).await.unwrap(),
+            br#"{"version":"1"}"#
+        );
+        let link = root.path().join("link.json");
+        std::fs::hard_link(&path, &link).unwrap();
+        assert!(matches!(
+            read_snapshot(path.clone()).await,
+            Err(SessionFailure::SnapshotPath)
+        ));
+        std::fs::remove_file(link).unwrap();
+        let file = std::fs::File::options().write(true).open(&path).unwrap();
+        file.set_len(SNAPSHOT_LIMIT + 1).unwrap();
+        assert!(matches!(
+            read_snapshot(path).await,
+            Err(SessionFailure::SnapshotLimit)
+        ));
+        assert!(read_snapshot(root.path().to_owned()).await.is_err());
+    }
+}

@@ -200,17 +200,6 @@ impl InstallFields {
             }
         }
 
-        for (field, value) in [
-            ("pre_install", &self.pre_install),
-            ("post_install", &self.post_install),
-            ("pre_uninstall", &self.pre_uninstall),
-            ("post_uninstall", &self.post_uninstall),
-        ] {
-            if let Some(value) = value {
-                value.validate_script(&format!("{prefix}{field}"))?;
-            }
-        }
-
         if let Some(bin) = &self.bin {
             bin.validate(&format!("{prefix}bin"), 3)?;
         }
