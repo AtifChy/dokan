@@ -35,14 +35,23 @@ HTTP(S) batch transfers into disposable temporary files. Transfer callers provid
 a Tokio runtime. the core does not initialize one implicitly. Explicit blocking
 APIs also provide checked artifact caching and private ZIP/plain-file staging.
 The search database is rebuildable metadata. Portable installed records and
-activation journals are authoritative state. Recipe process execution and package
-integration remain unimplemented.
+activation journals are authoritative state. Installation hook scheduling and
+package integration remain unimplemented.
 The separate `run_process` core API supervises explicit Windows commands through
 Tokio/process-wrap, with closed stdin, caller-supplied environment, bounded output
 tails, cancellation/timeouts and Job Object cleanup. It is the shared foundation
 for future PowerShell/native installer callers and does not enable recipe hooks.
 `run_powershell` now uses that runner to launch a caller-selected engine with
 `-NoLogo -NoProfile -NonInteractive -File` and a caller-owned script path.
+`PowerShellSession` adds explicit Scoop context, a private local control pipe,
+persistent hook phases and validated effective snapshots. The installer still
+rejects recipes requiring these hooks until stable paths and recovery exist.
+Typed helper-message/error events use a bounded receiver with drop and byte
+counters. Terminal failures carry their own ErrorRecord projection. Console
+streams remain raw bounded captures, rather than parsed control data.
+PowerShell owns helper prefixes, colors and stream behavior. Rust events supply
+diagnostic metadata alongside bounded raw console captures. Custom Rust rendering
+is deferred until the installation lifecycle has a caller.
 `dokan-cli` runs inspection, bucket management, cached search, local/bucket
 information and portable install/list/prefix/removal. Bare update refreshes
 managed buckets. Other declared operations fail explicitly. CLI handlers select
@@ -93,7 +102,13 @@ successes and keeps output failures distinct.
 | `crates/dokan-core/src/error.rs` | Typed loading, validation, source, graph, and planning errors |
 | `crates/dokan-core/src/process/mod.rs` | Explicit subprocess requests/limits, captured stream tails and structured failures |
 | `crates/dokan-core/src/process/windows.rs` | Tokio/process-wrap Windows jobs, concurrent pipe reads, timeout/cancellation and cleanup |
-| `crates/dokan-core/src/powershell.rs` | Explicit PowerShell .ps1 invocation, engine flags and process-local policy selection |
+| `crates/dokan-core/src/powershell/mod.rs` | Explicit PowerShell .ps1 invocation and hook session exports |
+| `crates/dokan-core/src/powershell/session.rs` | Persistent operation context, phase requests, snapshots and awaited cleanup |
+| `crates/dokan-core/src/powershell/events.rs` | Typed hook phases, helper levels, ErrorRecord projections and event counters |
+| `crates/dokan-core/src/powershell/protocol.rs` | Bounded typed control frames |
+| `crates/dokan-core/src/powershell/pipe.rs` | Local named-pipe ACL and Windows security boundary |
+| `crates/dokan-core/src/powershell/bridge.ps1` | Worker context, phase execution and snapshot transport |
+| `crates/dokan-core/src/powershell/compat.ps1` | Tested Scoop hook invocation and basic helper subset |
 | `crates/dokan-cli/src/cli.rs` | Typed argument tree, architecture spelling/aliases, generated help |
 | `crates/dokan-cli/src/inspect.rs` | Text/JSON inspection serialization to locked stdout |
 | `crates/dokan-cli/src/root.rs` | CLI-only root precedence |
@@ -306,12 +321,14 @@ define recovery boundaries. Search/catalog data is rebuildable. installed state
 and operation journals are durable records.
 
 Portable installed state uses schema 1 under an explicit caller-owned root.
-Global roots, current-version links and the Scoop PowerShell bridge remain unimplemented.
+Global installation roots and current-version links remain unimplemented.
 The accepted [PowerShell subprocess design](docs/powershell.md) uses one lazy
 session per package operation, Tokio with process-wrap supervision, a separate
 control pipe and a Rust-owned lifecycle/journal. Stable generation paths and
-current links are prerequisites for installation hooks. This is an intended
-boundary, not current runtime support. The core bucket layout and transfer
+current links are prerequisites for installation hooks. The explicit session
+adapter and its basic Scoop context/helper subset are implemented and compared
+against pinned upstream functions. The installer does not call this adapter yet.
+The core bucket layout and transfer
 choices above are implemented. their broader platform
 compatibility and performance still need validation. Remaining decision points
 and acceptance criteria live in PLAN.md.

@@ -212,10 +212,24 @@ using Tokio and process-wrap. It preserves OS-native arguments, uses a supplied
 environment and working directory, closes stdin and drains both output streams
 with byte budgets and bounded tails. Cancellation/timeouts terminate the job,
 and structured errors retain output plus secondary cleanup failures. This is
-the foundation for the [PowerShell design](docs/powershell.md). Recipe hooks,
-the compatibility bridge and installation lifecycle integration remain pending.
+the foundation for the [PowerShell design](docs/powershell.md).
 The `run_powershell` adapter launches a caller-selected powershell.exe/pwsh.exe
 with `-NoLogo -NoProfile -NonInteractive -File` for an explicit local .ps1 file.
+
+`PowerShellSession` provides an explicit core hook adapter on Windows. One process
+serves one package operation through an authenticated local named pipe. The caller
+supplies context, configuration, environment, paths and limits. All six Scoop hook
+phases, script-only installers, message/path helpers and effective manifest
+snapshots are tested against pinned Scoop functions on PATH-discovered PowerShell
+engines. `take_events` exposes bounded typed helper messages and PowerShell error
+records for Rust callers. Terminal errors retain their structured record even
+when the display queue is full. Raw console streams remain final byte captures.
+PowerShell owns helper text, colors and information-stream behavior. Structured
+events supply Rust diagnostics alongside those console captures. Custom Rust
+rendering is deferred until there is an installation lifecycle caller.
+This is a tested subset, not full Scoop compatibility. Live raw output events,
+native helper dispatch and installation lifecycle integration remain pending.
+Portable installation still rejects recipes requiring scripts or integration.
 
 ## Scoop schema coverage
 

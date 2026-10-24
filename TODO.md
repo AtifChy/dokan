@@ -224,20 +224,29 @@ work. it is not implied by the parsing checkboxes above.
 - [x] Launch explicitly selected powershell.exe/pwsh.exe for caller-owned .ps1 files with fixed engine flags and literal arguments.
 - [x] Run controlled file-invocation compatibility tests against Windows PowerShell 5.1 and PowerShell 7.
 - [x] Test process arguments/environment, closed stdin, dual-stream bounds, exit failures, timeout, cancellation and worker/descendant cleanup with synthetic fixtures.
-- [ ] Expose bounded live worker output events alongside bridge control messages.
-- [ ] Implement the private control pipe, bridge handshake and bounded context/manifest exchange.
+- [x] Expose bounded live helper-message/error events with phase/request IDs and explicit drop/byte counters.
+- [x] Preserve typed terminal PowerShell error metadata independently of the display queue.
+- [x] Preserve Scoop helper console output and information-stream behavior alongside structured metadata.
+- [x] Test abort console output and exit codes when the metadata queue is full.
+- [x] Bound diagnostic text and test Unicode truncation, queue overflow, malformed frames and early error preservation.
+- [ ] Expose live raw stdout/stderr events alongside the existing final captures.
+- [x] Implement the private control pipe, bridge handshake and bounded context/manifest exchange.
+- [x] Reuse one PowerShell process across explicit hook phases with cancellation, timeout and failed-session handling.
+- [x] Preserve empty hook arrays so Scoop's truthiness fallback remains available during execution.
 - [ ] Add stable generation paths, current links and phase-aware recovery before enabling installation hooks.
 - [ ] Build fast native shims with aliases and exact argument forwarding.
 - [ ] Support command ownership, conflicts, resolution, listing, and removal.
 - [ ] Implement persistent file/directory mappings and conflict handling.
 - [ ] Apply/remove PATH and environment values with substitutions and ownership tracking.
 - [ ] Create/remove Start Menu shortcuts and PowerShell module integration.
-- [ ] Implement and test the documented Scoop variable, scope and helper subset against the pinned lifecycle reference.
+- [x] Implement and test the documented Scoop variable, scope and basic helper subset against pinned upstream functions.
+- [ ] Dispatch mutating Scoop helpers through journaled native integration operations.
 - [ ] Execute required installer/lifecycle hooks with defined ordering and error handling.
 - [ ] Expand supported template variables at the correct phase.
 - [ ] Document recovery limits for hooks that alter external state.
 - [ ] Retain required bucket execution assets and record source identity for uninstall.
-- [ ] Add compatibility tests using controlled fixtures before claiming drop-in behavior.
+- [x] Compare controlled context, hook selection, scope, mutation and output fixtures against pinned Scoop functions on both local PowerShell engines.
+- [ ] Expand compatibility coverage to real installation/uninstall operations before claiming drop-in behavior.
 
 ## CLI compatibility and command execution
 
@@ -328,7 +337,7 @@ implemented, while release-discovery execution is not an installation prerequisi
 - [x] Streaming vectors, chunk boundaries, mismatch, read failure, bypass, and size-limit regressions.
 - [x] Workspace strict Clippy and formatting passed on 2026-10-24.
 - [x] Concurrent transfer limits, fairness, redirects, local failures, retention, and temporary ownership regressions.
-- [x] Most recent active workspace test run: 278 passing tests on Windows, including PATH-discovered PowerShell compatibility tests, 2026-10-24.
+- [x] Most recent active workspace test run: 303 passing tests on Windows, including structured diagnostics, helper stream behavior, PATH-discovered PowerShell and pinned Scoop differential tests, 2026-10-24.
 - [x] Apply CLI discovery/portable workflows and keep future CLI additions guide-based.
 - [ ] Extend parser tests with the pinned upstream contract and representative real recipes.
 - [ ] Add fuzz/property tests at manifest, path, archive, and state boundaries where useful.

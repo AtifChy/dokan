@@ -1,7 +1,9 @@
 # PowerShell subprocess architecture
 
-Status: managed subprocess supervision and explicit PowerShell file invocation
-are implemented. The Scoop bridge and installation lifecycle remain pending.
+Status: managed subprocess supervision, explicit file invocation and a persistent
+hook session with a private control pipe and typed diagnostics are implemented.
+Native helper dispatch, live raw output events and installation lifecycle
+integration remain pending.
 [TODO.md](../TODO.md) owns completion status and [PLAN.md](../PLAN.md) owns order.
 
 ## Decisions
@@ -22,9 +24,8 @@ execution crate or general execution-backend trait is needed for this design.
 
 ## Ownership and modules
 
-The shared process foundation and the leaf `powershell.rs` invocation adapter
-are implemented. Move that leaf to `powershell/mod.rs` when the protocol children
-are introduced. The PowerShell directory below describes that next slice:
+The process foundation, file adapter and session transport are implemented. The
+PowerShell directory has these boundaries:
 
 ```text
 crates/dokan-core/src/
@@ -34,10 +35,13 @@ crates/dokan-core/src/
   powershell/
     mod.rs          options, session interface, phase/context/result types, errors
     protocol.rs     bounded control messages and framing
+    session.rs      persistent worker, context, snapshots and cleanup
+    events.rs       hook phases, structured diagnostics and event counters
+    pipe.rs         current-user/SYSTEM ACL and local pipe creation
     bridge.ps1      embedded worker entry point and hook invocation
-    helpers.ps1     the supported Scoop helper functions
+    compat.ps1      the supported Scoop helper functions
   install/
-    scripts.rs      lifecycle driver and native helper request dispatch
+    scripts.rs      future lifecycle driver and native helper request dispatch
     engine.rs      package orchestration
     state.rs       installation records, leases and recovery journal
 ```
@@ -71,6 +75,7 @@ prompt, initialize a runtime/subscriber, or implicitly read global configuration
 flowchart LR
     Engine[Install lifecycle driver] --> State[Leases and journal]
     Engine --> Session[PowerShell session]
+    Session --> Diagnostics[Bounded typed diagnostic receiver]
     Session <--> Control[Private local control pipe]
     Control <--> Bridge[PowerShell bridge]
     Bridge --> Hook[Recipe script block]
@@ -79,7 +84,7 @@ flowchart LR
     Engine --> Native[Native integration operations]
     Hook --> Output[stdout and stderr]
     Output --> Drain[Bounded async output drains]
-    Drain --> Events[Caller-owned output receiver]
+    Drain --> Events[Future raw output receiver]
 ```
 
 ## Engine and process lifecycle
@@ -147,8 +152,9 @@ version negotiated at startup. A session has one active phase and monotonic
 request IDs. Reject unknown messages, stale IDs, repeated completion and unexpected
 helper replies. Session failure never becomes successful execution.
 
-Messages are limited to startup, run-phase, helper-call, helper-reply,
-phase-complete, phase-failed and shutdown. Keep large manifest/context snapshots
+Implemented messages cover startup, run-phase, helper messages, captured error
+records, phase-complete, phase-failed and shutdown. Helper-call/reply RPC remains
+future work. Keep large manifest/context snapshots
 in bounded files inside the owned workspace. Messages reference only filenames
 assigned by Rust. The parent opens its expected paths and rejects links, outside
 paths or oversized results instead of trusting a worker-supplied absolute path.
@@ -166,8 +172,10 @@ text and join script arrays with CRLF. Invoke the complete block rather than
 executing individual lines. Retain raw stdout/stderr bytes and decode for display
 at the caller boundary, since native tools can emit other encodings.
 
-The current runner returns final captures. Live output events, the dedicated
-control channel and persistent PowerShell sessions belong to the bridge slice.
+The runner/session return raw console captures at shutdown or on failure. The
+session also exposes live structured helper messages and captured error records
+through `take_events`. Live raw stdout/stderr events remain unfinished. The
+control channel never uses stdout, stderr or stdin.
 
 Proposed initial limits, to be verified with fixtures and measured workloads:
 
@@ -180,9 +188,12 @@ Proposed initial limits, to be verified with fixtures and measured workloads:
 | Control frame | 64 KiB |
 | Context snapshot | 1 MiB |
 | Effective manifest snapshot | Existing 1 MiB source-manifest limit |
-| Combined stdout/stderr per phase | 8 MiB |
+| Combined stdout/stderr per session | 8 MiB |
 | Retained tail per stream | 64 KiB |
-| Output event queue | 32 chunks of at most 16 KiB |
+| Structured display queue | 32 events, configurable up to 1024 |
+| Aggregate diagnostic frames per session | 8 MiB, including frame headers |
+| Helper message text | 8192 UTF-16 code units before JSON encoding |
+| Error message / ID / stack trace | 4096 / 512 / 2048 UTF-16 code units |
 
 Name limits and workspace components with constants in their owning modules.
 Pipe reads, writes, helper replies and child waits all share the active deadline
@@ -201,11 +212,13 @@ Pin the initial lifecycle reference to Scoop revision
 `e6aa3b366bdee8ed138c1e0f7b85192ebdd35d0f`, matching the existing schema reference.
 Fixtures establish the supported subset, rather than a claim of full equivalence.
 
-The context includes `$app`, `$version`, `$architecture`, `$global`, `$cmd`,
+Compatibility targets observable Scoop behavior, rather than its architecture.
+The implemented context includes `$app`, `$version`, `$architecture`, `$global`, `$cmd`,
 `$manifest`, `$dir`, `$original_dir`, `$persist_dir` and captured bucket/config
-paths required by the supported recipe. `$cfg` is an explicit compatibility
-projection of selected settings. It is not the user's Scoop configuration.
-Missing required integrations or settings must fail explicitly.
+paths required by the supported recipe. The config object is `$scoopConfig`,
+matching the pinned implementation. Scoop does not supply a general `$cfg`
+variable. The caller supplies this object explicitly, rather than reading the
+user's Scoop configuration. Missing required integrations must fail explicitly.
 
 Keep one outer operation context and use Scoop's hook invocation scope behavior.
 Reusing a process does not mean dot-sourcing every hook or exporting all local
@@ -218,18 +231,22 @@ extension values and literal templates. After each phase it writes a bounded
 effective-manifest snapshot. Rust validates that snapshot and resolves later
 integration fields from it. It does not reparse `ManifestInfo` reports.
 
-Freeze package identity, selected architecture, version, dependency graph and
-download/integrity inputs before transfer. A hook that changes a frozen input
-fails. Revalidate newly introduced execution requirements before using them.
+The future lifecycle driver must retain decisions already made about package
+identity, selected architecture, version, dependencies and downloaded artifacts.
+Manifest mutations do not retroactively repeat completed downloads or change
+the captured `$version` variable. Keep mutations visible for subsequent phases,
+as Scoop does, and resolve later integration actions from the effective manifest.
+Revalidate newly introduced execution requirements before using them.
 Keep the original captured manifest and its fingerprint separately from the
 effective execution document. Reject snapshots that cannot fit the supported
 JSON representation without truncation.
 
-Start with message helpers and supported path queries. Helpers such as `info`,
+The current session implements message helpers and supported path queries. Helpers such as `info`,
 `warn`, `error` and `abort` must follow their Scoop meanings, rather than treating
 every message as a terminating error. `appdir`, `versiondir` and `persistdir`
-resolve from explicit Dokan state. Shared integration helpers such as `shim`
-send typed requests over the control channel. The lifecycle driver validates,
+resolve using the caller-supplied Scoop/global roots and upstream string rules.
+They are queries, not authorization to create version-named directories. Shared
+integration helpers such as `shim` will send typed requests over the control channel. The future lifecycle driver validates,
 journals and executes them through the same Rust operations as declarative fields.
 The parent must service helper calls while a hook is running, rather than waiting
 only for phase completion. Requests are bounded and processed one at a time.
@@ -252,6 +269,126 @@ Keep spawn, handshake, script, native-exit, timeout, cancellation, output-limit,
 protocol and cleanup failures distinguishable through structured thiserror types.
 Tracing records package, phase, duration and byte counts. It does not log recipe
 bodies, raw environment values or arbitrary script output automatically.
+
+## Implemented adapter boundary
+
+`PowerShellSession::start` accepts `SessionOptions`, `HookContext`, an original
+`LoadedManifest` and a cancellation token. It writes bounded bootstrap/source
+files into an owned temporary workspace, starts the selected engine and validates
+the nonce, protocol, edition, version and pointer width. Supported profiles are
+Windows PowerShell 5.1 and PowerShell Core 7 or newer. Tests exercise the engines
+available on PATH, rather than assuming the selected executable's filename.
+
+`run(HookPhase, PhaseContext)` executes one hook and returns a newly validated
+`LoadedManifest`. `PhaseContext` updates `$dir` and explicitly selected process
+environment entries. Other environment entries retain changes made by scripts.
+The worker retains its original manifest object between calls. Hook-local
+assignments do not replace it. No manifest inspection report drives execution.
+The adapter validates snapshots, not installation plans or integration support.
+
+Supported helpers are `arch_specific`, `Invoke-HookScript`, script-only
+`Invoke-Installer`, `get_config`, `coalesce`, `info`, `warn`, `error`, `success`,
+`abort`, `basedir`, `appsdir`, `shimdir`, `modulesdir`, `appdir`, `versiondir` and
+`persistdir`. Installer/uninstaller scripts receive Scoop's installer scope,
+including switch-valued `$global`, `$Path`, `$Name`, `$AppName`, `$type` and
+`$installer`. Whole installer objects replace their root counterpart.
+No native installer `file` or `args` are silently skipped.
+
+Ordinary nonterminating errors, stderr and native exit codes follow PowerShell's
+behavior. An unavailable command/helper fails the phase after error collection,
+so a missing integration cannot become successful execution. This deliberate
+failure is stricter than continuing after a missing command in Scoop. A terminating
+error, invalid snapshot, bad protocol, cancellation, timeout or dropped phase
+future poisons the session. `shutdown` requires a matching reply and clean worker
+exit. `cancel` explicitly awaits teardown. Drop is the last-resort kill path.
+
+Control frames are capped at 64 KiB and JSON snapshots at 1 MiB. Result files are
+opened without following a final reparse point, checked through their live handle
+and rejected if directories, reparse points or hard links. Reads remain bounded
+if a file grows. The worker holds the temporary workspace until cleanup finishes.
+Process output/time limits cover the whole session, with an additional timeout
+on every phase exchange. Live raw output events and helper RPC are not implemented.
+
+### Structured diagnostics for Rust callers
+
+`take_events()` transfers a bounded Tokio receiver once. Drain it concurrently
+with `run` to receive helper events during execution. A normal phase completion
+keeps the receiver open for the next phase. Failure, shutdown or dropping the
+session closes it after any queued events are drained.
+
+Each `PowerShellEvent` contains a request ID, typed hook phase and one of:
+
+- `Message { level, text, truncated }` for `info`, `warn`, `error`, `success` and
+  the message printed by `abort`. Levels are typed values. An `error` helper
+  message does not itself fail the hook.
+- `Error { record, terminating }` for captured PowerShell diagnostics. The record
+  contains message, exception type, fully qualified error ID, category, optional
+  script/line/column, optional stack trace and a truncation flag.
+Terminal frames or a closed control pipe can precede process reaping. Teardown
+awaits natural worker exit within the cleanup deadline before forcing termination.
+Explicit cancellation still interrupts that wait. `abort` retains its normal
+process exit code and bounded console capture.
+
+Helper messages arrive as they execute. ErrorVariable records are collected when
+the hook returns or throws, including earlier nonterminating errors before a
+terminating error. These are diagnostic records, not a promise that PowerShell
+rendered them. Suppressed error records can still be captured. An uncaught error
+also appears in `SessionFailure::Script(record)`, independent of the display queue.
+ErrorRecord target objects and arbitrary PowerShell objects are not serialized.
+
+PowerShell owns helper text, colors and information-stream behavior. Structured
+events supply metadata for Rust diagnostics. Use raw captures for ordinary console
+display and avoid printing the same helper text again from its metadata event.
+Custom Rust rendering is deferred until the installation lifecycle has a caller.
+
+Helper information records remain capturable with `6>&1`. Redirection can suppress
+their console output while the separate metadata event still reaches Rust. A
+recipe's own `Write-Host`, `Write-Output`, warnings and native stdout/stderr retain
+their normal behavior. Console data is never interpreted as protocol JSON.
+
+`HookResult.events`, `PowerShellSessionError.events` and `event_stats()` report
+cumulative received events, dropped events and serialized diagnostic bytes.
+The sender never waits for display capacity. A full or closed receiver drops
+display events and increments the counter. Exceeding `max_event_bytes` fails the
+session. A terminal failure can exceed the remaining diagnostic budget by its
+single bounded frame, so its error record remains in the returned error.
+
+Diagnostic strings are bounded before JSON serialization, with enough space for
+worst-case escaping. Truncation preserves UTF-16 surrogate pairs. Control UTF-8
+remains strict. Console encoding replaces invalid legacy formatting fragments
+instead of throwing. Terminal failure data is sent before rendering stderr.
+The core never automatically logs event text or error details through tracing.
+
+For example, given a session, phase/context and a caller-owned `handle_event`:
+
+```rust
+let receiver = session.take_events();
+let operation = async move {
+    let hook = session.run(phase, context).await?;
+    let output = session.shutdown().await?;
+    Ok::<_, PowerShellSessionError>((hook, output))
+};
+let consume = async move {
+    if let Some(mut events) = receiver {
+        while let Some(event) = events.recv().await {
+            handle_event(event);
+        }
+    }
+};
+let (result, ()) = tokio::join!(operation, consume);
+let (hook, output) = result?;
+```
+
+The callback belongs to the Rust caller. This does not configure a CLI renderer
+or tracing subscriber and adds no dependency beyond the already enabled Tokio
+and Serde support.
+
+The [pinned fixtures](../crates/dokan-core/tests/fixtures/scoop/README.md) document
+the exact reference. Offline tests cover all six hook phases, root/architecture
+fallback, empty script arrays, object replacement, context types, local scopes,
+manifest mutation, environment patches, Unicode/literals, helpers, output and
+failure/cancellation behavior. These are adapter tests, not installed-package
+end-to-end tests. Stable paths and recovery remain prerequisites below.
 
 ## Stable paths and installation ordering
 
@@ -346,16 +483,20 @@ The runner now uses these declarations:
 [workspace.dependencies]
 process-wrap = { version = "10.0.1", default-features = false }
 windows = { version = "0.62.2", default-features = false }
+getrandom = { version = "0.4.3", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
 process-wrap = { workspace = true, features = [
     "tokio1", "job-object", "kill-on-drop", "creation-flags",
 ] }
-windows = { workspace = true, features = ["Win32_System_Threading"] }
+windows = { workspace = true, features = [
+    "Win32_System_Threading", "Win32_Security_Authorization", "Win32_Storage_FileSystem",
+] }
+getrandom = { workspace = true, features = ["std"] }
 ```
 
-The target declaration belongs in dokan-core. Tokio's `process` feature is enabled.
-Add its `net` and `sync` features when the named pipe and output events land.
+The target declarations belong in dokan-core. Tokio's `process`, `net` and `sync`
+features support process ownership, async named pipes and task coordination.
 Reuse existing time/I/O support, serde_json, tempfile, thiserror,
 tracing and cancellation token. Prefer supported platform bindings if pipe ACL
 setup needs a small Windows adapter, without hand-writing Win32 declarations.
@@ -367,14 +508,17 @@ frontend. The selected locked graph passes the full workspace suite on Rust 1.90
 Verify future updates against that minimum, since the crate's compiler policy
 can change in later releases.
 The direct windows dependency supplies the typed `CREATE_NO_WINDOW` constant used
-by CreationFlags and shares process-wrap's selected bindings version. The lockfile
-adds 12 package entries, including futures and Windows support packages, with no
-new C build requirement or CLR. No size or speed improvement is claimed.
+by CreationFlags and shares process-wrap's selected bindings version. Its security
+features create the current-user/SYSTEM pipe ACL, and filesystem bindings inspect
+snapshot handles without unstable standard-library APIs. `getrandom` supplies
+independent random pipe names and nonces. Version 0.4.3 was already present in the
+lockfile. This slice adds a direct dependency rather than another transitive
+package or native build requirement. No size or speed improvement is claimed.
 
 | Slice | Deliverable | Execution gate |
 | --- | --- | --- |
 | 1, implemented | Bounded process-wrap runner plus explicit PowerShell file invocation, cancellation, output drains and cleanup | Synthetic worker fixtures and PATH-discovered PowerShell engine tests |
-| 2 | Control pipe, engine handshake, whole-block bridge execution, context/snapshot exchange and basic helpers | Controlled PowerShell compatibility suite |
+| 2, implemented | Control pipe, engine handshake, whole-block bridge execution, context/snapshot exchange and basic helpers | Offline comparisons against pinned Scoop functions on local PowerShell engines |
 | 3 | Stable generations, current links, operation lease and interrupted-phase journal | Required before installation hooks |
 | 4 | Native integration primitives, helper dispatch, validated mutations and retained bucket assets | Every required feature must have a tested implementation |
 | 5 | Install/uninstall lifecycle connection and honest incomplete-state reporting | Isolated end-to-end fixtures, then a CLI guide |
@@ -385,7 +529,7 @@ declarations merely because this architecture exists.
 Tests cover malformed/oversized frames, handshake mismatch, paths with spaces and
 Unicode, multiline/here-string hooks, scope and manifest mutation, helper calls,
 native exit rules, stalled control/output streams, timeout, cancellation,
-descendant cleanup and abrupt termination at each journal boundary. Test default
+descendant cleanup and abrupt termination at each existing portable journal boundary. Test default
 fixtures without remote downloads, user recipes, elevation or the user's Scoop
 root. Windows compatibility tests find powershell.exe/pwsh.exe on PATH and run
 synthetic scripts against every available engine. No available engine is a setup

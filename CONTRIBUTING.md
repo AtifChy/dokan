@@ -23,7 +23,7 @@ cargo clippy -p dokan-core --all-targets --locked --offline -- -D warnings
 cargo clippy --workspace --all-targets --locked --offline -- -D warnings
 ```
 
-The current checkout has 278 passing tests on Windows (2026-10-24), including
+The current checkout has 303 passing tests on Windows (2026-10-24), including
 local sources, dependency graphs, digests, download filenames, verification
 policy, concurrent loopback downloads, checked caching, ZIP staging and the
 combined pipeline and core bucket lifecycle/storage. Bucket tests construct local
@@ -85,8 +85,11 @@ no remote requests. Workspace strict Clippy now passes. retain `-D warnings`.
 
 Prefer observable behavior assertions over tests that repeat implementation
 details. Preserve exact argument/script/template strings. Default tests must not
-install applications, run manifest hooks, contact real remote services, or modify
-existing Scoop installations.
+install applications, evaluate user recipes, contact real remote services, or
+modify existing Scoop installations. Controlled synthetic hook tests use
+explicitly selected PATH-discovered PowerShell engines and owned temporary roots.
+The pinned [Scoop reference fixtures](crates/dokan-core/tests/fixtures/scoop/README.md)
+are offline test data, not an installed Scoop dependency.
 
 ## Rust skills checks
 

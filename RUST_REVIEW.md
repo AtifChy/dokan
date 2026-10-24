@@ -83,3 +83,35 @@ three upstream changes, no-op refreshes, and preservation of dirty/local/rewritt
 history and registry revisions. That isolated reference allowed loopback HTTP
 solely to exercise Git's real HTTP backend. Production HTTPS policy remains
 unchanged. No live TLS/proxy or throughput benchmark is claimed.
+
+## PowerShell session review
+
+The explicit session adapter uses concrete context/options/results and thiserror
+failures. It retains the original source separately from each validated effective
+snapshot and reuses one process, without cloning an entire manifest to drive the
+worker. Protocol frames, snapshots, process output and timeouts are bounded.
+Blocking temporary-directory creation and snapshot handle inspection run away
+from async network workers. The core owns no runtime, subscriber or global config.
+
+Windows interop is limited to pipe ACL construction and snapshot handle checks,
+with documented pointer/handle lifetimes. Tokio supplies the asynchronous pipe.
+Tests cover owner connectivity, duplicate pipe creation, invalid framing and
+handshakes, hard-link/oversized snapshot rejection, exit/cancellation and dropped
+future cleanup. Pinned Scoop functions provide a separate behavior reference
+for hook contexts, scopes, helpers and mutations on both local PowerShell engines.
+The full minimum-compiler suite has 303 passing tests. No throughput, startup or
+memory improvement is claimed. Live raw output events, native helper RPC and the
+installation lifecycle remain outside the implemented adapter.
+
+Structured helper messages and error records now use a bounded Tokio receiver.
+Display sends do not await consumers. Queue drops and aggregate diagnostic bytes
+are counted separately from raw process output. Terminal errors retain their
+bounded metadata in the returned failure, including when the display queue is
+full. A large manifest-validation source is boxed only on that exceptional path
+to keep the expanded session error compact. No new dependency was added.
+
+PowerShell owns helper formatting and information-stream behavior while typed
+events supply Rust diagnostic metadata. Additional regressions check stream
+redirection and abort console output/exit codes when metadata events are dropped.
+Natural terminal exit is awaited within the cleanup deadline before forcing job
+termination, with explicit cancellation still interrupting that wait.

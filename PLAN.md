@@ -191,10 +191,18 @@ bridge provides a documented subset of Scoop variables, helpers and hook scope.
 
 The shared bounded subprocess foundation is implemented in `process/mod.rs` and
 `process/windows.rs`. It accepts explicit commands and environment, supervises
-Windows jobs and retains bounded diagnostic tails. The bridge, persistent session
-and installation lifecycle connection remain pending.
-The leaf `powershell.rs` adapter now launches caller-owned .ps1 files with an
-explicit engine path and fixed PowerShell options. It supplies no Scoop context.
+Windows jobs and retains bounded diagnostic tails. `powershell/mod.rs` retains
+the explicit file adapter. Its session adapter now implements a private local
+control pipe, engine handshake, persistent operation context, all six hook phases,
+basic helpers and validated effective-manifest snapshots. Offline differential
+tests use pinned Scoop functions and both available PowerShell engines. A bounded
+event receiver exposes helper levels/text and structured ErrorRecord metadata.
+Terminal failures retain that metadata even if display events are dropped.
+PowerShell owns helper console formatting and stream behavior. Typed events
+supply Rust diagnostic metadata. Custom Rust rendering is deferred until an
+installation lifecycle caller exists.
+Live raw output events, native helper dispatch and installation lifecycle connection remain
+pending. The adapter does not schedule hooks or activate installations.
 
 Implement in reviewable slices:
 
@@ -206,9 +214,10 @@ Implement in reviewable slices:
 5. Installer/lifecycle connection with validated mutations and a CLI guide.
 
 Process-wrap now uses only its Tokio/Windows wrappers, with the windows bindings
-for a typed creation flag. Tokio process support is enabled. Add net/sync support
-as used, reusing existing JSON, temporary
-storage, tracing and error dependencies. Keep platform-specific pipe setup narrow.
+for creation flags, pipe ACLs and snapshot handle checks. Tokio process/net/sync
+support is enabled. getrandom supplies independent pipe names and session nonces.
+JSON, temporary storage, tracing and error handling reuse existing dependencies.
+Keep platform-specific pipe setup narrow.
 Evaluate a separate lightweight shim binary only when implementing shim launches.
 Keep script supervision asynchronous and extraction/filesystem work on bounded
 blocking workers. The core does not select a runtime implicitly.
