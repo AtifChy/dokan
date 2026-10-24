@@ -9,6 +9,7 @@ mod install;
 pub mod manifest;
 mod package;
 mod plan;
+mod powershell;
 mod process;
 mod repository;
 mod resolve;
@@ -46,6 +47,9 @@ pub use manifest::{
 };
 pub use package::{PackageId, PackageSpec};
 pub use plan::{ArchiveExtraction, ArtifactPlan, ExtractionPlan, InstallPlan, RequiredCapability};
+pub use powershell::{
+    PowerShellError, PowerShellExecutionPolicy, PowerShellScript, run_powershell,
+};
 pub use process::{
     CapturedOutput, ProcessCommand, ProcessError, ProcessFailure, ProcessLimits, ProcessOutput,
     ProcessStream, run_process,
