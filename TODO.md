@@ -23,6 +23,10 @@ installation behavior. Keep this file as the single completion checklist.
 - [x] Explicit operation failure for commands whose execution is unimplemented.
 - [x] Typed core/CLI errors and stdout/stderr separation.
 - [x] Broken-pipe handling in the CLI entry point.
+- [x] Emit core tracing macros at operation boundaries with async/blocking context and privacy regressions.
+- [x] Configure CLI level/module filtering and stderr diagnostics with terminal colors.
+- [x] Log Git clone/fetch/tree/checkout phases with throttled transfer and checkout counters.
+- [x] Format Git progress with phase percentages, counts and readable byte sizes.
 - [x] Ignore build output and scratch/staging files.
 - [x] Initial Conventional Commit.
 - [x] Remove unused CLI error variants and pass workspace-wide strict Clippy.
@@ -122,7 +126,9 @@ work. it is not implied by the parsing checkboxes above.
 - [x] Persist ordered core bucket registrations with atomic replacement and process writer leases. external local-directory removal preserves source files.
 - [x] Wire bucket lifecycle commands and explicit/environment/default root precedence.
 - [ ] Recover interrupted bucket publication/removal and stale registry revisions.
-- [ ] Measure shallow HTTPS clones and preserve fast-forward/history protection before changing clone depth.
+- [x] Request depth-1 HTTPS clones, keep local clones full-depth and preserve incremental refresh/history checks.
+- [x] Validate shallow multi-commit/no-op refresh and preservation of dirty/local/rewritten history with an isolated smart HTTP fixture.
+- [ ] Benchmark HTTPS clone transfer/time and test live proxy/TLS compatibility under the shallow policy.
 - [x] Search metadata with bounded Rust regex, avoiding installation validation and repeated field decoding.
 - [x] Persist redb/postcard search rows, reconcile Git/local edits and publish rows/revision in one transaction.
 - [x] Recover corrupt/incompatible caches or fall back to fresh metadata, preserving diagnostics and incomplete-result errors.
@@ -313,7 +319,7 @@ implemented, while release-discovery execution is not an installation prerequisi
 - [x] Streaming vectors, chunk boundaries, mismatch, read failure, bypass, and size-limit regressions.
 - [x] Workspace strict Clippy and formatting passed on 2026-10-24.
 - [x] Concurrent transfer limits, fairness, redirects, local failures, retention, and temporary ownership regressions.
-- [x] Most recent active workspace test run: 253 passing tests on Windows, 2026-10-24.
+- [x] Most recent active workspace test run: 261 passing tests on Windows, 2026-10-24.
 - [x] Apply CLI discovery/portable workflows and keep future CLI additions guide-based.
 - [ ] Extend parser tests with the pinned upstream contract and representative real recipes.
 - [ ] Add fuzz/property tests at manifest, path, archive, and state boundaries where useful.

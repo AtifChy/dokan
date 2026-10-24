@@ -42,6 +42,12 @@ both registry and checkout remain pending. The bundled known list currently
 contains `main` and `extras`. Core callers explicitly refresh the derived search
 index after source mutations. The CLI performs that orchestration.
 
+New HTTPS clones request depth 1. Local-file clones retain full history because
+libgit2's local transport does not support shallow fetches. Refresh fetches use
+the existing shallow boundary and retain connecting commits so fast-forward
+checks can work. Existing full-history buckets are not converted or discarded.
+Historical manifest lookup and deliberate history expansion remain pending.
+
 git2 uses bundled libgit2 with HTTPS enabled and needs a native C toolchain/zlib.
 Windows HTTPS uses WinHTTP. SSH/libssh2 and vendored OpenSSL are disabled.
 The core now searches modern, legacy and nested buckets through
@@ -57,8 +63,8 @@ metadata but never open recipe files. Git tree diffs and size/modified/created
 stamps select changed rows to parse. rows and indexed revision commit together.
 `refresh_search_cache` explicitly reconciles one bucket, independently of other
 registrations, and `remove_search_cache` removes only its owned database file.
-Core bucket add/update do not implicitly index. CLI search wiring remains in the
-manual reference.
+Core bucket add/update do not implicitly index. The CLI calls those cache APIs
+explicitly after source changes.
 
 Corrupt caches rebuild. unavailable/busy caches warn through returned notices and
 fall back to fresh metadata scans. Source I/O failures abort publication, and a
@@ -242,6 +248,28 @@ properties rather than merging their members. `unknown_fields` contains extensio
 paths. Normalized reports include license, binaries, persistence, environment and
 extraction settings, shortcuts, scripts, suggestions, notes, modules, and update
 recipes. Report schema versions describe Dokan output, not the Scoop input format.
+
+## Diagnostic logging
+
+The core emits structured `tracing::debug!` events and `debug_span!` spans for
+bucket operations, search/cache decisions, downloads, staging, activation/removal
+and recovery. It never initializes a subscriber, reads logging configuration or
+prints diagnostics itself. Async operations and installer blocking workers retain
+the caller's logging context. Events omit URLs, headers, recipe text and payloads.
+
+The CLI accepts plain levels such as `RUST_LOG=debug` and module-prefix filters,
+writes timestamped diagnostics with source labels to stderr and defaults to
+disabled diagnostics. Terminal output uses ANSI level colors. Normal command
+output and reported errors keep their current behavior. File logging is deferred.
+
+Git bucket logs identify cloning/fetching, tree checks, checkout and completion.
+Readable progress shows receiving/indexing/delta percentages, counts and byte
+sizes such as `18.4 MiB`. Checkout reports completed/total steps. `bytesize`
+handles byte formatting without optional features or transitive dependencies.
+Callback progress is throttled to once
+per second, plus initial and completion reports. These are phase counters, not
+an overall percentage or ETA. Connection/server waits do not produce heartbeat
+messages when libgit2 has no new progress to report.
 
 ## Development storage policy
 

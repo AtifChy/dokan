@@ -20,8 +20,9 @@ their ownership/error/async boundaries, without a coverage or speed claim.
 | Cancellation | Signal the existing token on Ctrl-C and await owned work. Once intent is journaled, settle the coherent mutation rather than cancel halfway. |
 | State safety | Bound metadata/tree work, reject existing reparse points and foreign installation directories, and publish records with payload. Test journal recovery after process interruption. |
 | Testing | Use temporary owned roots, local repositories, inert loopback payloads, deterministic gates and deliberate child-process exits. No application or recipe hook runs. |
-| Dependencies | Core reuses existing crates. CLI enables Tokio runtime/signal support, adding signal-hook-registry transitively on Unix. Test dependencies provide local Git/ZIP/HTTP fixtures. Cargo.lock records these additions. |
+| Dependencies | Core uses tracing macros and bytesize for enabled diagnostic formatting. bytesize adds no transitive dependencies or optional features and supports Rust 1.85. CLI owns formatting/filtering and enables Tokio signal support. Test dependencies provide local Git/ZIP/HTTP fixtures. Cargo.lock records the additions. |
 | Storage names | Module-local constants define file/directory names, database extensions and temporary prefixes without changing on-disk layout. |
+| Diagnostics | Core tracing macros preserve async/scoped blocking context. CLI owns the subscriber and environment policy. Git transfer/checkout counters are throttled, with phase boundaries and local callback/privacy regressions. |
 
 The redundant global request counter was removed before this change.
 `max_active_files` is the global active-file limit. Per-host limits, total byte
@@ -59,9 +60,10 @@ cargo +1.90.0 test --workspace --all-features --locked --offline
 cargo clippy --workspace --all-targets --all-features --locked --offline -- -D warnings -W clippy::redundant_clone -W clippy::needless_collect
 ```
 
-The active Windows x64 workspace passes **253 tests**, including 9 installation
+The active Windows x64 workspace passes **261 tests**, including 9 installation
 engine workflows, 13 state/recovery tests, 9 discovery and 4 portable CLI
-workflows. Existing manifest, graph, digest, transfer, cache and ZIP suites remain
+workflows, 3 core diagnostic context/privacy tests, 2 CLI logging tests and Git
+throttling/shallow-safety unit tests. Existing manifest, graph, digest, transfer, cache and ZIP suites remain
 included. Formatting and the Clippy command above pass.
 
 General Scoop installation remains pending. The first executor rejects
@@ -75,7 +77,9 @@ pending. Private roots must stay stable against concurrent hostile edits. CI,
 coverage percentages, live HTTPS/proxy behavior and release performance remain
 unmeasured. See [TODO.md](TODO.md) for completion status.
 
-Bucket clones currently fetch full history. Read-only inspection of the reported
-main checkout found a roughly 54 MB pack and 1 MB search database. This identifies
-significant clone work, not a controlled timing benchmark. Evaluate shallow HTTPS
-clones with history/refresh regressions before changing that policy.
+New HTTPS bucket clones request depth 1. Local-file clones retain full history.
+A manual smart HTTP fixture verified one initial commit, four commits after
+three upstream changes, no-op refreshes, and preservation of dirty/local/rewritten
+history and registry revisions. That isolated reference allowed loopback HTTP
+solely to exercise Git's real HTTP backend. Production HTTPS policy remains
+unchanged. No live TLS/proxy or throughput benchmark is claimed.

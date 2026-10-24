@@ -40,7 +40,10 @@ This phase can proceed alongside the first core source APIs.
 Local lookup and core persistent bucket registration are implemented. BucketStore
 accepts an explicit root, registers external local sources and owns git2 clones
 with fast-forward refresh/removal, revision records, writer leases and atomic
-registry replacement. Core metadata search now supports modern/legacy/nested
+registry replacement. New HTTPS clones are depth 1, with incremental refresh
+retaining connecting history. Local clones remain full-depth. Live TLS/proxy
+compatibility and representative clone benchmarks remain pending.
+Core metadata search now supports modern/legacy/nested
 layouts and a rebuildable redb/postcard cache. A shared reader bounds actual
 source reads across indexing/fallback, while Git diffs and file stamps select
 changed rows. Metadata and revision publish in one transaction. incompatible

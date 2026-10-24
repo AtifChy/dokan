@@ -46,6 +46,10 @@ Future CLI feature work remains guide-based for the user to apply.
 The core `BucketStore` takes an explicit root and stores an ordered schema-1
 registry in `buckets.json`, with managed checkouts in `buckets/<name>`. Native
 git2/libgit2 handles public HTTPS/local cloning and fast-forward-only refresh.
+New HTTPS clones request depth 1. Local clones remain full-depth because that
+transport rejects shallow fetch requests. Refresh retains the shallow boundary
+and connecting commits, using the existing history checks rather than forcing
+each fetch back to depth 1. This does not convert existing full-history buckets.
 Writer leases serialize mutations. registry replacement is atomic, and normal
 publication/removal failures attempt rollback. External local buckets are
 registered by reference and their source files are preserved on removal. Git
@@ -92,6 +96,35 @@ successes and keeps output failures distinct.
 | `crates/dokan-core/src/install/state.rs` | InstallStore, marked root, schema-1 records, activation/removal journal and recovery |
 | `crates/dokan-core/src/install/fs.rs` | Bounded state reads/tree traversal, containment and filesystem publication |
 | `crates/dokan-cli/src/error.rs` | CLI output/core errors and broken-pipe classification |
+
+## Diagnostic boundary
+
+Core operations emit `tracing` events/spans through macros, with no formatting,
+environment reads or subscriber initialization. Events summarize operation and
+artifact outcomes rather than recording each transport chunk or indexed file.
+Additional aggregate scans are gated on debug diagnostics. No performance gain
+is claimed. Dokan events omit URLs, headers, recipe bodies and payload contents.
+
+The installer instruments futures and propagates both its subscriber and current
+span into bounded blocking workers. Entered-span guards stay in synchronous code.
+These diagnostics do not replace structured errors, returned notices or journals.
+
+The CLI owns subscriber configuration and stderr formatting. It uses
+tracing-subscriber's `Targets` for global levels and module prefixes, includes the
+target and timestamp in output, defaults off and rejects invalid filters. ANSI
+level colors are enabled only for terminal stderr.
+No logging thread, file rotation or exported telemetry is introduced.
+
+Git progress uses existing git2 transfer and checkout callbacks. Readable messages
+show the current phase, percentage/counts and IEC byte sizes through bytesize.
+Formatting happens only for enabled, throttled events. Each callback
+reports its initial state, at most one intermediate update per second, and
+completion once. Transfer counters remain distinct from tree checks and checkout
+steps. Raw remote progress text and source paths are not logged. Transfer limits
+still abort through the same callback regardless of diagnostic configuration.
+No overall percentage, ETA or heartbeat during connection/server waits is implied.
+bytesize has no enabled optional features or transitive dependencies and requires
+Rust 1.85, within the workspace's Rust 1.90 policy.
 
 ## Source model and reports
 
@@ -406,7 +439,7 @@ can be reset or rebuilt without a migration contract. Schema checks remain in
 place. Directory changes never automatically delete or adopt existing data.
 Released-format migration design is deferred until after release.
 
-The active Windows checkout has 253 passing tests (2026-10-24), including
+The active Windows checkout has 261 passing tests (2026-10-24), including
 installation, activation recovery and metadata/cache
 regressions and the existing core/CLI suites.
 These cover parsing,
