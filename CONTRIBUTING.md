@@ -24,7 +24,7 @@ cargo clippy -p dokan-core --all-targets --locked --offline -- -D warnings
 cargo clippy --workspace --all-targets --locked --offline -- -D warnings
 ```
 
-The current checkout has 323 passing tests on Windows (2026-10-25), including
+The current checkout has 325 passing tests on Windows (2026-10-25), including
 local sources, dependency graphs, digests, download filenames, verification
 policy, concurrent loopback downloads, checked caching, ZIP staging and the
 combined pipeline and core bucket lifecycle/storage. Bucket tests construct local
@@ -38,6 +38,8 @@ Root-layout regressions assert packages live directly under `apps/<name>` and
 commands under root-level `shims`, while sibling bucket/user data is preserved.
 Windows path regressions check readable text/errors while retaining structured
 paths, machine-readable source metadata, literal recipes and required namespace syntax.
+Installation reporting tests check exact unsupported fields, architecture fallback,
+original operand labels, debug-only source paths and zero requests for rejected recipes.
 The CLI native workflow builds a ZIP fixture and runs it through both installed
 aliases before uninstalling. Build the workspace so `dokan-shim.exe` is beside
 `dokan.exe` when running that CLI integration test alone. Release distribution

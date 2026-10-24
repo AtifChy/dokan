@@ -22,8 +22,9 @@ Root selection uses `--root`, then `DOKAN_ROOT`, `%LOCALAPPDATA%\dokan`, and
 Package prefixes are `<root>/apps/<name>/current`. Native commands live in
 `<root>/shims`, and installation control files live in `<root>/.dokan`.
 
-Text output and error messages use `dunce` to display ordinary Windows drive
-paths without the canonical `\\?\` prefix. Internal paths and machine-readable
+Canonical filesystem paths in text output and errors use `dunce` to display
+ordinary Windows drive paths without the `\\?\` prefix. Original command operands
+use native `.display()` without path simplification. Internal and machine-readable
 source paths retain their original spelling. Long paths, device names and UNC
 paths keep required namespace syntax. `dunce` adds no transitive dependencies or
 build script and does no filesystem I/O during formatting.
@@ -169,6 +170,12 @@ modules or installers. Native EXE/COM `bin` entries support aliases and fixed
 arguments. Required unsupported behavior,
 cookies, installation notes and unknown execution extensions fail before transfer.
 `install_loaded` consumes captured manifests without rereading changed recipe files.
+
+Install failures identify the requested operand and list the actual unsupported
+manifest fields, such as `bat: unsupported features: pre_install, persist, env_set`.
+Each failure is reported once and the command exits unsuccessfully. The resolved
+manifest path is retained in CLI debug diagnostics. These messages do not enable
+the missing lifecycle, persistence or environment operations.
 
 The root supplied to `InstallStore` contains:
 
@@ -327,8 +334,10 @@ the caller's logging context. Events omit URLs, headers, recipe text and payload
 
 The CLI accepts plain levels such as `RUST_LOG=debug` and module-prefix filters,
 writes timestamped diagnostics with source labels to stderr and defaults to
-disabled diagnostics. Terminal output uses ANSI level colors. Normal command
-output and reported errors keep their current behavior. File logging is deferred.
+disabled diagnostics. Terminal output uses ANSI level colors. Failed installs
+include resolved manifest paths only in debug diagnostics. Batch completion logs
+say `Installation finished` with success/failure counts, and empty transfer
+batches do not announce downloads. File logging is deferred.
 
 Git bucket logs identify cloning/fetching, tree checks, checkout and completion.
 Readable progress shows receiving/indexing/delta percentages, counts and byte

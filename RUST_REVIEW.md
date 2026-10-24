@@ -61,7 +61,7 @@ cargo +1.90.0 test --workspace --all-features --locked --offline
 cargo clippy --workspace --all-targets --all-features --locked --offline -- -D warnings -W clippy::redundant_clone -W clippy::needless_collect
 ```
 
-The active Windows x64 workspace passes **323 tests**, including installation,
+The active Windows x64 workspace passes **325 tests**, including installation,
 state/current-link recovery, native launchers, discovery, portable CLI workflows,
 diagnostic context/privacy and Git throttling/shallow-safety tests. Existing
 manifest, graph, digest, transfer, cache and ZIP suites remain included.
@@ -101,7 +101,7 @@ Tests cover owner connectivity, duplicate pipe creation, invalid framing and
 handshakes, hard-link/oversized snapshot rejection, exit/cancellation and dropped
 future cleanup. Pinned Scoop functions provide a separate behavior reference
 for hook contexts, scopes, helpers and mutations on both local PowerShell engines.
-The full minimum-compiler suite has 323 passing tests. No throughput, startup or
+The full minimum-compiler suite has 325 passing tests. No throughput, startup or
 memory improvement is claimed. Live raw output events, native helper RPC and the
 installation lifecycle remain outside the implemented adapter.
 

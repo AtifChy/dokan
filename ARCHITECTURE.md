@@ -517,7 +517,7 @@ can be reset or rebuilt without a migration contract. Schema checks remain in
 place. Directory changes never automatically delete or adopt existing data.
 Released-format migration design is deferred until after release.
 
-The active Windows checkout has 323 passing tests (2026-10-25), including
+The active Windows checkout has 325 passing tests (2026-10-25), including
 installation, activation recovery and metadata/cache
 regressions and the existing core/CLI suites.
 These cover parsing,

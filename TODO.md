@@ -24,6 +24,7 @@ installation behavior. Keep this file as the single completion checklist.
 - [x] Explicit operation failure for commands whose execution is unimplemented.
 - [x] Typed core/CLI errors and stdout/stderr separation.
 - [x] Display readable Windows drive paths in CLI text/errors while preserving operational and machine-readable paths.
+- [x] Display original installation operands directly, report exact unsupported fields, retain manifest paths in debug logs and avoid duplicate failure summaries.
 - [x] Broken-pipe handling in the CLI entry point.
 - [x] Emit core tracing macros at operation boundaries with async/blocking context and privacy regressions.
 - [x] Configure CLI level/module filtering and stderr diagnostics with terminal colors.
@@ -345,7 +346,7 @@ implemented, while release-discovery execution is not an installation prerequisi
 - [x] Streaming vectors, chunk boundaries, mismatch, read failure, bypass, and size-limit regressions.
 - [x] Workspace strict Clippy and formatting passed on 2026-10-25.
 - [x] Concurrent transfer limits, fairness, redirects, local failures, retention, and temporary ownership regressions.
-- [x] Most recent active workspace test run: 323 passing tests on Windows, including readable path output/errors, shared-root layout/ownership, native shims/current-link recovery, CLI bucket-to-command execution, structured diagnostics, PATH-discovered PowerShell and pinned Scoop differential tests, 2026-10-25.
+- [x] Most recent active workspace test run: 325 passing tests on Windows, including precise installation rejections, readable path output/errors, shared-root layout/ownership, native shims/current-link recovery, CLI bucket-to-command execution, structured diagnostics, PATH-discovered PowerShell and pinned Scoop differential tests, 2026-10-25.
 - [x] Apply CLI discovery/portable workflows and keep future CLI additions guide-based.
 - [ ] Extend parser tests with the pinned upstream contract and representative real recipes.
 - [ ] Add fuzz/property tests at manifest, path, archive, and state boundaries where useful.
