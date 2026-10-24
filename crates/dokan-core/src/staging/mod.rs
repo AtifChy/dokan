@@ -133,7 +133,7 @@ pub enum StagingError {
     },
     #[error("artifact {artifact} entry {entry} decompressed to an unexpected size")]
     SizeMismatch { artifact: usize, entry: usize },
-    #[error("cannot {operation} staging path '{path}': {source}")]
+    #[error("cannot {operation} staging path '{}': {source}", dunce::simplified(path).display())]
     Output {
         operation: &'static str,
         path: PathBuf,

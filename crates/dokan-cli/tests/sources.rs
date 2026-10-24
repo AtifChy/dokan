@@ -48,6 +48,62 @@ fn success(output: Output) -> String {
     String::from_utf8(output.stdout).unwrap()
 }
 
+/// Keep Windows paths readable in text/errors without rewriting stored or recipe data.
+#[cfg(windows)]
+#[test]
+fn windows_paths_are_readable_without_changing_recipe_or_machine_paths() {
+    let fixture = TempDir::new().unwrap();
+    let root = fixture.path().join("root");
+    let source = fixture.path().join("bucket 日本語");
+    fs::create_dir(&source).unwrap();
+    let manifest = source.join("tool.json");
+    let literal = r"\\?\C:\keep\literal";
+    fs::write(
+        &manifest,
+        serde_json::to_vec(&serde_json::json!({
+            "version":"1", "url":"http://127.0.0.1:1/tool.exe",
+            "post_install":"throw 'not executed'", "literal":literal
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let added = success(run(
+        &root,
+        &[
+            "bucket".as_ref(),
+            "add".as_ref(),
+            "local".as_ref(),
+            source.as_os_str(),
+            "--local".as_ref(),
+        ],
+    ));
+    assert!(added.contains(&source.display().to_string()), "{added}");
+    assert!(!added.contains(r"\\?\"));
+    let info = success(cli(&root, &["info", "local/tool"]));
+    assert!(info.contains(&manifest.display().to_string()), "{info}");
+    assert!(!info.contains(r"\\?\"));
+    let machine: Value =
+        serde_json::from_str(&success(cli(&root, &["info", "local/tool", "--json"]))).unwrap();
+    assert_eq!(
+        machine["source"]["path"],
+        manifest.canonicalize().unwrap().to_str().unwrap()
+    );
+    let cat: Value = serde_json::from_str(&success(cli(&root, &["cat", "local/tool"]))).unwrap();
+    assert_eq!(cat["literal"], literal);
+    let installed = cli(&root, &["install", "local/tool"]);
+    assert!(!installed.status.success());
+    let error = String::from_utf8(installed.stderr).unwrap();
+    assert!(error.contains("unsupported portable recipe"), "{error}");
+    assert!(error.contains(&manifest.display().to_string()), "{error}");
+    assert!(!error.contains(r"\\?\"));
+    let missing = source.canonicalize().unwrap().join("missing.json");
+    let rejected = run(&root, &["install".as_ref(), missing.as_os_str()]);
+    assert!(!rejected.status.success());
+    let error = String::from_utf8(rejected.stderr).unwrap();
+    assert!(error.contains("missing.json"), "{error}");
+    assert!(!error.contains(r"\\?\"), "{error}");
+}
+
 fn commit(repo: &Repository, version: &str) {
     let root = repo.workdir().unwrap();
     fs::create_dir_all(root.join("bucket/r")).unwrap();

@@ -7,6 +7,7 @@ rust-version.workspace = true
 [dependencies]
 bytesize.workspace = true
 dokan-shim = { path = "../dokan-shim" }
+dunce.workspace = true
 futures-util = { workspace = true, features = ["async-await", "std"] }
 git2 = { workspace = true, features = ["https", "vendored-libgit2"] }
 hex.workspace = true

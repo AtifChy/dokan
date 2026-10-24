@@ -12,6 +12,7 @@ use crate::{
     root::store,
 };
 
+/// Manage bucket sources and render their paths for the terminal.
 pub(crate) fn bucket(root: Option<PathBuf>, args: BucketArgs) -> Result<(), CliError> {
     // Known names, like help/version, do not need a root or initalize storage.
     if matches!(args.action, BucketAction::Known) {
@@ -41,7 +42,7 @@ pub(crate) fn bucket(root: Option<PathBuf>, args: BucketArgs) -> Result<(), CliE
                 out,
                 "Added bucket '{}' ({}).",
                 record.name,
-                store.path(&record).display()
+                dunce::simplified(&store.path(&record)).display()
             )?;
         }
         BucketAction::List => {
@@ -62,7 +63,7 @@ pub(crate) fn bucket(root: Option<PathBuf>, args: BucketArgs) -> Result<(), CliE
                         out,
                         "{}\t{}\t{}",
                         record.name,
-                        source.display(),
+                        dunce::simplified(&source).display(),
                         record.revision.as_deref().unwrap_or("local")
                     )?;
                 }

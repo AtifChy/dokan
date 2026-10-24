@@ -122,7 +122,7 @@ pub enum DownloadSetupError {
     #[error("batch has {actual} artifacts; limit is {limit}")]
     TooManyArtifacts { actual: usize, limit: usize },
 
-    #[error("cannot use temporary download directory '{path}': {source}")]
+    #[error("cannot use temporary download directory '{}': {source}", dunce::simplified(path).display())]
     Directory {
         path: PathBuf,
         #[source]

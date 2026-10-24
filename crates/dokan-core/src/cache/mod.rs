@@ -128,7 +128,7 @@ pub struct CacheRecovery {
 
 #[derive(Debug, thiserror::Error)]
 pub enum CacheError {
-    #[error("cannot {operation} cache path '{path}': {source}")]
+    #[error("cannot {operation} cache path '{}': {source}", dunce::simplified(path).display())]
     Io {
         operation: &'static str,
         path: PathBuf,
@@ -136,10 +136,10 @@ pub enum CacheError {
         source: io::Error,
     },
 
-    #[error("unsafe cache path '{path}': {reason}")]
+    #[error("unsafe cache path '{}': {reason}", dunce::simplified(path).display())]
     UnsafePath { path: PathBuf, reason: &'static str },
 
-    #[error("cache is busy: '{path}'")]
+    #[error("cache is busy: '{}'", dunce::simplified(path).display())]
     Busy { path: PathBuf },
 
     #[error("cache integrity check failed for {key}: {source}")]

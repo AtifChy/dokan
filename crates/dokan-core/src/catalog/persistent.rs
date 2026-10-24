@@ -65,7 +65,7 @@ pub enum SearchCacheError {
     Database(#[source] redb::Error),
     #[error("search cache encoding failed: {0}")]
     Encoding(#[from] postcard::Error),
-    #[error("cannot {operation} search cache '{}': {source}", path.display())]
+    #[error("cannot {operation} search cache '{}': {source}", dunce::simplified(path).display())]
     Io {
         operation: &'static str,
         path: PathBuf,
@@ -78,7 +78,7 @@ pub enum SearchCacheError {
     Invalid(&'static str),
     #[error("search cache limit exceeded: {0}")]
     Limit(&'static str),
-    #[error("source changed while indexing '{}'; retry the search", path.display())]
+    #[error("source changed while indexing '{}'. Retry the search", dunce::simplified(path).display())]
     SourceChanged { path: PathBuf },
     #[error("search metadata source failed: {0}")]
     Source(#[source] Error),

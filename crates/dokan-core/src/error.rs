@@ -23,7 +23,7 @@ pub enum Error {
         second: usize,
     },
 
-    #[error("could not read manifest '{}': {source}", path.display())]
+    #[error("could not read manifest '{}': {source}", dunce::simplified(path).display())]
     ReadManifest {
         path: PathBuf,
         #[source]
@@ -70,29 +70,29 @@ pub enum Error {
     #[error("unknown bucket '{name}'")]
     UnknownBucket { name: String },
 
-    #[error("could not read bucket '{}': {source}", path.display())]
+    #[error("could not read bucket '{}': {source}", dunce::simplified(path).display())]
     ReadBucket {
         path: PathBuf,
         #[source]
         source: std::io::Error,
     },
 
-    #[error("bucket path '{}' is not a directory", path.display())]
+    #[error("bucket path '{}' is not a directory", dunce::simplified(path).display())]
     InvalidBucketDirectory { path: PathBuf },
 
     #[error("package '{package}' was not found")]
     PackageNotFound { package: String },
 
-    #[error("manifest '{}' is not a file", path.display())]
+    #[error("manifest '{}' is not a file", dunce::simplified(path).display())]
     ManifestNotFile { path: PathBuf },
 
-    #[error("manifest '{}' resolves outside its bucket", path.display())]
+    #[error("manifest '{}' resolves outside its bucket", dunce::simplified(path).display())]
     ManifestOutsideBucket { path: PathBuf },
 
-    #[error("bucket entry '{}' is a link or reparse point", path.display())]
+    #[error("bucket entry '{}' is a link or reparse point", dunce::simplified(path).display())]
     BucketEntryLink { path: PathBuf },
 
-    #[error("package '{package}' has ambiguous manifests '{}' and '{}'", first.display(), second.display())]
+    #[error("package '{package}' has ambiguous manifests '{}' and '{}'", dunce::simplified(first).display(), dunce::simplified(second).display())]
     AmbiguousManifest {
         package: String,
         first: PathBuf,

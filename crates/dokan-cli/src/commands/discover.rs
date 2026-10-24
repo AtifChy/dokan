@@ -104,6 +104,7 @@ pub(super) fn recipe(root: Option<PathBuf>, app: &OsStr) -> Result<Recipe, CliEr
     })
 }
 
+/// Show recipe metadata with a readable source path and optional literal JSON.
 pub(crate) fn info(root: Option<PathBuf>, args: InfoArgs) -> Result<(), CliError> {
     let recipe = recipe(root, &args.app)?;
     let info = recipe.manifest.info();
@@ -119,7 +120,11 @@ pub(crate) fn info(root: Option<PathBuf>, args: InfoArgs) -> Result<(), CliError
         if let Some(bucket) = &recipe.bucket {
             writeln!(out, "Bucket: {bucket}")?;
         }
-        writeln!(out, "Manifest: {}", recipe.path.display())?;
+        writeln!(
+            out,
+            "Manifest: {}",
+            dunce::simplified(&recipe.path).display()
+        )?;
 
         render_info(&mut out, &info)?;
 

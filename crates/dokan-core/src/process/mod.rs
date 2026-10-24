@@ -92,7 +92,7 @@ pub enum ProcessFailure {
     #[error("managed subprocess execution requires Windows")]
     UnsupportedPlatform,
 
-    #[error("could not start process '{path}': {source}")]
+    #[error("could not start process '{}': {source}", dunce::simplified(path).display())]
     Spawn {
         path: PathBuf,
         #[source]

@@ -89,7 +89,7 @@ impl PowerShellScript {
 
 #[derive(Debug, thiserror::Error)]
 pub enum PowerShellError {
-    #[error("PowerShell script must be an absolute .ps1 path: '{path}'")]
+    #[error("PowerShell script must be an absolute .ps1 path: '{}'", dunce::simplified(path).display())]
     ScriptPath { path: PathBuf },
     #[error(transparent)]
     Process(#[from] ProcessError),

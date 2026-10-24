@@ -114,7 +114,7 @@ pub(crate) fn install(path: Option<PathBuf>, args: InstallArgs) -> Result<(), Cl
     }
     if recipes.is_empty() {
         for (app, error) in &rejected {
-            eprintln!("{}: {error}", app.to_string_lossy());
+            eprintln!("{}: {error}", dunce::simplified(Path::new(app)).display());
         }
         return Err(CliError::Partial {
             count: rejected.len(),
@@ -165,7 +165,11 @@ pub(crate) fn install(path: Option<PathBuf>, args: InstallArgs) -> Result<(), Cl
 
     let report = (|| -> io::Result<()> {
         for (app, error) in rejected {
-            writeln!(stderr, "{}: {error}", app.to_string_lossy())?;
+            writeln!(
+                stderr,
+                "{}: {error}",
+                dunce::simplified(Path::new(&app)).display()
+            )?;
         }
         for result in results {
             match result.result {
@@ -179,7 +183,7 @@ pub(crate) fn install(path: Option<PathBuf>, args: InstallArgs) -> Result<(), Cl
                         writeln!(
                             stderr,
                             "Add '{}' to PATH to run installed commands.",
-                            package.shims_directory.display()
+                            dunce::simplified(&package.shims_directory).display()
                         )?;
                     }
                     for (index, reason) in package.record.unverified_artifacts {
@@ -201,7 +205,11 @@ pub(crate) fn install(path: Option<PathBuf>, args: InstallArgs) -> Result<(), Cl
                     }
                 }
                 Err(error) => {
-                    writeln!(stderr, "{}: {error}", result.manifest.display())?;
+                    writeln!(
+                        stderr,
+                        "{}: {error}",
+                        dunce::simplified(&result.manifest).display()
+                    )?;
                 }
             }
         }
@@ -241,8 +249,16 @@ pub(crate) fn uninstall(path: Option<PathBuf>, args: UninstallArgs) -> Result<()
     let report = (|| -> io::Result<()> {
         for (app, result) in outcomes {
             match result {
-                Ok(()) => writeln!(stdout, "Uninstalled {}", app.to_string_lossy())?,
-                Err(error) => writeln!(stderr, "{}: {error}", app.to_string_lossy())?,
+                Ok(()) => writeln!(
+                    stdout,
+                    "Uninstalled {}",
+                    dunce::simplified(Path::new(&app)).display()
+                )?,
+                Err(error) => writeln!(
+                    stderr,
+                    "{}: {error}",
+                    dunce::simplified(Path::new(&app)).display()
+                )?,
             }
         }
         Ok(())
@@ -276,6 +292,7 @@ pub(crate) fn list(path: Option<PathBuf>, query: Option<String>) -> Result<(), C
     Ok(())
 }
 
+/// Print the installed current path without unnecessary Windows namespace syntax.
 pub(crate) fn prefix(path: Option<PathBuf>, args: AppArgs) -> Result<(), CliError> {
     let name = text(&args.app)?;
     let package = root(path)?
@@ -283,6 +300,10 @@ pub(crate) fn prefix(path: Option<PathBuf>, args: AppArgs) -> Result<(), CliErro
         .ok_or_else(|| StateError::NotInstalled {
             name: name.to_owned(),
         })?;
-    writeln!(io::stdout().lock(), "{}", package.prefix.display())?;
+    writeln!(
+        io::stdout().lock(),
+        "{}",
+        dunce::simplified(&package.prefix).display()
+    )?;
     Ok(())
 }

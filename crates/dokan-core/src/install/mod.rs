@@ -10,19 +10,19 @@ pub use state::{InstallStore, InstalledPackage, InstalledRecord};
 
 #[derive(Debug, thiserror::Error)]
 pub enum StateError {
-    #[error("cannot {operation} '{path}': {source}")]
+    #[error("cannot {operation} '{}': {source}", dunce::simplified(path).display())]
     Io {
         operation: &'static str,
         path: std::path::PathBuf,
         #[source]
         source: std::io::Error,
     },
-    #[error("invalid Dokan state at '{path}': {reason}")]
+    #[error("invalid Dokan state at '{}': {reason}", dunce::simplified(path).display())]
     Invalid {
         path: std::path::PathBuf,
         reason: &'static str,
     },
-    #[error("invalid state JSON at '{path}': {source}")]
+    #[error("invalid state JSON at '{}': {source}", dunce::simplified(path).display())]
     Json {
         path: std::path::PathBuf,
         #[source]

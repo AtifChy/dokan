@@ -72,7 +72,7 @@ pub enum BucketError {
     #[error(transparent)]
     Source(#[from] crate::Error),
 
-    #[error("could not {operation} '{}': {source}", path.display())]
+    #[error("could not {operation} '{}': {source}", dunce::simplified(path).display())]
     Io {
         operation: &'static str,
         path: PathBuf,
@@ -80,7 +80,7 @@ pub enum BucketError {
         source: std::io::Error,
     },
 
-    #[error("invalid bucket registry '{}': {source}", path.display())]
+    #[error("invalid bucket registry '{}': {source}", dunce::simplified(path).display())]
     Json {
         path: PathBuf,
         #[source]
@@ -90,13 +90,13 @@ pub enum BucketError {
     #[error("invalid bucket registry: {reason}")]
     InvalidRegistry { reason: &'static str },
 
-    #[error("bucket storage path '{}' must be an ordinary {expected}", path.display())]
+    #[error("bucket storage path '{}' must be an ordinary {expected}", dunce::simplified(path).display())]
     UnsafePath {
         path: PathBuf,
         expected: &'static str,
     },
 
-    #[error("another bucket operation is using '{}'", path.display())]
+    #[error("another bucket operation is using '{}'", dunce::simplified(path).display())]
     Busy { path: PathBuf },
 
     #[error("bucket limit of {MAX_BUCKETS} exceeded")]
