@@ -2,8 +2,8 @@ use super::{InstallStore, InstalledPackage, StateError};
 use crate::{
     Architecture, ArtifactCache, CacheError, CacheKey, CacheLookup, CacheMode, CacheOptions,
     CachedArtifact, CancellationToken, DownloadError, DownloadOptions, DownloadRequest,
-    DownloadSetupError, DownloadedArtifact, Downloader, InstallPlan, LoadedManifest, StagingError,
-    StagingLimits, VerificationPolicy, stage_package,
+    DownloadSetupError, DownloadedArtifact, Downloader, InstallPlan, LoadedManifest,
+    RequiredCapability, StagingError, StagingLimits, VerificationPolicy, stage_package,
 };
 use std::{fs::File, path::PathBuf};
 use tracing::Instrument;
@@ -18,6 +18,8 @@ pub struct InstallOptions {
     pub downloads: DownloadOptions,
     pub staging: StagingLimits,
     pub max_packages: usize,
+    /// Absolute path to the standalone launcher, required only for native bin entries.
+    pub shim_launcher: Option<PathBuf>,
 }
 impl InstallOptions {
     pub fn new(architecture: Architecture) -> Self {
@@ -28,6 +30,7 @@ impl InstallOptions {
             downloads: DownloadOptions::default(),
             staging: StagingLimits::default(),
             max_packages: 64,
+            shim_launcher: None,
         }
     }
 }
@@ -107,6 +110,7 @@ impl Source {
     }
 }
 
+/// Reject required operations that this executor cannot perform before starting transfers.
 fn supported(loaded: &LoadedManifest, plan: &InstallPlan<'_>) -> Result<(), InstallError> {
     if !crate::package::valid_component(loaded.name()) {
         return Err(StateError::Name {
@@ -119,9 +123,13 @@ fn supported(loaded: &LoadedManifest, plan: &InstallPlan<'_>) -> Result<(), Inst
             reason: "dependency execution is not supported in the portable v1 path",
         });
     }
-    if !plan.required_capabilities.is_empty() {
+    if plan
+        .required_capabilities
+        .iter()
+        .any(|capability| *capability != RequiredCapability::Shims)
+    {
         return Err(InstallError::Unsupported {
-            reason: "hooks, installers, shims, persistence, environment, shortcuts or module integration are required",
+            reason: "hooks, installers, persistence, environment, shortcuts or module integration are required",
         });
     }
     if !plan.unknown_fields.is_empty() {
@@ -213,6 +221,7 @@ impl PortableInstaller {
         .await
     }
 
+    /// Preflight recipes, settle transfers and commit each independently supported package.
     async fn install_sources(
         &mut self,
         root: &InstallStore,
@@ -257,6 +266,21 @@ impl PortableInstaller {
                         .plan_with_policy(options.architecture, options.verification)
                         .map_err(|error| InstallError::Manifest(Box::new(error)))?;
                     supported(&loaded, &plan)?;
+                    if plan
+                        .required_capabilities
+                        .contains(&RequiredCapability::Shims)
+                        && options.shim_launcher.is_none()
+                    {
+                        return Err(InstallError::Unsupported {
+                            reason: "a native shim launcher is required for bin entries",
+                        });
+                    }
+                    super::shims::preflight_manifest(
+                        &worker_root.shims(),
+                        &loaded,
+                        options.architecture,
+                        options.shim_launcher.as_deref(),
+                    )?;
                     if plan.downloads.len() > options.staging.max_artifacts {
                         return Err(InstallError::Options {
                             reason: "recipe has too many artifacts for staging",
@@ -481,8 +505,13 @@ impl PortableInstaller {
                         .map_err(|error| InstallError::Manifest(Box::new(error)))?;
                     let stage = stage_package(&plan, files, work.path(), options.staging, &cancel)
                         .map_err(|error| InstallError::Stage(Box::new(error)))?;
-                    let prepared =
-                        root.prepare(stage, &item.loaded, item.source, options.architecture)?;
+                    let prepared = root.prepare(
+                        stage,
+                        &item.loaded,
+                        item.source,
+                        options.architecture,
+                        options.shim_launcher.as_deref(),
+                    )?;
                     if cancel.is_cancelled() {
                         return Err(InstallError::Cancelled);
                     }

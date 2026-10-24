@@ -1,0 +1,154 @@
+#![cfg(windows)]
+use serde_json::json;
+use sha2::Digest;
+use std::{
+    env, fs,
+    io::{Cursor, Write},
+    path::PathBuf,
+    process::Command,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+};
+
+const REPORT_ENV: &str = "DOKAN_NATIVE_INSTALL_TEST_REPORT";
+
+/// Serve as a downloaded native program only in explicitly launched children.
+#[test]
+fn installed_program_fixture() {
+    let Some(report) = env::var_os(REPORT_ENV) else {
+        return;
+    };
+    let args: Vec<_> = env::args().skip(1).collect();
+    fs::write(report, serde_json::to_vec(&args).unwrap()).unwrap();
+    println!("installed command ran");
+    std::process::exit(37);
+}
+
+/// Run the real CLI with process-local proxy settings and an explicit owned root.
+fn cli(root: &std::path::Path, args: &[&std::ffi::OsStr]) -> std::process::Output {
+    Command::new(env!("CARGO_BIN_EXE_dokan"))
+        .arg("--root")
+        .arg(root)
+        .args(args)
+        .env("NO_PROXY", "*")
+        .env_remove("HTTP_PROXY")
+        .env_remove("HTTPS_PROXY")
+        .env_remove("ALL_PROXY")
+        .env_remove("DOKAN_ROOT")
+        .env_remove("RUST_LOG")
+        .output()
+        .unwrap()
+}
+
+/// Require success while retaining stderr for actionable integration failures.
+fn success(output: std::process::Output) -> String {
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).unwrap()
+}
+
+/// Prove bucket install, current activation, native aliases, conflicts and removal.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn bucket_zip_install_run_aliases_conflict_and_uninstall_complete_the_native_path() {
+    let launcher = PathBuf::from(env!("CARGO_BIN_EXE_dokan")).with_file_name("dokan-shim.exe");
+    assert!(
+        launcher.is_file(),
+        "Build the workspace so dokan-shim.exe is beside dokan.exe"
+    );
+    let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    zip.start_file("release/tool.exe", zip::write::SimpleFileOptions::default())
+        .unwrap();
+    zip.write_all(&fs::read(env::current_exe().unwrap()).unwrap())
+        .unwrap();
+    let bytes = zip.finish().unwrap().into_inner();
+    let hash = hex::encode(sha2::Sha256::digest(&bytes));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/app.zip", listener.local_addr().unwrap());
+    let hits = Arc::new(AtomicUsize::new(0));
+    let requests = Arc::clone(&hits);
+    let app = axum::Router::new().fallback(move || {
+        requests.fetch_add(1, Ordering::SeqCst);
+        let bytes = bytes.clone();
+        async move { bytes }
+    });
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let fixture = tempfile::Builder::new()
+        .prefix("dokan native 日本語 ")
+        .tempdir()
+        .unwrap();
+    let root = fixture.path().join("root");
+    let recipes = fixture.path().join("recipes");
+    fs::create_dir(&recipes).unwrap();
+    let doc = json!({
+        "version": "opaque+release", "url": url, "hash": hash, "extract_dir": "release",
+        "bin": [["tool.exe", "demo", "--exact installed_program_fixture --nocapture --"], ["tool.exe", "demo-alias", "--exact installed_program_fixture --nocapture --"]]
+    });
+    for name in ["demo", "conflict"] {
+        fs::write(
+            recipes.join(format!("{name}.json")),
+            serde_json::to_vec(&doc).unwrap(),
+        )
+        .unwrap();
+    }
+    success(cli(
+        &root,
+        &[
+            "bucket".as_ref(),
+            "add".as_ref(),
+            "local".as_ref(),
+            recipes.as_os_str(),
+            "--local".as_ref(),
+        ],
+    ));
+    let installed = cli(&root, &["install".as_ref(), "local/demo".as_ref()]);
+    assert!(String::from_utf8_lossy(&installed.stderr).contains("PATH"));
+    assert!(success(installed).contains("Installed demo opaque+release"));
+    let prefix = PathBuf::from(success(cli(&root, &["prefix".as_ref(), "demo".as_ref()])).trim());
+    assert_eq!(
+        prefix,
+        root.canonicalize().unwrap().join("apps/demo/current")
+    );
+    assert_eq!(prefix.file_name().unwrap(), "current");
+    assert!(junction::exists(&prefix).unwrap());
+    let shimdir = root.join("shims");
+    for alias in ["demo", "demo-alias"] {
+        let report = fixture.path().join(format!("{alias}-args.json"));
+        let arguments = ["", "space value", "日本語", "quote\"inside", "trailing\\"];
+        let output = Command::new(shimdir.join(format!("{alias}.exe")))
+            .args(arguments)
+            .env(REPORT_ENV, &report)
+            .output()
+            .unwrap();
+        assert_eq!(
+            output.status.code(),
+            Some(37),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(String::from_utf8_lossy(&output.stdout).contains("installed command ran"));
+        let actual: Vec<String> = serde_json::from_slice(&fs::read(report).unwrap()).unwrap();
+        assert_eq!(&actual[4..], arguments);
+    }
+    let conflict = cli(&root, &["install".as_ref(), "local/conflict".as_ref()]);
+    assert!(!conflict.status.success());
+    assert!(String::from_utf8_lossy(&conflict.stderr).contains("already owned"));
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
+    assert!(shimdir.join("demo.exe").exists());
+    success(cli(&root, &["uninstall".as_ref(), "demo".as_ref()]));
+    for alias in ["demo", "demo-alias"] {
+        assert!(!shimdir.join(format!("{alias}.exe")).exists());
+        assert!(!shimdir.join(format!("{alias}.shim")).exists());
+    }
+    assert!(!prefix.parent().unwrap().exists());
+    assert!(success(cli(&root, &["list".as_ref()])).is_empty());
+    assert!(root.join(".dokan/cache/artifacts").exists());
+    server.abort();
+    success(cli(&root, &["install".as_ref(), "local/conflict".as_ref()]));
+    assert!(shimdir.join("demo.exe").exists());
+    success(cli(&root, &["uninstall".as_ref(), "conflict".as_ref()]));
+}

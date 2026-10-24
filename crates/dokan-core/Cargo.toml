@@ -6,6 +6,7 @@ rust-version.workspace = true
 
 [dependencies]
 bytesize.workspace = true
+dokan-shim = { path = "../dokan-shim" }
 futures-util = { workspace = true, features = ["async-await", "std"] }
 git2 = { workspace = true, features = ["https", "vendored-libgit2"] }
 hex.workspace = true
@@ -34,8 +35,6 @@ tracing-subscriber = { workspace = true, features = ["fmt"] }
 
 [target."cfg(windows)".dependencies]
 getrandom = { workspace = true, features = ["std"] }
-process-wrap = { workspace = true, features = ["creation-flags", "job-object", "kill-on-drop", "tokio1"] }
-windows = { workspace = true, features = ["Win32_System_Threading", "Win32_Security_Authorization", "Win32_Storage_FileSystem"] }
-
-[target."cfg(windows)".dev-dependencies]
 junction.workspace = true
+process-wrap = { workspace = true, features = ["creation-flags", "job-object", "kill-on-drop", "tokio1"] }
+windows = { workspace = true, features = ["Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Threading"] }

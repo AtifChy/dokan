@@ -1,8 +1,11 @@
-//! First end-to-end path: dependency-free, integration-free portable recipes.
+//! Dependency-free portable installation with owned native command shims.
+mod current;
 mod engine;
 mod fs;
+mod shims;
 mod state;
 pub use engine::{InstallError, InstallOptions, PackageInstallResult, PortableInstaller};
+pub use shims::{InstalledShim, SHIM_CONFIG_LIMIT, SHIM_LAUNCHER_FILE, ShimConfig};
 pub use state::{InstallStore, InstalledPackage, InstalledRecord};
 
 #[derive(Debug, thiserror::Error)]

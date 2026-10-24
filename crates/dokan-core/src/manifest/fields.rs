@@ -150,7 +150,8 @@ impl Entries {
         Ok(())
     }
 
-    pub(super) fn binaries(&self) -> Vec<BinaryInfo> {
+    /// Normalize scalar and tuple bin entries while retaining aliases and argument text.
+    pub(crate) fn binaries(&self) -> Vec<BinaryInfo> {
         self.entries()
             .map(|values| BinaryInfo {
                 path: values[0].clone(),

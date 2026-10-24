@@ -38,8 +38,9 @@ pub use download::{
 pub use download_source::{DownloadSource, DownloadSourceError};
 pub use error::Error;
 pub use install::{
-    InstallError, InstallOptions, InstallStore, InstalledPackage, InstalledRecord,
-    PackageInstallResult, PortableInstaller, StateError,
+    InstallError, InstallOptions, InstallStore, InstalledPackage, InstalledRecord, InstalledShim,
+    PackageInstallResult, PortableInstaller, SHIM_CONFIG_LIMIT, SHIM_LAUNCHER_FILE, ShimConfig,
+    StateError,
 };
 pub use manifest::{
     Architecture, DownloadInfo, InstallationInfo, LoadedManifest, MAX_MANIFEST_BYTES, Manifest,

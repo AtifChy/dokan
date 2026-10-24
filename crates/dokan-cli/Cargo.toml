@@ -25,3 +25,6 @@ sha2.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "sync"] }
 zip = { workspace = true, features = ["deflate-flate2-zlib-rs"] }
+
+[target."cfg(windows)".dev-dependencies]
+junction.workspace = true

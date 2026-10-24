@@ -10,6 +10,8 @@ use std::{
 };
 
 const JOURNAL_PREFIX: &str = ".journal-";
+// Allow 20,000 staged payload nodes plus generation metadata and 64 shim configs.
+const TREE_NODE_LIMIT: usize = 20_080;
 
 pub(super) fn error(operation: &'static str, path: &Path, source: io::Error) -> StateError {
     StateError::Io {
@@ -115,7 +117,9 @@ pub(super) fn tree(path: &Path, sync: bool) -> Result<(), StateError> {
     let mut count = 0;
     while let Some(relative) = pending.pop() {
         count += 1;
-        if count > 20_016 || relative.components().count() > 40 || relative.as_os_str().len() > 2048
+        if count > TREE_NODE_LIMIT
+            || relative.components().count() > 40
+            || relative.as_os_str().len() > 2048
         {
             return Err(invalid(path, "installed tree exceeds traversal limits"));
         }
@@ -127,7 +131,7 @@ pub(super) fn tree(path: &Path, sync: bool) -> Result<(), StateError> {
                 fs::read_dir(&target).map_err(|source| error("scan tree", &target, source))?
             {
                 let entry = entry.map_err(|source| error("scan tree", &target, source))?;
-                if pending.len() + count >= 20_016 {
+                if pending.len() + count >= TREE_NODE_LIMIT {
                     return Err(invalid(path, "installed tree exceeds traversal limits"));
                 }
                 pending.push(

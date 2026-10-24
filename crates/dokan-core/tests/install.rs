@@ -106,7 +106,7 @@ async fn already_loaded_manifest_is_moved_without_rereading_changed_recipe() {
     assert_eq!(package.record.version, "captured-version");
     assert_eq!(fs::read(package.prefix.join("data.txt")).unwrap(), b"abc");
     let captured: Value = serde_json::from_slice(
-        &fs::read(package.prefix.parent().unwrap().join("manifest.json")).unwrap(),
+        &fs::read(package.payload.parent().unwrap().join("manifest.json")).unwrap(),
     )
     .unwrap();
     assert_eq!(captured["version"], "captured-version");

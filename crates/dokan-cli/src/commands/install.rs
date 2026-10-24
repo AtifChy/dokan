@@ -7,8 +7,8 @@ use std::{
 };
 
 use dokan_core::{
-    CacheMode, CancellationToken, InstallOptions, InstallStore, PortableInstaller, StateError,
-    VerificationPolicy,
+    CacheMode, CancellationToken, InstallOptions, InstallStore, PortableInstaller,
+    SHIM_LAUNCHER_FILE, StateError, VerificationPolicy,
 };
 
 use crate::{
@@ -16,12 +16,11 @@ use crate::{
     error::CliError,
 };
 
-const APPS_DIR: &str = "apps";
-
+/// Open installation state at the same selected root used for bucket storage.
 fn root(path: Option<PathBuf>) -> Result<InstallStore, CliError> {
     let selected = crate::root::path(path)?;
     ordinary_root(&selected, false)?;
-    Ok(InstallStore::open(&selected.join(APPS_DIR))?)
+    Ok(InstallStore::open(&selected)?)
 }
 
 fn text(value: &OsStr) -> Result<&str, CliError> {
@@ -60,6 +59,7 @@ fn ordinary_root(path: &Path, create: bool) -> Result<(), CliError> {
     Ok(())
 }
 
+/// Resolve requested recipes and run the core installer with cancellation and reporting.
 pub(crate) fn install(path: Option<PathBuf>, args: InstallArgs) -> Result<(), CliError> {
     if args.global {
         return Err(CliError::UnsupportedOption("--global"));
@@ -85,6 +85,9 @@ pub(crate) fn install(path: Option<PathBuf>, args: InstallArgs) -> Result<(), Cl
     };
 
     let mut options = InstallOptions::new(architecture);
+    options.shim_launcher = std::env::current_exe()?
+        .parent()
+        .map(|path| path.join(SHIM_LAUNCHER_FILE));
     options.cache = if args.no_cache {
         CacheMode::Bypass
     } else {
@@ -137,7 +140,7 @@ pub(crate) fn install(path: Option<PathBuf>, args: InstallArgs) -> Result<(), Cl
         let outcome = async {
             let root = tokio::task::spawn_blocking(move || {
                 ordinary_root(&path, true)?;
-                InstallStore::initialize(&path.join(APPS_DIR)).map_err(CliError::from)
+                InstallStore::initialize(&path).map_err(CliError::from)
             })
             .await??;
 
@@ -172,6 +175,13 @@ pub(crate) fn install(path: Option<PathBuf>, args: InstallArgs) -> Result<(), Cl
                         "Installed {} {}",
                         package.record.name, package.record.version
                     )?;
+                    if !package.record.shims.is_empty() {
+                        writeln!(
+                            stderr,
+                            "Add '{}' to PATH to run installed commands.",
+                            package.shims_directory.display()
+                        )?;
+                    }
                     for (index, reason) in package.record.unverified_artifacts {
                         writeln!(
                             stderr,
@@ -205,13 +215,14 @@ pub(crate) fn install(path: Option<PathBuf>, args: InstallArgs) -> Result<(), Cl
     )
 }
 
+/// Remove requested packages and their owned commands before reporting any failures.
 pub(crate) fn uninstall(path: Option<PathBuf>, args: UninstallArgs) -> Result<(), CliError> {
     if args.global {
         return Err(CliError::UnsupportedOption("--global"));
     }
 
-    // Portable v1 rejects persist/integration at install time. Purge therefore
-    // removes the same complete owned package tree. no external data exists.
+    // Persistence is rejected at install time, so purge removes the same owned
+    // package tree and commands without touching external user data.
     let root = root(path)?;
     let mut outcomes = Vec::new();
 

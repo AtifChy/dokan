@@ -40,6 +40,7 @@ fn source(parent: &Path, name: &str, doc: serde_json::Value) -> PathBuf {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+/// Install beside bucket data and preserve it through removal and offline cache reuse.
 async fn cli_install_list_prefix_uninstall_and_offline_reinstall_complete_the_portable_path() {
     let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
     writer
@@ -112,6 +113,12 @@ async fn cli_install_list_prefix_uninstall_and_offline_reinstall_complete_the_po
         "portable".as_ref(),
     ]));
     let prefix = PathBuf::from(prefix.trim());
+    assert_eq!(
+        prefix,
+        root.canonicalize().unwrap().join("apps/portable/current")
+    );
+    assert!(root.join(".dokan-root").is_file());
+    assert!(!root.join("apps/apps").exists());
     assert_eq!(fs::read(prefix.join("tool.exe")).unwrap(), b"inert payload");
     success(cli(&[
         "--root".as_ref(),

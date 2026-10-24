@@ -314,6 +314,7 @@ dependencies = [
  "dokan-core",
  "git2",
  "hex",
+ "junction",
  "serde_json",
  "sha2",
  "tempfile",
@@ -330,6 +331,7 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "bytesize",
+ "dokan-shim",
  "futures-util",
  "getrandom 0.4.3",
  "git2",
@@ -355,6 +357,16 @@ dependencies = [
  "url",
  "windows",
  "zip",
+]
+
+[[package]]
+name = "dokan-shim"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tempfile",
+ "windows",
 ]
 
 [[package]]

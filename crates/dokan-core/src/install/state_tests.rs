@@ -2,6 +2,7 @@ use super::*;
 use crate::{CancellationToken, StagingLimits, stage_package};
 use std::io;
 
+/// Stage an integration-free payload with an opaque upstream version.
 fn prepared(root: &InstallStore, name: &str) -> Prepared {
     let loaded = LoadedManifest::from_slice(
         name,
@@ -24,9 +25,11 @@ fn prepared(root: &InstallStore, name: &str) -> Prepared {
         &loaded,
         PathBuf::from("source.json"),
         Architecture::X64,
+        None,
     )
     .unwrap()
 }
+/// Inject a recoverable failure at a filesystem publication boundary.
 fn interrupt() -> StateError {
     error(
         "injected interruption",
@@ -35,13 +38,229 @@ fn interrupt() -> StateError {
     )
 }
 
+/// Prepare native command metadata without running the inert launcher fixture.
+#[cfg(windows)]
+fn prepared_commands(root: &InstallStore, name: &str) -> Prepared {
+    let loaded = LoadedManifest::from_slice(
+        name,
+        br#"{
+        "version":"opaque/release", "url":"https://example.test/tool.exe",
+        "bin":[["tool.exe","tool","\"$dir\" \"$original_dir\" $DIR"],["tool.exe","tool-alias"]]
+    }"#,
+    )
+    .unwrap();
+    let input = root.work().join("input");
+    fs::write(&input, b"portable").unwrap();
+    let launcher = root.work().join("launcher.exe");
+    fs::write(&launcher, b"MZ inert state fixture").unwrap();
+    let plan = loaded.plan(Architecture::X64).unwrap();
+    let stage = stage_package(
+        &plan,
+        vec![File::open(input).unwrap()],
+        &root.work(),
+        StagingLimits::default(),
+        &CancellationToken::new(),
+    )
+    .unwrap();
+    root.prepare(
+        stage,
+        &loaded,
+        PathBuf::from("source.json"),
+        Architecture::X64,
+        Some(&launcher),
+    )
+    .unwrap()
+}
+
+/// Retain the portable recovery checks on platforms without native shims.
+#[cfg(not(windows))]
+fn prepared_commands(root: &InstallStore, name: &str) -> Prepared {
+    prepared(root, name)
+}
+
+/// Verify the sidecar uses current and stable original paths with literal substitution.
+#[cfg(windows)]
 #[test]
+fn native_commands_capture_paths_and_reject_foreign_aliases_before_intent() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = InstallStore::initialize(directory.path()).unwrap();
+    let package = root.activate(prepared_commands(&root, "tool")).unwrap();
+    let config: super::super::ShimConfig =
+        owned::json(&root.shims().join("tool.shim"), RECORD_LIMIT).unwrap();
+    assert_eq!(config.target, package.prefix.join("tool.exe"));
+    assert_eq!(
+        config.arguments.unwrap(),
+        format!(
+            "\"{}\" \"{}\" $DIR",
+            package.prefix.display(),
+            package.payload.display()
+        )
+    );
+    assert_eq!(config.package, "tool");
+    assert_eq!(config.generation, package.record.generation);
+    assert!(root.activate(prepared_commands(&root, "other")).is_err());
+    assert!(!root.journal().exists());
+    assert!(root.find("other").unwrap().is_none());
+    root.uninstall("tool").unwrap();
+    fs::write(root.shims().join("tool.shim"), b"foreign config").unwrap();
+    assert!(root.activate(prepared_commands(&root, "other")).is_err());
+    assert_eq!(
+        fs::read(root.shims().join("tool.shim")).unwrap(),
+        b"foreign config"
+    );
+    assert!(!root.journal().exists());
+}
+
+/// Resume config-only publication and executable-first removal without losing ownership.
+#[cfg(windows)]
+#[test]
+fn recovery_handles_partially_published_and_removed_native_pairs() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = InstallStore::initialize(directory.path()).unwrap();
+    root.activate_with(prepared_commands(&root, "tool"), |point| {
+        if point == Boundary::InstallLinked {
+            Err(interrupt())
+        } else {
+            Ok(())
+        }
+    })
+    .unwrap_err();
+    let journal: Journal = owned::json(&root.journal(), RECORD_LIMIT).unwrap();
+    let generation = root.generation_path("tool", &journal.generation);
+    fs::hard_link(
+        generation.join("shims/tool.shim"),
+        root.shims().join("tool.shim"),
+    )
+    .unwrap();
+    assert!(root.recover().unwrap());
+    assert!(!root.recover().unwrap());
+    assert!(root.shims().join("tool.exe").exists());
+    root.uninstall_with("tool", |point| {
+        if point == Boundary::UninstallIntent {
+            Err(interrupt())
+        } else {
+            Ok(())
+        }
+    })
+    .unwrap_err();
+    fs::remove_file(root.shims().join("tool.exe")).unwrap();
+    assert!(root.recover().unwrap());
+    assert!(root.list().unwrap().is_empty());
+    assert_eq!(fs::read_dir(root.shims()).unwrap().count(), 0);
+}
+
+/// Preserve every command when any recorded command's bytes no longer match ownership.
+#[cfg(windows)]
+#[test]
+fn changed_commands_block_removal_before_other_aliases_are_deleted() {
+    for extension in ["exe", "shim"] {
+        let directory = tempfile::tempdir().unwrap();
+        let root = InstallStore::initialize(directory.path()).unwrap();
+        let package = root.activate(prepared_commands(&root, "tool")).unwrap();
+        let path = root.shims().join(format!("tool-alias.{extension}"));
+        let saved = fs::read(&path).unwrap();
+        fs::remove_file(&path).unwrap();
+        fs::write(&path, b"foreign replacement").unwrap();
+        assert!(root.uninstall("tool").is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"foreign replacement");
+        assert!(root.shims().join("tool.exe").exists());
+        assert!(root.shims().join("tool.shim").exists());
+        assert!(package.prefix.join("tool.exe").exists());
+        fs::write(path, saved).unwrap();
+        assert!(root.recover().unwrap());
+        assert!(root.list().unwrap().is_empty());
+    }
+}
+
+/// Refuse redirected current links and resume an interrupted empty link directory.
+#[cfg(windows)]
+#[test]
+fn current_recovery_preserves_foreign_targets_and_handles_partial_unlink() {
+    let directory = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    fs::write(outside.path().join("keep"), b"user").unwrap();
+    let root = InstallStore::initialize(directory.path()).unwrap();
+    let package = root.activate(prepared(&root, "tool")).unwrap();
+    junction::delete(&package.prefix).unwrap();
+    fs::remove_dir(&package.prefix).unwrap();
+    junction::create(outside.path(), &package.prefix).unwrap();
+    assert!(root.find("tool").is_err());
+    assert!(root.uninstall("tool").is_err());
+    assert!(!root.journal().exists());
+    assert_eq!(fs::read(outside.path().join("keep")).unwrap(), b"user");
+    junction::delete(&package.prefix).unwrap();
+    fs::remove_dir(&package.prefix).unwrap();
+    junction::create(&package.payload, &package.prefix).unwrap();
+    root.uninstall_with("tool", |point| {
+        if point == Boundary::UninstallIntent {
+            Err(interrupt())
+        } else {
+            Ok(())
+        }
+    })
+    .unwrap_err();
+    junction::delete(&package.prefix).unwrap();
+    assert!(root.recover().unwrap());
+    assert!(root.list().unwrap().is_empty());
+    assert_eq!(fs::read(outside.path().join("keep")).unwrap(), b"user");
+}
+
+/// Reconcile a crash during temporary-link creation before its atomic rename.
+#[cfg(windows)]
+#[test]
+fn current_publication_recovers_empty_and_complete_temporary_junctions() {
+    for complete in [false, true] {
+        let directory = tempfile::tempdir().unwrap();
+        let root = InstallStore::initialize(directory.path()).unwrap();
+        root.activate_with(prepared(&root, "tool"), |point| {
+            if point == Boundary::InstallRenamed {
+                Err(interrupt())
+            } else {
+                Ok(())
+            }
+        })
+        .unwrap_err();
+        let journal: Journal = owned::json(&root.journal(), RECORD_LIMIT).unwrap();
+        let temporary = root
+            .apps()
+            .join("tool")
+            .join(format!("{CURRENT_PREFIX}{}", journal.generation));
+        if complete {
+            junction::create(
+                root.generation_path("tool", &journal.generation)
+                    .join(PAYLOAD_DIR),
+                &temporary,
+            )
+            .unwrap();
+        } else {
+            fs::create_dir(&temporary).unwrap();
+        }
+        assert!(root.recover().unwrap());
+        assert!(!temporary.exists());
+        let package = root.find("tool").unwrap().unwrap();
+        assert_eq!(
+            fs::read(package.prefix.join("tool.exe")).unwrap(),
+            b"portable"
+        );
+        root.uninstall("tool").unwrap();
+    }
+}
+
+#[test]
+/// Keep prefixes stable while recording upstream versions only as metadata.
 fn activation_listing_prefix_and_removal_preserve_opaque_versions() {
     let directory = tempfile::tempdir().unwrap();
     let root = InstallStore::initialize(directory.path()).unwrap();
     let installed = root.activate(prepared(&root, "Tool")).unwrap();
     assert_eq!(installed.record.name, "tool");
     assert_eq!(installed.record.version, "release/with:opaque-version");
+    assert_eq!(installed.prefix, root.apps().join("tool/current"));
+    assert_eq!(
+        installed.payload,
+        root.generation_path("tool", &installed.record.generation)
+            .join(PAYLOAD_DIR)
+    );
+    assert_ne!(installed.prefix, installed.payload);
     assert_eq!(
         fs::read(installed.prefix.join("tool.exe")).unwrap(),
         b"portable"
@@ -59,12 +278,16 @@ fn activation_listing_prefix_and_removal_preserve_opaque_versions() {
 }
 
 #[test]
+/// Reject foreign installation directories while preserving their contents.
 fn foreign_roots_names_and_unrecognized_entries_are_preserved() {
     let directory = tempfile::tempdir().unwrap();
-    fs::write(directory.path().join("keep"), b"user").unwrap();
+    let apps = directory.path().join(APPS_DIR);
+    fs::create_dir(&apps).unwrap();
+    fs::write(apps.join("keep"), b"user").unwrap();
     assert!(InstallStore::initialize(directory.path()).is_err());
-    assert_eq!(fs::read(directory.path().join("keep")).unwrap(), b"user");
-    fs::remove_file(directory.path().join("keep")).unwrap();
+    assert_eq!(fs::read(apps.join("keep")).unwrap(), b"user");
+    assert!(!directory.path().join(MARKER_FILE).exists());
+    fs::remove_file(apps.join("keep")).unwrap();
     let root = InstallStore::initialize(directory.path()).unwrap();
     for name in ["../escape", "C:bad", "NUL", "a/b", ""] {
         assert!(root.find(name).is_err());
@@ -75,6 +298,54 @@ fn foreign_roots_names_and_unrecognized_entries_are_preserved() {
     assert!(root.list().is_err());
     assert!(root.uninstall("foreign").is_err());
     assert!(root.apps().join("foreign/keep").exists());
+}
+
+/// Share the selected root without adopting or modifying sibling bucket/user files.
+#[test]
+fn installation_claims_only_empty_reserved_namespaces_in_a_shared_root() {
+    let directory = tempfile::tempdir().unwrap();
+    for child in [
+        APPS_DIR,
+        CONTROL_DIR,
+        super::super::shims::SHIMS_DIR,
+        "buckets",
+    ] {
+        fs::create_dir(directory.path().join(child)).unwrap();
+    }
+    fs::write(
+        directory.path().join("buckets.json"),
+        b"bucket registry contents",
+    )
+    .unwrap();
+    fs::write(directory.path().join("keep"), b"unrelated file").unwrap();
+    let root = InstallStore::initialize(directory.path()).unwrap();
+    let package = root.activate(prepared(&root, "tool")).unwrap();
+    assert_eq!(package.prefix, root.path().join("apps/tool/current"));
+    assert_eq!(root.shims(), root.path().join("shims"));
+    assert!(!root.path().join("apps/apps").exists());
+    root.uninstall("tool").unwrap();
+    assert_eq!(
+        fs::read(directory.path().join("keep")).unwrap(),
+        b"unrelated file"
+    );
+    assert_eq!(
+        fs::read(directory.path().join("buckets.json")).unwrap(),
+        b"bucket registry contents"
+    );
+}
+
+/// Refuse each occupied reserved namespace even when the parent contains valid bucket data.
+#[test]
+fn nonempty_reserved_directories_are_never_adopted_without_ownership() {
+    for child in [APPS_DIR, CONTROL_DIR, super::super::shims::SHIMS_DIR] {
+        let directory = tempfile::tempdir().unwrap();
+        let occupied = directory.path().join(child);
+        fs::create_dir(&occupied).unwrap();
+        fs::write(occupied.join("keep"), b"foreign").unwrap();
+        assert!(InstallStore::initialize(directory.path()).is_err());
+        assert!(!directory.path().join(MARKER_FILE).exists());
+        assert_eq!(fs::read(occupied.join("keep")).unwrap(), b"foreign");
+    }
 }
 
 #[test]
@@ -101,7 +372,7 @@ fn record_and_manifest_corruption_fail_without_deleting_payloads() {
     let directory = tempfile::tempdir().unwrap();
     let root = InstallStore::initialize(directory.path()).unwrap();
     let installed = root.activate(prepared(&root, "tool")).unwrap();
-    let manifest = root.apps().join("tool/manifest.json");
+    let manifest = installed.payload.parent().unwrap().join(MANIFEST_FILE);
     fs::write(&manifest, b"{}").unwrap();
     assert!(root.find("tool").is_err());
     assert!(root.uninstall("tool").is_err());
@@ -112,8 +383,8 @@ fn record_and_manifest_corruption_fail_without_deleting_payloads() {
 fn unknown_record_data_is_read_and_retained_but_future_versions_fail() {
     let directory = tempfile::tempdir().unwrap();
     let root = InstallStore::initialize(directory.path()).unwrap();
-    root.activate(prepared(&root, "tool")).unwrap();
-    let path = root.apps().join("tool/install.json");
+    let installed = root.activate(prepared(&root, "tool")).unwrap();
+    let path = installed.payload.parent().unwrap().join(RECORD_FILE);
     let mut record: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     record["custom"] = serde_json::json!({"data":"preserved"});
     fs::write(&path, serde_json::to_vec(&record).unwrap()).unwrap();
@@ -128,17 +399,28 @@ fn unknown_record_data_is_read_and_retained_but_future_versions_fail() {
 }
 
 #[test]
+/// Recover idempotently from each committed install and removal boundary.
 fn interrupted_install_and_uninstall_roll_forward_and_recovery_is_idempotent() {
     for stop in [
         Boundary::InstallIntent,
         Boundary::InstallRenamed,
+        Boundary::InstallLinked,
+        Boundary::InstallShimsPublished,
         Boundary::UninstallIntent,
+        Boundary::UninstallShimsRemoved,
+        Boundary::UninstallUnlinked,
         Boundary::UninstallRenamed,
         Boundary::UninstallPurged,
     ] {
         let directory = tempfile::tempdir().unwrap();
         let root = InstallStore::initialize(directory.path()).unwrap();
-        let result = if matches!(stop, Boundary::InstallIntent | Boundary::InstallRenamed) {
+        let result = if matches!(
+            stop,
+            Boundary::InstallIntent
+                | Boundary::InstallRenamed
+                | Boundary::InstallLinked
+                | Boundary::InstallShimsPublished
+        ) {
             root.activate_with(prepared(&root, "tool"), |point| {
                 if point == stop {
                     Err(interrupt())
@@ -161,7 +443,13 @@ fn interrupted_install_and_uninstall_roll_forward_and_recovery_is_idempotent() {
         assert!(root.journal().exists());
         assert!(root.recover().unwrap());
         assert!(!root.recover().unwrap());
-        let installed = matches!(stop, Boundary::InstallIntent | Boundary::InstallRenamed);
+        let installed = matches!(
+            stop,
+            Boundary::InstallIntent
+                | Boundary::InstallRenamed
+                | Boundary::InstallLinked
+                | Boundary::InstallShimsPublished
+        );
         assert_eq!(root.find("tool").unwrap().is_some(), installed);
     }
 }
@@ -179,9 +467,12 @@ fn uninstall_recovery_handles_a_partially_deleted_trash_directory() {
         }
     })
     .unwrap_err();
-    let trash = root.transactions().join(installed.record.generation);
-    fs::remove_file(trash.join("install.json")).unwrap();
-    fs::remove_file(trash.join("payload/tool.exe")).unwrap();
+    let trash = root.transactions().join(&installed.record.generation);
+    let selected = trash
+        .join(GENERATIONS_DIR)
+        .join(&installed.record.generation);
+    fs::remove_file(selected.join(RECORD_FILE)).unwrap();
+    fs::remove_file(selected.join("payload/tool.exe")).unwrap();
     assert!(root.recover().unwrap());
     assert!(!trash.exists());
     assert!(root.find("tool").unwrap().is_none());
@@ -197,13 +488,13 @@ fn invalid_journal_paths_and_oversized_records_never_trigger_mutation() {
         ("tool", "../outside"),
         ("tool", "txn-short"),
     ] {
-        fs::write(root.journal(), serde_json::to_vec(&serde_json::json!({"schema_version":1,"operation":"uninstall","name":name,"generation":generation})).unwrap()).unwrap();
+        fs::write(root.journal(), serde_json::to_vec(&serde_json::json!({"schema_version":STATE_SCHEMA,"operation":"uninstall","name":name,"generation":generation})).unwrap()).unwrap();
         assert!(root.recover().is_err());
         assert!(installed.prefix.exists());
         fs::remove_file(root.journal()).unwrap();
     }
     fs::write(
-        root.apps().join("tool/install.json"),
+        installed.payload.parent().unwrap().join(RECORD_FILE),
         vec![b' '; RECORD_LIMIT as usize + 1],
     )
     .unwrap();
@@ -254,7 +545,7 @@ fn recovery_preserves_conflicting_active_and_transaction_paths() {
     owned::publish_json(
         &root.journal(),
         &Journal {
-            schema_version: 1,
+            schema_version: STATE_SCHEMA,
             operation: Operation::Uninstall,
             name: "other".to_owned(),
             generation: journal.generation.clone(),
@@ -283,7 +574,13 @@ fn locked_payload_removal_fails_safely_and_recovers_after_the_handle_closes() {
         .open(package.prefix.join("tool.exe"))
         .unwrap();
     assert!(root.uninstall("tool").is_err());
-    assert!(package.prefix.exists());
+    let trash_payload = root
+        .transactions()
+        .join(&package.record.generation)
+        .join(GENERATIONS_DIR)
+        .join(&package.record.generation)
+        .join("payload/tool.exe");
+    assert!(package.payload.join("tool.exe").exists() || trash_payload.exists());
     drop(guard);
     if root.journal().exists() {
         assert!(root.recover().unwrap());
@@ -294,6 +591,7 @@ fn locked_payload_removal_fails_safely_and_recovers_after_the_handle_closes() {
 }
 
 #[test]
+/// Use real process exits to prove recovery does not depend on Rust destructors.
 fn activation_recovers_after_abrupt_exit_at_each_boundary() {
     const ROOT: &str = "DOKAN_ACTIVATION_TEST_ROOT";
     const POINT: &str = "DOKAN_ACTIVATION_TEST_POINT";
@@ -307,10 +605,10 @@ fn activation_recovers_after_abrupt_exit_at_each_boundary() {
             Ok(())
         };
         if stop.starts_with("Install") {
-            root.activate_with(prepared(&root, "tool"), checkpoint)
+            root.activate_with(prepared_commands(&root, "tool"), checkpoint)
                 .unwrap();
         } else {
-            root.activate(prepared(&root, "tool")).unwrap();
+            root.activate(prepared_commands(&root, "tool")).unwrap();
             root.uninstall_with("tool", checkpoint).unwrap();
         }
         panic!("boundary did not exit");
@@ -321,7 +619,11 @@ fn activation_recovers_after_abrupt_exit_at_each_boundary() {
     for stop in [
         Boundary::InstallIntent,
         Boundary::InstallRenamed,
+        Boundary::InstallLinked,
+        Boundary::InstallShimsPublished,
         Boundary::UninstallIntent,
+        Boundary::UninstallShimsRemoved,
+        Boundary::UninstallUnlinked,
         Boundary::UninstallRenamed,
         Boundary::UninstallPurged,
     ] {
@@ -340,10 +642,25 @@ fn activation_recovers_after_abrupt_exit_at_each_boundary() {
         );
         let root = InstallStore::open(directory.path()).unwrap();
         assert!(root.recover().unwrap());
-        assert_eq!(
-            root.find("tool").unwrap().is_some(),
-            matches!(stop, Boundary::InstallIntent | Boundary::InstallRenamed)
+        let installed = matches!(
+            stop,
+            Boundary::InstallIntent
+                | Boundary::InstallRenamed
+                | Boundary::InstallLinked
+                | Boundary::InstallShimsPublished
         );
+        assert_eq!(root.find("tool").unwrap().is_some(), installed);
+        #[cfg(windows)]
+        for alias in ["tool", "tool-alias"] {
+            assert_eq!(
+                root.shims().join(format!("{alias}.exe")).exists(),
+                installed
+            );
+            assert_eq!(
+                root.shims().join(format!("{alias}.shim")).exists(),
+                installed
+            );
+        }
     }
 }
 
