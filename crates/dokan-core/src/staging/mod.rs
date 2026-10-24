@@ -24,6 +24,8 @@ use crate::{
     verify_reader,
 };
 
+const STAGING_PREFIX: &str = ".dokan-stage-";
+
 #[derive(Debug, Clone, Copy)]
 pub struct StagingLimits {
     pub max_artifacts: usize,
@@ -429,7 +431,7 @@ pub fn stage_package(
     directory(parent)?;
     let parent = parent.canonicalize().map_err(StagingError::Input)?;
     let stage = tempfile::Builder::new()
-        .prefix(".dokan-stage-")
+        .prefix(STAGING_PREFIX)
         .tempdir_in(&parent)
         .map_err(|source| output_error("create stage in", &parent, source))?;
     let mut report = StagingReport {

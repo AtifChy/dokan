@@ -17,6 +17,8 @@ use crate::{ArtifactVerifier, VerificationError};
 use super::scheduler::Pending;
 use super::{DownloadError, DownloadedArtifact, Downloader};
 
+const DOWNLOAD_PREFIX: &str = ".dokan-download-";
+
 pub(super) enum Attempt {
     Complete(DownloadedArtifact),
     Redirect(Url),
@@ -170,7 +172,7 @@ impl Downloader {
         let root = directory.to_owned();
         let temp = tokio::task::spawn_blocking(move || {
             tempfile::Builder::new()
-                .prefix(".dokan-download-")
+                .prefix(DOWNLOAD_PREFIX)
                 .tempfile_in(root)
         })
         .await

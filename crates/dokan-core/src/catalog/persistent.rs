@@ -20,6 +20,10 @@ use std::{
 
 const ROWS: TableDefinition<&str, &[u8]> = TableDefinition::new("metadata_v1");
 const STATE: TableDefinition<&str, &[u8]> = TableDefinition::new("state");
+const SEARCH_DIR: &str = "search";
+const DATABASE_EXTENSION: &str = "redb";
+const LOCK_EXTENSION: &str = "lock";
+const CORRUPT_PREFIX: &str = "corrupt-";
 const MAX_DATABASE_BYTES: u64 = 512 * 1024 * 1024;
 const MAX_ROW_BYTES: usize = 2 * 1024 * 1024;
 const MAX_CACHE_ROWS: usize = 50_000;
@@ -282,7 +286,7 @@ fn directory(store: &BucketStore, create: bool) -> Result<PathBuf, SearchCacheEr
     if !ordinary(store.root(), true)? {
         return Err(SearchCacheError::Invalid("missing bucket root"));
     }
-    let path = store.root().join("search");
+    let path = store.root().join(SEARCH_DIR);
     if create {
         match fs::create_dir(&path) {
             Ok(()) => (),
@@ -467,7 +471,7 @@ fn rebuild(
 ) -> Result<(SearchReport, CatalogCacheStats), SearchCacheError> {
     if quarantine && ordinary(path, false)? {
         let quarantine = tempfile::Builder::new()
-            .prefix("corrupt-")
+            .prefix(CORRUPT_PREFIX)
             .tempfile_in(path.parent().unwrap())
             .map_err(|error| io_error("reserve quarantine", path, error))?
             .into_temp_path();
@@ -567,8 +571,8 @@ fn cached(
     reader: &mut Reader,
 ) -> Result<(SearchReport, CatalogCacheStats), SearchCacheError> {
     let directory = directory(store, true)?;
-    let path = directory.join(format!("{}.redb", snapshot.bucket.name));
-    let lease_path = directory.join(format!("{}.lock", snapshot.bucket.name));
+    let path = directory.join(format!("{}.{DATABASE_EXTENSION}", snapshot.bucket.name));
+    let lease_path = directory.join(format!("{}.{LOCK_EXTENSION}", snapshot.bucket.name));
     let shared = lease(&lease_path, false)?;
     let read = (|| {
         if !database_file(&path)? {
@@ -707,8 +711,8 @@ impl BucketStore {
             return Ok(());
         }
         let name = name.to_ascii_lowercase();
-        let _guard = lease(&directory.join(format!("{name}.lock")), true)?;
-        let path = directory.join(format!("{name}.redb"));
+        let _guard = lease(&directory.join(format!("{name}.{LOCK_EXTENSION}")), true)?;
+        let path = directory.join(format!("{name}.{DATABASE_EXTENSION}"));
         if ordinary(&path, false)? {
             fs::remove_file(&path).map_err(|error| io_error("remove", &path, error))?;
         }
@@ -776,7 +780,10 @@ mod tests {
             !fs::read_dir(path.parent().unwrap())
                 .unwrap()
                 .filter_map(Result::ok)
-                .any(|entry| entry.file_name().to_string_lossy().starts_with("corrupt-"))
+                .any(|entry| entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with(CORRUPT_PREFIX))
         );
         drop(database);
         assert_eq!(

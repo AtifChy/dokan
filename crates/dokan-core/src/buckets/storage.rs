@@ -7,8 +7,12 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-use super::{BucketError, BucketRecord, BucketSource, MAX_BUCKETS, checked_name, io_error};
+use super::{
+    BUCKETS_DIR, BucketError, BucketRecord, BucketSource, MAX_BUCKETS, checked_name, io_error,
+};
 
+const REGISTRY_FILE: &str = "buckets.json";
+const LOCK_FILE: &str = "buckets.lock";
 const MAX_REGISTRY_BYTES: u64 = 1024 * 1024; // 1 MiB
 
 #[derive(Serialize, Deserialize)]
@@ -77,7 +81,7 @@ pub(super) fn read(root: &Path) -> Result<Registry, BucketError> {
     }
 
     directory(root)?;
-    let path = root.join("buckets.json");
+    let path = root.join(REGISTRY_FILE);
     match metadata(&path)? {
         None => {
             return Ok(Registry::default());
@@ -144,7 +148,7 @@ pub(super) fn writer(root: &Path) -> Result<Writer, BucketError> {
         .canonicalize()
         .map_err(|e| io_error("resolve dokan root", root, e))?;
     {
-        let path = root.join("buckets");
+        let path = root.join(BUCKETS_DIR);
         match fs::create_dir(&path) {
             Ok(()) => (),
             Err(source) if source.kind() == io::ErrorKind::AlreadyExists => (),
@@ -153,8 +157,8 @@ pub(super) fn writer(root: &Path) -> Result<Writer, BucketError> {
             }
         }
     }
-    directory(&root.join("buckets"))?;
-    let path = root.join("buckets.lock");
+    directory(&root.join(BUCKETS_DIR))?;
+    let path = root.join(LOCK_FILE);
     if metadata(&path)?.is_some_and(|m| !m.is_file()) {
         return Err(BucketError::UnsafePath {
             path,
@@ -180,7 +184,7 @@ pub(super) fn writer(root: &Path) -> Result<Writer, BucketError> {
 }
 
 pub(super) fn save(root: &Path, registry: &Registry) -> Result<(), BucketError> {
-    let path = root.join("buckets.json");
+    let path = root.join(REGISTRY_FILE);
     let bytes = serde_json::to_vec_pretty(registry).map_err(|source| BucketError::Json {
         path: path.clone(),
         source,

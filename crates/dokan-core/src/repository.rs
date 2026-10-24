@@ -6,6 +6,8 @@ use std::{
 
 use crate::{Error, LoadedManifest, PackageId, PackageSpec, package::valid_component};
 
+const BUCKET_DIR: &str = "bucket";
+
 #[derive(Debug)]
 pub struct LocalBucket {
     pub(crate) name: String,
@@ -58,7 +60,7 @@ impl LocalRepository {
             return Err(Error::InvalidBucketDirectory { path: root });
         }
 
-        let nested = root.join("bucket");
+        let nested = root.join(BUCKET_DIR);
         let directory = match fs::symlink_metadata(&nested) {
             Ok(metadata) if crate::catalog::is_link(&metadata) => {
                 return Err(Error::BucketEntryLink { path: nested });

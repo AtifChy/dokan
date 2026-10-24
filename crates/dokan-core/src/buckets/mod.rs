@@ -16,6 +16,10 @@ use crate::{LocalRepository, package::valid_component};
 use storage::Registry;
 
 pub const MAX_BUCKETS: usize = 256;
+const BUCKETS_DIR: &str = "buckets";
+const CHECKOUT_DIR: &str = "checkout";
+const ADD_PREFIX: &str = ".add-";
+const REMOVE_PREFIX: &str = ".remove-";
 
 #[derive(Debug, Clone, Copy)]
 pub struct BucketLimits {
@@ -161,7 +165,7 @@ impl BucketStore {
 
     pub fn path(&self, bucket: &BucketRecord) -> PathBuf {
         match &bucket.source {
-            BucketSource::Git { .. } => self.root.join("buckets").join(&bucket.name),
+            BucketSource::Git { .. } => self.root.join(BUCKETS_DIR).join(&bucket.name),
             BucketSource::Local { path } => path.clone(),
         }
     }
@@ -179,7 +183,7 @@ impl BucketStore {
         for record in records {
             let path = self.path(record);
             if matches!(record.source, BucketSource::Git { .. }) {
-                storage::directory(&self.root.join("buckets"))?;
+                storage::directory(&self.root.join(BUCKETS_DIR))?;
                 storage::directory(&path)?;
             }
             repo.add_bucket(&record.name, path)?;
@@ -225,14 +229,14 @@ impl BucketStore {
             }
             BucketSource::Git { repository } => {
                 let repository = git::source(repository)?;
-                let destination = lease.root.join("buckets").join(&name);
+                let destination = lease.root.join(BUCKETS_DIR).join(&name);
                 storage::absent(&destination)?;
 
                 let temp = tempfile::Builder::new()
-                    .prefix(".add-")
-                    .tempdir_in(lease.root.join("buckets"))
+                    .prefix(ADD_PREFIX)
+                    .tempdir_in(lease.root.join(BUCKETS_DIR))
                     .map_err(|e| io_error("stage bucket", &destination, e))?;
-                let checkout = temp.path().join("checkout");
+                let checkout = temp.path().join(CHECKOUT_DIR);
                 git::clone(&name, &repository, &checkout, self.limits)?;
 
                 let revision = git::revision(&name, &checkout)?;
@@ -278,7 +282,7 @@ impl BucketStore {
             return Err(BucketError::LocalUpdate { name });
         }
 
-        let checkout = lease.root.join("buckets").join(&name);
+        let checkout = lease.root.join(BUCKETS_DIR).join(&name);
         storage::directory(&checkout)?;
         git::update(&name, &checkout, self.limits)?;
 
@@ -295,15 +299,15 @@ impl BucketStore {
         let index = find(&registry, &name)?;
 
         let moved = if matches!(registry.buckets[index].source, BucketSource::Git { .. }) {
-            let checkout = lease.root.join("buckets").join(&name);
+            let checkout = lease.root.join(BUCKETS_DIR).join(&name);
             storage::directory(&checkout)?;
             git::clean(&name, &checkout)?;
 
             // Both paths are canonical children of our checked, private buckets directory.
             // TempDir deletes only the checkout moved into its unique owned directory.
             let trash = tempfile::Builder::new()
-                .prefix(".remove-")
-                .tempdir_in(lease.root.join("buckets"))
+                .prefix(REMOVE_PREFIX)
+                .tempdir_in(lease.root.join(BUCKETS_DIR))
                 .map_err(|e| io_error("stage removal", &checkout, e))?;
 
             let moved_path = trash.path().join(&name);

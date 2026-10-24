@@ -10,6 +10,9 @@ use std::{
 
 use super::CacheError;
 
+const ARTIFACTS_DIR: &str = "artifacts";
+const LEASE_FILE: &str = ".lease";
+
 pub(super) fn io_error(operation: &'static str, path: &Path, source: io::Error) -> CacheError {
     CacheError::Io {
         operation,
@@ -62,7 +65,7 @@ pub(super) fn layout(root: &Path) -> Result<PathBuf, CacheError> {
     let root = root
         .canonicalize()
         .map_err(|source| io_error("canonicalize root", root, source))?;
-    let child = root.join("artifacts");
+    let child = root.join(ARTIFACTS_DIR);
     match fs::create_dir(&child) {
         Ok(()) => (),
         Err(source) if source.kind() == io::ErrorKind::AlreadyExists => (),
@@ -73,7 +76,7 @@ pub(super) fn layout(root: &Path) -> Result<PathBuf, CacheError> {
 }
 
 pub(super) fn lease(directory: &Path, exclusive: bool) -> Result<File, CacheError> {
-    let path = directory.join(".lease");
+    let path = directory.join(LEASE_FILE);
     if metadata(&path)?.is_some_and(|meta| !meta.is_file()) {
         return Err(CacheError::UnsafePath {
             path,

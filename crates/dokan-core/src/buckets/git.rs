@@ -8,6 +8,8 @@ use url::Url;
 
 use super::{BucketError, BucketLimits, io_error, storage};
 
+const GIT_DIR: &str = ".git";
+
 pub(super) fn source(repository: PathBuf) -> Result<PathBuf, BucketError> {
     if repository.is_dir() {
         return repository
@@ -101,7 +103,7 @@ pub(super) fn clone(
 
 fn open(bucket: &str, path: &Path) -> Result<Repository, BucketError> {
     // Managed clones must not redirect metadata or workspace operations elsewhere.
-    storage::directory(&path.join(".git"))?;
+    storage::directory(&path.join(GIT_DIR))?;
 
     let repo = Repository::open(path).map_err(|source| BucketError::Git {
         bucket: bucket.to_owned(),
