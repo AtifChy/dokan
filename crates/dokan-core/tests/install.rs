@@ -198,24 +198,34 @@ async fn a_failed_artifact_blocks_its_package_but_independent_packages_and_cache
 }
 
 #[tokio::test]
+/// Reject unsupported fields before transfer and retain the precise field names.
 async fn unsupported_required_behavior_and_extensions_fail_before_requests() {
     let server = Server::start(Vec::new()).await;
     let fixtures = tempfile::tempdir().unwrap();
     let root_dir = tempfile::tempdir().unwrap();
     let root = InstallStore::initialize(root_dir.path()).unwrap();
     let requirements = [
-        json!({"depends":"dependency"}),
-        json!({"bin":"tool.exe"}),
-        json!({"persist":"data"}),
-        json!({"post_install":"throw 'must never execute'"}),
-        json!({"pre_uninstall":"throw 'must never execute'"}),
-        json!({"env_add_path":"bin"}),
-        json!({"cookie":{"secret":"value"}}),
-        json!({"notes":"$dir"}),
-        json!({"custom_required_action":true}),
+        (json!({"depends":"dependency"}), Some("depends")),
+        (json!({"bin":"tool.exe"}), None),
+        (json!({"persist":"data"}), Some("persist")),
+        (
+            json!({"post_install":"throw 'must never execute'"}),
+            Some("post_install"),
+        ),
+        (
+            json!({"pre_uninstall":"throw 'must never execute'"}),
+            Some("pre_uninstall"),
+        ),
+        (json!({"env_add_path":"bin"}), Some("env_add_path")),
+        (json!({"cookie":{"secret":"value"}}), Some("cookie")),
+        (json!({"notes":"$dir"}), Some("notes")),
+        (
+            json!({"custom_required_action":true}),
+            Some("custom_required_action"),
+        ),
     ];
     let mut paths = Vec::new();
-    for (index, requirement) in requirements.into_iter().enumerate() {
+    for (index, (requirement, _)) in requirements.iter().enumerate() {
         let mut doc = json!({"version":"1","url":server.url("/tool.exe")});
         doc.as_object_mut()
             .unwrap()
@@ -230,10 +240,52 @@ async fn unsupported_required_behavior_and_extensions_fail_before_requests() {
         .install(&root, paths, &CancellationToken::new())
         .await
         .unwrap();
+    for (result, (_, field)) in results.into_iter().zip(requirements) {
+        if let Some(field) = field {
+            assert!(
+                matches!(result.result, Err(InstallError::UnsupportedFeatures { fields }) if fields == [field])
+            );
+        } else {
+            assert!(matches!(
+                result.result,
+                Err(InstallError::Unsupported { .. })
+            ));
+        }
+    }
+    assert_eq!(server.requests.load(Ordering::SeqCst), 0);
+    assert!(root.list().unwrap().is_empty());
+}
+
+/// Combine actual recipe blockers while honoring selected-architecture property fallback.
+#[tokio::test]
+async fn unsupported_features_follow_effective_fields_without_other_architecture_requirements() {
+    let server = Server::start(Vec::new()).await;
+    let fixture = tempfile::tempdir().unwrap();
+    let root = InstallStore::initialize(&fixture.path().join("state")).unwrap();
+    let path = manifest(
+        fixture.path(),
+        "bat",
+        json!({
+            "version":"1", "url":server.url("/tool.exe"), "bin":"bat.exe",
+            "pre_install":"throw 'private-hook'", "persist":["config", "themes"],
+            "env_set":{"BAT_CONFIG_DIR":"$dir"}, "innosetup":true,
+            "architecture":{
+                "64bit":{"innosetup":false, "env_set":{}},
+                "32bit":{"post_install":"throw 'unselected'", "installer":{"script":"throw 'unselected'"}}
+            }
+        }),
+    );
+    let results = installer(CacheMode::Use)
+        .install(&root, vec![path], &CancellationToken::new())
+        .await
+        .unwrap();
+    let error = results.into_iter().next().unwrap().result.unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "unsupported features: pre_install, persist, env_set"
+    );
     assert!(
-        results
-            .iter()
-            .all(|result| matches!(result.result, Err(InstallError::Unsupported { .. })))
+        matches!(error, InstallError::UnsupportedFeatures { fields } if fields == ["pre_install", "persist", "env_set"])
     );
     assert_eq!(server.requests.load(Ordering::SeqCst), 0);
     assert!(root.list().unwrap().is_empty());

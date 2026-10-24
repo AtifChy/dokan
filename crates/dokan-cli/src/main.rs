@@ -14,6 +14,7 @@ mod inspect;
 mod logging;
 mod root;
 
+/// Render unreported errors and preserve failure status after per-package reporting.
 fn main() -> ExitCode {
     let cli = Cli::parse();
     match logging::init()
@@ -22,6 +23,7 @@ fn main() -> ExitCode {
     {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) if error.is_broken_pipe() => ExitCode::SUCCESS,
+        Err(CliError::Partial { .. }) => ExitCode::FAILURE,
         Err(error) => {
             eprintln!("error: {error}");
             ExitCode::FAILURE

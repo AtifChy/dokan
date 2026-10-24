@@ -43,6 +43,8 @@ pub enum InstallError {
     State(#[from] StateError),
     #[error("unsupported portable recipe: {reason}")]
     Unsupported { reason: &'static str },
+    #[error("unsupported features: {}", fields.join(", "))]
+    UnsupportedFeatures { fields: Vec<String> },
     #[error("duplicate installation name '{name}' in this batch")]
     Duplicate { name: String },
     #[error("invalid install options: {reason}")]
@@ -110,6 +112,69 @@ impl Source {
     }
 }
 
+/// Identify unsupported fields from the selected architecture without evaluating recipe data.
+fn unsupported_fields(loaded: &LoadedManifest, plan: &InstallPlan<'_>) -> Vec<String> {
+    let manifest = loaded.manifest();
+    let root = &manifest.installation;
+    let overrides = manifest.architecture.get(&plan.architecture);
+    let present = |select: fn(&crate::manifest::InstallFields) -> bool| {
+        overrides.is_some_and(select) || select(root)
+    };
+    let mut fields: Vec<_> = [
+        ("depends", !plan.dependencies.is_empty()),
+        (
+            "pre_install",
+            present(|fields| fields.pre_install.is_some()),
+        ),
+        (
+            "post_install",
+            present(|fields| fields.post_install.is_some()),
+        ),
+        (
+            "pre_uninstall",
+            present(|fields| fields.pre_uninstall.is_some()),
+        ),
+        (
+            "post_uninstall",
+            present(|fields| fields.post_uninstall.is_some()),
+        ),
+        ("installer", present(|fields| fields.installer.is_some())),
+        (
+            "uninstaller",
+            present(|fields| fields.uninstaller.is_some()),
+        ),
+        ("persist", manifest.persist.is_some()),
+        (
+            "env_add_path",
+            present(|fields| fields.env_add_path.is_some()),
+        ),
+        ("env_set", present(|fields| fields.env_set.is_some())),
+        ("shortcuts", present(|fields| fields.shortcuts.is_some())),
+        ("psmodule", manifest.psmodule.is_some()),
+        ("innosetup", plan.extraction.innosetup),
+        (
+            "cookie",
+            manifest
+                .cookie
+                .as_ref()
+                .is_some_and(|value| !value.is_empty()),
+        ),
+        (
+            "notes",
+            manifest
+                .notes
+                .as_ref()
+                .is_some_and(|value| !value.as_slice().is_empty()),
+        ),
+    ]
+    .into_iter()
+    .filter(|(_, required)| *required)
+    .map(|(field, _)| field.to_owned())
+    .collect();
+    fields.extend(plan.unknown_fields.iter().cloned());
+    fields
+}
+
 /// Reject required operations that this executor cannot perform before starting transfers.
 fn supported(loaded: &LoadedManifest, plan: &InstallPlan<'_>) -> Result<(), InstallError> {
     if !crate::package::valid_component(loaded.name()) {
@@ -118,10 +183,9 @@ fn supported(loaded: &LoadedManifest, plan: &InstallPlan<'_>) -> Result<(), Inst
         }
         .into());
     }
-    if !plan.dependencies.is_empty() {
-        return Err(InstallError::Unsupported {
-            reason: "dependency execution is not supported in the portable v1 path",
-        });
+    let fields = unsupported_fields(loaded, plan);
+    if !fields.is_empty() {
+        return Err(InstallError::UnsupportedFeatures { fields });
     }
     if plan
         .required_capabilities
@@ -129,32 +193,7 @@ fn supported(loaded: &LoadedManifest, plan: &InstallPlan<'_>) -> Result<(), Inst
         .any(|capability| *capability != RequiredCapability::Shims)
     {
         return Err(InstallError::Unsupported {
-            reason: "hooks, installers, persistence, environment, shortcuts or module integration are required",
-        });
-    }
-    if !plan.unknown_fields.is_empty() {
-        return Err(InstallError::Unsupported {
-            reason: "unknown recipe extensions require an explicit execution policy",
-        });
-    }
-    if loaded
-        .manifest()
-        .cookie
-        .as_ref()
-        .is_some_and(|cookies| !cookies.is_empty())
-    {
-        return Err(InstallError::Unsupported {
-            reason: "manifest cookie mapping is not implemented",
-        });
-    }
-    if loaded
-        .manifest()
-        .notes
-        .as_ref()
-        .is_some_and(|notes| !notes.as_slice().is_empty())
-    {
-        return Err(InstallError::Unsupported {
-            reason: "installation-time notes and substitutions are not implemented",
+            reason: "recipe requires unsupported installation behavior",
         });
     }
     Ok(())
@@ -531,7 +570,7 @@ impl PortableInstaller {
                 tracing::debug!(
                     succeeded,
                     failed = outcomes.len() - succeeded,
-                    "Installation complete"
+                    "Installation finished"
                 );
             }
             Ok::<_, InstallError>(outcomes)

@@ -22,6 +22,7 @@ fn cli(args: &[&std::ffi::OsStr]) -> Output {
         .env_remove("DOKAN_ROOT")
         .env_remove("LOCALAPPDATA")
         .env_remove("USERPROFILE")
+        .env_remove("RUST_LOG")
         .output()
         .unwrap()
 }
@@ -193,6 +194,116 @@ async fn cli_reports_partial_failure_and_preserves_independent_installations() {
     ]);
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stdout).contains("Uninstalled good"));
+    assert!(success(cli(&["--root".as_ref(), root.as_os_str(), "list".as_ref()])).is_empty());
+    server.abort();
+}
+
+/// Report requested names and exact blockers without transfer or repeated failure summaries.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cli_reports_recipe_blockers_by_operand_and_keeps_manifest_paths_in_debug_logs() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!(
+        "http://{}/bat.zip?private-token",
+        listener.local_addr().unwrap()
+    );
+    let requests = Arc::new(AtomicUsize::new(0));
+    let hits = Arc::clone(&requests);
+    let server = tokio::spawn(async move {
+        axum::serve(
+            listener,
+            axum::Router::new().fallback(move || {
+                hits.fetch_add(1, Ordering::SeqCst);
+                async { "must not download" }
+            }),
+        )
+        .await
+        .unwrap()
+    });
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path().join("root");
+    let recipes = fixture.path().join("private recipes");
+    fs::create_dir(&recipes).unwrap();
+    let manifest = source(
+        &recipes,
+        "bat",
+        json!({
+            "version":"1", "url":url, "bin":"bat.exe",
+            "pre_install":"throw 'private-hook'", "persist":["config", "themes"],
+            "env_set":{"BAT_CONFIG_DIR":"$dir"}
+        }),
+    );
+    success(cli(&[
+        "--root".as_ref(),
+        root.as_os_str(),
+        "bucket".as_ref(),
+        "add".as_ref(),
+        "main".as_ref(),
+        recipes.as_os_str(),
+        "--local".as_ref(),
+    ]));
+    for label in ["bat", "main/bat"] {
+        let output = cli(&[
+            "--root".as_ref(),
+            root.as_os_str(),
+            "install".as_ref(),
+            label.as_ref(),
+        ]);
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty());
+        assert_eq!(
+            String::from_utf8(output.stderr).unwrap().trim(),
+            format!("{label}: unsupported features: pre_install, persist, env_set")
+        );
+    }
+    let output = cli(&[
+        "--root".as_ref(),
+        root.as_os_str(),
+        "install".as_ref(),
+        "bat".as_ref(),
+        "main/bat".as_ref(),
+    ]);
+    assert!(!output.status.success());
+    assert_eq!(
+        String::from_utf8(output.stderr)
+            .unwrap()
+            .lines()
+            .collect::<Vec<_>>(),
+        [
+            "bat: unsupported features: pre_install, persist, env_set",
+            "main/bat: unsupported features: pre_install, persist, env_set",
+        ]
+    );
+    let output = Command::new(env!("CARGO_BIN_EXE_dokan"))
+        .args([
+            "--root".as_ref(),
+            root.as_os_str(),
+            "install".as_ref(),
+            "bat".as_ref(),
+        ])
+        .env("RUST_LOG", "debug")
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let logs = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        logs.contains(&format!("manifest={}", manifest.display())),
+        "{logs}"
+    );
+    assert!(logs.contains("Installation finished"), "{logs}");
+    assert!(
+        logs.contains("succeeded=0") && logs.contains("failed=1"),
+        "{logs}"
+    );
+    for absent in [
+        "Starting downloads",
+        "Installation complete",
+        "package operations failed",
+        "private-token",
+        "private-hook",
+    ] {
+        assert!(!logs.contains(absent), "{absent}: {logs}");
+    }
+    assert_eq!(requests.load(Ordering::SeqCst), 0);
     assert!(success(cli(&["--root".as_ref(), root.as_os_str(), "list".as_ref()])).is_empty());
     server.abort();
 }

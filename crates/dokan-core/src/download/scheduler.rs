@@ -30,7 +30,6 @@ impl Downloader {
         directory: &Path,
         cancel: &CancellationToken,
     ) -> Result<Vec<DownloadResult>, DownloadSetupError> {
-        tracing::debug!(artifacts = requests.len(), "Starting downloads");
         if requests.len() > self.options.max_artifacts {
             return Err(DownloadSetupError::TooManyArtifacts {
                 actual: requests.len(),
@@ -40,6 +39,7 @@ impl Downloader {
         if requests.is_empty() {
             return Ok(Vec::new());
         }
+        tracing::debug!(artifacts = requests.len(), "Starting downloads");
         if cancel.is_cancelled() {
             return Ok((0..requests.len())
                 .map(|index| DownloadResult {

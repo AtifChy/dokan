@@ -104,17 +104,21 @@ pub(crate) fn install(path: Option<PathBuf>, args: InstallArgs) -> Result<(), Cl
     // The shared resolver moves loaded manifests into the engine. Preserve
     // independent operands even when another requested package is missing.
     let mut recipes = Vec::new();
+    let mut labels = Vec::new();
     let mut rejected = Vec::new();
 
     for app in args.apps {
         match super::discover::recipe(Some(path.clone()), &app) {
-            Ok(recipe) => recipes.push((recipe.path, recipe.manifest)),
+            Ok(recipe) => {
+                labels.push(app);
+                recipes.push((recipe.path, recipe.manifest));
+            }
             Err(error) => rejected.push((app, error)),
         }
     }
     if recipes.is_empty() {
         for (app, error) in &rejected {
-            eprintln!("{}: {error}", dunce::simplified(Path::new(app)).display());
+            eprintln!("{}: {error}", app.display());
         }
         return Err(CliError::Partial {
             count: rejected.len(),
@@ -158,6 +162,13 @@ pub(crate) fn install(path: Option<PathBuf>, args: InstallArgs) -> Result<(), Cl
         outcome
     })?;
 
+    if results.len() != labels.len() {
+        return Err(dokan_core::InstallError::InputState(
+            "installation result count does not match requests",
+        )
+        .into());
+    }
+
     // Finish authorized work before reporting output (including broken pipes).
     let mut stdout = io::stdout().lock();
     let mut stderr = io::stderr().lock();
@@ -165,13 +176,9 @@ pub(crate) fn install(path: Option<PathBuf>, args: InstallArgs) -> Result<(), Cl
 
     let report = (|| -> io::Result<()> {
         for (app, error) in rejected {
-            writeln!(
-                stderr,
-                "{}: {error}",
-                dunce::simplified(Path::new(&app)).display()
-            )?;
+            writeln!(stderr, "{}: {error}", app.display())?;
         }
-        for result in results {
+        for (label, result) in labels.into_iter().zip(results) {
             match result.result {
                 Ok(package) => {
                     writeln!(
@@ -205,11 +212,12 @@ pub(crate) fn install(path: Option<PathBuf>, args: InstallArgs) -> Result<(), Cl
                     }
                 }
                 Err(error) => {
-                    writeln!(
-                        stderr,
-                        "{}: {error}",
-                        dunce::simplified(&result.manifest).display()
-                    )?;
+                    tracing::debug!(
+                        package = %label.display(),
+                        manifest = %dunce::simplified(&result.manifest).display(),
+                        "Installation failed"
+                    );
+                    writeln!(stderr, "{}: {error}", label.display())?;
                 }
             }
         }
@@ -249,16 +257,8 @@ pub(crate) fn uninstall(path: Option<PathBuf>, args: UninstallArgs) -> Result<()
     let report = (|| -> io::Result<()> {
         for (app, result) in outcomes {
             match result {
-                Ok(()) => writeln!(
-                    stdout,
-                    "Uninstalled {}",
-                    dunce::simplified(Path::new(&app)).display()
-                )?,
-                Err(error) => writeln!(
-                    stderr,
-                    "{}: {error}",
-                    dunce::simplified(Path::new(&app)).display()
-                )?,
+                Ok(()) => writeln!(stdout, "Uninstalled {}", app.display())?,
+                Err(error) => writeln!(stderr, "{}: {error}", app.display())?,
             }
         }
         Ok(())

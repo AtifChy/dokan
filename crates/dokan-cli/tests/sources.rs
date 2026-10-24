@@ -16,6 +16,7 @@ fn run(root: &Path, args: &[&OsStr]) -> Output {
         .args(args)
         // Native bucket operations must work without Git installed/on PATH.
         .env("PATH", "")
+        .env_remove("RUST_LOG")
         .output()
         .unwrap()
 }
@@ -93,15 +94,21 @@ fn windows_paths_are_readable_without_changing_recipe_or_machine_paths() {
     let installed = cli(&root, &["install", "local/tool"]);
     assert!(!installed.status.success());
     let error = String::from_utf8(installed.stderr).unwrap();
-    assert!(error.contains("unsupported portable recipe"), "{error}");
-    assert!(error.contains(&manifest.display().to_string()), "{error}");
+    assert!(
+        error.contains("local/tool: unsupported features: post_install, literal"),
+        "{error}"
+    );
+    assert!(!error.contains(&manifest.display().to_string()), "{error}");
     assert!(!error.contains(r"\\?\"));
     let missing = source.canonicalize().unwrap().join("missing.json");
     let rejected = run(&root, &["install".as_ref(), missing.as_os_str()]);
     assert!(!rejected.status.success());
     let error = String::from_utf8(rejected.stderr).unwrap();
     assert!(error.contains("missing.json"), "{error}");
-    assert!(!error.contains(r"\\?\"), "{error}");
+    assert!(
+        error.starts_with(&format!("{}:", missing.display())),
+        "{error}"
+    );
 }
 
 fn commit(repo: &Repository, version: &str) {
