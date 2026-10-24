@@ -9,6 +9,7 @@ mod install;
 pub mod manifest;
 mod package;
 mod plan;
+mod process;
 mod repository;
 mod resolve;
 mod staging;
@@ -45,6 +46,10 @@ pub use manifest::{
 };
 pub use package::{PackageId, PackageSpec};
 pub use plan::{ArchiveExtraction, ArtifactPlan, ExtractionPlan, InstallPlan, RequiredCapability};
+pub use process::{
+    CapturedOutput, ProcessCommand, ProcessError, ProcessFailure, ProcessLimits, ProcessOutput,
+    ProcessStream, run_process,
+};
 pub use repository::{LoadedPackage, LocalBucket, LocalRepository, ResolvedPackage};
 pub use resolve::{ResolutionLimits, ResolvedGraph, ResolvedPlan};
 pub use staging::{StagedPackage, StagingError, StagingLimits, StagingReport, stage_package};
