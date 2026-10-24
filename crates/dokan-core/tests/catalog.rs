@@ -31,6 +31,30 @@ fn binary_stems_filenames_and_aliases_match_without_duplicate_results() {
 }
 
 #[test]
+fn search_never_matches_file_extensions_of_binaries() {
+    let fixture = TempDir::new().unwrap();
+    write(
+        &fixture.path().join("pkg.json"),
+        r#"{"version":"1","bin":["tool.exe","tool.bat"]}"#,
+    );
+    let mut repository = LocalRepository::new();
+    repository.add_bucket("main", fixture.path()).unwrap();
+    assert!(
+        repository
+            .search(Some("^bat$"), CatalogLimits::default())
+            .unwrap()
+            .matches
+            .is_empty()
+    );
+    let result = repository
+        .search(Some("^tool$"), CatalogLimits::default())
+        .unwrap();
+    assert!(result.errors.is_empty());
+    assert_eq!(result.matches.len(), 1);
+    assert_eq!(result.matches[0].binaries, ["tool.exe", "tool.bat"]);
+}
+
+#[test]
 fn pattern_length_and_nesting_limits_fail_without_initializing_storage() {
     let repository = LocalRepository::new();
     assert!(matches!(
@@ -113,7 +137,6 @@ fn search_handles_modern_legacy_nested_recipes_and_registration_priority() {
     for pattern in [
         "^RIPGREP$",
         "^main/ripgrep$",
-        "fast TEXT",
         "^rg$",
         "^find-text$",
         "rg-arm",
@@ -176,13 +199,7 @@ fn search_does_not_load_or_validate_installation_recipes() {
     let mut repository = LocalRepository::new();
     repository.add_bucket("main", fixture.path()).unwrap();
     assert!(repository.load(&"tool".parse().unwrap()).is_err());
-    for query in [
-        None,
-        Some("^tool$"),
-        Some("Find this"),
-        Some("^my-alias$"),
-        Some("^arm-tool$"),
-    ] {
+    for query in [None, Some("^tool$"), Some("^my-alias$"), Some("^arm-tool$")] {
         let report = repository.search(query, CatalogLimits::default()).unwrap();
         assert!(report.errors.is_empty(), "{query:?}: {:?}", report.errors);
         assert_eq!(report.matches.len(), 1);

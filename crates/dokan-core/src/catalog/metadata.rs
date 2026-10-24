@@ -93,7 +93,7 @@ impl Fields {
                 Binary::Alias(name) => (name, name.as_str()),
             };
 
-            if (regex.is_match(name) || regex.is_match(target)) && !result.contains(name) {
+            if (regex.is_match(target)) && !result.contains(name) {
                 result.push(name.clone());
             }
         }
@@ -105,10 +105,6 @@ impl Fields {
         let binaries = self.matching_binaries(regex);
         if regex.is_match(location.id.name())
             || regex.is_match(&location.id.to_string())
-            || self
-                .description
-                .as_deref()
-                .is_some_and(|text| regex.is_match(text))
             || !binaries.is_empty()
         {
             Some(SearchMatch {
