@@ -1,0 +1,47 @@
+mod bucket;
+mod discover;
+mod install;
+
+pub(crate) use bucket::{bucket, refresh};
+pub(crate) use discover::{cat, info, search};
+pub(crate) use install::{install, list, prefix, uninstall};
+
+use crate::error::CliError;
+use dokan_core::{BucketStore, CatalogLimits};
+use std::io::{self, Write};
+
+fn complete(report: Result<(), CliError>, failure: Option<CliError>) -> Result<(), CliError> {
+    if let Err(error) = report
+        && (!error.is_broken_pipe() || failure.is_none())
+    {
+        return Err(error);
+    }
+    failure.map_or(Ok(()), Err)
+}
+
+fn refresh_catalog(store: &BucketStore, name: &str) -> Vec<String> {
+    match store.refresh_search_cache(name, CatalogLimits::default()) {
+        Ok(cached) => cached
+            .notices
+            .into_iter()
+            .chain(
+                cached
+                    .report
+                    .errors
+                    .into_iter()
+                    .map(|error| error.to_string()),
+            )
+            .collect(),
+        Err(error) => vec![format!(
+            "bucket operation succeeded, but search cache refresh failed: {error}"
+        )],
+    }
+}
+
+fn warnings(notices: Vec<String>) -> Result<(), io::Error> {
+    let mut stderr = io::stderr().lock();
+    for notice in notices {
+        writeln!(stderr, "warning: {notice}")?;
+    }
+    Ok(())
+}

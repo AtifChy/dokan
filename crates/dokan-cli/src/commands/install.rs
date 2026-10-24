@@ -1,0 +1,277 @@
+use std::{
+    env::consts,
+    ffi::OsStr,
+    fs,
+    io::{self, Write},
+    path::{Path, PathBuf},
+};
+
+use dokan_core::{
+    CacheMode, CancellationToken, InstallOptions, InstallStore, PortableInstaller, StateError,
+    VerificationPolicy,
+};
+
+use crate::{
+    cli::{AppArgs, InstallArgs, UninstallArgs},
+    error::CliError,
+};
+
+const APPS_DIR: &str = "apps";
+
+fn root(path: Option<PathBuf>) -> Result<InstallStore, CliError> {
+    let selected = crate::root::path(path)?;
+    ordinary_root(&selected, false)?;
+    Ok(InstallStore::open(&selected.join(APPS_DIR))?)
+}
+
+fn text(value: &OsStr) -> Result<&str, CliError> {
+    value.to_str().ok_or(CliError::NonTextPackageName)
+}
+
+// The namespace parent is explicit/private and must not redirect filesystem
+// effects through an existing junction. Initialization creates only a leaf.
+fn ordinary_root(path: &Path, create: bool) -> Result<(), CliError> {
+    if create {
+        match fs::create_dir(path) {
+            Ok(()) => (),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => (),
+            Err(error) => return Err(error.into()),
+        }
+    }
+
+    let metadata = fs::symlink_metadata(path)?;
+
+    #[cfg(windows)]
+    let link = {
+        use std::os::windows::fs::MetadataExt;
+        metadata.file_attributes() & 0x400 == 0x400
+    };
+    #[cfg(not(windows))]
+    let link = metadata.file_type().is_symlink();
+
+    if !metadata.is_dir() || link {
+        return Err(StateError::Invalid {
+            path: path.to_owned(),
+            reason: "expected an ordinary dokan root directory",
+        }
+        .into());
+    }
+
+    Ok(())
+}
+
+pub(crate) fn install(path: Option<PathBuf>, args: InstallArgs) -> Result<(), CliError> {
+    if args.global {
+        return Err(CliError::UnsupportedOption("--global"));
+    }
+    if args.independent {
+        return Err(CliError::UnsupportedOption("--independent"));
+    }
+
+    let path = crate::root::path(path)?;
+    // Default is this binary's target, not a claim of host/emulation detection.
+    let architecture = match args.arch {
+        Some(architecture) => architecture.into(),
+        None => match consts::ARCH {
+            "x86_64" => dokan_core::Architecture::X64,
+            "x86" => dokan_core::Architecture::X86,
+            "aarch64" => dokan_core::Architecture::Arm64,
+            _ => {
+                return Err(CliError::UnsupportedOption(
+                    "automatic architecture. Specify --arch explicitly.",
+                ));
+            }
+        },
+    };
+
+    let mut options = InstallOptions::new(architecture);
+    options.cache = if args.no_cache {
+        CacheMode::Bypass
+    } else {
+        CacheMode::Use
+    };
+    options.verification = if args.skip_hash_check {
+        VerificationPolicy::Skip
+    } else {
+        VerificationPolicy::Check
+    };
+
+    // There is no automatic self-update in this slice. --no-update-scoop has
+    // its requested suppressive behavior without invoking an updater.
+    // The shared resolver moves loaded manifests into the engine. Preserve
+    // independent operands even when another requested package is missing.
+    let mut recipes = Vec::new();
+    let mut rejected = Vec::new();
+
+    for app in args.apps {
+        match super::discover::recipe(Some(path.clone()), &app) {
+            Ok(recipe) => recipes.push((recipe.path, recipe.manifest)),
+            Err(error) => rejected.push((app, error)),
+        }
+    }
+    if recipes.is_empty() {
+        for (app, error) in &rejected {
+            eprintln!("{}: {error}", app.to_string_lossy());
+        }
+        return Err(CliError::Partial {
+            count: rejected.len(),
+        });
+    }
+
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+
+    let results = runtime.block_on(async move {
+        let cancel = CancellationToken::new();
+        let signal_cancel = cancel.clone();
+
+        let signal = tokio::spawn(async move {
+            if tokio::signal::ctrl_c().await.is_ok() {
+                signal_cancel.cancel();
+            }
+        });
+
+        tokio::task::yield_now().await;
+
+        let outcome = async {
+            let root = tokio::task::spawn_blocking(move || {
+                ordinary_root(&path, true)?;
+                InstallStore::initialize(&path.join(APPS_DIR)).map_err(CliError::from)
+            })
+            .await??;
+
+            let mut installer = PortableInstaller::new(options)?;
+            installer
+                .install_loaded(&root, recipes, &cancel)
+                .await
+                .map_err(CliError::from)
+        }
+        .await;
+
+        signal.abort();
+        let _ = signal.await;
+
+        outcome
+    })?;
+
+    // Finish authorized work before reporting output (including broken pipes).
+    let mut stdout = io::stdout().lock();
+    let mut stderr = io::stderr().lock();
+    let failures = rejected.len() + results.iter().filter(|item| item.result.is_err()).count();
+
+    let report = (|| -> io::Result<()> {
+        for (app, error) in rejected {
+            writeln!(stderr, "{}: {error}", app.to_string_lossy())?;
+        }
+        for result in results {
+            match result.result {
+                Ok(package) => {
+                    writeln!(
+                        stdout,
+                        "Installed {} {}",
+                        package.record.name, package.record.version
+                    )?;
+                    for (index, reason) in package.record.unverified_artifacts {
+                        writeln!(
+                            stderr,
+                            "warning: {} download {} is unverified: {}",
+                            package.record.name,
+                            index + 1,
+                            match reason {
+                                dokan_core::UnverifiedReason::MissingHash => "no hash was supplied",
+                                dokan_core::UnverifiedReason::Nightly => "nightly build",
+                                dokan_core::UnverifiedReason::ExplicitSkip =>
+                                    "hash checking was explicitly skipped",
+                            }
+                        )?;
+                    }
+                    for notice in package.notices {
+                        writeln!(stderr, "warning: {notice}")?
+                    }
+                }
+                Err(error) => {
+                    writeln!(stderr, "{}: {error}", result.manifest.display())?;
+                }
+            }
+        }
+
+        Ok(())
+    })();
+
+    super::complete(
+        report.map_err(CliError::from),
+        (failures > 0).then_some(CliError::Partial { count: failures }),
+    )
+}
+
+pub(crate) fn uninstall(path: Option<PathBuf>, args: UninstallArgs) -> Result<(), CliError> {
+    if args.global {
+        return Err(CliError::UnsupportedOption("--global"));
+    }
+
+    // Portable v1 rejects persist/integration at install time. Purge therefore
+    // removes the same complete owned package tree. no external data exists.
+    let root = root(path)?;
+    let mut outcomes = Vec::new();
+
+    for app in args.apps {
+        let result = text(&app).and_then(|name| root.uninstall(name).map_err(CliError::from));
+        outcomes.push((app, result));
+    }
+
+    let mut stdout = io::stdout().lock();
+    let mut stderr = io::stderr().lock();
+
+    let failures = outcomes
+        .iter()
+        .filter(|(_, result)| result.is_err())
+        .count();
+    let report = (|| -> io::Result<()> {
+        for (app, result) in outcomes {
+            match result {
+                Ok(()) => writeln!(stdout, "Uninstalled {}", app.to_string_lossy())?,
+                Err(error) => writeln!(stderr, "{}: {error}", app.to_string_lossy())?,
+            }
+        }
+        Ok(())
+    })();
+
+    super::complete(
+        report.map_err(CliError::from),
+        (failures > 0).then_some(CliError::Partial { count: failures }),
+    )
+}
+
+pub(crate) fn list(path: Option<PathBuf>, query: Option<String>) -> Result<(), CliError> {
+    let installed = root(path)?.list()?;
+    let query = query
+        .map(|query| query.to_ascii_lowercase())
+        .unwrap_or_default();
+    let mut stdout = io::stdout().lock();
+
+    for package in installed {
+        if package.record.name.contains(&query) {
+            writeln!(
+                stdout,
+                "{}\t{}\t{}",
+                package.record.name,
+                package.record.version,
+                package.record.architecture.as_str()
+            )?;
+        }
+    }
+
+    Ok(())
+}
+
+pub(crate) fn prefix(path: Option<PathBuf>, args: AppArgs) -> Result<(), CliError> {
+    let name = text(&args.app)?;
+    let package = root(path)?
+        .find(name)?
+        .ok_or_else(|| StateError::NotInstalled {
+            name: name.to_owned(),
+        })?;
+    writeln!(io::stdout().lock(), "{}", package.prefix.display())?;
+    Ok(())
+}

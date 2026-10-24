@@ -1,0 +1,287 @@
+use serde_json::json;
+use sha2::Digest;
+use std::{
+    fs,
+    io::{Cursor, Write},
+    path::{Path, PathBuf},
+    process::{Command, Output},
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+};
+
+fn cli(args: &[&std::ffi::OsStr]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_dokan"))
+        .args(args)
+        // Child-only standard proxy inputs leave this test's environment unchanged.
+        .env("NO_PROXY", "*")
+        .env_remove("HTTP_PROXY")
+        .env_remove("HTTPS_PROXY")
+        .env_remove("ALL_PROXY")
+        .env_remove("DOKAN_ROOT")
+        .env_remove("LOCALAPPDATA")
+        .env_remove("USERPROFILE")
+        .output()
+        .unwrap()
+}
+fn success(output: Output) -> String {
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).unwrap()
+}
+fn source(parent: &Path, name: &str, doc: serde_json::Value) -> PathBuf {
+    let path = parent.join(format!("{name}.json"));
+    fs::write(&path, serde_json::to_vec(&doc).unwrap()).unwrap();
+    path
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cli_install_list_prefix_uninstall_and_offline_reinstall_complete_the_portable_path() {
+    let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    writer
+        .start_file("release/tool.exe", zip::write::SimpleFileOptions::default())
+        .unwrap();
+    writer.write_all(b"inert payload").unwrap();
+    let bytes = writer.finish().unwrap().into_inner();
+    let hash = hex::encode(sha2::Sha256::digest(&bytes));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/app.zip", listener.local_addr().unwrap());
+    let count = Arc::new(AtomicUsize::new(0));
+    let hits = Arc::clone(&count);
+    let app = axum::Router::new().fallback(move || {
+        hits.fetch_add(1, Ordering::SeqCst);
+        let bytes = bytes.clone();
+        async move { bytes }
+    });
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path().join("root");
+    let manifest = source(
+        fixture.path(),
+        "portable",
+        json!({"version":"1","url":url,"hash":hash,"extract_dir":"release"}),
+    );
+    let recipes = fixture.path().join("recipes");
+    fs::create_dir(&recipes).unwrap();
+    fs::copy(&manifest, recipes.join("portable.json")).unwrap();
+    success(cli(&[
+        "--root".as_ref(),
+        root.as_os_str(),
+        "bucket".as_ref(),
+        "add".as_ref(),
+        "local".as_ref(),
+        recipes.as_os_str(),
+        "--local".as_ref(),
+    ]));
+    let catalog = success(cli(&[
+        "--root".as_ref(),
+        root.as_os_str(),
+        "search".as_ref(),
+        "portable".as_ref(),
+        "--json".as_ref(),
+    ]));
+    assert!(catalog.contains("portable"));
+    let installed = success(cli(&[
+        "--root".as_ref(),
+        root.as_os_str(),
+        "install".as_ref(),
+        "local/portable".as_ref(),
+        "--arch".as_ref(),
+        "64bit".as_ref(),
+    ]));
+    assert!(installed.contains("Installed portable 1"));
+    let listing = success(cli(&["list".as_ref(), "--root".as_ref(), root.as_os_str()]));
+    assert_eq!(listing, "portable\t1\t64bit\n");
+    assert!(
+        success(cli(&[
+            "--root".as_ref(),
+            root.as_os_str(),
+            "list".as_ref(),
+            "nonmatching".as_ref()
+        ]))
+        .is_empty()
+    );
+    let prefix = success(cli(&[
+        "--root".as_ref(),
+        root.as_os_str(),
+        "prefix".as_ref(),
+        "portable".as_ref(),
+    ]));
+    let prefix = PathBuf::from(prefix.trim());
+    assert_eq!(fs::read(prefix.join("tool.exe")).unwrap(), b"inert payload");
+    success(cli(&[
+        "--root".as_ref(),
+        root.as_os_str(),
+        "uninstall".as_ref(),
+        "portable".as_ref(),
+        "--purge".as_ref(),
+    ]));
+    assert!(!prefix.exists());
+    server.abort();
+    let _ = server.await;
+    success(cli(&[
+        "--root".as_ref(),
+        root.as_os_str(),
+        "install".as_ref(),
+        "local/portable".as_ref(),
+    ]));
+    assert_eq!(count.load(Ordering::SeqCst), 1);
+    success(cli(&[
+        "--root".as_ref(),
+        root.as_os_str(),
+        "uninstall".as_ref(),
+        "portable".as_ref(),
+    ]));
+    assert!(success(cli(&["--root".as_ref(), root.as_os_str(), "list".as_ref()])).is_empty());
+    assert!(
+        success(cli(&[
+            "--root".as_ref(),
+            root.as_os_str(),
+            "bucket".as_ref(),
+            "list".as_ref()
+        ]))
+        .contains("local")
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cli_reports_partial_failure_and_preserves_independent_installations() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/a.txt", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        axum::serve(listener, axum::Router::new().fallback(|| async { b"abc" }))
+            .await
+            .unwrap()
+    });
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path().join("root");
+    let bad = source(
+        fixture.path(),
+        "bad",
+        json!({"version":"1","url":url,"hash":"0".repeat(64)}),
+    );
+    let good = source(fixture.path(), "good", json!({"version":"1","url":url}));
+    let output = cli(&[
+        "--root".as_ref(),
+        root.as_os_str(),
+        "install".as_ref(),
+        bad.as_os_str(),
+        good.as_os_str(),
+    ]);
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stdout).contains("Installed good"));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("unverified"));
+    assert_eq!(
+        success(cli(&["--root".as_ref(), root.as_os_str(), "list".as_ref()])),
+        "good\t1\t64bit\n"
+    );
+    let output = cli(&[
+        "--root".as_ref(),
+        root.as_os_str(),
+        "uninstall".as_ref(),
+        "missing".as_ref(),
+        "good".as_ref(),
+    ]);
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stdout).contains("Uninstalled good"));
+    assert!(success(cli(&["--root".as_ref(), root.as_os_str(), "list".as_ref()])).is_empty());
+    server.abort();
+}
+
+#[test]
+fn missing_roots_unsupported_options_and_help_do_not_initialize_state() {
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path().join("root");
+    let output = cli(&["install".as_ref(), "unused.json".as_ref()]);
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("--root"));
+    for flag in ["--global", "--independent"] {
+        let output = cli(&[
+            "--root".as_ref(),
+            root.as_os_str(),
+            "install".as_ref(),
+            "unused.json".as_ref(),
+            flag.as_ref(),
+        ]);
+        assert!(!output.status.success());
+        assert!(!root.exists());
+    }
+    success(cli(&[
+        "--root".as_ref(),
+        root.as_os_str(),
+        "--help".as_ref(),
+    ]));
+    success(cli(&["--version".as_ref()]));
+    assert!(!root.exists());
+    let output = cli(&["--root".as_ref(), root.as_os_str(), "list".as_ref()]);
+    assert!(!output.status.success());
+    assert!(!root.exists());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cli_hash_skip_and_no_cache_flags_have_observable_effects() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/a.txt", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        axum::serve(listener, axum::Router::new().fallback(|| async { b"abc" }))
+            .await
+            .unwrap()
+    });
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path().join("root");
+    let manifest = source(
+        fixture.path(),
+        "skipped",
+        json!({"version":"1","url":url,"hash":"invalid"}),
+    );
+    let output = cli(&[
+        "--root".as_ref(),
+        root.as_os_str(),
+        "install".as_ref(),
+        manifest.as_os_str(),
+        "--skip-hash-check".as_ref(),
+        "--no-cache".as_ref(),
+        "--no-update-scoop".as_ref(),
+    ]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(String::from_utf8_lossy(&output.stderr).contains("explicitly skipped"));
+    let prefix = PathBuf::from(
+        success(cli(&[
+            "--root".as_ref(),
+            root.as_os_str(),
+            "prefix".as_ref(),
+            "skipped".as_ref(),
+        ]))
+        .trim(),
+    );
+    assert!(prefix.is_dir());
+    let install_root = prefix.parent().unwrap().parent().unwrap().parent().unwrap();
+    assert!(!install_root.join(".dokan/cache/artifacts").exists());
+    // A closed success-output pipe must not turn partial removal failure into
+    // exit status zero. All authorized removals still finish first.
+    let mut child = Command::new(env!("CARGO_BIN_EXE_dokan"))
+        .args([
+            "--root".as_ref(),
+            root.as_os_str(),
+            "uninstall".as_ref(),
+            "missing".as_ref(),
+            "skipped".as_ref(),
+        ])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    drop(child.stdout.take());
+    let output = child.wait_with_output().unwrap();
+    assert!(!output.status.success());
+    assert!(!prefix.parent().unwrap().exists());
+    server.abort();
+}

@@ -15,7 +15,7 @@ pub(crate) fn run(args: InspectArgs) -> Result<(), CliError> {
     Ok(())
 }
 
-fn render_info(out: &mut impl Write, info: &ManifestInfo) -> io::Result<()> {
+pub(crate) fn render_info(out: &mut impl Write, info: &ManifestInfo) -> io::Result<()> {
     writeln!(out, "{} {}", info.name, info.version)?;
     if let Some(description) = &info.description {
         writeln!(out, "{description}")?;

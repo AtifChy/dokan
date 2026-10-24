@@ -13,3 +13,13 @@ clap.workspace = true
 dokan-core = { path = "../dokan-core" }
 serde_json.workspace = true
 thiserror.workspace = true
+tokio = { workspace = true, features = ["rt", "signal"] }
+
+[dev-dependencies]
+axum = { workspace = true, features = ["http1", "tokio"] }
+git2.workspace = true
+hex.workspace = true
+sha2.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "sync"] }
+zip = { workspace = true, features = ["deflate-flate2-zlib-rs"] }

@@ -4,12 +4,51 @@ use std::io;
 pub(crate) enum CliError {
     #[error(transparent)]
     Core(#[from] dokan_core::Error),
+
+    #[error(transparent)]
+    Bucket(#[from] dokan_core::BucketError),
+
+    #[error(transparent)]
+    State(#[from] dokan_core::StateError),
+
+    #[error(transparent)]
+    Install(#[from] dokan_core::InstallError),
+
+    #[error(transparent)]
+    Worker(#[from] tokio::task::JoinError),
+
+    #[error("unsupported option: {0}")]
+    UnsupportedOption(&'static str),
+
+    #[error("installed package names must be UTF-8")]
+    NonTextPackageName,
+
+    #[error("{count} package operations failed")]
+    Partial { count: usize },
+
     #[error(transparent)]
     Io(#[from] io::Error),
+
     #[error("could not serialize inspection output: {0}")]
     Json(#[from] serde_json::Error),
+
     #[error("This command is not implemented yet. No operation was performed.")]
     CommandNotImplemented,
+
+    #[error("could not determine a root. Supply --root or DOKAN_ROOT")]
+    MissingRoot,
+
+    #[error("remote manifest URLs are not supported.")]
+    RemoteManifest,
+
+    #[error("package names must be UTF-8")]
+    PackageNameEncoding,
+
+    #[error("one or more bucket refreshes failed")]
+    BucketRefreshFailed,
+
+    #[error("one or more manifests could not be read")]
+    IncompleteSearch,
 }
 
 impl CliError {

@@ -8,8 +8,10 @@ use crate::{
 };
 
 mod cli;
+mod commands;
 mod error;
-mod inspection;
+mod inspect;
+mod root;
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
@@ -29,7 +31,27 @@ fn run(cli: Cli) -> Result<(), CliError> {
             Cli::command().print_help()?;
             Ok(())
         }
-        Some(Command::Inspect(args)) => inspection::run(args),
+        Some(Command::Bucket(args)) => commands::bucket(cli.root, args),
+        Some(Command::Search { query, json }) => commands::search(cli.root, query, json),
+        Some(Command::Info(args)) => commands::info(cli.root, args),
+        Some(Command::Cat(args)) => commands::cat(cli.root, args),
+        Some(Command::Install(args)) => commands::install(cli.root, args),
+        Some(Command::List { query }) => commands::list(cli.root, query),
+        Some(Command::Prefix(args)) => commands::prefix(cli.root, args),
+        Some(Command::Uninstall(args)) => commands::uninstall(cli.root, args),
+        Some(Command::Update(args))
+            if args.apps.is_empty()
+                && !args.global
+                && !args.force
+                && !args.independent
+                && !args.no_cache
+                && !args.skip_hash_check
+                && !args.quiet
+                && !args.all =>
+        {
+            commands::refresh(cli.root, None)
+        }
+        Some(Command::Inspect(args)) => inspect::run(args),
         Some(_) => Err(CliError::CommandNotImplemented),
     }
 }

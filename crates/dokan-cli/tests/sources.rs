@@ -1,0 +1,463 @@
+use std::{
+    ffi::OsStr,
+    fs,
+    path::Path,
+    process::{Command, Output, Stdio},
+};
+
+use git2::{IndexAddOption, Repository, RepositoryInitOptions, Signature};
+use serde_json::Value;
+use tempfile::TempDir;
+
+fn run(root: &Path, args: &[&OsStr]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_dokan"))
+        .arg("--root")
+        .arg(root)
+        .args(args)
+        // Native bucket operations must work without Git installed/on PATH.
+        .env("PATH", "")
+        .output()
+        .unwrap()
+}
+
+fn cli(root: &Path, args: &[&str]) -> Output {
+    let args: Vec<_> = args.iter().map(OsStr::new).collect();
+    run(root, &args)
+}
+
+fn closed_stdout(root: &Path, args: &[&str]) -> Output {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_dokan"))
+        .arg("--root")
+        .arg(root)
+        .args(args)
+        .env("PATH", "")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    drop(child.stdout.take());
+    child.wait_with_output().unwrap()
+}
+
+fn success(output: Output) -> String {
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).unwrap()
+}
+
+fn commit(repo: &Repository, version: &str) {
+    let root = repo.workdir().unwrap();
+    fs::create_dir_all(root.join("bucket/r")).unwrap();
+    fs::write(root.join("bucket/r/ripgrep.json"), format!(r#"{{"version":"{version}","description":"Fast text search","homepage":"https://example.invalid","license":"MIT","bin":[["rg.exe","find-text","--config \"$persist_dir\\config.toml\""]],"post_install":"throw 'not executed'","extension":{{"literal":"$version"}}}}"#)).unwrap();
+    let mut index = repo.index().unwrap();
+    index.add_all(["*"], IndexAddOption::DEFAULT, None).unwrap();
+    index.write().unwrap();
+    let tree = repo.find_tree(index.write_tree().unwrap()).unwrap();
+    let parent = repo.head().ok().map(|h| h.peel_to_commit().unwrap());
+    let parents: Vec<_> = parent.iter().collect();
+    let signature = Signature::now("Dokan fixture", "fixture@example.invalid").unwrap();
+    repo.commit(
+        Some("HEAD"),
+        &signature,
+        &signature,
+        "fixture",
+        &tree,
+        &parents,
+    )
+    .unwrap();
+}
+
+#[test]
+fn native_bucket_to_search_info_cat_refresh_and_remove_workflow() {
+    let fixture = TempDir::new().unwrap();
+    let root = fixture.path().join("dokan root");
+    let source = fixture.path().join("upstream repo");
+    let repo =
+        Repository::init_opts(&source, RepositoryInitOptions::new().initial_head("trunk")).unwrap();
+    repo.config()
+        .unwrap()
+        .set_bool("core.autocrlf", false)
+        .unwrap();
+    commit(&repo, "1");
+    success(run(
+        &root,
+        &[
+            OsStr::new("bucket"),
+            OsStr::new("add"),
+            OsStr::new("main"),
+            source.as_os_str(),
+        ],
+    ));
+    assert!(success(cli(&root, &["bucket", "list"])).contains("main"));
+    assert!(root.join("search/main.redb").is_file());
+    let result: Value =
+        serde_json::from_str(&success(cli(&root, &["search", "^rg$", "--json"]))).unwrap();
+    assert_eq!(result["matches"][0]["id"]["bucket"], "main");
+    assert_eq!(result["matches"][0]["id"]["name"], "ripgrep");
+    assert_eq!(result["errors"], serde_json::json!([]));
+    let info: Value =
+        serde_json::from_str(&success(cli(&root, &["info", "main/ripgrep", "--json"]))).unwrap();
+    assert_eq!(info["source"]["bucket"], "main");
+    assert_eq!(info["manifest"]["version"], "1");
+    assert_eq!(info["manifest"]["schema_version"], 2);
+    assert_eq!(
+        info["manifest"]["installation"]["default"]["binaries"][0]["arguments"],
+        "--config \"$persist_dir\\config.toml\""
+    );
+    let verbose = success(cli(&root, &["info", "ripgrep", "-v"]));
+    assert!(verbose.contains("License: MIT"));
+    assert!(verbose.contains("throw 'not executed'"));
+    let recipe: Value =
+        serde_json::from_str(&success(cli(&root, &["cat", "main/ripgrep"]))).unwrap();
+    assert_eq!(recipe["extension"]["literal"], "$version");
+    assert_eq!(recipe["post_install"], "throw 'not executed'");
+    assert_eq!(
+        recipe["bin"][0][2],
+        "--config \"$persist_dir\\config.toml\""
+    );
+    commit(&repo, "2");
+    success(cli(&root, &["update"]));
+    let updated: Value =
+        serde_json::from_str(&success(cli(&root, &["info", "ripgrep", "--json"]))).unwrap();
+    assert_eq!(updated["manifest"]["version"], "2");
+    let search: Value =
+        serde_json::from_str(&success(cli(&root, &["search", "ripgrep", "--json"]))).unwrap();
+    assert_eq!(search["matches"][0]["version"], "2");
+    success(cli(&root, &["bucket", "update", "main"]));
+    assert!(!cli(&root, &["update", "ripgrep"]).status.success());
+    success(cli(&root, &["bucket", "rm", "main"]));
+    assert!(source.join("bucket/r/ripgrep.json").exists());
+    assert!(!root.join("buckets/main").exists());
+    assert!(!root.join("search/main.redb").exists());
+    assert!(!cli(&root, &["info", "ripgrep"]).status.success());
+}
+
+#[test]
+fn help_empty_reads_local_recipes_and_known_names_do_not_create_storage() {
+    let fixture = TempDir::new().unwrap();
+    let root = fixture.path().join("absent");
+    for args in [
+        &["--help"][..],
+        &["--version"],
+        &["bucket", "known"],
+        &["bucket", "list"],
+        &["search", "--json"],
+    ] {
+        success(cli(&root, args));
+        assert!(!root.exists());
+    }
+    assert!(
+        !cli(&root, &["bucket", "add", "example", "--local"])
+            .status
+            .success()
+    );
+    let recipe = fixture.path().join("local.json");
+    fs::write(&recipe, r#"{"version":"opaque","post_install":"exit 99"}"#).unwrap();
+    success(run(&root, &[OsStr::new("info"), recipe.as_os_str()]));
+    success(run(&root, &[OsStr::new("cat"), recipe.as_os_str()]));
+    assert!(!root.exists());
+    let remote = cli(&root, &["info", "https://example.invalid/app.json"]);
+    assert!(!remote.status.success());
+    assert!(String::from_utf8_lossy(&remote.stderr).contains("remote manifest URLs"));
+}
+
+#[test]
+fn search_lists_metadata_even_when_installation_fields_are_invalid() {
+    let fixture = TempDir::new().unwrap();
+    let root = fixture.path().join("dokan");
+    let local = fixture.path().join("recipes");
+    fs::create_dir(&local).unwrap();
+    fs::write(local.join("tool.json"), r#"{"version":"1","bin":[["tool.exe","alias"]],"license":42,"installer":true,"persist":{}}"#).unwrap();
+    success(run(
+        &root,
+        &[
+            "bucket".as_ref(),
+            "add".as_ref(),
+            "local".as_ref(),
+            local.as_os_str(),
+            "--local".as_ref(),
+        ],
+    ));
+    let result: Value =
+        serde_json::from_str(&success(cli(&root, &["search", "^alias$", "--json"]))).unwrap();
+    assert_eq!(result["matches"][0]["id"]["name"], "tool");
+    assert_eq!(result["errors"], serde_json::json!([]));
+    // The full manifest boundary still rejects the incompatible recipe.
+    assert!(!cli(&root, &["info", "local/tool"]).status.success());
+}
+
+#[cfg(windows)]
+#[test]
+fn concurrent_cli_searches_share_cached_metadata_without_opening_recipe_files() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let fixture = TempDir::new().unwrap();
+    let root = fixture.path().join("dokan");
+    let local = fixture.path().join("recipes");
+    fs::create_dir(&local).unwrap();
+    fs::write(
+        local.join("tool.json"),
+        r#"{"version":"1","bin":"tool.exe","installer":42}"#,
+    )
+    .unwrap();
+    success(run(
+        &root,
+        &[
+            "bucket".as_ref(),
+            "add".as_ref(),
+            "local".as_ref(),
+            local.as_os_str(),
+            "--local".as_ref(),
+        ],
+    ));
+    let _guard = fs::File::options()
+        .read(true)
+        .share_mode(0)
+        .open(local.join("tool.json"))
+        .unwrap();
+    let children: Vec<_> = (0..4)
+        .map(|_| {
+            Command::new(env!("CARGO_BIN_EXE_dokan"))
+                .arg("--root")
+                .arg(&root)
+                .args(["search", "tool", "--json"])
+                .env("PATH", "")
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap()
+        })
+        .collect();
+    for child in children {
+        let result: Value =
+            serde_json::from_str(&success(child.wait_with_output().unwrap())).unwrap();
+        assert_eq!(result["matches"][0]["id"]["name"], "tool");
+        assert_eq!(result["errors"], serde_json::json!([]));
+    }
+}
+
+#[test]
+fn external_local_buckets_errors_and_root_precedence_are_observable() {
+    let fixture = TempDir::new().unwrap();
+    let root = fixture.path().join("selected");
+    let ignored_root = fixture.path().join("ignored env root");
+    let local = fixture.path().join("local");
+    fs::create_dir(&local).unwrap();
+    fs::write(local.join("good.json"), r#"{"version":"1"}"#).unwrap();
+    success(run(
+        &root,
+        &[
+            OsStr::new("bucket"),
+            OsStr::new("add"),
+            OsStr::new("local"),
+            local.as_os_str(),
+            OsStr::new("--local"),
+        ],
+    ));
+    let env_output = Command::new(env!("CARGO_BIN_EXE_dokan"))
+        .env("DOKAN_ROOT", &root)
+        .args(["info", "local/good"])
+        .output()
+        .unwrap();
+    success(env_output);
+    success(
+        Command::new(env!("CARGO_BIN_EXE_dokan"))
+            .env("DOKAN_ROOT", &ignored_root)
+            .arg("--root")
+            .arg(&root)
+            .args(["info", "good"])
+            .output()
+            .unwrap(),
+    );
+    assert!(!ignored_root.exists());
+    assert!(!cli(&root, &["search", "["]).status.success());
+    assert!(!cli(&root, &["info", "absent/good"]).status.success());
+    fs::write(local.join("bad.json"), "invalid").unwrap();
+    let result = cli(&root, &["search", "--json"]);
+    assert!(!result.status.success());
+    let report: Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(report["matches"][0]["id"]["name"], "good");
+    assert!(report["errors"][0].as_str().unwrap().contains("local/bad"));
+    assert!(!closed_stdout(&root, &["search", "--json"]).status.success());
+    success(cli(&root, &["bucket", "rm", "local"]));
+    assert!(local.join("good.json").exists());
+}
+
+#[test]
+fn bucket_refresh_reports_failures_and_keeps_independent_successes() {
+    let fixture = TempDir::new().unwrap();
+    let root = fixture.path().join("dokan");
+    let source = fixture.path().join("upstream");
+    let repo =
+        Repository::init_opts(&source, RepositoryInitOptions::new().initial_head("trunk")).unwrap();
+    repo.config()
+        .unwrap()
+        .set_bool("core.autocrlf", false)
+        .unwrap();
+    commit(&repo, "1");
+    for name in ["broken", "healthy"] {
+        success(run(
+            &root,
+            &[
+                OsStr::new("bucket"),
+                OsStr::new("add"),
+                OsStr::new(name),
+                source.as_os_str(),
+            ],
+        ));
+    }
+    let broken = Repository::open(root.join("buckets/broken")).unwrap();
+    broken
+        .remote_set_url(
+            "origin",
+            fixture.path().join("missing source").to_str().unwrap(),
+        )
+        .unwrap();
+    commit(&repo, "2");
+    let result = cli(&root, &["bucket", "update"]);
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stdout).contains("Refreshed healthy"));
+    assert!(String::from_utf8_lossy(&result.stderr).contains("refreshes failed"));
+    for (name, version) in [("healthy/ripgrep", "2"), ("broken/ripgrep", "1")] {
+        let info: Value =
+            serde_json::from_str(&success(cli(&root, &["info", name, "--json"]))).unwrap();
+        assert_eq!(info["manifest"]["version"], version);
+    }
+    commit(&repo, "3");
+    assert!(!closed_stdout(&root, &["bucket", "update"]).status.success());
+    let info: Value =
+        serde_json::from_str(&success(cli(&root, &["info", "healthy/ripgrep", "--json"]))).unwrap();
+    assert_eq!(info["manifest"]["version"], "3");
+}
+
+fn without_root_env() -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_dokan"));
+    command
+        .env_remove("DOKAN_ROOT")
+        .env_remove("LOCALAPPDATA")
+        .env_remove("USERPROFILE")
+        .env("PATH", "");
+    command
+}
+
+#[test]
+fn root_fallbacks_are_cli_policy_and_local_reads_need_no_root() {
+    let fixture = TempDir::new().unwrap();
+    let recipes = fixture.path().join("recipes");
+    fs::create_dir(&recipes).unwrap();
+    let manifest = recipes.join("tool.json");
+    fs::write(&manifest, r#"{"version":"opaque"}"#).unwrap();
+    for (variable, directory, suffix) in [
+        ("LOCALAPPDATA", "appdata", "Dokan"),
+        ("USERPROFILE", "profile", ".dokan"),
+        ("DOKAN_ROOT", "explicit-env", ""),
+    ] {
+        let selected = fixture.path().join(directory);
+        success(
+            without_root_env()
+                .env(variable, &selected)
+                .args(["bucket", "add", "local"])
+                .arg(&recipes)
+                .arg("--local")
+                .output()
+                .unwrap(),
+        );
+        assert!(selected.join(suffix).join("buckets.json").is_file());
+    }
+    let missing = without_root_env()
+        .args(["bucket", "list"])
+        .output()
+        .unwrap();
+    assert!(!missing.status.success());
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("could not determine"));
+    for args in [&["bucket", "known"][..], &["--help"], &["--version"], &[]] {
+        success(without_root_env().args(args).output().unwrap());
+    }
+    for verb in ["info", "cat"] {
+        success(
+            without_root_env()
+                .arg(verb)
+                .arg(&manifest)
+                .output()
+                .unwrap(),
+        );
+    }
+    // A global Clap argument works after the subcommand as well.
+    success(
+        without_root_env()
+            .args(["info", "local/tool", "--root"])
+            .arg(fixture.path().join("explicit-env"))
+            .output()
+            .unwrap(),
+    );
+}
+
+#[test]
+fn clap_errors_and_pending_update_options_have_no_side_effects() {
+    let fixture = TempDir::new().unwrap();
+    let root = fixture.path().join("absent");
+    for args in [
+        &["bucket", "add", "local", "--local"][..],
+        &["info"],
+        &["cat"],
+        &["info", "tool", "-v", "--json"],
+        &["SEARCH"],
+        &["plan"],
+    ] {
+        assert_eq!(cli(&root, args).status.code(), Some(2), "{args:?}");
+        assert!(!root.exists());
+    }
+    for operand in [
+        "tool",
+        "--global",
+        "--force",
+        "--independent",
+        "--no-cache",
+        "--skip-hash-check",
+        "--quiet",
+        "--all",
+    ] {
+        let output = cli(&root, &["update", operand]);
+        assert_eq!(output.status.code(), Some(1), "{operand}");
+        assert!(String::from_utf8_lossy(&output.stderr).contains("not implemented"));
+        assert!(!root.exists());
+    }
+}
+
+#[test]
+fn cache_failure_warns_without_undoing_registration_or_contaminating_json() {
+    let fixture = TempDir::new().unwrap();
+    let root = fixture.path().join("dokan");
+    let recipes = fixture.path().join("recipes");
+    fs::create_dir(&root).unwrap();
+    fs::create_dir(&recipes).unwrap();
+    fs::write(root.join("search"), "occupied").unwrap();
+    fs::write(
+        recipes.join("tool.json"),
+        r#"{"version":"1","bin":"tool.exe"}"#,
+    )
+    .unwrap();
+    let added = run(
+        &root,
+        &[
+            "bucket".as_ref(),
+            "add".as_ref(),
+            "local".as_ref(),
+            recipes.as_os_str(),
+            "--local".as_ref(),
+        ],
+    );
+    assert!(added.status.success());
+    assert!(String::from_utf8_lossy(&added.stderr).contains("warning:"));
+    assert!(root.join("buckets.json").is_file());
+    let searched = cli(&root, &["search", "tool", "--json"]);
+    assert!(searched.status.success());
+    assert!(String::from_utf8_lossy(&searched.stderr).contains("warning:"));
+    let report: Value = serde_json::from_slice(&searched.stdout).unwrap();
+    assert_eq!(report["matches"][0]["id"]["name"], "tool");
+    assert_eq!(report["errors"], serde_json::json!([]));
+    success(closed_stdout(&root, &["search", "--json"]));
+    assert_eq!(fs::read_to_string(root.join("search")).unwrap(), "occupied");
+}

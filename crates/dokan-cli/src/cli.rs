@@ -36,6 +36,9 @@ impl From<Architecture> for dokan_core::Architecture {
     disable_version_flag = true
 )]
 pub(crate) struct Cli {
+    /// Dokan root (overrides DOKAN_ROOT. Default: %LOCALAPPDATA%\dokan)
+    #[arg(long, global = true, value_name = "PATH")]
+    pub root: Option<PathBuf>,
     /// Print dokan's version
     #[arg(short, long, action = clap::ArgAction::Version)]
     version: Option<bool>,
@@ -48,14 +51,12 @@ pub(crate) enum Command {
     /// Manage aliases (pending).
     #[command(after_help = PENDING)]
     Alias(AliasArgs),
-    /// Manage package buckets (pending).
-    #[command(after_help = PENDING)]
+    /// Manage buckets.
     Bucket(BucketArgs),
     /// Show or clear cached downloads (pending).
     #[command(after_help = PENDING)]
     Cache(CacheArgs),
-    /// Show a package manifest (pending).
-    #[command(after_help = PENDING)]
+    /// Show an app's manifest.
     Cat(AppArgs),
     /// Check for potential problems (pending).
     #[command(after_help = PENDING)]
@@ -84,26 +85,29 @@ pub(crate) enum Command {
     /// Import a Scoopfile (pending).
     #[command(after_help = PENDING)]
     Import { scoopfile: OsString },
-    /// Display package information (local manifests only).
+    /// Show app information.
     #[command(
-        after_help = "Partial: local JSON manifests only. Bucket/URL resolution and installed-state reporting are pending."
+        after_help = "Reads local recipes only. Use bucket/name to select a source. Installed-state and remote manifest URL reporting are pending."
     )]
     Info(InfoArgs),
-    /// Install packages (pending).
-    #[command(after_help = PENDING)]
+    /// Install apps.
+    #[command(
+        after_help = "Accepts local JSON files or registered bucket packages. Hooks, shims and other integration remain unsupported and are rejected before download."
+    )]
     Install(InstallArgs),
-    /// List installed packages (pending).
-    #[command(after_help = PENDING)]
+    /// List installed apps.
     List { query: Option<String> },
-    /// Print a package's installation directory (pending).
-    #[command(after_help = PENDING)]
+    /// Show an app's install path.
     Prefix(AppArgs),
     /// Restore package integration (pending).
     #[command(after_help = PENDING)]
     Reset(ResetArgs),
-    /// Search available packages (pending).
-    #[command(after_help = PENDING)]
-    Search { query: Option<String> },
+    /// Search available apps.
+    Search {
+        query: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
     /// Manage command shims (pending).
     #[command(after_help = PENDING)]
     Shim(ShimArgs),
@@ -113,11 +117,12 @@ pub(crate) enum Command {
     /// Remove package update holds (pending).
     #[command(after_help = PENDING)]
     Unhold(HoldArgs),
-    /// Uninstall packages (pending).
-    #[command(after_help = PENDING)]
+    /// Uninstall apps.
     Uninstall(UninstallArgs),
-    /// Update Dokan/buckets, selected packages, or all packages (pending).
-    #[command(after_help = PENDING)]
+    /// Update apps or buckets.
+    #[command(
+        after_help = "Currently updates buckets only. App and Dokan updates are not supported yet."
+    )]
     Update(UpdateArgs),
     /// Check package hashes or URLs with VirusTotal (pending).
     #[command(after_help = PENDING)]
@@ -164,10 +169,22 @@ pub(crate) struct BucketArgs {
 
 #[derive(Debug, Subcommand)]
 pub(crate) enum BucketAction {
-    Add { name: String, repo: Option<String> },
+    /// Clone a bucket or register an existing directory.
+    Add {
+        name: String,
+        #[arg(required_if_eq("local", "true"))]
+        repo: Option<PathBuf>,
+        #[arg(long)]
+        local: bool,
+    },
     List,
     Known,
-    Rm { name: String },
+    Rm {
+        name: String,
+    },
+    Update {
+        name: Option<String>,
+    },
 }
 
 #[derive(Debug, Args)]
@@ -246,8 +263,10 @@ pub(crate) struct HoldArgs {
 #[derive(Debug, Args)]
 pub(crate) struct InfoArgs {
     pub app: OsString,
-    #[arg(short, long)]
+    #[arg(short, long, conflicts_with = "json")]
     pub verbose: bool,
+    #[arg(long)]
+    pub json: bool,
 }
 
 #[derive(Debug, Args)]
