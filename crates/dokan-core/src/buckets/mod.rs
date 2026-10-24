@@ -209,6 +209,11 @@ impl BucketStore {
 
     pub fn add(&self, name: &str, source: BucketSource) -> Result<BucketRecord, BucketError> {
         let name = checked_name(name)?;
+        let _span = tracing::debug_span!("bucket_add", bucket = %name).entered();
+        tracing::debug!(
+            managed = matches!(&source, BucketSource::Git { .. }),
+            "Adding bucket"
+        );
         let lease = storage::writer(&self.root)?;
         let mut registry = storage::read(&lease.root)?;
         if registry.buckets.iter().any(|b| b.name == name) {
@@ -269,11 +274,14 @@ impl BucketStore {
             return Err(error);
         }
 
+        tracing::debug!("Bucket added");
         Ok(record)
     }
 
     pub fn update(&self, name: &str) -> Result<BucketRecord, BucketError> {
         let name = checked_name(name)?;
+        let _span = tracing::debug_span!("bucket_update", bucket = %name).entered();
+        tracing::debug!("Updating bucket");
         let lease = storage::writer(&self.root)?;
         let mut registry = storage::read(&lease.root)?;
         let index = find(&registry, &name)?;
@@ -289,11 +297,14 @@ impl BucketStore {
         registry.buckets[index].revision = Some(git::revision(&name, &checkout)?);
         storage::save(&lease.root, &registry)?;
 
+        tracing::debug!("Bucket updated");
         Ok(registry.buckets.remove(index))
     }
 
     pub fn remove(&self, name: &str) -> Result<(), BucketError> {
         let name = checked_name(name)?;
+        let _span = tracing::debug_span!("bucket_remove", bucket = %name).entered();
+        tracing::debug!("Removing bucket");
         let lease = storage::writer(&self.root)?;
         let mut registry = storage::read(&lease.root)?;
         let index = find(&registry, &name)?;
@@ -336,6 +347,7 @@ impl BucketStore {
                 .map_err(|e| io_error("delete removed bucket", &path, e))?;
         }
 
+        tracing::debug!("Bucket removed");
         Ok(())
     }
 }

@@ -5,6 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+bytesize.workspace = true
 futures-util = { workspace = true, features = ["async-await", "std"] }
 git2 = { workspace = true, features = ["https", "vendored-libgit2"] }
 hex.workspace = true
@@ -22,12 +23,14 @@ tempfile.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["fs", "io-util", "macros", "rt", "time"] }
 tokio-util = { workspace = true, features = ["rt"] }
+tracing = { workspace = true, features = ["std"] }
 url = { workspace = true, features = ["serde"] }
 zip = { workspace = true, features = ["deflate-flate2-zlib-rs"] }
 
 [dev-dependencies]
 axum = { workspace = true, features = ["http1", "tokio"] }
 tokio = { workspace = true, features = ["net", "rt-multi-thread", "sync"] }
+tracing-subscriber = { workspace = true, features = ["fmt"] }
 
 [target."cfg(windows)".dev-dependencies]
 junction.workspace = true

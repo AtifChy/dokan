@@ -14,6 +14,8 @@ dokan-core = { path = "../dokan-core" }
 serde_json.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["rt", "signal"] }
+tracing = { workspace = true, features = ["std"] }
+tracing-subscriber = { workspace = true, features = ["ansi", "fmt"] }
 
 [dev-dependencies]
 axum = { workspace = true, features = ["http1", "tokio"] }

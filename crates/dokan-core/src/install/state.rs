@@ -251,7 +251,9 @@ impl InstallStore {
         {
             return Err(invalid(&path, "invalid/unsupported activation journal"));
         }
+        tracing::debug!(package = %journal.name, operation = ?journal.operation, "Recovering install state");
         self.settle(&journal, |_| Ok(()))?;
+        tracing::debug!("Install state recovered");
         Ok(true)
     }
     fn settle(
@@ -452,7 +454,9 @@ impl InstallStore {
         owned::publish_json(&self.journal(), &journal)?;
         checkpoint(Boundary::InstallIntent)?;
         self.settle(&journal, checkpoint)?;
-        self.read_package(&target, &record.name)
+        let installed = self.read_package(&target, &record.name)?;
+        tracing::debug!(package = %record.name, "Package activated");
+        Ok(installed)
     }
     pub fn uninstall(&self, package: &str) -> Result<(), StateError> {
         self.uninstall_with(package, |_| Ok(()))
@@ -463,6 +467,8 @@ impl InstallStore {
         mut checkpoint: impl FnMut(Boundary) -> Result<(), StateError>,
     ) -> Result<(), StateError> {
         let package = name(package)?;
+        let _span = tracing::debug_span!("package_uninstall", package = %package).entered();
+        tracing::debug!("Removing package");
         self.check_layout()?;
         let _guard = self.lock()?;
         self.recover_locked()?;
@@ -483,7 +489,9 @@ impl InstallStore {
         }
         owned::publish_json(&self.journal(), &journal)?;
         checkpoint(Boundary::UninstallIntent)?;
-        self.settle(&journal, checkpoint)
+        self.settle(&journal, checkpoint)?;
+        tracing::debug!("Package removed");
+        Ok(())
     }
 }
 

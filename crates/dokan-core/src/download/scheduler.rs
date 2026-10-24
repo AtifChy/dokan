@@ -8,6 +8,7 @@ use std::{
 use futures_util::{StreamExt, stream::FuturesUnordered};
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
+use tracing::Instrument;
 use url::Url;
 
 use super::transfer::validate_headers;
@@ -29,6 +30,7 @@ impl Downloader {
         directory: &Path,
         cancel: &CancellationToken,
     ) -> Result<Vec<DownloadResult>, DownloadSetupError> {
+        tracing::debug!(artifacts = requests.len(), "Starting downloads");
         if requests.len() > self.options.max_artifacts {
             return Err(DownloadSetupError::TooManyArtifacts {
                 actual: requests.len(),
@@ -114,7 +116,15 @@ impl Downloader {
                         .entry(job.url.host_str().expect("HTTP source host").to_owned())
                         .or_default() += 1;
 
-                    running.push(self.attempt(job, &directory, &budget, cancel));
+                    let span = tracing::debug_span!(
+                        "artifact_download",
+                        artifact = job.index,
+                        redirects = job.redirects
+                    );
+                    running.push(
+                        self.attempt(job, &directory, &budget, cancel)
+                            .instrument(span),
+                    );
                 }
             }
 
@@ -130,18 +140,34 @@ impl Downloader {
 
             match outcome {
                 Ok(super::transfer::Attempt::Complete(artifact)) => {
+                    tracing::debug!(artifact = job.index, "Download complete");
                     results[job.index] = Some(Ok(artifact))
                 }
                 Ok(super::transfer::Attempt::Redirect(url)) => {
+                    tracing::debug!(artifact = job.index, "Following download redirect");
                     job.drop_headers |= job.url.origin() != url.origin();
                     job.url = Cow::Owned(url);
                     job.redirects += 1;
                     pending.push_back(job);
                 }
-                Err(error) => results[job.index] = Some(Err(error)),
+                Err(error) => {
+                    tracing::debug!(artifact = job.index, "Download failed");
+                    results[job.index] = Some(Err(error));
+                }
             }
         }
 
+        if tracing::enabled!(tracing::Level::DEBUG) {
+            let succeeded = results
+                .iter()
+                .filter(|result| matches!(result, Some(Ok(_))))
+                .count();
+            tracing::debug!(
+                succeeded,
+                failed = results.len() - succeeded,
+                "Downloads complete"
+            );
+        }
         Ok(results
             .into_iter()
             .enumerate()

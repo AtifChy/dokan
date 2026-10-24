@@ -183,11 +183,16 @@ impl ArtifactCache {
         artifact: &ArtifactPlan<'_>,
         mode: CacheMode,
     ) -> Result<CacheLookup, CacheError> {
+        let _span = tracing::debug_span!("artifact_cache_lookup").entered();
         let key = match cache_key(artifact, mode) {
             Ok(key) => key,
-            Err(reason) => return Ok(CacheLookup::Bypassed(reason)),
+            Err(reason) => {
+                tracing::debug!(?reason, "Artifact cache bypassed");
+                return Ok(CacheLookup::Bypassed(reason));
+            }
         };
         if mode == CacheMode::Refresh {
+            tracing::debug!("Artifact cache refresh requested");
             return Ok(CacheLookup::Miss);
         }
         self.checked_lookup(artifact, &key)
@@ -201,6 +206,7 @@ impl ArtifactCache {
         storage::directory(&self.directory)?;
         let path = self.directory.join(key.to_string());
         let Some(mut file) = entry_file(&path)? else {
+            tracing::debug!("Artifact cache miss");
             return Ok(CacheLookup::Miss);
         };
         let verification = verify_reader(
@@ -214,6 +220,7 @@ impl ArtifactCache {
         })?;
         file.seek(SeekFrom::Start(0))
             .map_err(|source| io_error("rewind", &path, source))?;
+        tracing::debug!("Artifact cache hit verified");
         Ok(CacheLookup::Hit(CachedArtifact {
             file,
             filename: artifact.source.filename().to_owned(),
@@ -292,6 +299,7 @@ impl ArtifactCache {
         match temp.persist_noclobber(&path) {
             Ok(file) => {
                 drop(file);
+                tracing::debug!("Artifact cached");
                 Ok(CachePublication::Published)
             }
             Err(error) => {

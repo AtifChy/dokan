@@ -11,11 +11,15 @@ mod cli;
 mod commands;
 mod error;
 mod inspect;
+mod logging;
 mod root;
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
-    match run(cli) {
+    match logging::init()
+        .map_err(CliError::from)
+        .and_then(|()| run(cli))
+    {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) if error.is_broken_pipe() => ExitCode::SUCCESS,
         Err(error) => {
@@ -26,6 +30,7 @@ fn main() -> ExitCode {
 }
 
 fn run(cli: Cli) -> Result<(), CliError> {
+    tracing::debug!("Running command");
     match cli.command {
         None => {
             Cli::command().print_help()?;

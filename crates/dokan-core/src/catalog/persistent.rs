@@ -620,6 +620,8 @@ fn run(
     query: Option<&str>,
     limits: CatalogLimits,
 ) -> Result<CachedSearch, BucketError> {
+    let _span = tracing::debug_span!("catalog_search", refresh = selected.is_some()).entered();
+    tracing::debug!("Searching buckets");
     let regex = compile_query(query)?;
     let mut records = store.list()?;
     if let Some(name) = selected {
@@ -643,11 +645,19 @@ fn run(
     let mut budget = Budget::default();
     let mut reader = Reader::new(limits.max_manifest_bytes);
     for (bucket, record) in repository.buckets.iter().zip(&records) {
+        let _bucket_span = tracing::debug_span!("catalog_bucket", bucket = %bucket.name).entered();
         let files = scan(bucket, limits, &mut budget, false)?;
         let cached = Snapshot::new(bucket, &files, record, store)
             .and_then(|snapshot| cached(store, &snapshot, &regex, &mut reader));
         match cached {
             Ok((mut report, stats)) => {
+                tracing::debug!(
+                    parsed = stats.parsed,
+                    reused = stats.reused,
+                    hits = stats.hits,
+                    rebuilds = stats.rebuilds,
+                    "Search index ready"
+                );
                 result.stats.add(stats);
                 result.report.matches.append(&mut report.matches);
                 result.report.errors.append(&mut report.errors);
@@ -656,6 +666,7 @@ fn run(
                 return Err(error.into());
             }
             Err(error) => {
+                tracing::debug!("Search cache unavailable, scanning metadata");
                 result.notices.push(format!(
                     "search cache unavailable for {}; reading metadata directly: {error}",
                     bucket.name
@@ -675,6 +686,11 @@ fn run(
             }
         }
     }
+    tracing::debug!(
+        matches = result.report.matches.len(),
+        errors = result.report.errors.len(),
+        "Search complete"
+    );
     Ok(result)
 }
 

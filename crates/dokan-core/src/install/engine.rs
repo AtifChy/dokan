@@ -6,6 +6,7 @@ use crate::{
     StagingLimits, VerificationPolicy, stage_package,
 };
 use std::{fs::File, path::PathBuf};
+use tracing::Instrument;
 
 const OPERATION_PREFIX: &str = "operation-";
 
@@ -181,11 +182,13 @@ impl PortableInstaller {
         manifests: Vec<PathBuf>,
         cancel: &CancellationToken,
     ) -> Result<Vec<PackageInstallResult>, InstallError> {
+        let span = tracing::debug_span!("install_batch", packages = manifests.len());
         self.install_sources(
             root,
             manifests.into_iter().map(Source::File).collect(),
             cancel,
         )
+        .instrument(span)
         .await
     }
 
@@ -197,6 +200,7 @@ impl PortableInstaller {
         manifests: Vec<(PathBuf, LoadedManifest)>,
         cancel: &CancellationToken,
     ) -> Result<Vec<PackageInstallResult>, InstallError> {
+        let span = tracing::debug_span!("install_batch", packages = manifests.len());
         self.install_sources(
             root,
             manifests
@@ -205,6 +209,7 @@ impl PortableInstaller {
                 .collect(),
             cancel,
         )
+        .instrument(span)
         .await
     }
 
@@ -225,7 +230,13 @@ impl PortableInstaller {
         let options = self.options.clone();
         let worker_root = root.clone();
         let worker_cancel = cancel.clone();
+        // Blocking workers do not inherit the caller's scoped subscriber or span.
+        let worker_span = tracing::Span::current();
+        let dispatch = tracing::dispatcher::get_default(Clone::clone);
         let (mut pending, cache, initial) = tokio::task::spawn_blocking(move || {
+            let _subscriber = tracing::dispatcher::set_default(&dispatch);
+            let _span = worker_span.enter();
+            tracing::debug!("Preparing installation");
             worker_root.recover()?;
             let mut names = std::collections::HashSet::new();
             let mut initial = Vec::new();
@@ -239,6 +250,9 @@ impl PortableInstaller {
                     let loaded = source
                         .load()
                         .map_err(|error| InstallError::Manifest(Box::new(error)))?;
+                    let _package_span =
+                        tracing::debug_span!("package_preflight", package = %loaded.name())
+                            .entered();
                     let plan = loaded
                         .plan_with_policy(options.architecture, options.verification)
                         .map_err(|error| InstallError::Manifest(Box::new(error)))?;
@@ -259,6 +273,7 @@ impl PortableInstaller {
                         .canonicalize()
                         .map_err(|error| super::fs::error("canonicalize source", &path, error))?;
                     let count = plan.downloads.len();
+                    tracing::debug!(artifacts = count, "Package ready for download");
                     Ok(Pending {
                         loaded,
                         source,
@@ -379,7 +394,11 @@ impl PortableInstaller {
         let root = root.clone();
         let options = self.options.clone();
         let cancel = cancel.clone();
+        let worker_span = tracing::Span::current();
+        let dispatch = tracing::dispatcher::get_default(Clone::clone);
         tokio::task::spawn_blocking(move || {
+            let _subscriber = tracing::dispatcher::set_default(&dispatch);
+            let _span = worker_span.enter();
             // Publish completed work even when another artifact/package failed.
             for transfer in transfers {
                 let &(package, artifact) = positions
@@ -428,6 +447,9 @@ impl PortableInstaller {
                     }
                     let mut item =
                         item.ok_or(InstallError::InputState("missing preflight result"))?;
+                    let _package_span =
+                        tracing::debug_span!("package_install", package = %item.loaded.name())
+                            .entered();
                     if let Some(error) = item.failure {
                         return Err(error);
                     }
@@ -474,6 +496,14 @@ impl PortableInstaller {
                     manifest: path,
                     result,
                 });
+            }
+            if tracing::enabled!(tracing::Level::DEBUG) {
+                let succeeded = outcomes.iter().filter(|item| item.result.is_ok()).count();
+                tracing::debug!(
+                    succeeded,
+                    failed = outcomes.len() - succeeded,
+                    "Installation complete"
+                );
             }
             Ok::<_, InstallError>(outcomes)
         })

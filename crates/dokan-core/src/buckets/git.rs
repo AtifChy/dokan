@@ -1,5 +1,9 @@
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
 
+use bytesize::ByteSize;
 use git2::{
     BranchType, Repository, RepositoryState, StatusOptions, Tree,
     build::{CheckoutBuilder, CloneLocal, RepoBuilder},
@@ -9,6 +13,49 @@ use url::Url;
 use super::{BucketError, BucketLimits, io_error, storage};
 
 const GIT_DIR: &str = ".git";
+const PROGRESS_INTERVAL: Duration = Duration::from_secs(1);
+
+#[derive(Default)]
+struct ProgressLog {
+    last: Option<Instant>,
+    complete: bool,
+}
+
+impl ProgressLog {
+    fn ready(&mut self, now: Instant, complete: bool) -> bool {
+        if self.complete {
+            return false;
+        }
+        if complete
+            || self
+                .last
+                .is_none_or(|last| now.duration_since(last) >= PROGRESS_INTERVAL)
+        {
+            self.last = Some(now);
+            self.complete = complete;
+            return true;
+        }
+        false
+    }
+}
+
+fn checkout_options() -> CheckoutBuilder<'static> {
+    let mut options = CheckoutBuilder::new();
+    let mut progress = ProgressLog::default();
+    options.safe().progress(move |_, completed, total| {
+        if tracing::enabled!(tracing::Level::DEBUG)
+            && progress.ready(Instant::now(), total > 0 && completed == total)
+        {
+            if total == 0 {
+                tracing::debug!("Checking out files: {completed}");
+            } else {
+                let percent = completed as u128 * 100 / total as u128;
+                tracing::debug!("Checking out files: {percent}% ({completed}/{total})");
+            }
+        }
+    });
+    options
+}
 
 pub(super) fn source(repository: PathBuf) -> Result<PathBuf, BucketError> {
     if repository.is_dir() {
@@ -40,11 +87,52 @@ fn fetch_options(limits: BucketLimits) -> git2::FetchOptions<'static> {
     options.download_tags(git2::AutotagOption::None);
 
     let mut callbacks = git2::RemoteCallbacks::new();
+    let mut logging = ProgressLog::default();
 
-    // Bounds accepted pack progess, not transfor buffers or network-wire bytes.
+    // Bounds accepted pack progress, not transport buffers or network-wire bytes.
     callbacks.transfer_progress(move |progress| {
-        progress.received_bytes() <= limits.max_transfer_bytes
-            && progress.received_objects() <= limits.max_transfer_objects
+        if progress.received_bytes() > limits.max_transfer_bytes
+            || progress.received_objects() > limits.max_transfer_objects
+        {
+            return false;
+        }
+        if tracing::enabled!(tracing::Level::DEBUG) {
+            let complete = progress.total_objects() > 0
+                && progress.received_objects() == progress.total_objects()
+                && progress.indexed_objects() == progress.total_objects()
+                && progress.indexed_deltas() == progress.total_deltas();
+            if logging.ready(Instant::now(), complete) {
+                let received = progress.received_objects();
+                let indexed = progress.indexed_objects();
+                let total = progress.total_objects();
+                let bytes = ByteSize::b(progress.received_bytes() as u64);
+                if complete {
+                    tracing::debug!(
+                        "Git transfer complete: {total} objects, {}",
+                        bytes.display().iec()
+                    );
+                } else if total == 0 {
+                    tracing::debug!("Receiving objects: {received}, {}", bytes.display().iec());
+                } else if received < total {
+                    let percent = received as u128 * 100 / total as u128;
+                    tracing::debug!(
+                        "Receiving objects: {percent}% ({received}/{total}), {}",
+                        bytes.display().iec()
+                    );
+                } else if indexed < total {
+                    let percent = indexed as u128 * 100 / total as u128;
+                    tracing::debug!("Indexing objects: {percent}% ({indexed}/{total})");
+                } else if progress.total_deltas() > 0 {
+                    let resolved = progress.indexed_deltas();
+                    let total = progress.total_deltas();
+                    let percent = resolved as u128 * 100 / total as u128;
+                    tracing::debug!("Resolving deltas: {percent}% ({resolved}/{total})");
+                } else {
+                    tracing::debug!("Indexing objects: {indexed}/{total}");
+                }
+            }
+        }
+        true
     });
 
     options.remote_callbacks(callbacks);
@@ -57,6 +145,7 @@ pub(super) fn clone(
     checkout: &Path,
     limits: BucketLimits,
 ) -> Result<(), BucketError> {
+    tracing::debug!("Cloning bucket");
     let source = if repository.is_absolute() {
         Url::from_file_path(repository)
             .map_err(|_| BucketError::InvalidRepository)?
@@ -68,13 +157,13 @@ pub(super) fn clone(
             .to_string()
     };
 
-    let mut checkout_options = CheckoutBuilder::new();
-    checkout_options.dry_run();
+    let mut dry_checkout = CheckoutBuilder::new();
+    dry_checkout.dry_run();
 
     let repo = RepoBuilder::new()
         .clone_local(CloneLocal::None)
         .fetch_options(fetch_options(limits))
-        .with_checkout(checkout_options)
+        .with_checkout(dry_checkout)
         .clone(&source, checkout)
         .map_err(|source| BucketError::Git {
             bucket: bucket.to_owned(),
@@ -91,13 +180,15 @@ pub(super) fn clone(
         })?;
     check_tree(bucket, &repo, &tree, limits)?;
 
-    repo.checkout_head(Some(CheckoutBuilder::new().safe().recreate_missing(true)))
+    tracing::debug!("Checking out bucket");
+    repo.checkout_head(Some(checkout_options().recreate_missing(true)))
         .map_err(|source| BucketError::Git {
             bucket: bucket.to_owned(),
             operation: "checkout cloned tree",
             source,
         })?;
 
+    tracing::debug!("Bucket clone complete");
     Ok(())
 }
 
@@ -211,6 +302,7 @@ pub(super) fn update(
     checkout: &Path,
     limits: BucketLimits,
 ) -> Result<(), BucketError> {
+    tracing::debug!("Checking local bucket changes");
     let repo = open(bucket, checkout)?;
     check_clean(bucket, &repo)?;
 
@@ -233,6 +325,7 @@ pub(super) fn update(
             source(PathBuf::from(url))?;
         }
 
+        tracing::debug!("Fetching bucket");
         remote
             .fetch(&[] as &[&str], Some(&mut fetch_options(limits)), None)
             .map_err(|source| BucketError::Git {
@@ -240,6 +333,7 @@ pub(super) fn update(
                 operation: "fetch",
                 source,
             })?;
+        tracing::debug!("Bucket fetch complete");
     }
 
     let upstream = upstream(&repo).map_err(|source| BucketError::Git {
@@ -263,6 +357,7 @@ pub(super) fn update(
             source,
         })?;
     if analysis.is_up_to_date() {
+        tracing::debug!("Bucket is up to date");
         return Ok(());
     }
     if !analysis.is_fast_forward() {
@@ -289,7 +384,8 @@ pub(super) fn update(
     check_tree(bucket, &repo, &tree, limits)?;
 
     // Safe checkout refuses collisions/edits. Advance the branch only after success.
-    repo.checkout_tree(&target, Some(CheckoutBuilder::new().safe()))
+    tracing::debug!("Checking out bucket");
+    repo.checkout_tree(&target, Some(&mut checkout_options()))
         .map_err(|source| BucketError::Git {
             bucket: bucket.to_owned(),
             operation: "checkout fetched tree",
@@ -303,6 +399,7 @@ pub(super) fn update(
             source,
         })?;
 
+    tracing::debug!("Bucket fast-forward complete");
     Ok(())
 }
 
@@ -312,6 +409,7 @@ fn check_tree(
     tree: &Tree<'_>,
     limits: BucketLimits,
 ) -> Result<(), BucketError> {
+    tracing::debug!("Checking bucket tree");
     let odb = repo.odb().map_err(|source| BucketError::Git {
         bucket: bucket.to_owned(),
         operation: "read object database",
@@ -369,5 +467,31 @@ fn check_tree(
         }
     }
 
+    tracing::debug!(entries, bytes, "Bucket tree checked");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn progress_reports_initial_interval_and_completion_without_repeating_completion() {
+        let start = Instant::now();
+        let mut progress = ProgressLog::default();
+        assert!(progress.ready(start, false));
+        assert!(!progress.ready(start + Duration::from_millis(999), false));
+        assert!(progress.ready(start + PROGRESS_INTERVAL, false));
+        assert!(!progress.ready(start + PROGRESS_INTERVAL, false));
+        assert!(progress.ready(start + PROGRESS_INTERVAL, true));
+        assert!(!progress.ready(start + PROGRESS_INTERVAL * 2, true));
+    }
+
+    #[test]
+    fn immediate_completion_is_reported_once() {
+        let now = Instant::now();
+        let mut progress = ProgressLog::default();
+        assert!(progress.ready(now, true));
+        assert!(!progress.ready(now, true));
+    }
 }

@@ -3,6 +3,9 @@ use std::io;
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum CliError {
     #[error(transparent)]
+    Logging(#[from] crate::logging::LoggingError),
+
+    #[error(transparent)]
     Core(#[from] dokan_core::Error),
 
     #[error(transparent)]
