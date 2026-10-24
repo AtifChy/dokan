@@ -47,6 +47,23 @@ impl Default for BucketLimits {
 pub const KNOWN_BUCKETS: &[(&str, &str)] = &[
     ("main", "https://github.com/ScoopInstaller/Main"),
     ("extras", "https://github.com/ScoopInstaller/Extras"),
+    ("versions", "https://github.com/ScoopInstaller/Versions"),
+    ("nirsoft", "https://github.com/ScoopInstaller/Nirsoft"),
+    (
+        "sysinternals",
+        "https://github.com/ScoopInstaller/Sysinternals",
+    ),
+    ("php", "https://github.com/ScoopInstaller/PHP"),
+    (
+        "nerd-fonts",
+        "https://github.com/matthewjberger/scoop-nerd-fonts",
+    ),
+    (
+        "nonportable",
+        "https://github.com/ScoopInstaller/Nonportable",
+    ),
+    ("java", "https://github.com/ScoopInstaller/Java"),
+    ("games", "https://github.com/ScoopInstaller/Games"),
 ];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
