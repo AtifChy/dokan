@@ -184,18 +184,41 @@ or integration actions fail before activation.
 
 ## Phase 6: Package integration and PowerShell compatibility
 
-Tasks: implement fast shims, aliases/arguments, persistence, environment/PATH,
-shortcuts, modules, installers, and lifecycle ordering. Specify the Scoop helper
-environment and substitutions needed by PowerShell recipes before executing them.
+Direction selected: [PowerShell subprocess architecture](docs/powershell.md).
+Use one lazy session per package operation with Tokio and process-wrap. Keep
+Rust responsible for integration, installed state and journal decisions. The
+bridge provides a documented subset of Scoop variables, helpers and hook scope.
 
-Dependencies to evaluate: minimal Windows bindings and a separate lightweight
-shim binary when needed. a process adapter for PowerShell compatibility. Keep
-blocking processes away from network workers and avoid pulling the engine into
-the hot path of a shim launch.
+The shared bounded subprocess foundation is implemented in `process/mod.rs` and
+`process/windows.rs`. It accepts explicit commands and environment, supervises
+Windows jobs and retains bounded diagnostic tails. The bridge, persistent session
+and installation lifecycle connection remain pending.
+The leaf `powershell.rs` adapter now launches caller-owned .ps1 files with an
+explicit engine path and fixed PowerShell options. It supplies no Scoop context.
+
+Implement in reviewable slices:
+
+1. Bounded process runner, explicit engine options, output handling and awaited cleanup.
+2. Dedicated control pipe, engine handshake, whole-block execution and basic helpers.
+3. Stable generation paths, current links, operation lease and phase-aware recovery.
+4. Native shims, aliases/arguments, persistence, environment/PATH, shortcuts and
+   modules, followed by helper dispatch and retained bucket execution assets.
+5. Installer/lifecycle connection with validated mutations and a CLI guide.
+
+Process-wrap now uses only its Tokio/Windows wrappers, with the windows bindings
+for a typed creation flag. Tokio process support is enabled. Add net/sync support
+as used, reusing existing JSON, temporary
+storage, tracing and error dependencies. Keep platform-specific pipe setup narrow.
+Evaluate a separate lightweight shim binary only when implementing shim launches.
+Keep script supervision asynchronous and extraction/filesystem work on bounded
+blocking workers. The core does not select a runtime implicitly.
 
 Acceptance: integration ownership is reversible for supported native operations.
 persistent data survives updates. command arguments remain exact. controlled
 hook tests demonstrate ordering, exit propagation, and documented recovery limits.
+Installation hooks remain disabled until stable paths, required native features
+and interrupted-phase handling are complete. Do not automatically replay hooks
+after a crash or claim completion from a successful worker exit alone.
 
 ## Phase 7: Complete Scoop-compatible command execution
 

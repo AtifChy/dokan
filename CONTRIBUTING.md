@@ -23,7 +23,7 @@ cargo clippy -p dokan-core --all-targets --locked --offline -- -D warnings
 cargo clippy --workspace --all-targets --locked --offline -- -D warnings
 ```
 
-The current checkout has 261 passing tests on Windows (2026-10-24), including
+The current checkout has 278 passing tests on Windows (2026-10-24), including
 local sources, dependency graphs, digests, download filenames, verification
 policy, concurrent loopback downloads, checked caching, ZIP staging and the
 combined pipeline and core bucket lifecycle/storage. Bucket tests construct local
@@ -48,6 +48,24 @@ feature unification and the terminal environment. Git logging
 tests exercise real local clone/refresh callbacks and deterministic throttling
 without sleeps. CLI logging tests cover level/module filtering, stderr output,
 invalid filters and initialization after help/version handling.
+The subprocess suite launches only its own Rust fixture binary in owned roots.
+It covers exact arguments/environment, closed stdin, bounded stdout/stderr tails,
+nonzero exits, timeout, cancellation and Windows Job Object descendant cleanup.
+
+PowerShell compatibility tests run automatically on Windows and execute only
+generated scripts in owned temporary roots. They find powershell.exe and pwsh.exe
+on PATH and test each available engine. At least one must be present. They never
+discover or run recipes from the user's buckets:
+
+```powershell
+cargo test -p dokan-core --test powershell --locked --offline
+```
+
+A missing executable is a setup error. A failure in either discovered engine
+fails the test, rather than retrying that script as a fallback. The core adapter
+still takes an explicit engine path. PATH lookup belongs only to the test helper.
+The four compatibility tests passed with both Windows PowerShell 5.1 and
+PowerShell 7 on 2026-10-24.
 Catalog tests cover direct/cached parity, loose metadata, nested precedence,
 Git/local edits, format migration, corrupt rows/databases, byte budgets and NTFS
 junctions. A Windows test denies reads on recipe files to prove that warm search

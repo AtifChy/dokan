@@ -201,9 +201,21 @@ under the short activation lease. Tests cover abrupt exits at each recorded
 boundary, partial deletion, locked Windows files, corruption and junctions.
 Power-loss durability and orphan preparation/work cleanup remain pending.
 
-No new core dependency is required. The CLI uses Tokio for its installation
+The portable executor reuses existing core dependencies. The CLI uses Tokio for its installation
 runtime and Ctrl-C cancellation. Other supported commands run synchronously.
 See [RUST_REVIEW.md](RUST_REVIEW.md) for review evidence.
+
+## Subprocess foundation
+
+The core `run_process` API supervises explicitly configured Windows executables
+using Tokio and process-wrap. It preserves OS-native arguments, uses a supplied
+environment and working directory, closes stdin and drains both output streams
+with byte budgets and bounded tails. Cancellation/timeouts terminate the job,
+and structured errors retain output plus secondary cleanup failures. This is
+the foundation for the [PowerShell design](docs/powershell.md). Recipe hooks,
+the compatibility bridge and installation lifecycle integration remain pending.
+The `run_powershell` adapter launches a caller-selected powershell.exe/pwsh.exe
+with `-NoLogo -NoProfile -NonInteractive -File` for an explicit local .ps1 file.
 
 ## Scoop schema coverage
 
@@ -291,6 +303,7 @@ Project tracking and contributor guidance:
 - [TODO.md](TODO.md): implemented behavior, missing work, and command status.
 - [PLAN.md](PLAN.md): ordered phases, dependencies, and acceptance criteria.
 - [ARCHITECTURE.md](ARCHITECTURE.md): current modules and intended engine pipeline.
+- [PowerShell architecture](docs/powershell.md): planned subprocess, compatibility and recovery boundaries.
 - [CONTRIBUTING.md](CONTRIBUTING.md): development workflow and verification baseline.
 - [AGENTS.md](AGENTS.md): repository instructions for coding agents.
 

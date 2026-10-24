@@ -37,6 +37,12 @@ APIs also provide checked artifact caching and private ZIP/plain-file staging.
 The search database is rebuildable metadata. Portable installed records and
 activation journals are authoritative state. Recipe process execution and package
 integration remain unimplemented.
+The separate `run_process` core API supervises explicit Windows commands through
+Tokio/process-wrap, with closed stdin, caller-supplied environment, bounded output
+tails, cancellation/timeouts and Job Object cleanup. It is the shared foundation
+for future PowerShell/native installer callers and does not enable recipe hooks.
+`run_powershell` now uses that runner to launch a caller-selected engine with
+`-NoLogo -NoProfile -NonInteractive -File` and a caller-owned script path.
 `dokan-cli` runs inspection, bucket management, cached search, local/bucket
 information and portable install/list/prefix/removal. Bare update refreshes
 managed buckets. Other declared operations fail explicitly. CLI handlers select
@@ -85,6 +91,9 @@ successes and keeps output failures distinct.
 | `crates/dokan-core/src/staging/` | Bounded classic ZIP/plain-file staging, envelope guard and Windows-safe output paths |
 | `crates/dokan-core/src/download_source.rs` | HTTP(S) URL parsing, rename fragments, percent-decoded local basenames, Windows name policy |
 | `crates/dokan-core/src/error.rs` | Typed loading, validation, source, graph, and planning errors |
+| `crates/dokan-core/src/process/mod.rs` | Explicit subprocess requests/limits, captured stream tails and structured failures |
+| `crates/dokan-core/src/process/windows.rs` | Tokio/process-wrap Windows jobs, concurrent pipe reads, timeout/cancellation and cleanup |
+| `crates/dokan-core/src/powershell.rs` | Explicit PowerShell .ps1 invocation, engine flags and process-local policy selection |
 | `crates/dokan-cli/src/cli.rs` | Typed argument tree, architecture spelling/aliases, generated help |
 | `crates/dokan-cli/src/inspect.rs` | Text/JSON inspection serialization to locked stdout |
 | `crates/dokan-cli/src/root.rs` | CLI-only root precedence |
@@ -297,7 +306,12 @@ define recovery boundaries. Search/catalog data is rebuildable. installed state
 and operation journals are durable records.
 
 Portable installed state uses schema 1 under an explicit caller-owned root.
-Global roots, current-version links and the PowerShell adapter remain unimplemented. The core bucket layout and transfer
+Global roots, current-version links and the Scoop PowerShell bridge remain unimplemented.
+The accepted [PowerShell subprocess design](docs/powershell.md) uses one lazy
+session per package operation, Tokio with process-wrap supervision, a separate
+control pipe and a Rust-owned lifecycle/journal. Stable generation paths and
+current links are prerequisites for installation hooks. This is an intended
+boundary, not current runtime support. The core bucket layout and transfer
 choices above are implemented. their broader platform
 compatibility and performance still need validation. Remaining decision points
 and acceptance criteria live in PLAN.md.
@@ -439,7 +453,7 @@ can be reset or rebuilt without a migration contract. Schema checks remain in
 place. Directory changes never automatically delete or adopt existing data.
 Released-format migration design is deferred until after release.
 
-The active Windows checkout has 261 passing tests (2026-10-24), including
+The active Windows checkout has 278 passing tests (2026-10-24), including
 installation, activation recovery and metadata/cache
 regressions and the existing core/CLI suites.
 These cover parsing,
