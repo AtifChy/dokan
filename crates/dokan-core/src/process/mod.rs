@@ -65,7 +65,7 @@ pub enum ProcessStream {
 }
 
 /// Raw bytes retained from the end of one stream, with an exact read count.
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct CapturedOutput {
     pub bytes_read: u64,
     pub tail: Vec<u8>,
@@ -77,7 +77,7 @@ impl CapturedOutput {
     }
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct ProcessOutput {
     pub status: Option<ExitStatus>,
     pub stdout: CapturedOutput,

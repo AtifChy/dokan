@@ -20,8 +20,15 @@ pub struct InstallOptions {
     pub max_packages: usize,
     /// Absolute path to the standalone launcher, required only for native bin entries.
     pub shim_launcher: Option<PathBuf>,
+    pub powershell: Option<PathBuf>,
+    pub user_environment: Option<super::UserEnvironment>,
+    pub environment: Vec<(std::ffi::OsString, std::ffi::OsString)>,
+    pub execution_policy: crate::PowerShellExecutionPolicy,
+    pub process_limits: crate::ProcessLimits,
+    pub powershell_config: serde_json::Value,
 }
 impl InstallOptions {
+    /// Start with explicit integration defaults and no implicitly selected engine or environment.
     pub fn new(architecture: Architecture) -> Self {
         Self {
             architecture,
@@ -31,6 +38,12 @@ impl InstallOptions {
             staging: StagingLimits::default(),
             max_packages: 64,
             shim_launcher: None,
+            powershell: None,
+            user_environment: None,
+            environment: Vec::new(),
+            execution_policy: crate::PowerShellExecutionPolicy::Inherit,
+            process_limits: crate::ProcessLimits::default(),
+            powershell_config: serde_json::json!({}),
         }
     }
 }
@@ -61,6 +74,9 @@ pub enum InstallError {
     Stage(#[source] Box<StagingError>),
     #[error("blocking installation worker failed: {0}")]
     Worker(#[from] tokio::task::JoinError),
+    #[cfg(windows)]
+    #[error("{0}")]
+    PowerShell(#[source] Box<crate::PowerShellSessionError>),
     #[error("installation cancelled before activation")]
     Cancelled,
     #[error("installation input state is inconsistent: {0}")]
@@ -73,12 +89,20 @@ pub struct PackageInstallResult {
     pub result: Result<InstalledPackage, InstallError>,
 }
 
+/// A captured manifest and its source context, supplied by the resolver.
+pub struct InstallRecipe {
+    pub path: PathBuf,
+    pub manifest: LoadedManifest,
+    pub bucket: Option<String>,
+}
+
 pub struct PortableInstaller {
     options: InstallOptions,
     downloader: Downloader,
 }
 
 struct Pending {
+    bucket: Option<String>,
     loaded: LoadedManifest,
     source: PathBuf,
     inputs: Vec<Option<Input>>,
@@ -95,19 +119,19 @@ enum Input {
 
 enum Source {
     File(PathBuf),
-    Loaded(PathBuf, Box<LoadedManifest>),
+    Loaded(PathBuf, Box<LoadedManifest>, Option<String>),
 }
 
 impl Source {
     fn path(&self) -> &PathBuf {
         match self {
-            Self::File(path) | Self::Loaded(path, _) => path,
+            Self::File(path) | Self::Loaded(path, _, _) => path,
         }
     }
-    fn load(self) -> Result<LoadedManifest, crate::Error> {
+    fn load(self) -> Result<(LoadedManifest, Option<String>), crate::Error> {
         match self {
-            Self::File(path) => LoadedManifest::from_path(&path),
-            Self::Loaded(_, manifest) => Ok(*manifest),
+            Self::File(path) => LoadedManifest::from_path(&path).map(|loaded| (loaded, None)),
+            Self::Loaded(_, manifest, bucket) => Ok((*manifest, bucket)),
         }
     }
 }
@@ -122,10 +146,6 @@ fn unsupported_fields(loaded: &LoadedManifest, plan: &InstallPlan<'_>) -> Vec<St
     };
     let mut fields: Vec<_> = [
         ("depends", !plan.dependencies.is_empty()),
-        (
-            "pre_install",
-            present(|fields| fields.pre_install.is_some()),
-        ),
         (
             "post_install",
             present(|fields| fields.post_install.is_some()),
@@ -143,12 +163,10 @@ fn unsupported_fields(loaded: &LoadedManifest, plan: &InstallPlan<'_>) -> Vec<St
             "uninstaller",
             present(|fields| fields.uninstaller.is_some()),
         ),
-        ("persist", manifest.persist.is_some()),
         (
             "env_add_path",
             present(|fields| fields.env_add_path.is_some()),
         ),
-        ("env_set", present(|fields| fields.env_set.is_some())),
         ("shortcuts", present(|fields| fields.shortcuts.is_some())),
         ("psmodule", manifest.psmodule.is_some()),
         ("innosetup", plan.extraction.innosetup),
@@ -176,7 +194,10 @@ fn unsupported_fields(loaded: &LoadedManifest, plan: &InstallPlan<'_>) -> Vec<St
 }
 
 /// Reject required operations that this executor cannot perform before starting transfers.
-fn supported(loaded: &LoadedManifest, plan: &InstallPlan<'_>) -> Result<(), InstallError> {
+pub(super) fn supported(
+    loaded: &LoadedManifest,
+    plan: &InstallPlan<'_>,
+) -> Result<(), InstallError> {
     if !crate::package::valid_component(loaded.name()) {
         return Err(StateError::Name {
             name: loaded.name().to_owned(),
@@ -187,11 +208,15 @@ fn supported(loaded: &LoadedManifest, plan: &InstallPlan<'_>) -> Result<(), Inst
     if !fields.is_empty() {
         return Err(InstallError::UnsupportedFeatures { fields });
     }
-    if plan
-        .required_capabilities
-        .iter()
-        .any(|capability| *capability != RequiredCapability::Shims)
-    {
+    if plan.required_capabilities.iter().any(|capability| {
+        !matches!(
+            capability,
+            RequiredCapability::Shims
+                | RequiredCapability::Persistence
+                | RequiredCapability::Environment
+                | RequiredCapability::InstallHooks
+        )
+    }) {
         return Err(InstallError::Unsupported {
             reason: "recipe requires unsupported installation behavior",
         });
@@ -252,7 +277,27 @@ impl PortableInstaller {
             root,
             manifests
                 .into_iter()
-                .map(|(path, manifest)| Source::Loaded(path, Box::new(manifest)))
+                .map(|(path, manifest)| Source::Loaded(path, Box::new(manifest), None))
+                .collect(),
+            cancel,
+        )
+        .instrument(span)
+        .await
+    }
+
+    /// Install captured recipes with explicit bucket context for Scoop hook variables.
+    pub async fn install_recipes(
+        &mut self,
+        root: &InstallStore,
+        recipes: Vec<InstallRecipe>,
+        cancel: &CancellationToken,
+    ) -> Result<Vec<PackageInstallResult>, InstallError> {
+        let span = tracing::debug_span!("install_batch", packages = recipes.len());
+        self.install_sources(
+            root,
+            recipes
+                .into_iter()
+                .map(|r| Source::Loaded(r.path, Box::new(r.manifest), r.bucket))
                 .collect(),
             cancel,
         )
@@ -295,7 +340,7 @@ impl PortableInstaller {
                     if worker_cancel.is_cancelled() {
                         return Err(InstallError::Cancelled);
                     }
-                    let loaded = source
+                    let (loaded, bucket) = source
                         .load()
                         .map_err(|error| InstallError::Manifest(Box::new(error)))?;
                     let _package_span =
@@ -305,6 +350,16 @@ impl PortableInstaller {
                         .plan_with_policy(options.architecture, options.verification)
                         .map_err(|error| InstallError::Manifest(Box::new(error)))?;
                     supported(&loaded, &plan)?;
+                    super::persist::requested(&loaded)?;
+                    let root_fields = &loaded.manifest().installation;
+                    let selected = loaded.manifest().architecture.get(&options.architecture);
+                    let has_pre = selected.and_then(|v| v.pre_install.as_ref()).or(root_fields.pre_install.as_ref()).is_some();
+                    let has_env = selected.and_then(|v| v.env_set.as_ref()).or(root_fields.env_set.as_ref()).is_some();
+                    #[cfg(not(windows))]
+                    if has_pre || has_env { return Err(InstallError::Unsupported { reason: "PowerShell integration requires Windows" }); }
+                    if (has_pre || has_env) && options.powershell.is_none() { return Err(InstallError::Options { reason: "a PowerShell executable is required for pre_install and env_set" }); }
+                    if has_env && options.user_environment.is_none() { return Err(InstallError::Options { reason: "an explicit user environment target is required for env_set" }); }
+
                     if plan
                         .required_capabilities
                         .contains(&RequiredCapability::Shims)
@@ -338,6 +393,7 @@ impl PortableInstaller {
                     let count = plan.downloads.len();
                     tracing::debug!(artifacts = count, "Package ready for download");
                     Ok(Pending {
+                        bucket,
                         loaded,
                         source,
                         inputs: (0..count).map(|_| None).collect(),
@@ -455,7 +511,7 @@ impl PortableInstaller {
         drop(plans);
 
         let root = root.clone();
-        let options = self.options.clone();
+        let mut options = self.options.clone();
         let cancel = cancel.clone();
         let worker_span = tracing::Span::current();
         let dispatch = tracing::dispatcher::get_default(Clone::clone);
@@ -544,19 +600,50 @@ impl PortableInstaller {
                         .map_err(|error| InstallError::Manifest(Box::new(error)))?;
                     let stage = stage_package(&plan, files, work.path(), options.staging, &cancel)
                         .map_err(|error| InstallError::Stage(Box::new(error)))?;
-                    let prepared = root.prepare(
-                        stage,
-                        &item.loaded,
-                        item.source,
-                        options.architecture,
-                        options.shim_launcher.as_deref(),
-                    )?;
-                    if cancel.is_cancelled() {
-                        return Err(InstallError::Cancelled);
+                    let fields = &item.loaded.manifest().installation;
+                    let branch = item
+                        .loaded
+                        .manifest()
+                        .architecture
+                        .get(&options.architecture);
+                    // Empty hook arrays still need Scoop's runtime truthiness fallback.
+                    let needs_lifecycle = item.loaded.manifest().persist.is_some()
+                        || fields.pre_install.is_some()
+                        || fields.env_set.is_some()
+                        || branch.is_some_and(|f| f.pre_install.is_some() || f.env_set.is_some());
+                    let mut installed = if needs_lifecycle {
+                        tokio::runtime::Handle::current().block_on(super::lifecycle::install(
+                            &root,
+                            stage,
+                            &item.loaded,
+                            item.source,
+                            item.bucket,
+                            &options,
+                            &cancel,
+                        ))?
+                    } else {
+                        let prepared = root.prepare(
+                            stage,
+                            &item.loaded,
+                            item.source,
+                            options.architecture,
+                            options.shim_launcher.as_deref(),
+                        )?;
+                        if cancel.is_cancelled() {
+                            return Err(InstallError::Cancelled);
+                        }
+                        root.activate(prepared)?
+                    };
+                    for change in &installed.record.environment {
+                        options.environment.retain(|(name, _)| {
+                            !name.to_string_lossy().eq_ignore_ascii_case(&change.name)
+                        });
+                        if !change.value.is_empty() {
+                            options
+                                .environment
+                                .push((change.name.clone().into(), change.value.clone().into()));
+                        }
                     }
-                    // After intent publication, finish coherently rather than
-                    // cancelling midway through the activation transaction.
-                    let mut installed = root.activate(prepared)?;
                     installed.notices.append(&mut item.notices);
                     Ok(installed)
                 })();

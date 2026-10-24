@@ -1,10 +1,17 @@
 //! Dependency-free portable installation with owned native command shims.
 mod current;
 mod engine;
+mod environment;
 mod fs;
+mod lifecycle;
+mod persist;
 mod shims;
 mod state;
-pub use engine::{InstallError, InstallOptions, PackageInstallResult, PortableInstaller};
+pub use engine::{
+    InstallError, InstallOptions, InstallRecipe, PackageInstallResult, PortableInstaller,
+};
+pub use environment::{EnvironmentChange, UserEnvironment};
+pub use persist::{PersistKind, PersistMapping};
 pub use shims::{InstalledShim, SHIM_CONFIG_LIMIT, SHIM_LAUNCHER_FILE, ShimConfig};
 pub use state::{InstallStore, InstalledPackage, InstalledRecord};
 

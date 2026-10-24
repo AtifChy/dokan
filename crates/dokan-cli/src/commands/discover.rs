@@ -68,7 +68,7 @@ pub(crate) fn search(
 pub(super) struct Recipe {
     pub manifest: LoadedManifest,
     pub path: PathBuf,
-    bucket: Option<String>,
+    pub(super) bucket: Option<String>,
 }
 
 pub(super) fn recipe(root: Option<PathBuf>, app: &OsStr) -> Result<Recipe, CliError> {

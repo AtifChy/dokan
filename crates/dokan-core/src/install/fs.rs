@@ -10,8 +10,8 @@ use std::{
 };
 
 const JOURNAL_PREFIX: &str = ".journal-";
-// Allow 20,000 staged payload nodes plus generation metadata and 64 shim configs.
-const TREE_NODE_LIMIT: usize = 20_080;
+// Allow 20,000 payload nodes plus metadata, 64 shim configs and 64 persisted links.
+const TREE_NODE_LIMIT: usize = 20_256;
 
 pub(super) fn error(operation: &'static str, path: &Path, source: io::Error) -> StateError {
     StateError::Io {
@@ -112,6 +112,15 @@ pub(super) fn digest(bytes: &[u8]) -> String {
 /// Bound traversal before sync/removal. Never follow links and never delete root
 /// itself. Only transaction/package paths derived from validated names call this.
 pub(super) fn tree(path: &Path, sync: bool) -> Result<(), StateError> {
+    tree_with_links(path, sync, &[])
+}
+
+/// Traverse owned files while skipping intentional links already verified by the caller.
+pub(super) fn tree_with_links(
+    path: &Path,
+    sync: bool,
+    links: &[PathBuf],
+) -> Result<(), StateError> {
     directory(path)?;
     let mut pending = vec![PathBuf::new()];
     let mut count = 0;
@@ -124,6 +133,9 @@ pub(super) fn tree(path: &Path, sync: bool) -> Result<(), StateError> {
             return Err(invalid(path, "installed tree exceeds traversal limits"));
         }
         let target = path.join(relative);
+        if links.contains(&target) {
+            continue;
+        }
         let meta =
             metadata(&target)?.ok_or_else(|| invalid(&target, "tree changed during traversal"))?;
         if meta.is_dir() {
@@ -160,4 +172,28 @@ pub(super) fn tree(path: &Path, sync: bool) -> Result<(), StateError> {
 pub(super) fn remove_tree(path: &Path) -> Result<(), StateError> {
     tree(path, false)?;
     fs::remove_dir_all(path).map_err(|source| error("remove owned tree", path, source))
+}
+
+/// Atomically replace an owned metadata file in its existing directory.
+pub(super) fn replace_json(path: &Path, value: &impl Serialize) -> Result<(), StateError> {
+    let bytes = serde_json::to_vec(value).map_err(|source| StateError::Json {
+        path: path.to_owned(),
+        source,
+    })?;
+    replace_bytes(path, &bytes)
+}
+
+/// Replace bounded serialized metadata without allocating a second JSON buffer.
+pub(super) fn replace_bytes(path: &Path, bytes: &[u8]) -> Result<(), StateError> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| invalid(path, "metadata has no parent"))?;
+    let mut temp = tempfile::NamedTempFile::new_in(parent)
+        .map_err(|source| error("prepare metadata", path, source))?;
+    temp.write_all(bytes)
+        .and_then(|()| temp.as_file().sync_all())
+        .map_err(|source| error("sync metadata", path, source))?;
+    temp.persist(path)
+        .map_err(|source| error("replace metadata", path, source.error))?;
+    Ok(())
 }

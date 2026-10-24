@@ -29,6 +29,7 @@ const WORKSPACE_PREFIX: &str = "dokan-powershell-";
 const BOOTSTRAP_FILE: &str = "bootstrap.json";
 const MANIFEST_FILE: &str = "manifest.json";
 const PHASE_FILE: &str = "phase.json";
+const ENVIRONMENT_FILE: &str = "environment.json";
 const EFFECTIVE_FILE: &str = "effective.json";
 const BRIDGE_FILE: &str = "bridge.ps1";
 const COMPAT_FILE: &str = "compat.ps1";
@@ -250,12 +251,14 @@ impl PowerShellSession {
         let (workspace, nonce, pipe) = prepared;
         let mut script = PowerShellScript::new(
             options.engine,
-            workspace.path().join(BRIDGE_FILE),
+            dunce::simplified(&workspace.path().join(BRIDGE_FILE)).to_owned(),
             options.directory,
         );
-        script
-            .args
-            .push(workspace.path().join(BOOTSTRAP_FILE).into_os_string());
+        script.args.push(
+            dunce::simplified(&workspace.path().join(BOOTSTRAP_FILE))
+                .as_os_str()
+                .to_owned(),
+        );
         script.environment = options.environment;
         script.execution_policy = options.execution_policy;
         let worker_cancel = cancel.child_token();
@@ -411,6 +414,66 @@ impl PowerShellSession {
             manifest,
             events: self.event_stats,
         })
+    }
+
+    /// Expand selected env_set values in the retained Scoop scope without writing the registry.
+    pub async fn environment(
+        &mut self,
+        dir: PathBuf,
+    ) -> Result<BTreeMap<String, String>, PowerShellSessionError> {
+        if self.closed {
+            return Err(self.error(SessionFailure::Closed));
+        }
+        self.closed = true;
+        let mut cancellation = CancelOnDrop(Some(self.cancel.clone()));
+        let deadline = Instant::now() + self.phase_timeout;
+        let result = async {
+            if !dir.is_absolute() {
+                return Err(SessionFailure::Options(
+                    "environment directory must be absolute",
+                ));
+            }
+            write_json(
+                self.workspace.path().join(PHASE_FILE),
+                &PhaseContext {
+                    dir,
+                    environment: BTreeMap::new(),
+                },
+            )
+            .await?;
+            self.id += 1;
+            match self
+                .exchange(
+                    &protocol::Request::Environment { id: self.id },
+                    deadline,
+                    None,
+                )
+                .await?
+            {
+                protocol::Response::Complete { id } if id == self.id => (),
+                protocol::Response::Failed { error, .. } => {
+                    return Err(SessionFailure::Script(error));
+                }
+                _ => return Err(SessionFailure::Protocol("unexpected environment response")),
+            }
+            let bytes = guarded(
+                &self.cancel,
+                &self.exited,
+                deadline,
+                read_snapshot(self.workspace.path().join(ENVIRONMENT_FILE)),
+            )
+            .await?;
+            Ok(serde_json::from_slice(&bytes)?)
+        }
+        .await;
+        cancellation.0 = None;
+        match result {
+            Ok(values) => {
+                self.closed = false;
+                Ok(values)
+            }
+            Err(error) => Err(self.fail(error).await),
+        }
     }
 
     /// Send shutdown and require both acknowledgment and a successful worker exit.

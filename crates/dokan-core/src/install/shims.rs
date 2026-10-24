@@ -291,28 +291,6 @@ pub(super) fn publish(
     launcher_hash: Option<&str>,
 ) -> Result<(), StateError> {
     directory(root)?;
-    if !records.is_empty() {
-        let hash = launcher_hash
-            .ok_or_else(|| invalid(generation, "shim launcher fingerprint is missing"))?;
-        if !matches(
-            &generation.join(SHIMS_DIR).join(LAUNCHER_FILE),
-            hash,
-            LAUNCHER_LIMIT,
-        )? {
-            return Err(invalid(generation, "prepared shim launcher is missing"));
-        }
-        for record in records {
-            if !matches(
-                &generation
-                    .join(SHIMS_DIR)
-                    .join(format!("{}.shim", record.name)),
-                &record.config_sha256,
-                SHIM_CONFIG_LIMIT,
-            )? {
-                return Err(invalid(generation, "prepared shim config is missing"));
-            }
-        }
-    }
     for record in records {
         let config = root.join(format!("{}.shim", record.name));
         let executable = root.join(format!("{}.exe", record.name));
@@ -321,18 +299,23 @@ pub(super) fn publish(
             if metadata(&executable)?.is_some() {
                 return Err(invalid(&executable, "unowned command exists"));
             }
-            fs::hard_link(
-                generation
-                    .join(SHIMS_DIR)
-                    .join(format!("{}.shim", record.name)),
-                &config,
-            )
-            .map_err(|source| error("publish shim config", &config, source))?;
+            let staged = generation
+                .join(SHIMS_DIR)
+                .join(format!("{}.shim", record.name));
+            if !matches(&staged, &record.config_sha256, SHIM_CONFIG_LIMIT)? {
+                return Err(invalid(&staged, "prepared shim config is missing"));
+            }
+            fs::hard_link(&staged, &config)
+                .map_err(|source| error("publish shim config", &config, source))?;
         }
         let hash = launcher_hash
             .ok_or_else(|| invalid(generation, "shim launcher fingerprint is missing"))?;
         if !matches(&executable, hash, LAUNCHER_LIMIT)? {
-            fs::hard_link(generation.join(SHIMS_DIR).join(LAUNCHER_FILE), &executable)
+            let staged = generation.join(SHIMS_DIR).join(LAUNCHER_FILE);
+            if !matches(&staged, hash, LAUNCHER_LIMIT)? {
+                return Err(invalid(&staged, "prepared shim launcher is missing"));
+            }
+            fs::hard_link(staged, &executable)
                 .map_err(|source| error("publish native shim", &executable, source))?;
         }
     }

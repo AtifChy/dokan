@@ -161,7 +161,7 @@ impl Entries {
             .collect()
     }
 
-    pub(super) fn persists(&self) -> Vec<PersistInfo> {
+    pub(crate) fn persists(&self) -> Vec<PersistInfo> {
         self.entries()
             .map(|values| PersistInfo {
                 source: values[0].clone(),

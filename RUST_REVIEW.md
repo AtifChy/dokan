@@ -16,11 +16,11 @@ their ownership/error/async boundaries, without a coverage or speed claim.
 | Cache controls | Derive the checked key together with the bypass decision. Private checked lookup receives that key, removing repeated derivation and two assertions. |
 | Verifier state | Pair the expected digest and concrete hasher in `Check::Digest`, or retain an explicit bypass reason. Remove optional-hasher and checked-length assertions. Existing digest/streaming regressions remain green. |
 | Errors | Keep concrete thiserror errors and source chains. New installation code has no unwrap/expect outside tests. Partial failure survives closed stdout. |
-| Path output | Use dunce only for text/error formatting. Preserve structured paths, error sources, recipe strings and machine-readable source paths. Test Unicode, required namespace syntax and rejected operands. |
+| Path output | Use dunce for text/error formatting and PowerShell invocation paths that need provider-compatible syntax. Preserve structured paths, error sources, recipe strings and machine-readable source paths. Test Unicode, required namespace syntax and rejected operands. |
 | Async boundaries | Transfer I/O stays async. Recipe/cache/hash/staging/sync/state work uses bounded, awaited blocking phases. Activation locks are never held across awaits. The CLI constructs a runtime only for installation. |
 | Cancellation | Signal the existing token on Ctrl-C and await owned work. Once intent is journaled, settle the coherent mutation rather than cancel halfway. |
 | State safety | Bound metadata/tree work, reject existing reparse points and foreign installation directories, and publish records with payload. Test journal recovery after process interruption. |
-| Testing | Use temporary owned roots, local repositories, inert loopback payloads, deterministic gates and deliberate child-process exits. No application or recipe hook runs. |
+| Testing | Use temporary owned roots, local repositories, inert loopback payloads, deterministic gates and deliberate child-process exits. Only generated recipe hooks and inert fixture applications run. User buckets and the user environment registry key are untouched. |
 | Dependencies | Core uses tracing macros and bytesize for enabled diagnostic formatting. bytesize adds no transitive dependencies or optional features and supports Rust 1.85. CLI owns formatting/filtering and enables Tokio signal support. Test dependencies provide local Git/ZIP/HTTP fixtures. Cargo.lock records the additions. |
 | Storage names | Module-local constants define file/directory names, database extensions and temporary prefixes without changing on-disk layout. |
 | Diagnostics | Core tracing macros preserve async/scoped blocking context. CLI owns the subscriber and environment policy. Git transfer/checkout counters are throttled, with phase boundaries and local callback/privacy regressions. |
@@ -61,7 +61,7 @@ cargo +1.90.0 test --workspace --all-features --locked --offline
 cargo clippy --workspace --all-targets --all-features --locked --offline -- -D warnings -W clippy::redundant_clone -W clippy::needless_collect
 ```
 
-The active Windows x64 workspace passes **325 tests**, including installation,
+The active Windows x64 workspace passes **339 tests**, including installation,
 state/current-link recovery, native launchers, discovery, portable CLI workflows,
 diagnostic context/privacy and Git throttling/shallow-safety tests. Existing
 manifest, graph, digest, transfer, cache and ZIP suites remain included.
@@ -101,7 +101,7 @@ Tests cover owner connectivity, duplicate pipe creation, invalid framing and
 handshakes, hard-link/oversized snapshot rejection, exit/cancellation and dropped
 future cleanup. Pinned Scoop functions provide a separate behavior reference
 for hook contexts, scopes, helpers and mutations on both local PowerShell engines.
-The full minimum-compiler suite has 325 passing tests. No throughput, startup or
+The full minimum-compiler suite has 339 passing tests. No throughput, startup or
 memory improvement is claimed. Live raw output events, native helper RPC and the
 installation lifecycle remain outside the implemented adapter.
 
@@ -133,10 +133,10 @@ UTF-16 caller arguments without invoking a shell. Core code preflights effective
 bin entries, records fingerprints and checks conflicts before requests and again
 under the writer lock. The CLI native ZIP fixture verifies the whole path in a
 Unicode temporary root and reuses its checked cache offline. Native script
-wrappers, persistent PATH edits and PowerShell lifecycle scheduling are pending.
+wrappers, persistent PATH edits and remaining PowerShell lifecycle phases are pending.
 
 The CLI now passes the selected root directly to InstallStore, avoiding the
 duplicate apps directory. Initialization checks reserved namespace ownership
 without claiming sibling bucket/user files. Core and binary tests assert flat
-apps/shims paths and preservation of occupied namespaces. Ownership markers are
-independent of record schemas. Development migration handling remains deferred.
+apps/shims paths and preservation of occupied namespaces. The validated layout
+identifies installation state without a separate root marker file. Development migration handling remains deferred.

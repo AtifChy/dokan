@@ -2,8 +2,8 @@
 
 Status: managed subprocess supervision, explicit file invocation and a persistent
 hook session with a private control pipe and typed diagnostics are implemented.
-Native helper dispatch, live raw output events and installation lifecycle
-integration remain pending.
+Pre-install, persistence and user env_set are connected to installation. Native
+helper dispatch, live raw output events and remaining lifecycle phases are pending.
 [TODO.md](../TODO.md) owns completion status and [PLAN.md](../PLAN.md) owns order.
 
 ## Decisions
@@ -237,9 +237,10 @@ Manifest mutations do not retroactively repeat completed downloads or change
 the captured `$version` variable. Keep mutations visible for subsequent phases,
 as Scoop does, and resolve later integration actions from the effective manifest.
 Revalidate newly introduced execution requirements before using them.
-Keep the original captured manifest and its fingerprint separately from the
-effective execution document. Reject snapshots that cannot fit the supported
-JSON representation without truncation.
+Keep the original captured manifest in memory while validating the effective
+execution document. Persist only the final validated recipe as `manifest.json`
+with one fingerprint in `install.json`. Reject snapshots that cannot fit the
+supported JSON representation without truncation.
 
 The current session implements message helpers and supported path queries. Helpers such as `info`,
 `warn`, `error` and `abort` must follow their Scoop meanings, rather than treating
@@ -392,34 +393,19 @@ end-to-end tests. Stable paths and recovery remain prerequisites below.
 
 ## Stable paths and installation ordering
 
-The existing executor moves a temporary payload into `apps/<name>/payload` and
-has no current link. Hooks cannot simply be added before that move. A recipe can
-write its expanded path into configuration that must remain valid afterward.
+The executor uses nonce-named generation paths and a separately published current
+link. `$original_dir` points at the stable generation payload and `$dir` changes
+from that payload during pre-install to current during environment expansion.
+The original recipe remains in memory during validation. Each completed
+generation stores one `manifest.json` with the final validated values and one
+fingerprint in `install.json`. Versions remain metadata rather than path components.
 
-The prerequisite is an InstallStore generation layout with a stable payload path
-and a separately published current link. Proposed paths relative to that explicit
-store root are:
-
-```text
-apps/<name>/
-  generations/<generated-id>/
-    payload/
-    manifest.json
-    effective-manifest.json
-    install.json
-  current -> generations/<generated-id>/payload
-```
-
-Generation IDs come from Dokan. Upstream version strings remain metadata and do
-not become path components. `$original_dir` points at the stable generation
-payload. `$dir` uses that path before publication and the current link during
-post-install. `appdir` returns the package directory. Version lookups use records
-to find generation paths. Recipes that assume literal Scoop internal version
-directory names need explicit compatibility tests and remain a known gap.
-
-This is a proposed storage change, not an implemented layout or implicit migration.
-Existing development roots need a deliberate reset or a separately implemented
-conversion when this prerequisite lands. Do not silently delete or adopt them.
+Pre-install, persistence and user env_set are implemented. The operation lease
+prevents concurrent recovery while PowerShell runs. Interrupted preparation is
+removed without replaying a script. Native environment, persistent links, shims
+and removal use the existing journal. The following order describes the broader
+intended lifecycle. Post-install and uninstall hooks and native installers remain
+unsupported by the executor.
 
 Install ordering:
 
@@ -449,7 +435,8 @@ end merely to reuse the current portable activation call.
 The current activation journal only describes directory mutations and rolls
 those forward. Its recovery function must not start evaluating recipes.
 
-Extend the authoritative operation state with prepared, phase-started,
+The implemented pre-install path records started/completed preparation and native
+commit intent. Extend the remaining lifecycle state with prepared, phase-started,
 phase-completed, integration-intent, integration-completed, failed and committed
 boundaries. Write phase-started before dispatch and phase-completed only after
 validating the response. Store bounded structured metadata, not whole output logs.

@@ -116,7 +116,7 @@ async fn cli_install_list_prefix_uninstall_and_offline_reinstall_complete_the_po
     let prefix = PathBuf::from(prefix.trim());
     assert_eq!(prefix, root.join("apps/portable/current"));
     assert!(!prefix.as_os_str().to_string_lossy().starts_with(r"\\?\"));
-    assert!(root.join(".dokan-root").is_file());
+    assert!(!root.join(".dokan-root").exists());
     assert!(!root.join("apps/apps").exists());
     assert_eq!(fs::read(prefix.join("tool.exe")).unwrap(), b"inert payload");
     success(cli(&[
@@ -228,7 +228,7 @@ async fn cli_reports_recipe_blockers_by_operand_and_keeps_manifest_paths_in_debu
         "bat",
         json!({
             "version":"1", "url":url, "bin":"bat.exe",
-            "pre_install":"throw 'private-hook'", "persist":["config", "themes"],
+            "post_install":"throw 'private-hook'", "persist":["config", "themes"],
             "env_set":{"BAT_CONFIG_DIR":"$dir"}
         }),
     );
@@ -252,7 +252,7 @@ async fn cli_reports_recipe_blockers_by_operand_and_keeps_manifest_paths_in_debu
         assert!(output.stdout.is_empty());
         assert_eq!(
             String::from_utf8(output.stderr).unwrap().trim(),
-            format!("{label}: unsupported features: pre_install, persist, env_set")
+            format!("{label}: unsupported features: post_install")
         );
     }
     let output = cli(&[
@@ -269,8 +269,8 @@ async fn cli_reports_recipe_blockers_by_operand_and_keeps_manifest_paths_in_debu
             .lines()
             .collect::<Vec<_>>(),
         [
-            "bat: unsupported features: pre_install, persist, env_set",
-            "main/bat: unsupported features: pre_install, persist, env_set",
+            "bat: unsupported features: post_install",
+            "main/bat: unsupported features: post_install",
         ]
     );
     let output = Command::new(env!("CARGO_BIN_EXE_dokan"))
@@ -399,5 +399,86 @@ async fn cli_hash_skip_and_no_cache_flags_have_observable_effects() {
     let output = child.wait_with_output().unwrap();
     assert!(!output.status.success());
     assert!(!prefix.parent().unwrap().exists());
+    server.abort();
+}
+
+/// Run a bucket hook through the CLI, preserve its saved file and honor explicit purge.
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cli_connects_bucket_pre_install_persistence_and_purge() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/data.txt", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        axum::serve(
+            listener,
+            axum::Router::new().fallback(|| async { "defaults" }),
+        )
+        .await
+        .unwrap()
+    });
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path().join("root");
+    let bucket = fixture.path().join("recipes");
+    fs::create_dir(&bucket).unwrap();
+    source(
+        &bucket,
+        "scripted",
+        json!({"version":"1", "url":url, "hash":hex::encode(sha2::Sha256::digest(b"defaults")), "persist":"config", "pre_install":[
+            "if ($bucket -ne 'local' -or $null -ne $url -or $cmd -ne 'install') { throw 'incorrect source context' }",
+            "if (!(Test-Path \"$persist_dir\\config\")) { [IO.File]::WriteAllText(\"$dir\\config\", 'created before persistence') }",
+            "Write-Host 'fixture hook ran'"
+        ]}),
+    );
+    success(cli(&[
+        "--root".as_ref(),
+        root.as_os_str(),
+        "bucket".as_ref(),
+        "add".as_ref(),
+        "local".as_ref(),
+        bucket.as_os_str(),
+        "--local".as_ref(),
+    ]));
+    let output = success(cli(&[
+        "--root".as_ref(),
+        root.as_os_str(),
+        "install".as_ref(),
+        "local/scripted".as_ref(),
+    ]));
+    assert!(output.contains("fixture hook ran"), "{output}");
+    assert!(output.contains("Installed scripted 1"), "{output}");
+    assert_eq!(
+        fs::read(root.join("persist/scripted/config")).unwrap(),
+        b"created before persistence"
+    );
+    fs::write(root.join("apps/scripted/current/config"), b"user edit").unwrap();
+    success(cli(&[
+        "--root".as_ref(),
+        root.as_os_str(),
+        "uninstall".as_ref(),
+        "scripted".as_ref(),
+    ]));
+    assert_eq!(
+        fs::read(root.join("persist/scripted/config")).unwrap(),
+        b"user edit"
+    );
+    success(cli(&[
+        "--root".as_ref(),
+        root.as_os_str(),
+        "install".as_ref(),
+        "local/scripted".as_ref(),
+    ]));
+    assert_eq!(
+        fs::read(root.join("apps/scripted/current/config")).unwrap(),
+        b"user edit"
+    );
+    success(cli(&[
+        "--root".as_ref(),
+        root.as_os_str(),
+        "uninstall".as_ref(),
+        "scripted".as_ref(),
+        "--purge".as_ref(),
+    ]));
+    assert!(!root.join("persist/scripted").exists());
+    assert!(!root.join(".dokan-root").exists());
     server.abort();
 }

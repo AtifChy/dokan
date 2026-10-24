@@ -88,6 +88,19 @@ pub(crate) fn install(path: Option<PathBuf>, args: InstallArgs) -> Result<(), Cl
     options.shim_launcher = std::env::current_exe()?
         .parent()
         .map(|path| path.join(SHIM_LAUNCHER_FILE));
+    #[cfg(windows)]
+    {
+        options.powershell = std::env::var_os("PATH").and_then(|path| {
+            ["pwsh.exe", "powershell.exe"].into_iter().find_map(|name| {
+                std::env::split_paths(&path)
+                    .map(|dir| dir.join(name))
+                    .find(|candidate| candidate.is_absolute() && candidate.is_file())
+            })
+        });
+        options.environment = std::env::vars_os().collect();
+        options.user_environment = Some(dokan_core::UserEnvironment::current_user());
+        options.execution_policy = dokan_core::PowerShellExecutionPolicy::Bypass;
+    }
     options.cache = if args.no_cache {
         CacheMode::Bypass
     } else {
@@ -111,7 +124,11 @@ pub(crate) fn install(path: Option<PathBuf>, args: InstallArgs) -> Result<(), Cl
         match super::discover::recipe(Some(path.clone()), &app) {
             Ok(recipe) => {
                 labels.push(app);
-                recipes.push((recipe.path, recipe.manifest));
+                recipes.push(dokan_core::InstallRecipe {
+                    path: recipe.path,
+                    manifest: recipe.manifest,
+                    bucket: recipe.bucket,
+                });
             }
             Err(error) => rejected.push((app, error)),
         }
@@ -150,7 +167,7 @@ pub(crate) fn install(path: Option<PathBuf>, args: InstallArgs) -> Result<(), Cl
 
             let mut installer = PortableInstaller::new(options)?;
             installer
-                .install_loaded(&root, recipes, &cancel)
+                .install_recipes(&root, recipes, &cancel)
                 .await
                 .map_err(CliError::from)
         }
@@ -181,6 +198,13 @@ pub(crate) fn install(path: Option<PathBuf>, args: InstallArgs) -> Result<(), Cl
         for (label, result) in labels.into_iter().zip(results) {
             match result.result {
                 Ok(package) => {
+                    if let Some(output) = &package.script_output {
+                        stdout.write_all(&output.stdout.tail)?;
+                        stderr.write_all(&output.stderr.tail)?;
+                        if output.stdout.truncated() || output.stderr.truncated() {
+                            writeln!(stderr, "warning: script output was truncated")?;
+                        }
+                    }
                     writeln!(
                         stdout,
                         "Installed {} {}",
@@ -237,13 +261,15 @@ pub(crate) fn uninstall(path: Option<PathBuf>, args: UninstallArgs) -> Result<()
         return Err(CliError::UnsupportedOption("--global"));
     }
 
-    // Persistence is rejected at install time, so purge removes the same owned
-    // package tree and commands without touching external user data.
+    // Ordinary removal retains persistent data. Purge is explicit and journaled.
     let root = root(path)?;
     let mut outcomes = Vec::new();
 
     for app in args.apps {
-        let result = text(&app).and_then(|name| root.uninstall(name).map_err(CliError::from));
+        let result = text(&app).and_then(|name| {
+            root.uninstall_with_purge(name, args.purge)
+                .map_err(CliError::from)
+        });
         outcomes.push((app, result));
     }
 

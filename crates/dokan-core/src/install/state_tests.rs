@@ -286,7 +286,7 @@ fn foreign_roots_names_and_unrecognized_entries_are_preserved() {
     fs::write(apps.join("keep"), b"user").unwrap();
     assert!(InstallStore::initialize(directory.path()).is_err());
     assert_eq!(fs::read(apps.join("keep")).unwrap(), b"user");
-    assert!(!directory.path().join(MARKER_FILE).exists());
+    assert!(!directory.path().join(".dokan-root").exists());
     fs::remove_file(apps.join("keep")).unwrap();
     let root = InstallStore::initialize(directory.path()).unwrap();
     for name in ["../escape", "C:bad", "NUL", "a/b", ""] {
@@ -343,7 +343,7 @@ fn nonempty_reserved_directories_are_never_adopted_without_ownership() {
         fs::create_dir(&occupied).unwrap();
         fs::write(occupied.join("keep"), b"foreign").unwrap();
         assert!(InstallStore::initialize(directory.path()).is_err());
-        assert!(!directory.path().join(MARKER_FILE).exists());
+        assert!(!directory.path().join(".dokan-root").exists());
         assert_eq!(fs::read(occupied.join("keep")).unwrap(), b"foreign");
     }
 }
@@ -406,6 +406,8 @@ fn interrupted_install_and_uninstall_roll_forward_and_recovery_is_idempotent() {
         Boundary::InstallRenamed,
         Boundary::InstallLinked,
         Boundary::InstallShimsPublished,
+        Boundary::InstallEnvironmentApplied,
+        Boundary::InstallPersistenceApplied,
         Boundary::UninstallIntent,
         Boundary::UninstallShimsRemoved,
         Boundary::UninstallUnlinked,
@@ -420,6 +422,8 @@ fn interrupted_install_and_uninstall_roll_forward_and_recovery_is_idempotent() {
                 | Boundary::InstallRenamed
                 | Boundary::InstallLinked
                 | Boundary::InstallShimsPublished
+                | Boundary::InstallEnvironmentApplied
+                | Boundary::InstallPersistenceApplied
         ) {
             root.activate_with(prepared(&root, "tool"), |point| {
                 if point == stop {
@@ -449,6 +453,8 @@ fn interrupted_install_and_uninstall_roll_forward_and_recovery_is_idempotent() {
                 | Boundary::InstallRenamed
                 | Boundary::InstallLinked
                 | Boundary::InstallShimsPublished
+                | Boundary::InstallEnvironmentApplied
+                | Boundary::InstallPersistenceApplied
         );
         assert_eq!(root.find("tool").unwrap().is_some(), installed);
     }
@@ -547,6 +553,7 @@ fn recovery_preserves_conflicting_active_and_transaction_paths() {
         &Journal {
             schema_version: STATE_SCHEMA,
             operation: Operation::Uninstall,
+            purge: false,
             name: "other".to_owned(),
             generation: journal.generation.clone(),
         },
@@ -621,6 +628,8 @@ fn activation_recovers_after_abrupt_exit_at_each_boundary() {
         Boundary::InstallRenamed,
         Boundary::InstallLinked,
         Boundary::InstallShimsPublished,
+        Boundary::InstallEnvironmentApplied,
+        Boundary::InstallPersistenceApplied,
         Boundary::UninstallIntent,
         Boundary::UninstallShimsRemoved,
         Boundary::UninstallUnlinked,
@@ -648,6 +657,8 @@ fn activation_recovers_after_abrupt_exit_at_each_boundary() {
                 | Boundary::InstallRenamed
                 | Boundary::InstallLinked
                 | Boundary::InstallShimsPublished
+                | Boundary::InstallEnvironmentApplied
+                | Boundary::InstallPersistenceApplied
         );
         assert_eq!(root.find("tool").unwrap().is_some(), installed);
         #[cfg(windows)]
@@ -685,4 +696,223 @@ fn junction_payload_and_control_paths_cannot_escape_or_be_deleted() {
     junction::delete(root.transactions()).unwrap();
     fs::remove_dir(root.transactions()).unwrap();
     assert_eq!(fs::read(outside.path().join("keep")).unwrap(), b"user");
+}
+
+/// Build a stable lifecycle payload without a process or network request.
+fn lifecycle_stage(root: &InstallStore, manifest: &LoadedManifest) -> StagedPackage {
+    let input = root.work().join("lifecycle-input");
+    fs::write(&input, b"defaults").unwrap();
+    stage_package(
+        &manifest.plan(Architecture::X64).unwrap(),
+        vec![File::open(input).unwrap()],
+        &root.work(),
+        StagingLimits::default(),
+        &CancellationToken::new(),
+    )
+    .unwrap()
+}
+
+/// A live operation blocks automatic recovery while leaving the short writer lease available.
+#[test]
+fn interrupted_hook_preparation_is_removed_without_replaying_scripts() {
+    for published_current in [false, true] {
+        let directory = tempfile::tempdir().unwrap();
+        let root = InstallStore::initialize(directory.path()).unwrap();
+        let manifest = LoadedManifest::from_slice("hook", br#"{"version":"1","url":"https://example.test/tool.txt","pre_install":"throw 'never replay'"}"#).unwrap();
+        let (lease, record, base) = root
+            .begin_lifecycle(
+                lifecycle_stage(&root, &manifest),
+                &manifest,
+                PathBuf::from("source.json"),
+                Architecture::X64,
+            )
+            .unwrap();
+        assert!(matches!(root.recover(), Err(StateError::Busy)));
+        assert!(matches!(root.list(), Err(StateError::Busy)));
+        drop(root.lock().unwrap());
+        if published_current {
+            root.environment_scope(&record).unwrap();
+        }
+        fs::write(
+            base.join(PAYLOAD_DIR).join("hook-once.txt"),
+            b"completed once",
+        )
+        .unwrap();
+        let saved = root.persist().join("keep.txt");
+        fs::write(&saved, b"independent saved data").unwrap();
+        drop(lease);
+        assert!(root.recover().unwrap());
+        assert!(!root.recover().unwrap());
+        assert!(root.list().unwrap().is_empty());
+        assert!(!base.exists());
+        assert_eq!(fs::read(saved).unwrap(), b"independent saved data");
+    }
+}
+
+/// Native recovery relinks persisted files and directories and finishes an interrupted purge.
+#[test]
+fn persistence_recovery_reconciles_partial_links_and_purge_without_deleting_saved_data() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = InstallStore::initialize(directory.path()).unwrap();
+    let manifest = LoadedManifest::from_slice(
+        "saved",
+        br#"{"version":"1","url":"https://example.test/tool.txt","persist":["tool.txt","folder"]}"#,
+    )
+    .unwrap();
+    let (lease, record, base) = root
+        .begin_lifecycle(
+            lifecycle_stage(&root, &manifest),
+            &manifest,
+            PathBuf::from("source.json"),
+            Architecture::X64,
+        )
+        .unwrap();
+    let installed = root
+        .commit_lifecycle(record, &base, &manifest, None, None, BTreeMap::new())
+        .unwrap();
+    let data = root.persist().join("saved");
+    let payload = installed.payload;
+    super::super::persist::unlink(&payload, &data, &installed.record.persistence).unwrap();
+    let journal = Journal {
+        schema_version: STATE_SCHEMA,
+        operation: Operation::Install,
+        name: "saved".to_owned(),
+        generation: installed.record.generation,
+        purge: false,
+    };
+    owned::publish_json(&root.journal(), &journal).unwrap();
+    assert!(
+        root.settle(&journal, |point| {
+            if point == Boundary::InstallPersistenceApplied {
+                Err(interrupt())
+            } else {
+                Ok(())
+            }
+        })
+        .is_err()
+    );
+    drop(lease);
+    assert!(root.recover().unwrap());
+    assert_eq!(fs::read(payload.join("tool.txt")).unwrap(), b"defaults");
+    fs::write(payload.join("tool.txt"), b"edited").unwrap();
+    assert_eq!(fs::read(data.join("tool.txt")).unwrap(), b"edited");
+    assert!(
+        root.uninstall_impl("saved", true, |point| {
+            if point == Boundary::UninstallRenamed {
+                Err(interrupt())
+            } else {
+                Ok(())
+            }
+        })
+        .is_err()
+    );
+    assert!(data.exists());
+    assert!(root.recover().unwrap());
+    assert!(!data.exists());
+    assert!(root.list().unwrap().is_empty());
+}
+
+/// Cleanup remains recoverable after preparation metadata was partly removed.
+#[test]
+fn interrupted_preparation_cleanup_does_not_require_deleted_record_files() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = InstallStore::initialize(directory.path()).unwrap();
+    let manifest = LoadedManifest::from_slice(
+        "hook",
+        br#"{"version":"1","url":"https://example.test/tool.txt"}"#,
+    )
+    .unwrap();
+    let (lease, record, base) = root
+        .begin_lifecycle(
+            lifecycle_stage(&root, &manifest),
+            &manifest,
+            PathBuf::from("source.json"),
+            Architecture::X64,
+        )
+        .unwrap();
+    root.environment_scope(&record).unwrap();
+    let active = root.apps().join("hook");
+    let current = active.join(CURRENT_DIR);
+    super::super::current::unpublish(
+        &current,
+        &active.join(format!("{CURRENT_PREFIX}{}", record.generation)),
+        &base.join(PAYLOAD_DIR),
+    )
+    .unwrap();
+    owned::replace_json(
+        &root.journal(),
+        &Journal {
+            schema_version: STATE_SCHEMA,
+            operation: Operation::AbandonPreparation,
+            name: record.name,
+            generation: record.generation,
+            purge: false,
+        },
+    )
+    .unwrap();
+    fs::remove_file(base.join(RECORD_FILE)).unwrap();
+    fs::remove_file(base.join(MANIFEST_FILE)).unwrap();
+    drop(lease);
+    assert!(root.recover().unwrap());
+    assert!(!active.exists());
+    assert!(root.list().unwrap().is_empty());
+}
+
+/// Initialize a missing optional integration namespace in an established store.
+#[test]
+fn initialization_creates_missing_persist_directory_and_preserves_installed_data() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = InstallStore::initialize(directory.path()).unwrap();
+    let installed = root.activate(prepared(&root, "tool")).unwrap();
+    fs::remove_dir(root.persist()).unwrap();
+    assert_eq!(
+        InstallStore::open(directory.path())
+            .unwrap()
+            .list()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(!root.persist().exists());
+    let root = InstallStore::initialize(directory.path()).unwrap();
+    assert!(root.persist().is_dir());
+    assert_eq!(
+        root.find("tool").unwrap().unwrap().payload,
+        installed.payload
+    );
+    assert_eq!(
+        fs::read(installed.prefix.join("tool.exe")).unwrap(),
+        b"portable"
+    );
+}
+
+/// Preparation recovery must tolerate a crash between manifest and record replacement.
+#[test]
+fn interrupted_manifest_replacement_abandons_preparation_without_replaying_hooks() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = InstallStore::initialize(directory.path()).unwrap();
+    let original = LoadedManifest::from_slice(
+        "single",
+        br#"{"version":"1","url":"https://example.test/tool.txt"}"#,
+    )
+    .unwrap();
+    let (lease, record, base) = root
+        .begin_lifecycle(
+            lifecycle_stage(&root, &original),
+            &original,
+            PathBuf::from("source.json"),
+            Architecture::X64,
+        )
+        .unwrap();
+    root.environment_scope(&record).unwrap();
+    owned::replace_bytes(
+        &base.join(MANIFEST_FILE),
+        br#"{"version":"1","url":"https://example.test/tool.txt","description":"changed by hook"}"#,
+    )
+    .unwrap();
+    drop(lease);
+    assert!(root.recover().unwrap());
+    assert!(!root.recover().unwrap());
+    assert!(root.list().unwrap().is_empty());
+    assert!(!base.exists());
 }

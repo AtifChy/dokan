@@ -207,7 +207,6 @@ async fn unsupported_required_behavior_and_extensions_fail_before_requests() {
     let requirements = [
         (json!({"depends":"dependency"}), Some("depends")),
         (json!({"bin":"tool.exe"}), None),
-        (json!({"persist":"data"}), Some("persist")),
         (
             json!({"post_install":"throw 'must never execute'"}),
             Some("post_install"),
@@ -267,7 +266,7 @@ async fn unsupported_features_follow_effective_fields_without_other_architecture
         "bat",
         json!({
             "version":"1", "url":server.url("/tool.exe"), "bin":"bat.exe",
-            "pre_install":"throw 'private-hook'", "persist":["config", "themes"],
+            "post_install":"throw 'private-hook'", "persist":["config", "themes"],
             "env_set":{"BAT_CONFIG_DIR":"$dir"}, "innosetup":true,
             "architecture":{
                 "64bit":{"innosetup":false, "env_set":{}},
@@ -280,12 +279,9 @@ async fn unsupported_features_follow_effective_fields_without_other_architecture
         .await
         .unwrap();
     let error = results.into_iter().next().unwrap().result.unwrap_err();
-    assert_eq!(
-        error.to_string(),
-        "unsupported features: pre_install, persist, env_set"
-    );
+    assert_eq!(error.to_string(), "unsupported features: post_install");
     assert!(
-        matches!(error, InstallError::UnsupportedFeatures { fields } if fields == ["pre_install", "persist", "env_set"])
+        matches!(error, InstallError::UnsupportedFeatures { fields } if fields == ["post_install"])
     );
     assert_eq!(server.requests.load(Ordering::SeqCst), 0);
     assert!(root.list().unwrap().is_empty());
@@ -505,4 +501,457 @@ async fn activation_waits_for_the_entire_download_phase() {
     assert!(result.unwrap().iter().all(|result| result.result.is_ok()));
     assert_eq!(root.list().unwrap().len(), 2);
     server.abort();
+}
+
+/// Find supported engines on PATH without consulting a live Scoop installation.
+#[cfg(windows)]
+fn powershell_engines() -> Vec<PathBuf> {
+    let path = std::env::var_os("PATH").unwrap();
+    let engines: Vec<_> = ["powershell.exe", "pwsh.exe"]
+        .into_iter()
+        .filter_map(|name| {
+            std::env::split_paths(&path)
+                .map(|p| p.join(name))
+                .find(|p| p.is_absolute() && p.is_file())
+        })
+        .collect();
+    assert!(!engines.is_empty(), "PowerShell must be present on PATH");
+    engines
+}
+
+/// Use a private HKCU test key so installation tests never modify user environment variables.
+#[cfg(windows)]
+struct RegistryFixture {
+    key: String,
+}
+#[cfg(windows)]
+impl RegistryFixture {
+    /// Derive a unique registry namespace from this test fixture.
+    fn new(directory: &Path) -> Self {
+        Self {
+            key: format!(
+                r"Software\Dokan\Tests\{}",
+                directory.file_name().unwrap().to_string_lossy()
+            ),
+        }
+    }
+    /// Open only the private registry key owned by the fixture.
+    fn open(&self) -> winreg::RegKey {
+        winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER)
+            .create_subkey(&self.key)
+            .unwrap()
+            .0
+    }
+    /// Supply the private key explicitly to the engine.
+    fn target(&self) -> dokan_core::UserEnvironment {
+        dokan_core::UserEnvironment::at_key(self.key.clone()).unwrap()
+    }
+}
+#[cfg(windows)]
+impl Drop for RegistryFixture {
+    /// Delete only the private test subtree when the fixture ends.
+    fn drop(&mut self) {
+        let _ =
+            winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER).delete_subkey_all(&self.key);
+    }
+}
+
+/// Configure bounded hook execution with only caller-supplied environment and registry scope.
+#[cfg(windows)]
+fn hook_options(engine: &Path, registry: &RegistryFixture) -> InstallOptions {
+    let mut options = InstallOptions::new(Architecture::X64);
+    options.powershell = Some(engine.to_owned());
+    options.environment = std::env::vars_os().collect();
+    options.user_environment = Some(registry.target());
+    options.execution_policy = dokan_core::PowerShellExecutionPolicy::Bypass;
+    options.downloads.proxy = ProxyPolicy::Disabled;
+    options.process_limits.timeout = std::time::Duration::from_secs(30);
+    options
+}
+
+/// Exercise bat's actual pre-install recipe against fake APPDATA, a loopback archive and a private registry key.
+#[cfg(windows)]
+#[tokio::test]
+async fn bat_hooks_persistence_and_environment_survive_uninstall_and_reinstall() {
+    let zip = zip();
+    let server = Server::start(zip.clone()).await;
+    for engine in powershell_engines() {
+        let fixture = tempfile::tempdir().unwrap();
+        let registry = RegistryFixture::new(fixture.path());
+        let key = registry.open();
+        key.set_value("BAT_CONFIG_DIR", &"previous user setting")
+            .unwrap();
+        let root = InstallStore::initialize(&fixture.path().join("root")).unwrap();
+        let appdata = fixture.path().join("appdata");
+        fs::create_dir_all(appdata.join("bat/themes")).unwrap();
+        fs::write(appdata.join("bat/config"), b"imported config").unwrap();
+        fs::write(appdata.join("bat/themes/theme.txt"), b"theme").unwrap();
+        let recipe = manifest(
+            fixture.path(),
+            "bat",
+            json!({
+                "version":"1", "url":server.url("/app.zip"), "hash":hash(&zip), "extract_dir":"release", "bin":[["tool.exe","bat"]],
+                "pre_install":[
+                    "if (!(Test-Path \"$persist_dir\\config\")) {",
+                    "    Copy-Item -ErrorAction Ignore \"$env:APPDATA\\bat\\config\" \"$dir\\config\"",
+                    "    New-Item -ErrorAction Ignore \"$dir\\config\" | Out-Null",
+                    "}",
+                    "'syntaxes', 'themes' | ForEach-Object {",
+                    "    if (!(Test-Path \"$persist_dir\\$_\")) {",
+                    "        Copy-Item -ErrorAction Ignore -Recurse \"$env:APPDATA\\bat\\$_\" \"$dir\\$_\"",
+                    "    }",
+                    "}",
+                    "[IO.File]::WriteAllText(\"$dir\\stable.txt\", $dir)"
+                ],
+                "env_set":{"BAT_CONFIG_DIR":"$dir", "DOKAN_SCOPE_CHECK":"$(Test-Path $dir)", "DOKAN_SHIM_CHECK":"$(Test-Path (Join-Path $scoopdir 'shims\\bat.exe'))", "DOKAN_VERSION":"$version"},
+                "persist":["config", "syntaxes", "themes"],
+                "architecture":{"64bit":{"pre_install":[]}, "32bit":{"pre_install":"throw 'wrong architecture'", "env_set":{"WRONG":"bad"}}}
+            }),
+        );
+        let mut options = hook_options(&engine, &registry);
+        options
+            .environment
+            .push(("APPDATA".into(), appdata.into_os_string()));
+        let launcher = fixture.path().join("launcher.exe");
+        fs::write(&launcher, b"MZ inert launcher fixture").unwrap();
+        options.shim_launcher = Some(launcher);
+        let mut installer = PortableInstaller::new(options).unwrap();
+        let installed = installer
+            .install(&root, vec![recipe.clone()], &CancellationToken::new())
+            .await
+            .unwrap()
+            .pop()
+            .unwrap()
+            .result
+            .unwrap();
+        assert_eq!(
+            fs::read(installed.prefix.join("config")).unwrap(),
+            b"imported config"
+        );
+        assert_eq!(
+            fs::read(installed.prefix.join("themes/theme.txt")).unwrap(),
+            b"theme"
+        );
+        assert!(root.persist().join("bat/syntaxes").is_dir());
+        assert_eq!(
+            PathBuf::from(fs::read_to_string(installed.prefix.join("stable.txt")).unwrap())
+                .canonicalize()
+                .unwrap(),
+            installed.payload
+        );
+        let env_path: String = key.get_value("BAT_CONFIG_DIR").unwrap();
+        assert_eq!(
+            PathBuf::from(env_path).canonicalize().unwrap(),
+            installed.payload
+        );
+        assert_eq!(
+            key.get_value::<String, _>("DOKAN_SCOPE_CHECK").unwrap(),
+            "True"
+        );
+        assert_eq!(key.get_value::<String, _>("DOKAN_VERSION").unwrap(), "1");
+        assert_eq!(
+            key.get_value::<String, _>("DOKAN_SHIM_CHECK").unwrap(),
+            "True"
+        );
+        assert_eq!(installed.record.persistence.len(), 3);
+        assert!(installed.script_output.is_some());
+        assert!(!root.path().join(".dokan-root").exists());
+        fs::write(installed.prefix.join("config"), b"edited by user").unwrap();
+        root.uninstall("bat").unwrap();
+        assert_eq!(
+            fs::read(root.persist().join("bat/config")).unwrap(),
+            b"edited by user"
+        );
+        assert_eq!(
+            key.get_value::<String, _>("BAT_CONFIG_DIR").unwrap(),
+            "previous user setting"
+        );
+        assert!(key.get_raw_value("DOKAN_VERSION").is_err());
+        let installed = installer
+            .install(&root, vec![recipe], &CancellationToken::new())
+            .await
+            .unwrap()
+            .pop()
+            .unwrap()
+            .result
+            .unwrap();
+        assert_eq!(
+            fs::read(installed.prefix.join("config")).unwrap(),
+            b"edited by user"
+        );
+        key.set_value("BAT_CONFIG_DIR", &"edited outside Dokan")
+            .unwrap();
+        root.uninstall_with_purge("bat", true).unwrap();
+        assert!(!root.persist().join("bat").exists());
+        assert_eq!(
+            key.get_value::<String, _>("BAT_CONFIG_DIR").unwrap(),
+            "edited outside Dokan"
+        );
+    }
+}
+
+/// Failed and invalid mutated hooks must not publish commands, environment values or persisted defaults.
+#[cfg(windows)]
+#[tokio::test]
+async fn failed_or_invalid_pre_install_never_publishes_native_integration() {
+    let server = Server::start(Vec::new()).await;
+    for engine in powershell_engines() {
+        for script in [
+            "throw 'fixture failure'",
+            "$manifest.version = 'changed'",
+            "$manifest | Add-Member post_install 'throw bad'",
+            "$manifest.persist = '..\\escape'",
+        ] {
+            let fixture = tempfile::tempdir().unwrap();
+            let registry = RegistryFixture::new(fixture.path());
+            let root = InstallStore::initialize(&fixture.path().join("root")).unwrap();
+            let recipe = manifest(
+                fixture.path(),
+                "broken",
+                json!({"version":"1", "url":server.url("/a.txt"), "hash":hash(b"abc"), "pre_install":script, "persist":"data", "env_set":{"DOKAN_FIXTURE":"value"}}),
+            );
+            let mut installer = PortableInstaller::new(hook_options(&engine, &registry)).unwrap();
+            let result = installer
+                .install(&root, vec![recipe], &CancellationToken::new())
+                .await
+                .unwrap()
+                .pop()
+                .unwrap()
+                .result;
+            assert!(result.is_err(), "{script}: {result:?}");
+            match script {
+                s if s.starts_with("throw") => assert!(
+                    matches!(&result, Err(InstallError::PowerShell(e)) if matches!(e.failure, dokan_core::SessionFailure::Script(_)))
+                ),
+                s if s.contains("version") => {
+                    assert!(matches!(result, Err(InstallError::InputState(_))))
+                }
+                s if s.contains("post_install") => assert!(matches!(
+                    result,
+                    Err(InstallError::UnsupportedFeatures { .. })
+                )),
+                _ => assert!(matches!(
+                    result,
+                    Err(InstallError::State(StateError::Invalid { .. }))
+                )),
+            }
+
+            assert!(root.list().unwrap().is_empty());
+            assert!(!root.persist().join("broken/data").exists());
+            assert!(registry.open().get_raw_value("DOKAN_FIXTURE").is_err());
+            assert!(!root.path().join(".dokan/journal.json").exists());
+        }
+    }
+}
+
+/// Persistence-only recipes need no shell and must retain packaged defaults when saved data already exists.
+#[tokio::test]
+async fn persistence_uses_saved_targets_and_keeps_original_defaults_without_powershell() {
+    let server = Server::start(Vec::new()).await;
+    let fixture = tempfile::tempdir().unwrap();
+    let root = InstallStore::initialize(&fixture.path().join("root")).unwrap();
+    fs::create_dir(root.persist().join("data")).unwrap();
+    fs::write(root.persist().join("data/renamed.txt"), b"saved").unwrap();
+    let recipe = manifest(
+        fixture.path(),
+        "data",
+        json!({"version":"1", "url":server.url("/a.txt"), "hash":hash(b"abc"), "persist":[["a.txt","renamed.txt"], "empty"]}),
+    );
+    let installed = installer(CacheMode::Bypass)
+        .install(&root, vec![recipe], &CancellationToken::new())
+        .await
+        .unwrap()
+        .pop()
+        .unwrap()
+        .result
+        .unwrap();
+    assert_eq!(fs::read(installed.prefix.join("a.txt")).unwrap(), b"saved");
+    assert_eq!(
+        fs::read(installed.prefix.join("a.txt.original")).unwrap(),
+        b"abc"
+    );
+    fs::write(installed.prefix.join("a.txt"), b"new saved").unwrap();
+    root.uninstall("data").unwrap();
+    assert_eq!(
+        fs::read(root.persist().join("data/renamed.txt")).unwrap(),
+        b"new saved"
+    );
+}
+
+/// Cancel a hook after its explicit loopback signal and await process cleanup before removing its generation.
+#[cfg(windows)]
+#[tokio::test]
+async fn cancellation_of_pre_install_leaves_saved_data_and_registry_untouched() {
+    let server = Server::start(Vec::new()).await;
+    for engine in powershell_engines() {
+        let fixture = tempfile::tempdir().unwrap();
+        let registry = RegistryFixture::new(fixture.path());
+        let root = InstallStore::initialize(&fixture.path().join("root")).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let recipe = manifest(
+            fixture.path(),
+            "cancelled",
+            json!({
+                "version":"1", "url":server.url("/a.txt"), "hash":hash(b"abc"),
+                "pre_install":format!("$client = New-Object Net.Sockets.TcpClient('127.0.0.1', {port})\n$client.GetStream().WriteByte(1)\nwhile ($true) {{ Start-Sleep -Seconds 1 }}"),
+                "persist":"config", "env_set":{"DOKAN_FIXTURE":"must not publish"}
+            }),
+        );
+        let cancel = CancellationToken::new();
+        let mut installer = PortableInstaller::new(hook_options(&engine, &registry)).unwrap();
+        let install = installer.install(&root, vec![recipe], &cancel);
+        let observe = async {
+            tokio::time::timeout(std::time::Duration::from_secs(15), listener.accept())
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(matches!(root.list(), Err(StateError::Busy)));
+            cancel.cancel();
+        };
+        let (result, ()) = tokio::join!(install, observe);
+        let error = result.unwrap().pop().unwrap().result.unwrap_err();
+        assert!(
+            matches!(error, InstallError::PowerShell(e) if matches!(e.failure, dokan_core::SessionFailure::Cancelled))
+        );
+        assert!(root.list().unwrap().is_empty());
+        assert!(!root.persist().join("cancelled").exists());
+        assert!(registry.open().get_raw_value("DOKAN_FIXTURE").is_err());
+    }
+}
+
+/// Environment expansion errors remove current and commands published for that phase.
+#[cfg(windows)]
+#[tokio::test]
+async fn environment_expansion_failure_removes_provisional_commands_without_replaying_pre_install()
+{
+    let zip = zip();
+    let server = Server::start(zip.clone()).await;
+    for engine in powershell_engines() {
+        let fixture = tempfile::tempdir().unwrap();
+        let registry = RegistryFixture::new(fixture.path());
+        let root = InstallStore::initialize(&fixture.path().join("root")).unwrap();
+        let recipe = manifest(
+            fixture.path(),
+            "badenv",
+            json!({"version":"1", "url":server.url("/app.zip"), "hash":hash(&zip), "extract_dir":"release", "bin":[["tool.exe","transient"]], "env_set":{"DOKAN_FAILURE":"$(throw 'environment failure')"}}),
+        );
+        let launcher = fixture.path().join("launcher.exe");
+        fs::write(&launcher, b"MZ inert fixture").unwrap();
+        let mut options = hook_options(&engine, &registry);
+        options.shim_launcher = Some(launcher);
+        let error = PortableInstaller::new(options)
+            .unwrap()
+            .install(&root, vec![recipe], &CancellationToken::new())
+            .await
+            .unwrap()
+            .pop()
+            .unwrap()
+            .result
+            .unwrap_err();
+        assert!(
+            matches!(error, InstallError::PowerShell(e) if matches!(e.failure, dokan_core::SessionFailure::Script(_)))
+        );
+        assert!(!root.shims().join("transient.exe").exists());
+        assert!(!root.shims().join("transient.shim").exists());
+        assert!(root.list().unwrap().is_empty());
+        assert!(registry.open().get_raw_value("DOKAN_FAILURE").is_err());
+    }
+}
+
+/// An empty architecture hook must retain Scoop's fallback even without other integration requirements.
+#[cfg(windows)]
+#[tokio::test]
+async fn empty_architecture_pre_install_executes_root_fallback_without_other_integrations() {
+    let server = Server::start(Vec::new()).await;
+    for engine in powershell_engines() {
+        let fixture = tempfile::tempdir().unwrap();
+        let registry = RegistryFixture::new(fixture.path());
+        let root = InstallStore::initialize(&fixture.path().join("root")).unwrap();
+        let recipe = manifest(
+            fixture.path(),
+            "fallback",
+            json!({"version":"1", "url":server.url("/a.txt"), "hash":hash(b"abc"), "pre_install":"[IO.File]::WriteAllText(\"$dir\\hook.txt\", 'root fallback')", "architecture":{"64bit":{"pre_install":[]}}}),
+        );
+        let installed = PortableInstaller::new(hook_options(&engine, &registry))
+            .unwrap()
+            .install(&root, vec![recipe], &CancellationToken::new())
+            .await
+            .unwrap()
+            .pop()
+            .unwrap()
+            .result
+            .unwrap();
+        assert_eq!(
+            fs::read(installed.prefix.join("hook.txt")).unwrap(),
+            b"root fallback"
+        );
+        assert!(installed.record.environment.is_empty());
+        root.uninstall("fallback").unwrap();
+    }
+}
+
+/// Persist hook mutations in one installed manifest while preserving the source recipe and checksum validation.
+#[cfg(windows)]
+#[tokio::test]
+async fn lifecycle_keeps_one_installed_manifest_with_validated_hook_changes() {
+    let server = Server::start(Vec::new()).await;
+    for engine in powershell_engines() {
+        let fixture = tempfile::tempdir().unwrap();
+        let registry = RegistryFixture::new(fixture.path());
+        let root = InstallStore::initialize(&fixture.path().join("root")).unwrap();
+        let recipe = manifest(
+            fixture.path(),
+            "single",
+            json!({
+                "version":"1", "url":server.url("/a.txt"), "hash":hash(b"abc"),
+                "pre_install":[
+                    "$manifest | Add-Member -NotePropertyName persist -NotePropertyValue 'config'",
+                    "[IO.File]::WriteAllText(\"$dir\\config\", 'hook-created config')"
+                ]
+            }),
+        );
+        let source_bytes = fs::read(&recipe).unwrap();
+        let installed = PortableInstaller::new(hook_options(&engine, &registry))
+            .unwrap()
+            .install(&root, vec![recipe.clone()], &CancellationToken::new())
+            .await
+            .unwrap()
+            .pop()
+            .unwrap()
+            .result
+            .unwrap();
+        let generation = installed.payload.parent().unwrap();
+        let bytes = fs::read(generation.join("manifest.json")).unwrap();
+        let document: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(document["persist"], "config");
+        assert_eq!(fs::read(&recipe).unwrap(), source_bytes);
+        assert_eq!(
+            fs::read(installed.prefix.join("config")).unwrap(),
+            b"hook-created config"
+        );
+        let mut json_files: Vec<_> = fs::read_dir(generation)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .filter(|name| Path::new(name).extension().is_some_and(|ext| ext == "json"))
+            .collect();
+        json_files.sort();
+        assert_eq!(json_files, ["install.json", "manifest.json"]);
+        assert_eq!(installed.record.manifest_sha256, hash(&bytes));
+        let record: Value =
+            serde_json::from_slice(&fs::read(generation.join("install.json")).unwrap()).unwrap();
+        assert!(record.get("effective_manifest_sha256").is_none());
+        fs::write(
+            generation.join("manifest.json"),
+            br#"{"version":"tampered"}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            root.find("single"),
+            Err(StateError::Invalid { .. })
+        ));
+        fs::write(generation.join("manifest.json"), bytes).unwrap();
+        root.uninstall_with_purge("single", true).unwrap();
+        assert!(!root.persist().join("single").exists());
+    }
 }

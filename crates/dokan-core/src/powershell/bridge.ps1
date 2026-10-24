@@ -110,7 +110,7 @@ function Invoke-DokanOperation($DokanContext, $DokanSource) {
                 id = $DokanRequest.id }
             return
         }
-        if ($DokanRequest.type -ne 'run') { throw 'Unexpected control request' }
+        if ($DokanRequest.type -notin @('run', 'environment')) { throw 'Unexpected control request' }
         $DokanPhase = [IO.File]::ReadAllText((Join-Path $script:DokanRoot 'phase.json'), $script:DokanUtf8) | ConvertFrom-Json -ErrorAction Stop
         $dir = $DokanPhase.dir
         foreach ($DokanProperty in $DokanPhase.environment.PSObject.Properties) {
@@ -118,6 +118,24 @@ function Invoke-DokanOperation($DokanContext, $DokanSource) {
         }
         $script:DokanActiveId = $DokanRequest.id
         try {
+            if ($DokanRequest.type -eq 'environment') {
+                $DokanEnvironment = @{}
+                $DokanValues = arch_specific 'env_set' $manifest $architecture
+                if ($null -ne $DokanValues) {
+                    foreach ($DokanProperty in ($DokanValues.PSObject.Properties | Sort-Object Name)) {
+                        $DokanName = $DokanProperty.Name
+                        $DokanValue = $ExecutionContext.InvokeCommand.ExpandString([string] $DokanProperty.Value)
+                        $DokanEnvironment[$DokanName] = $DokanValue
+                        [Environment]::SetEnvironmentVariable($DokanName, $DokanValue, 'Process')
+                    }
+                }
+                $DokanBytes = $script:DokanUtf8.GetBytes((ConvertTo-Json -InputObject $DokanEnvironment -Compress -Depth 10 -ErrorAction Stop))
+                if ($DokanBytes.Length -gt 1048576) { throw 'Environment exceeds 1 MiB' }
+                [IO.File]::WriteAllBytes((Join-Path $script:DokanRoot 'environment.json'), $DokanBytes)
+                Write-DokanFrame @{ type = 'complete'
+                    id = $DokanRequest.id }
+                continue
+            }
             $DokanHookErrors = @()
             $DokanTerminatingError = $null
             try {
