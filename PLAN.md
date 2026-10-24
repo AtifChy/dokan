@@ -149,7 +149,7 @@ additional executor integrations. Portable activation/state are implemented for
 the first supported recipe slice. Do not delay integration work for every archive backend.
 
 Dependencies: zip 9 with only its Rust Deflate backend. tempfile for owned stage
-directories. Windows-only junction is a dev dependency for real reparse-point
+directories. Windows-only junction supports current links and reparse-point
 tests, with its admin feature disabled. Callers bound blocking workers. No
 database or shell execution is necessary to unpack the supported ZIP slice.
 
@@ -159,12 +159,17 @@ Staging never escapes its owned root or alters the active installation on failur
 
 ## Phase 5: First durable installation and removal
 
-Implemented: marked private installation namespace, bounded schema-1 records,
-captured recipe fingerprints, journaled directory activation/removal, short writer
-leases and process-interruption recovery. Core callers install local or captured
+Implemented: marked private installation namespace, bounded schema-2 records,
+captured recipe fingerprints, stable generations, verified current links,
+journaled activation/removal, short writer leases and process-interruption
+recovery. Core callers install local or captured
 recipes and use installed listing/lookup/removal through `InstallStore`.
+CLI and core now share the selected bucket/install root, with packages under
+`apps/<name>` and commands under `shims`. Initialization claims only empty or
+already owned installation namespaces. Incompatible development installation
+data can be cleared manually. Migration handling remains deferred until release.
 Portable CLI commands now call those APIs. Required unsupported behavior fails
-before transfer. Dependency execution, current-version links, upgrade/reset and
+before transfer. Dependency execution, upgrade/reset and
 orphan cleanup remain pending. Use the real portable caller to refine artifact
 ownership and avoid redundant preparation, without weakening independent API
 verification contracts.
@@ -208,8 +213,10 @@ Implement in reviewable slices:
 
 1. Bounded process runner, explicit engine options, output handling and awaited cleanup.
 2. Dedicated control pipe, engine handshake, whole-block execution and basic helpers.
-3. Stable generation paths, current links, operation lease and phase-aware recovery.
-4. Native shims, aliases/arguments, persistence, environment/PATH, shortcuts and
+3. Stable generations and current links are implemented. Add an operation lease
+   and hook-phase recovery before scheduling scripts.
+4. Native EXE/COM shims and owned aliases/arguments are implemented in a separate
+   launcher crate. Continue with persistence, environment/PATH, shortcuts and
    modules, followed by helper dispatch and retained bucket execution assets.
 5. Installer/lifecycle connection with validated mutations and a CLI guide.
 
@@ -218,7 +225,11 @@ for creation flags, pipe ACLs and snapshot handle checks. Tokio process/net/sync
 support is enabled. getrandom supplies independent pipe names and session nonces.
 JSON, temporary storage, tracing and error handling reuse existing dependencies.
 Keep platform-specific pipe setup narrow.
-Evaluate a separate lightweight shim binary only when implementing shim launches.
+`dokan-shim` is a separate launcher binary with a small shared sidecar library.
+The core uses that library and owns command preparation/publication/removal.
+The CLI locates the helper beside itself and renders the PATH hint. Build the
+workspace and distribute both EXEs. No additional registry package was added.
+The existing junction crate now runs in production for verified current links.
 Keep script supervision asynchronous and extraction/filesystem work on bounded
 blocking workers. The core does not select a runtime implicitly.
 

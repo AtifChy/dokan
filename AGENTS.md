@@ -21,6 +21,7 @@
 ## Architecture and Rust conventions
 
 - Avoid semicolons in comments and user-facing messages.
+- Explain the purpose of new or substantially changed functions in comments of at most five lines.
 - Keep CLI help and messages simple and close to Scoop's wording.
 - Use tracing macros for diagnostics. Keep subscriber configuration in the CLI.
 - Name storage files and directories with constants in their owning modules.

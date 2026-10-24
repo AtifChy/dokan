@@ -1,8 +1,8 @@
 # Rust skills review
 
-Reviewed the active checkout on 2026-10-24 against `rust-best-practices`,
+Reviewed the active checkout on 2026-10-25 against `rust-best-practices`,
 `rust-patterns`, `rust-async-patterns` and `rust-testing`. Repository requirements
-take precedence over illustrative skill examples. This covers the two crates and
+take precedence over illustrative skill examples. This covers the three crates and
 their ownership/error/async boundaries, without a coverage or speed claim.
 
 ## Findings implemented
@@ -16,6 +16,7 @@ their ownership/error/async boundaries, without a coverage or speed claim.
 | Cache controls | Derive the checked key together with the bypass decision. Private checked lookup receives that key, removing repeated derivation and two assertions. |
 | Verifier state | Pair the expected digest and concrete hasher in `Check::Digest`, or retain an explicit bypass reason. Remove optional-hasher and checked-length assertions. Existing digest/streaming regressions remain green. |
 | Errors | Keep concrete thiserror errors and source chains. New installation code has no unwrap/expect outside tests. Partial failure survives closed stdout. |
+| Path output | Use dunce only for text/error formatting. Preserve structured paths, error sources, recipe strings and machine-readable source paths. Test Unicode, required namespace syntax and rejected operands. |
 | Async boundaries | Transfer I/O stays async. Recipe/cache/hash/staging/sync/state work uses bounded, awaited blocking phases. Activation locks are never held across awaits. The CLI constructs a runtime only for installation. |
 | Cancellation | Signal the existing token on Ctrl-C and await owned work. Once intent is journaled, settle the coherent mutation rather than cancel halfway. |
 | State safety | Bound metadata/tree work, reject existing reparse points and foreign installation directories, and publish records with payload. Test journal recovery after process interruption. |
@@ -60,15 +61,16 @@ cargo +1.90.0 test --workspace --all-features --locked --offline
 cargo clippy --workspace --all-targets --all-features --locked --offline -- -D warnings -W clippy::redundant_clone -W clippy::needless_collect
 ```
 
-The active Windows x64 workspace passes **261 tests**, including 9 installation
-engine workflows, 13 state/recovery tests, 9 discovery and 4 portable CLI
-workflows, 3 core diagnostic context/privacy tests, 2 CLI logging tests and Git
-throttling/shallow-safety unit tests. Existing manifest, graph, digest, transfer, cache and ZIP suites remain
-included. Formatting and the Clippy command above pass.
+The active Windows x64 workspace passes **323 tests**, including installation,
+state/current-link recovery, native launchers, discovery, portable CLI workflows,
+diagnostic context/privacy and Git throttling/shallow-safety tests. Existing
+manifest, graph, digest, transfer, cache and ZIP suites remain included.
+Formatting and the Clippy command above pass.
 
 General Scoop installation remains pending. The first executor rejects
-dependencies and required hooks/shims/persistence/environment/shortcuts/modules/
-installers. Current-version links, upgrades/reset, global installation, source
+dependencies and required hooks/persistence/environment/shortcuts/modules/
+installers. Owned EXE/COM shims and current links are implemented. Script wrappers,
+upgrades/reset, global installation, source
 revision reconciliation and state migrations remain pending.
 
 Journal recovery covers process interruption at recorded boundaries. Power-loss
@@ -99,7 +101,7 @@ Tests cover owner connectivity, duplicate pipe creation, invalid framing and
 handshakes, hard-link/oversized snapshot rejection, exit/cancellation and dropped
 future cleanup. Pinned Scoop functions provide a separate behavior reference
 for hook contexts, scopes, helpers and mutations on both local PowerShell engines.
-The full minimum-compiler suite has 303 passing tests. No throughput, startup or
+The full minimum-compiler suite has 323 passing tests. No throughput, startup or
 memory improvement is claimed. Live raw output events, native helper RPC and the
 installation lifecycle remain outside the implemented adapter.
 
@@ -115,3 +117,26 @@ events supply Rust diagnostic metadata. Additional regressions check stream
 redirection and abort console output/exit codes when metadata events are dropped.
 Natural terminal exit is awaited within the cleanup deadline before forcing job
 termination, with explicit cancellation still interrupting that wait.
+
+## Native command review
+
+Generation paths are nonce-based and independent of upstream version syntax.
+Current targets are checked against their recorded generation, while ordinary
+payload/control traversal continues to reject reparse points. The journal covers
+generation, link and command publication/removal. Real child-process exits test
+every recorded boundary, and regressions cover partial pairs, changed command
+files and interrupted junction removal.
+
+The separate launcher crate shares only sidecar data with the core. It uses
+bounded JSON input and documented Windows pointer lifetimes, preserving raw
+UTF-16 caller arguments without invoking a shell. Core code preflights effective
+bin entries, records fingerprints and checks conflicts before requests and again
+under the writer lock. The CLI native ZIP fixture verifies the whole path in a
+Unicode temporary root and reuses its checked cache offline. Native script
+wrappers, persistent PATH edits and PowerShell lifecycle scheduling are pending.
+
+The CLI now passes the selected root directly to InstallStore, avoiding the
+duplicate apps directory. Initialization checks reserved namespace ownership
+without claiming sibling bucket/user files. Core and binary tests assert flat
+apps/shims paths and preservation of occupied namespaces. Ownership markers are
+independent of record schemas. Development migration handling remains deferred.

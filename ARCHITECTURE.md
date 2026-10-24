@@ -26,17 +26,23 @@ flowchart LR
     Repository --> Executor
     Executor --> Transfer
     Executor --> Staging
-    Staging --> Activation[Journaled directory activation and installed records]
+    Staging --> Activation[Journaled generations, current links and installed records]
+    Activation --> Shims[Owned native command publication]
+    Shims --> Launcher[dokan-shim: standalone launcher]
 ```
 
-The workspace contains two crates. `dokan-core` provides local bucket lookup,
+The workspace contains three crates. `dokan-core` provides local bucket lookup,
 explicit dependency resolution, partial installation previews, and bounded native
 HTTP(S) batch transfers into disposable temporary files. Transfer callers provide
 a Tokio runtime. the core does not initialize one implicitly. Explicit blocking
 APIs also provide checked artifact caching and private ZIP/plain-file staging.
 The search database is rebuildable metadata. Portable installed records and
-activation journals are authoritative state. Installation hook scheduling and
-package integration remain unimplemented.
+activation journals are authoritative state. Owned native EXE/COM command
+integration is implemented. Installation hook scheduling and other package
+integrations remain pending. `dokan-shim` contains a shared JSON sidecar type and
+an independent launcher binary. The core depends on its library. The launcher
+does not link the core, Clap, Tokio or Git. `dokan-cli` locates the built launcher
+beside itself, so release builds and distribution include both executables.
 The separate `run_process` core API supervises explicit Windows commands through
 Tokio/process-wrap, with closed stdin, caller-supplied environment, bounded output
 tails, cancellation/timeouts and Job Object cleanup. It is the shared foundation
@@ -57,6 +63,12 @@ information and portable install/list/prefix/removal. Bare update refreshes
 managed buckets. Other declared operations fail explicitly. CLI handlers select
 roots and render output, while core APIs receive explicit roots and recipes.
 Future CLI feature work remains guide-based for the user to apply.
+
+CLI text output and typed error Display implementations use `dunce::simplified`
+only when formatting paths. Filesystem operations, installed records and JSON
+source paths keep the original canonical values. Required extended-length,
+device and UNC syntax is preserved. The dependency has no transitive packages or
+build script and performs no I/O for display simplification.
 
 The core `BucketStore` takes an explicit root and stores an ordered schema-1
 registry in `buckets.json`, with managed checkouts in `buckets/<name>`. Native
@@ -98,6 +110,9 @@ successes and keeps output failures distinct.
 | `crates/dokan-core/src/download/transfer.rs` | HTTP validation, header/redirect policy, stream hashing/writes, byte budgets, close/cleanup |
 | `crates/dokan-core/src/cache/` | Checked-only immutable blobs, revalidated readers, no-overwrite publication, root leases and bounded partial recovery |
 | `crates/dokan-core/src/staging/` | Bounded classic ZIP/plain-file staging, envelope guard and Windows-safe output paths |
+| `crates/dokan-core/src/install/current.rs` | Verified current-link publication and removal |
+| `crates/dokan-core/src/install/shims.rs` | Effective native commands, ownership checks and journal-driven publication/removal |
+| `crates/dokan-shim/` | Shared JSON sidecar format and independent Windows launcher |
 | `crates/dokan-core/src/download_source.rs` | HTTP(S) URL parsing, rename fragments, percent-decoded local basenames, Windows name policy |
 | `crates/dokan-core/src/error.rs` | Typed loading, validation, source, graph, and planning errors |
 | `crates/dokan-core/src/process/mod.rs` | Explicit subprocess requests/limits, captured stream tails and structured failures |
@@ -320,8 +335,9 @@ filesystem, environment, registry, and external hook changes. Journal intent and
 define recovery boundaries. Search/catalog data is rebuildable. installed state
 and operation journals are durable records.
 
-Portable installed state uses schema 1 under an explicit caller-owned root.
-Global installation roots and current-version links remain unimplemented.
+Portable installed state uses schema 2 under an explicit caller-owned root.
+Stable generations and current links are implemented. Global installation roots
+remain unimplemented.
 The accepted [PowerShell subprocess design](docs/powershell.md) uses one lazy
 session per package operation, Tokio with process-wrap supervision, a separate
 control pipe and a Rust-owned lifecycle/journal. Stable generation paths and
@@ -437,16 +453,47 @@ external writers. These APIs do not run hooks, activate packages or update state
 
 The core `InstallStore` accepts a caller-owned root. CLI root selection uses
 `--root`, `DOKAN_ROOT`, `%LOCALAPPDATA%\dokan`, then `%USERPROFILE%\.dokan`.
-The current CLI places the store at `<root>/apps`, and the core puts packages
-under its own `apps/` child. Prefixes are `<root>/apps/apps/<name>/payload`.
-Control files live in `.dokan/` inside that install store. Names are constants
-in their owning modules. A marker prevents adopting foreign
-nonempty installation directories. Apps hold payload, captured manifest and
-schema-1 installed record together. Journal intent records install/uninstall,
+The CLI and core use the same selected root for installation and bucket storage.
+Prefixes are `<root>/apps/<name>/current`, commands live in `<root>/shims`, and
+control files live in `<root>/.dokan`. Names are constants in their owning modules.
+Only the reserved installation namespaces are claimed. Before writing a marker,
+initialization requires those namespaces to be absent or empty, while preserving
+unrelated sibling data. A marker prevents adopting foreign nonempty installation
+directories. Each `apps/<name>/generations/<nonce>/`
+contains payload, captured manifest, schema-2 installed record and optional
+prepared shim files. Versions remain metadata. A verified Windows junction named
+`current` selects that generation's payload. Only this explicit link boundary
+allows reparse points. Journal intent records install/uninstall,
 canonical package name and random transaction generation before directory
-mutation. Recovery rolls forward matching intent and refuses conflicts. Payload
+mutation. Recovery rolls forward matching intent and refuses conflicts. It covers
+generation rename, current publication, shim pairs, removal and partial deletion.
+Payload
 sync/staging happen outside the short activation lease. No directory-sync or
 power-loss atomicity guarantee is made. Preparation/work orphan cleanup is pending.
+
+The install store's `shims/` directory holds lowercased native aliases and bounded
+JSON sidecars. One staged launcher per generation backs alias EXEs via hard links.
+Sidecars are published first, with generation-specific ownership fingerprints.
+Removal verifies all aliases before deleting executable/config pairs. Conflicts
+are rejected before transfers and rechecked under the writer lock. Changed files
+are preserved and block recovery until ownership is reconciled.
+
+The launcher reads its adjacent config and starts the absolute native target with
+inherited working directory, environment and console streams. It forwards fixed
+arguments followed by the untouched UTF-16 caller argument tail and propagates
+the exit code. Narrow Windows calls read the original command line and retain
+the waiting shim while the target receives Ctrl-C/Ctrl-Break. Serde/JSON and
+selected Windows bindings are its normal dependencies. The existing junction
+crate is now also a Windows runtime dependency of the core.
+
+The supported native subset uses only EXE/COM targets inside owned payloads,
+aliases and literal `$dir`/`$original_dir` argument substitution. Script wrappers,
+external targets, conflict backup/restore, persistent PATH changes and shim
+management commands remain pending. The CLI prints the shim directory PATH hint.
+The private JSON sidecar format differs from Scoop's on-disk format. Ownership
+markers are independent of record schema versions. Incompatible development
+installation data can be cleared manually. Migration and legacy-layout handling
+are deferred until release. No installation data is deleted automatically.
 
 PortableInstaller accepts explicit paths or already captured LoadedManifest values.
 A captured-recipe caller can consume LoadedPackage::into_parts and move its
@@ -470,21 +517,23 @@ can be reset or rebuilt without a migration contract. Schema checks remain in
 place. Directory changes never automatically delete or adopt existing data.
 Released-format migration design is deferred until after release.
 
-The active Windows checkout has 278 passing tests (2026-10-24), including
+The active Windows checkout has 323 passing tests (2026-10-25), including
 installation, activation recovery and metadata/cache
 regressions and the existing core/CLI suites.
 These cover parsing,
 local lookup, dependency graphs, digests, download names, verification policy,
 streaming comparison, concurrent loopback transfers, cache corruption/leases/
 recovery, real NTFS junctions, ZIP safety/resource limits, and the combined
-download/cache/staging pipeline, without
-installing packages. Locked workspace tests pass on Rust 1.90.0 for Windows x64.
+download/cache/staging pipeline and installations in owned temporary roots.
+Locked workspace tests pass on Rust 1.90.0 for Windows x64.
 Local bucket tests cover persistent ordering, native clone/refresh/removal,
 local edits/commits, rewritten history, unsupported tree entries, budgets,
 registry validation, writer leases and Windows junctions. They do not validate
 live HTTPS/proxy compatibility or execute a Git binary.
 The active CLI tests cover inspection, text/JSON broken-pipe classification and
-13 integration workflows for discovery and portable installation. Catalog
+discovery, portable installation and native command workflows. The native CLI
+test installs a local-bucket ZIP, runs two aliases, preserves arguments and exit
+status, checks conflicts, removes commands and reinstalls offline from cache. Catalog
 tests cover nested priority, loose metadata shapes, locked-source cache hits,
 Git/local changes, outdated formats, corruption, byte limits and NTFS junctions.
 

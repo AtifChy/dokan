@@ -1,6 +1,6 @@
 # Implementation checklist
 
-Progress reviewed 2026-10-24. initial scaffold: `51f44f8`. Status is based on this
+Progress reviewed 2026-10-25. initial scaffold: `51f44f8`. Status is based on this
 checkout, not earlier conversation claims, ignored `work/` projects, or other
 copies of Dokan.
 
@@ -13,6 +13,7 @@ installation behavior. Keep this file as the single completion checklist.
 
 - [x] Rust 2024 workspace with declared minimum Rust version 1.90.
 - [x] Separate `dokan-core` library and `dokan-cli` executable.
+- [x] Separate native `dokan-shim` launcher and shared sidecar data from the CLI and engine.
 - [x] Use directory-based `mod.rs` roots for modules with child files.
 - [x] Shared dependency versions and committed Cargo.lock.
 - [x] Use unversioned development storage directory names. Keep schema versions in data.
@@ -22,6 +23,7 @@ installation behavior. Keep this file as the single completion checklist.
 - [x] Local `inspect --manifest <path>` in text and JSON forms.
 - [x] Explicit operation failure for commands whose execution is unimplemented.
 - [x] Typed core/CLI errors and stdout/stderr separation.
+- [x] Display readable Windows drive paths in CLI text/errors while preserving operational and machine-readable paths.
 - [x] Broken-pipe handling in the CLI entry point.
 - [x] Emit core tracing macros at operation boundaries with async/blocking context and privacy regressions.
 - [x] Configure CLI level/module filtering and stderr diagnostics with terminal colors.
@@ -68,7 +70,7 @@ work. it is not implied by the parsing checkboxes above.
 | `url`, `hash` | Parsed sources, digests, bounded transfers and checked-only caching | Broader sources/names and CLI transfer execution |
 | `architecture` | Typed branches and inspection fallback | Host detection, explicit selection, emulation/fallback policy |
 | `depends`, `suggest` | Resolved explicit dependency graph. suggestion groups | Installed-state reconciliation, implicit helpers, suggestion presentation |
-| `bin` | Binary paths, aliases, argument strings | Native shims and command ownership |
+| `bin` | Binary paths, aliases, argument strings | Owned native EXE/COM aliases and fixed arguments implemented. Script/external targets pending |
 | `persist` | Source/target mappings | Moving/linking data, upgrades, uninstall/purge behavior |
 | `env_add_path`, `env_set` | Typed effective values | Process/user/global environment integration and rollback |
 | `extract_dir`, `extract_to`, `innosetup` | Effective inputs and bounded classic ZIP staging | ZIP64, broader backends and installation wiring |
@@ -204,12 +206,14 @@ work. it is not implied by the parsing checkboxes above.
 
 - [x] Install a first supported portable package into an isolated Dokan root.
 - [x] Write installed manifest/source/version/architecture records atomically.
-- [ ] Create and manage current-version links with Windows-compatible behavior.
+- [x] Create and verify Windows current junctions over stable nonce-named generations.
 - [x] Journal activation and destructive operations before mutation.
 - [x] Use a short activation lock. download/extract outside that lock.
 - [x] Recover after process termination at each mutation boundary.
 - [x] Implement core journaled portable removal and installed listing/lookup.
 - [x] Wire portable install/uninstall/list/prefix CLI callers through `InstallStore`.
+- [x] Share the selected bucket/install root with one apps directory and root-level shims/control storage.
+- [x] Test root-level apps/shims paths and preservation of occupied namespaces/sibling data.
 - [ ] Implement upgrade, downgrade, reset and old-version cleanup.
 - [ ] Preserve holds and persistent data across updates.
 - [ ] Define global installation/elevation boundaries without silently changing user roots.
@@ -233,9 +237,13 @@ work. it is not implied by the parsing checkboxes above.
 - [x] Implement the private control pipe, bridge handshake and bounded context/manifest exchange.
 - [x] Reuse one PowerShell process across explicit hook phases with cancellation, timeout and failed-session handling.
 - [x] Preserve empty hook arrays so Scoop's truthiness fallback remains available during execution.
-- [ ] Add stable generation paths, current links and phase-aware recovery before enabling installation hooks.
-- [ ] Build fast native shims with aliases and exact argument forwarding.
-- [ ] Support command ownership, conflicts, resolution, listing, and removal.
+- [x] Add stable generation paths and journaled current-link publication/removal.
+- [ ] Add operation leases and hook-phase recovery before enabling installation hooks.
+- [x] Build separate native EXE/COM shims with aliases, fixed arguments and raw argument forwarding.
+- [x] Track native command ownership, reject conflicts and remove only matching command files.
+- [x] Test abrupt exits, partial shim pairs, changed command files and redirected current links.
+- [x] Exercise bucket ZIP install, two native aliases, conflicts, uninstall and offline cache reinstall through the CLI.
+- [ ] Add shim command listing/resolution, conflict backup/restore and script wrapper support.
 - [ ] Implement persistent file/directory mappings and conflict handling.
 - [ ] Apply/remove PATH and environment values with substitutions and ownership tracking.
 - [ ] Create/remove Start Menu shortcuts and PowerShell module integration.
@@ -287,9 +295,9 @@ Every unchecked runtime row needs implementation and command-level tests.
 | `home` | Defined | Pending |
 | `import` | Defined | Pending |
 | `info` | Defined | Registered/local manifests with text/JSON output |
-| `install` | Defined | Dependency-free portable ZIP/plain-file recipes only |
+| `install` | Defined | Dependency-free ZIP/plain-file recipes with optional owned native EXE/COM shims |
 | `list` | Defined | Portable installed records |
-| `prefix` | Defined | Portable package payload path |
+| `prefix` | Defined | Verified current link to the stable package payload |
 | `reset` | Defined | Pending |
 | `search` | Defined | Cached metadata search with text/JSON output |
 | `shim` | Defined | Pending |
@@ -335,9 +343,9 @@ implemented, while release-discovery execution is not an installation prerequisi
 - [x] Download source/filename, rename, encoding, collision, and package-context regressions.
 - [x] Verification-policy, nightly/skip precedence, source validation, and per-dependency version regressions.
 - [x] Streaming vectors, chunk boundaries, mismatch, read failure, bypass, and size-limit regressions.
-- [x] Workspace strict Clippy and formatting passed on 2026-10-24.
+- [x] Workspace strict Clippy and formatting passed on 2026-10-25.
 - [x] Concurrent transfer limits, fairness, redirects, local failures, retention, and temporary ownership regressions.
-- [x] Most recent active workspace test run: 303 passing tests on Windows, including structured diagnostics, helper stream behavior, PATH-discovered PowerShell and pinned Scoop differential tests, 2026-10-24.
+- [x] Most recent active workspace test run: 323 passing tests on Windows, including readable path output/errors, shared-root layout/ownership, native shims/current-link recovery, CLI bucket-to-command execution, structured diagnostics, PATH-discovered PowerShell and pinned Scoop differential tests, 2026-10-25.
 - [x] Apply CLI discovery/portable workflows and keep future CLI additions guide-based.
 - [ ] Extend parser tests with the pinned upstream contract and representative real recipes.
 - [ ] Add fuzz/property tests at manifest, path, archive, and state boundaries where useful.

@@ -7,7 +7,7 @@ in [AGENTS.md](AGENTS.md).
 ## Development environment
 
 The workspace declares Rust 1.90 or newer with edition 2024. Locked workspace
-tests pass on Rust 1.90.0 for x86_64-pc-windows-msvc (2026-10-24). Windows is the
+tests pass on Rust 1.90.0 for x86_64-pc-windows-msvc (2026-10-25). Windows is the
 primary runtime target. automated minimum-compiler and additional-target CI
 remain pending.
 
@@ -17,13 +17,14 @@ cached. An initial dependency fetch requires network access. do not remove
 
 ```powershell
 cargo fmt --all --check
+cargo +1.90.0 build --workspace --release --locked --offline
 cargo test --workspace --locked --offline
 cargo +1.90.0 test --workspace --locked --offline
 cargo clippy -p dokan-core --all-targets --locked --offline -- -D warnings
 cargo clippy --workspace --all-targets --locked --offline -- -D warnings
 ```
 
-The current checkout has 303 passing tests on Windows (2026-10-24), including
+The current checkout has 323 passing tests on Windows (2026-10-25), including
 local sources, dependency graphs, digests, download filenames, verification
 policy, concurrent loopback downloads, checked caching, ZIP staging and the
 combined pipeline and core bucket lifecycle/storage. Bucket tests construct local
@@ -31,6 +32,16 @@ Git repositories through git2, require no Git executable and make no remote
 requests. Core installation tests exercise download, checked cache, staging,
 activation/removal and offline reuse. Installation state tests
 exercise deliberate abrupt-process exit at each journal mutation boundary.
+Native shim tests cover raw argument forwarding, Unicode, environment, working
+directory, streams, exit codes, command ownership and partially published pairs.
+Root-layout regressions assert packages live directly under `apps/<name>` and
+commands under root-level `shims`, while sibling bucket/user data is preserved.
+Windows path regressions check readable text/errors while retaining structured
+paths, machine-readable source metadata, literal recipes and required namespace syntax.
+The CLI native workflow builds a ZIP fixture and runs it through both installed
+aliases before uninstalling. Build the workspace so `dokan-shim.exe` is beside
+`dokan.exe` when running that CLI integration test alone. Release distribution
+must include both executables. The launcher has no dependency on the package engine.
 Building bundled libgit2 requires the native C toolchain. Cache process
 tests launch this suite's own test executable,
 including an intentional abrupt-exit fixture. Windows reparse tests use NTFS

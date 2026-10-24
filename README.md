@@ -1,7 +1,7 @@
 # Dokan
 
-A Windows package manager in Rust, with manifest types in `dokan-core` and a thin
-Clap CLI in `dokan-cli`.
+A Windows package manager in Rust, with package operations in `dokan-core`, a thin
+Clap CLI in `dokan-cli` and a standalone native launcher in `dokan-shim`.
 
 ## Current functionality
 
@@ -18,18 +18,23 @@ error. There is no `plan` CLI command. Future CLI features remain guide-based so
 the user can apply them manually.
 
 Root selection uses `--root`, then `DOKAN_ROOT`, `%LOCALAPPDATA%\dokan`, and
-`%USERPROFILE%\.dokan`. Bucket data lives directly under that selected root.
-The CLI currently opens a separate install store at `<root>/apps`, whose own
-`apps/<name>/payload` layout makes package prefixes
-`<root>/apps/apps/<name>/payload`.
+`%USERPROFILE%\.dokan`. Buckets and installation state share that selected root.
+Package prefixes are `<root>/apps/<name>/current`. Native commands live in
+`<root>/shims`, and installation control files live in `<root>/.dokan`.
+
+Text output and error messages use `dunce` to display ordinary Windows drive
+paths without the canonical `\\?\` prefix. Internal paths and machine-readable
+source paths retain their original spelling. Long paths, device names and UNC
+paths keep required namespace syntax. `dunce` adds no transitive dependencies or
+build script and does no filesystem I/O during formatting.
 
 The core library also supports explicitly registered local buckets, validated
 bare/qualified package requests, and stable dependency-first graphs with cycle,
 source-conflict, and resource-limit checks. Architecture-specific previews pair
 URLs and optional hashes, preserve extraction settings, and report required
 integration capabilities. The portable executor supports dependency-free recipes
-without integration. Dependency graph execution and integration actions remain
-pending even though the planner can describe their requirements.
+with owned native EXE/COM `bin` entries. Dependency graph execution and other
+integration actions remain pending even though the planner describes their requirements.
 
 `BucketStore` now persists ordered registrations under an explicit caller-supplied
 root. It registers external local directories by reference, or clones public
@@ -38,8 +43,8 @@ support fast-forward refresh and removal, with protection for dirty, detached or
 locally committed checkouts. Registry writes use an exclusive process lease and
 atomic replacement. normal publication/removal failures attempt rollback.
 Git transfer/tree budgets are explicit. Crash recovery and a transaction spanning
-both registry and checkout remain pending. The bundled known list currently
-contains `main` and `extras`. Core callers explicitly refresh the derived search
+both registry and checkout remain pending. View the bundled known list with
+`dokan bucket known`. Core callers explicitly refresh the derived search
 index after source mutations. The CLI performs that orchestration.
 
 New HTTPS clones request depth 1. Local-file clones retain full history because
@@ -159,8 +164,9 @@ checked caching, ZIP/plain-file staging and journaled directory activation.
 The caller supplies an explicit private root, a Tokio runtime, limits and a
 cancellation token. No core API chooses a global configuration or prints output.
 
-Use dependency-free recipes without hooks, binaries/shims, persistence,
-environment, shortcuts, modules or installers. Required unsupported behavior,
+Use dependency-free recipes without hooks, persistence, environment, shortcuts,
+modules or installers. Native EXE/COM `bin` entries support aliases and fixed
+arguments. Required unsupported behavior,
 cookies, installation notes and unknown execution extensions fail before transfer.
 `install_loaded` consumes captured manifests without rereading changed recipe files.
 
@@ -170,9 +176,16 @@ The root supplied to `InstallStore` contains:
 private-root/
   .dokan-root
   apps/portable/
-    payload/
-    manifest.json
-    install.json
+    generations/txn-<nonce>/
+      payload/
+      manifest.json
+      install.json
+      shims/launcher.exe
+      shims/<command>.shim
+    current -> generations/txn-<nonce>/payload
+  shims/
+    <command>.exe
+    <command>.shim
   .dokan/
     lock
     journal.json
@@ -181,13 +194,41 @@ private-root/
     cache/artifacts/
 ```
 
-The root must be empty or carry the recognized ownership marker. Foreign files
-and reparse points are refused. Versions remain opaque metadata and never become
-path components. Schema-1 records capture name/version/architecture, source path,
-generation, captured-manifest SHA-256 and explicit unverified reasons. Records,
-captured recipe and payload publish in one directory rename. The prefix points
-directly to payload. Current-version links, upgrades/reset and migrations remain
-pending.
+The selected parent may already contain buckets or unrelated files. Installation
+claims only its marker and reserved `apps`, `shims` and `.dokan` namespaces.
+Without a recognized marker these directories must be absent or empty. Existing
+nonempty installation directories and reparse points are refused except for the
+verified `current` junction after initialization. Versions
+remain opaque metadata and never become path components. Schema-2 records capture
+name/version/architecture, source path, generation, captured-manifest SHA-256,
+explicit unverified reasons and shim ownership fingerprints. A journal coordinates
+generation publication, the current link and command publication/removal. Upgrades,
+reset and migrations remain pending. Marker text identifies ownership, independently
+of record schema versions. Clear incompatible development installation data
+manually when formats or layouts change. Migrations remain deferred until release.
+
+Build both executables and keep `dokan.exe` and `dokan-shim.exe` together:
+
+```powershell
+cargo build --workspace --release --locked
+```
+
+The CLI finds the launcher beside itself. Core callers supply its absolute path
+through `InstallOptions::shim_launcher`. The launcher depends on Serde/JSON and
+narrow Windows bindings, without Clap, Tokio, Git or the package engine. Existing
+`junction` support is now a Windows runtime dependency for current links.
+
+One launcher copy per generation backs the command EXEs through hard links.
+Adjacent JSON sidecars hold absolute targets and fixed argument text. Launches
+preserve caller arguments, working directory, environment, console streams and
+exit codes. `$dir` and `$original_dir` use Scoop's literal substitutions. Targets
+must be inside the owned payload. Script wrappers, external targets and
+`$persist_dir` substitutions are rejected. This is a native subset of Scoop's
+behavior, not compatibility with Scoop's on-disk `.shim` format.
+
+Conflicting command names fail before downloads and are checked again under the
+activation lock. Uninstall verifies ownership before removing commands. The CLI
+prints the shim directory to add to PATH. It does not yet persist PATH changes.
 
 Missing artifacts download concurrently. Every outcome settles before successful
 independent packages stage and activate. A failed artifact blocks its own package.
@@ -229,7 +270,8 @@ events supply Rust diagnostics alongside those console captures. Custom Rust
 rendering is deferred until there is an installation lifecycle caller.
 This is a tested subset, not full Scoop compatibility. Live raw output events,
 native helper dispatch and installation lifecycle integration remain pending.
-Portable installation still rejects recipes requiring scripts or integration.
+Portable installation still rejects recipes requiring scripts or integrations
+beyond the supported native commands.
 
 ## Scoop schema coverage
 
@@ -299,8 +341,8 @@ messages when libgit2 has no new progress to report.
 
 ## Development storage policy
 
-Storage directories use plain names: `search/`, `artifacts/`, `.dokan/`, and
-`apps/`. Names are constants in the modules that own their layout.
+Storage directories use plain names: `search/`, `artifacts/`, `.dokan/`,
+`generations/`, `shims/` and `apps/`. Names are constants in their owning modules.
 Format/schema versions stay in the data,
 separate from directory names. During development, incompatible development
 databases can be discarded and rebuilt instead of migrated. Released-format
