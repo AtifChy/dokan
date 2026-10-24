@@ -1,4 +1,4 @@
-use super::{InstallationRoot, InstalledPackage, StateError};
+use super::{InstallStore, InstalledPackage, StateError};
 use crate::{
     Architecture, ArtifactCache, CacheError, CacheKey, CacheLookup, CacheMode, CacheOptions,
     CachedArtifact, CancellationToken, DownloadError, DownloadOptions, DownloadRequest,
@@ -6,6 +6,8 @@ use crate::{
     StagingLimits, VerificationPolicy, stage_package,
 };
 use std::{fs::File, path::PathBuf};
+
+const OPERATION_PREFIX: &str = "operation-";
 
 #[derive(Debug, Clone)]
 pub struct InstallOptions {
@@ -175,7 +177,7 @@ impl PortableInstaller {
     /// An artifact failure blocks only its package. No dependency execution yet.
     pub async fn install(
         &mut self,
-        root: &InstallationRoot,
+        root: &InstallStore,
         manifests: Vec<PathBuf>,
         cancel: &CancellationToken,
     ) -> Result<Vec<PackageInstallResult>, InstallError> {
@@ -191,7 +193,7 @@ impl PortableInstaller {
     /// paths identify captured input. manifests move into the blocking worker.
     pub async fn install_loaded(
         &mut self,
-        root: &InstallationRoot,
+        root: &InstallStore,
         manifests: Vec<(PathBuf, LoadedManifest)>,
         cancel: &CancellationToken,
     ) -> Result<Vec<PackageInstallResult>, InstallError> {
@@ -208,7 +210,7 @@ impl PortableInstaller {
 
     async fn install_sources(
         &mut self,
-        root: &InstallationRoot,
+        root: &InstallStore,
         manifests: Vec<Source>,
         cancel: &CancellationToken,
     ) -> Result<Vec<PackageInstallResult>, InstallError> {
@@ -362,7 +364,7 @@ impl PortableInstaller {
         let work_root = root.work();
         let work = tokio::task::spawn_blocking(move || {
             tempfile::Builder::new()
-                .prefix("operation-")
+                .prefix(OPERATION_PREFIX)
                 .tempdir_in(&work_root)
                 .map_err(|error| super::fs::error("create operation workspace", &work_root, error))
         })

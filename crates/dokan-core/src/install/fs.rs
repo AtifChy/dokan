@@ -9,6 +9,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+const JOURNAL_PREFIX: &str = ".journal-";
+
 pub(super) fn error(operation: &'static str, path: &Path, source: io::Error) -> StateError {
     StateError::Io {
         operation,
@@ -88,7 +90,7 @@ pub(super) fn publish_json(path: &Path, value: &impl Serialize) -> Result<(), St
         source,
     })?;
     let mut temp = tempfile::Builder::new()
-        .prefix(".journal-")
+        .prefix(JOURNAL_PREFIX)
         .tempfile_in(
             path.parent()
                 .ok_or_else(|| invalid(path, "journal has no parent"))?,

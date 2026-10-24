@@ -3,7 +3,7 @@ mod engine;
 mod fs;
 mod state;
 pub use engine::{InstallError, InstallOptions, PackageInstallResult, PortableInstaller};
-pub use state::{InstallationRoot, InstalledPackage, InstalledRecord};
+pub use state::{InstallStore, InstalledPackage, InstalledRecord};
 
 #[derive(Debug, thiserror::Error)]
 pub enum StateError {

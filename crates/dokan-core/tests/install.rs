@@ -1,5 +1,5 @@
 use dokan_core::{
-    Architecture, CacheMode, CancellationToken, InstallError, InstallOptions, InstallationRoot,
+    Architecture, CacheMode, CancellationToken, InstallError, InstallOptions, InstallStore,
     PortableInstaller, ProxyPolicy, StateError, UnverifiedReason, VerificationPolicy,
 };
 use serde_json::{Value, json};
@@ -18,6 +18,7 @@ struct Server {
     requests: Arc<AtomicUsize>,
     task: tokio::task::JoinHandle<()>,
 }
+
 impl Server {
     async fn start(zip: Vec<u8>) -> Self {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -47,6 +48,7 @@ impl Server {
         format!("{}{suffix}", self.url)
     }
 }
+
 impl Drop for Server {
     fn drop(&mut self) {
         self.task.abort()
@@ -56,17 +58,20 @@ impl Drop for Server {
 fn hash(bytes: &[u8]) -> String {
     hex::encode(sha2::Sha256::digest(bytes))
 }
+
 fn manifest(parent: &Path, name: &str, document: Value) -> PathBuf {
     let path = parent.join(format!("{name}.json"));
     fs::write(&path, serde_json::to_vec(&document).unwrap()).unwrap();
     path
 }
+
 fn installer(cache: CacheMode) -> PortableInstaller {
     let mut options = InstallOptions::new(Architecture::X64);
     options.downloads.proxy = ProxyPolicy::Disabled;
     options.cache = cache;
     PortableInstaller::new(options).unwrap()
 }
+
 fn zip() -> Vec<u8> {
     use std::io::{Cursor, Write};
     let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
@@ -81,7 +86,7 @@ fn zip() -> Vec<u8> {
 async fn already_loaded_manifest_is_moved_without_rereading_changed_recipe() {
     let server = Server::start(Vec::new()).await;
     let fixture = tempfile::tempdir().unwrap();
-    let root = InstallationRoot::initialize(&fixture.path().join("state")).unwrap();
+    let root = InstallStore::initialize(&fixture.path().join("state")).unwrap();
     let path = manifest(
         fixture.path(),
         "captured",
@@ -114,7 +119,7 @@ async fn installs_lists_finds_uninstalls_and_reinstalls_a_cached_zip_offline() {
     let server = Server::start(zip.clone()).await;
     let fixtures = tempfile::tempdir().unwrap();
     let root_dir = tempfile::tempdir().unwrap();
-    let root = InstallationRoot::initialize(root_dir.path()).unwrap();
+    let root = InstallStore::initialize(root_dir.path()).unwrap();
     let source = manifest(
         fixtures.path(),
         "portable",
@@ -161,7 +166,7 @@ async fn a_failed_artifact_blocks_its_package_but_independent_packages_and_cache
     let server = Server::start(Vec::new()).await;
     let fixtures = tempfile::tempdir().unwrap();
     let root_dir = tempfile::tempdir().unwrap();
-    let root = InstallationRoot::initialize(root_dir.path()).unwrap();
+    let root = InstallStore::initialize(root_dir.path()).unwrap();
     let bad = manifest(
         fixtures.path(),
         "blocked",
@@ -197,7 +202,7 @@ async fn unsupported_required_behavior_and_extensions_fail_before_requests() {
     let server = Server::start(Vec::new()).await;
     let fixtures = tempfile::tempdir().unwrap();
     let root_dir = tempfile::tempdir().unwrap();
-    let root = InstallationRoot::initialize(root_dir.path()).unwrap();
+    let root = InstallStore::initialize(root_dir.path()).unwrap();
     let requirements = [
         json!({"depends":"dependency"}),
         json!({"bin":"tool.exe"}),
@@ -239,7 +244,7 @@ async fn cache_bypass_and_skipped_verification_preserve_provenance_without_cache
     let server = Server::start(Vec::new()).await;
     let fixtures = tempfile::tempdir().unwrap();
     let root_dir = tempfile::tempdir().unwrap();
-    let root = InstallationRoot::initialize(root_dir.path()).unwrap();
+    let root = InstallStore::initialize(root_dir.path()).unwrap();
     let source = manifest(
         fixtures.path(),
         "skipped",
@@ -278,7 +283,7 @@ async fn duplicates_already_installed_and_malformed_sources_are_local_failures()
     let server = Server::start(Vec::new()).await;
     let fixtures = tempfile::tempdir().unwrap();
     let root_dir = tempfile::tempdir().unwrap();
-    let root = InstallationRoot::initialize(root_dir.path()).unwrap();
+    let root = InstallStore::initialize(root_dir.path()).unwrap();
     let source = manifest(
         fixtures.path(),
         "good",
@@ -317,7 +322,7 @@ async fn cancellation_and_bad_zip_leave_no_installed_or_staged_package() {
     let server = Server::start(b"not a zip".to_vec()).await;
     let fixtures = tempfile::tempdir().unwrap();
     let root_dir = tempfile::tempdir().unwrap();
-    let root = InstallationRoot::initialize(root_dir.path()).unwrap();
+    let root = InstallStore::initialize(root_dir.path()).unwrap();
     let source = manifest(
         fixtures.path(),
         "badzip",
@@ -357,7 +362,7 @@ async fn cache_corruption_refetches_and_publication_failure_does_not_discard_a_v
     let server = Server::start(Vec::new()).await;
     let fixtures = tempfile::tempdir().unwrap();
     let root_dir = tempfile::tempdir().unwrap();
-    let root = InstallationRoot::initialize(root_dir.path()).unwrap();
+    let root = InstallStore::initialize(root_dir.path()).unwrap();
     let source = manifest(
         fixtures.path(),
         "good",
@@ -423,7 +428,7 @@ async fn activation_waits_for_the_entire_download_phase() {
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let fixtures = tempfile::tempdir().unwrap();
     let root_dir = tempfile::tempdir().unwrap();
-    let root = InstallationRoot::initialize(root_dir.path()).unwrap();
+    let root = InstallStore::initialize(root_dir.path()).unwrap();
     let first = manifest(
         fixtures.path(),
         "fast",

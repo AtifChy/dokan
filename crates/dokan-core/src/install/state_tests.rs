@@ -2,7 +2,7 @@ use super::*;
 use crate::{CancellationToken, StagingLimits, stage_package};
 use std::io;
 
-fn prepared(root: &InstallationRoot, name: &str) -> Prepared {
+fn prepared(root: &InstallStore, name: &str) -> Prepared {
     let loaded = LoadedManifest::from_slice(
         name,
         br#"{"version":"release/with:opaque-version","url":"https://example.test/tool.exe"}"#,
@@ -38,7 +38,7 @@ fn interrupt() -> StateError {
 #[test]
 fn activation_listing_prefix_and_removal_preserve_opaque_versions() {
     let directory = tempfile::tempdir().unwrap();
-    let root = InstallationRoot::initialize(directory.path()).unwrap();
+    let root = InstallStore::initialize(directory.path()).unwrap();
     let installed = root.activate(prepared(&root, "Tool")).unwrap();
     assert_eq!(installed.record.name, "tool");
     assert_eq!(installed.record.version, "release/with:opaque-version");
@@ -62,10 +62,10 @@ fn activation_listing_prefix_and_removal_preserve_opaque_versions() {
 fn foreign_roots_names_and_unrecognized_entries_are_preserved() {
     let directory = tempfile::tempdir().unwrap();
     fs::write(directory.path().join("keep"), b"user").unwrap();
-    assert!(InstallationRoot::initialize(directory.path()).is_err());
+    assert!(InstallStore::initialize(directory.path()).is_err());
     assert_eq!(fs::read(directory.path().join("keep")).unwrap(), b"user");
     fs::remove_file(directory.path().join("keep")).unwrap();
-    let root = InstallationRoot::initialize(directory.path()).unwrap();
+    let root = InstallStore::initialize(directory.path()).unwrap();
     for name in ["../escape", "C:bad", "NUL", "a/b", ""] {
         assert!(root.find(name).is_err());
         assert!(root.uninstall(name).is_err());
@@ -81,8 +81,8 @@ fn foreign_roots_names_and_unrecognized_entries_are_preserved() {
 fn activation_does_not_replace_existing_packages_or_cross_roots() {
     let first = tempfile::tempdir().unwrap();
     let second = tempfile::tempdir().unwrap();
-    let root = InstallationRoot::initialize(first.path()).unwrap();
-    let other = InstallationRoot::initialize(second.path()).unwrap();
+    let root = InstallStore::initialize(first.path()).unwrap();
+    let other = InstallStore::initialize(second.path()).unwrap();
     let package = root.activate(prepared(&root, "tool")).unwrap();
     assert!(matches!(
         root.activate(prepared(&root, "tool")),
@@ -99,7 +99,7 @@ fn activation_does_not_replace_existing_packages_or_cross_roots() {
 #[test]
 fn record_and_manifest_corruption_fail_without_deleting_payloads() {
     let directory = tempfile::tempdir().unwrap();
-    let root = InstallationRoot::initialize(directory.path()).unwrap();
+    let root = InstallStore::initialize(directory.path()).unwrap();
     let installed = root.activate(prepared(&root, "tool")).unwrap();
     let manifest = root.apps().join("tool/manifest.json");
     fs::write(&manifest, b"{}").unwrap();
@@ -111,7 +111,7 @@ fn record_and_manifest_corruption_fail_without_deleting_payloads() {
 #[test]
 fn unknown_record_data_is_read_and_retained_but_future_versions_fail() {
     let directory = tempfile::tempdir().unwrap();
-    let root = InstallationRoot::initialize(directory.path()).unwrap();
+    let root = InstallStore::initialize(directory.path()).unwrap();
     root.activate(prepared(&root, "tool")).unwrap();
     let path = root.apps().join("tool/install.json");
     let mut record: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
@@ -137,7 +137,7 @@ fn interrupted_install_and_uninstall_roll_forward_and_recovery_is_idempotent() {
         Boundary::UninstallPurged,
     ] {
         let directory = tempfile::tempdir().unwrap();
-        let root = InstallationRoot::initialize(directory.path()).unwrap();
+        let root = InstallStore::initialize(directory.path()).unwrap();
         let result = if matches!(stop, Boundary::InstallIntent | Boundary::InstallRenamed) {
             root.activate_with(prepared(&root, "tool"), |point| {
                 if point == stop {
@@ -169,7 +169,7 @@ fn interrupted_install_and_uninstall_roll_forward_and_recovery_is_idempotent() {
 #[test]
 fn uninstall_recovery_handles_a_partially_deleted_trash_directory() {
     let directory = tempfile::tempdir().unwrap();
-    let root = InstallationRoot::initialize(directory.path()).unwrap();
+    let root = InstallStore::initialize(directory.path()).unwrap();
     let installed = root.activate(prepared(&root, "tool")).unwrap();
     root.uninstall_with("tool", |point| {
         if point == Boundary::UninstallRenamed {
@@ -190,7 +190,7 @@ fn uninstall_recovery_handles_a_partially_deleted_trash_directory() {
 #[test]
 fn invalid_journal_paths_and_oversized_records_never_trigger_mutation() {
     let directory = tempfile::tempdir().unwrap();
-    let root = InstallationRoot::initialize(directory.path()).unwrap();
+    let root = InstallStore::initialize(directory.path()).unwrap();
     let installed = root.activate(prepared(&root, "tool")).unwrap();
     for (name, generation) in [
         ("../escape", "txn-1234567890abcdef"),
@@ -214,8 +214,8 @@ fn invalid_journal_paths_and_oversized_records_never_trigger_mutation() {
 #[test]
 fn root_lock_excludes_other_instances_without_waiting() {
     let directory = tempfile::tempdir().unwrap();
-    let root = InstallationRoot::initialize(directory.path()).unwrap();
-    let other = InstallationRoot::open(directory.path()).unwrap();
+    let root = InstallStore::initialize(directory.path()).unwrap();
+    let other = InstallStore::open(directory.path()).unwrap();
     let guard = root.lock().unwrap();
     assert!(matches!(other.list(), Err(StateError::Busy)));
     assert!(matches!(other.recover(), Err(StateError::Busy)));
@@ -226,7 +226,7 @@ fn root_lock_excludes_other_instances_without_waiting() {
 #[test]
 fn recovery_preserves_conflicting_active_and_transaction_paths() {
     let directory = tempfile::tempdir().unwrap();
-    let root = InstallationRoot::initialize(directory.path()).unwrap();
+    let root = InstallStore::initialize(directory.path()).unwrap();
     root.activate_with(prepared(&root, "tool"), |point| {
         if point == Boundary::InstallIntent {
             Err(interrupt())
@@ -275,7 +275,7 @@ fn recovery_preserves_conflicting_active_and_transaction_paths() {
 fn locked_payload_removal_fails_safely_and_recovers_after_the_handle_closes() {
     use std::os::windows::fs::OpenOptionsExt;
     let directory = tempfile::tempdir().unwrap();
-    let root = InstallationRoot::initialize(directory.path()).unwrap();
+    let root = InstallStore::initialize(directory.path()).unwrap();
     let package = root.activate(prepared(&root, "tool")).unwrap();
     let guard = File::options()
         .read(true)
@@ -298,7 +298,7 @@ fn activation_recovers_after_abrupt_exit_at_each_boundary() {
     const ROOT: &str = "DOKAN_ACTIVATION_TEST_ROOT";
     const POINT: &str = "DOKAN_ACTIVATION_TEST_POINT";
     if let Some(path) = std::env::var_os(ROOT) {
-        let root = InstallationRoot::initialize(Path::new(&path)).unwrap();
+        let root = InstallStore::initialize(Path::new(&path)).unwrap();
         let stop = std::env::var(POINT).unwrap();
         let checkpoint = |point: Boundary| {
             if format!("{point:?}") == stop {
@@ -315,6 +315,9 @@ fn activation_recovers_after_abrupt_exit_at_each_boundary() {
         }
         panic!("boundary did not exit");
     }
+    // The test harness omits the crate name from fully qualified test names.
+    let (_, module) = module_path!().split_once("::").unwrap();
+    let test = format!("{module}::activation_recovers_after_abrupt_exit_at_each_boundary");
     for stop in [
         Boundary::InstallIntent,
         Boundary::InstallRenamed,
@@ -324,15 +327,18 @@ fn activation_recovers_after_abrupt_exit_at_each_boundary() {
     ] {
         let directory = tempfile::tempdir().unwrap();
         let output = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "installation::state::tests::activation_recovers_after_abrupt_exit_at_each_boundary"])
-            .env(ROOT, directory.path()).env(POINT, format!("{stop:?}")).output().unwrap();
+            .args(["--exact", &test])
+            .env(ROOT, directory.path())
+            .env(POINT, format!("{stop:?}"))
+            .output()
+            .unwrap();
         assert_eq!(
             output.status.code(),
             Some(86),
             "{}",
             String::from_utf8_lossy(&output.stderr)
         );
-        let root = InstallationRoot::open(directory.path()).unwrap();
+        let root = InstallStore::open(directory.path()).unwrap();
         assert!(root.recover().unwrap());
         assert_eq!(
             root.find("tool").unwrap().is_some(),
@@ -347,7 +353,7 @@ fn junction_payload_and_control_paths_cannot_escape_or_be_deleted() {
     let directory = tempfile::tempdir().unwrap();
     let outside = tempfile::tempdir().unwrap();
     fs::write(outside.path().join("keep"), b"user").unwrap();
-    let root = InstallationRoot::initialize(directory.path()).unwrap();
+    let root = InstallStore::initialize(directory.path()).unwrap();
     let installed = root.activate(prepared(&root, "tool")).unwrap();
     let link = installed.prefix.join("link");
     junction::create(outside.path(), &link).unwrap();

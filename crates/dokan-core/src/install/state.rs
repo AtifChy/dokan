@@ -10,6 +10,19 @@ use std::{
 use tempfile::TempDir;
 
 const MARKER: &[u8] = b"Dokan private root v1\n";
+const MARKER_FILE: &str = ".dokan-root";
+const CONTROL_DIR: &str = ".dokan";
+const APPS_DIR: &str = "apps";
+const TRANSACTIONS_DIR: &str = "transactions";
+const WORK_DIR: &str = "work";
+const CACHE_DIR: &str = "cache";
+const JOURNAL_FILE: &str = "journal.json";
+const LOCK_FILE: &str = "lock";
+const PAYLOAD_DIR: &str = "payload";
+const RECORD_FILE: &str = "install.json";
+const MANIFEST_FILE: &str = "manifest.json";
+const TRANSACTION_PREFIX: &str = "txn-";
+const INITIALIZE_PREFIX: &str = ".initialize-";
 const RECORD_LIMIT: u64 = 64 * 1024;
 const MANIFEST_LIMIT: u64 = 2 * 1024 * 1024;
 
@@ -35,7 +48,7 @@ pub struct InstalledPackage {
 }
 
 #[derive(Debug, Clone)]
-pub struct InstallationRoot {
+pub struct InstallStore {
     path: PathBuf,
 }
 
@@ -79,11 +92,11 @@ fn name(value: &str) -> Result<String, StateError> {
 }
 fn generation(value: &str) -> bool {
     value
-        .strip_prefix("txn-")
+        .strip_prefix(TRANSACTION_PREFIX)
         .is_some_and(|tail| tail.len() == 16 && tail.bytes().all(|b| b.is_ascii_alphanumeric()))
 }
 
-impl InstallationRoot {
+impl InstallStore {
     /// Explicit initialization only: create a leaf root, or adopt an empty one.
     /// A nonempty foreign root is never adopted, including a user's Scoop root.
     pub fn initialize(path: &Path) -> Result<Self, StateError> {
@@ -94,7 +107,7 @@ impl InstallationRoot {
         let path = path
             .canonicalize()
             .map_err(|source| error("canonicalize root", path, source))?;
-        let marker = path.join(".dokan-root");
+        let marker = path.join(MARKER_FILE);
         if metadata(&marker)?.is_none() {
             if fs::read_dir(&path)
                 .map_err(|source| error("inspect new root", &path, source))?
@@ -107,7 +120,7 @@ impl InstallationRoot {
                 ));
             }
             let mut temp = tempfile::Builder::new()
-                .prefix(".initialize-")
+                .prefix(INITIALIZE_PREFIX)
                 .tempfile_in(&path)
                 .map_err(|source| error("initialize root", &path, source))?;
             use std::io::Write;
@@ -132,7 +145,7 @@ impl InstallationRoot {
         let path = path
             .canonicalize()
             .map_err(|source| error("canonicalize root", path, source))?;
-        if owned::bytes(&path.join(".dokan-root"), 64)? != MARKER {
+        if owned::bytes(&path.join(MARKER_FILE), 64)? != MARKER {
             return Err(invalid(&path, "unrecognized Dokan root marker"));
         }
         Ok(Self { path })
@@ -147,22 +160,22 @@ impl InstallationRoot {
         &self.path
     }
     fn control(&self) -> PathBuf {
-        self.path.join(".dokan")
+        self.path.join(CONTROL_DIR)
     }
     fn apps(&self) -> PathBuf {
-        self.path.join("apps")
+        self.path.join(APPS_DIR)
     }
     fn transactions(&self) -> PathBuf {
-        self.control().join("transactions")
+        self.control().join(TRANSACTIONS_DIR)
     }
     pub(super) fn work(&self) -> PathBuf {
-        self.control().join("work")
+        self.control().join(WORK_DIR)
     }
     pub(super) fn cache(&self) -> PathBuf {
-        self.control().join("cache")
+        self.control().join(CACHE_DIR)
     }
     fn journal(&self) -> PathBuf {
-        self.control().join("journal.json")
+        self.control().join(JOURNAL_FILE)
     }
     fn check_layout(&self) -> Result<(), StateError> {
         Self::open_base(&self.path)?;
@@ -179,7 +192,7 @@ impl InstallationRoot {
     }
     fn lock(&self) -> Result<File, StateError> {
         directory(&self.control())?;
-        let path = self.control().join("lock");
+        let path = self.control().join(LOCK_FILE);
         if metadata(&path)?.is_some_and(|meta| !meta.is_file()) {
             return Err(invalid(&path, "invalid lock file"));
         }
@@ -198,8 +211,8 @@ impl InstallationRoot {
     }
     fn read_package(&self, base: &Path, expected: &str) -> Result<InstalledPackage, StateError> {
         directory(base)?;
-        directory(&base.join("payload"))?;
-        let path = base.join("install.json");
+        directory(&base.join(PAYLOAD_DIR))?;
+        let path = base.join(RECORD_FILE);
         let record: InstalledRecord = owned::json(&path, RECORD_LIMIT)?;
         if record.schema_version != 1
             || record.name != expected
@@ -209,13 +222,13 @@ impl InstallationRoot {
         {
             return Err(invalid(&path, "invalid/unsupported installed record"));
         }
-        let manifest = owned::bytes(&base.join("manifest.json"), MANIFEST_LIMIT)?;
+        let manifest = owned::bytes(&base.join(MANIFEST_FILE), MANIFEST_LIMIT)?;
         if owned::digest(&manifest) != record.manifest_sha256 {
             return Err(invalid(&path, "installed manifest fingerprint mismatch"));
         }
         Ok(InstalledPackage {
             record,
-            prefix: base.join("payload"),
+            prefix: base.join(PAYLOAD_DIR),
             notices: Vec::new(),
         })
     }
@@ -288,7 +301,7 @@ impl InstallationRoot {
                 }
                 checkpoint(Boundary::UninstallRenamed)?;
                 if metadata(&transaction)?.is_some() {
-                    let record_path = transaction.join("install.json");
+                    let record_path = transaction.join(RECORD_FILE);
                     if metadata(&record_path)?.is_some() {
                         let record: InstalledRecord = owned::json(&record_path, RECORD_LIMIT)?;
                         if record.schema_version != 1
@@ -360,7 +373,7 @@ impl InstallationRoot {
         self.check_layout()?;
         let package = name(manifest.name())?;
         let directory = tempfile::Builder::new()
-            .prefix("txn-")
+            .prefix(TRANSACTION_PREFIX)
             .rand_bytes(16)
             .tempdir_in(self.transactions())
             .map_err(|source| error("prepare transaction", &self.transactions(), source))?;
@@ -396,10 +409,10 @@ impl InstallationRoot {
         if record_bytes.len() as u64 > RECORD_LIMIT {
             return Err(invalid(directory.path(), "installed record too large"));
         }
-        owned::write_new(&directory.path().join("manifest.json"), &captured)?;
-        owned::write_new(&directory.path().join("install.json"), &record_bytes)?;
+        owned::write_new(&directory.path().join(MANIFEST_FILE), &captured)?;
+        owned::write_new(&directory.path().join(RECORD_FILE), &record_bytes)?;
         let payload = stage.into_temp_dir();
-        fs::rename(payload.path(), directory.path().join("payload"))
+        fs::rename(payload.path(), directory.path().join(PAYLOAD_DIR))
             .map_err(|source| error("prepare payload", directory.path(), source))?;
         // Payload files and metadata are synced outside the activation lock.
         owned::tree(directory.path(), true)?;
