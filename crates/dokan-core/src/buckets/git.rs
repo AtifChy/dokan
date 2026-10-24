@@ -14,6 +14,7 @@ use super::{BucketError, BucketLimits, io_error, storage};
 
 const GIT_DIR: &str = ".git";
 const PROGRESS_INTERVAL: Duration = Duration::from_secs(1);
+const INITIAL_CLONE_DEPTH: i32 = 1;
 
 #[derive(Default)]
 struct ProgressLog {
@@ -145,7 +146,12 @@ pub(super) fn clone(
     checkout: &Path,
     limits: BucketLimits,
 ) -> Result<(), BucketError> {
-    tracing::debug!("Cloning bucket");
+    let shallow = !repository.is_absolute();
+    let mut fetch = fetch_options(limits);
+    if shallow {
+        fetch.depth(INITIAL_CLONE_DEPTH);
+    }
+    tracing::debug!(shallow, "Cloning bucket");
     let source = if repository.is_absolute() {
         Url::from_file_path(repository)
             .map_err(|_| BucketError::InvalidRepository)?
@@ -162,7 +168,7 @@ pub(super) fn clone(
 
     let repo = RepoBuilder::new()
         .clone_local(CloneLocal::None)
-        .fetch_options(fetch_options(limits))
+        .fetch_options(fetch)
         .with_checkout(dry_checkout)
         .clone(&source, checkout)
         .map_err(|source| BucketError::Git {
@@ -474,6 +480,85 @@ fn check_tree(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn commit_fixture(repo: &Repository, version: &str) -> git2::Oid {
+        let path = repo.workdir().unwrap().join("tool.json");
+        std::fs::write(path, format!(r#"{{"version":"{version}"}}"#)).unwrap();
+        let mut index = repo.index().unwrap();
+        index.add_path(Path::new("tool.json")).unwrap();
+        index.write().unwrap();
+        let tree = repo.find_tree(index.write_tree().unwrap()).unwrap();
+        let parent = repo.head().ok().map(|head| head.peel_to_commit().unwrap());
+        let signature =
+            git2::Signature::new("Fixture", "fixture@example.invalid", &git2::Time::new(1, 0))
+                .unwrap();
+        repo.commit(
+            Some("HEAD"),
+            &signature,
+            &signature,
+            "fixture",
+            &tree,
+            &parent.iter().collect::<Vec<_>>(),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn shallow_checkout_without_parent_objects_still_protects_local_edits_and_commits() {
+        use std::io::Write;
+        let fixture = tempfile::tempdir().unwrap();
+        let source = Repository::init(fixture.path().join("source")).unwrap();
+        source
+            .config()
+            .unwrap()
+            .set_bool("core.autocrlf", false)
+            .unwrap();
+        let parent = commit_fixture(&source, "1");
+        let tip = commit_fixture(&source, "2");
+        let checkout = fixture.path().join("checkout");
+        let repo = Repository::init(&checkout).unwrap();
+        repo.config()
+            .unwrap()
+            .set_bool("core.autocrlf", false)
+            .unwrap();
+        let mut pack = source.packbuilder().unwrap();
+        pack.insert_commit(tip).unwrap();
+        let mut bytes = git2::Buf::new();
+        pack.write_buf(&mut bytes).unwrap();
+        {
+            let db = repo.odb().unwrap();
+            let mut writer = db.packwriter().unwrap();
+            writer.write_all(&bytes).unwrap();
+            writer.commit().unwrap();
+        }
+        std::fs::write(repo.path().join("shallow"), format!("{tip}\n")).unwrap();
+        repo.reference("refs/heads/main", tip, true, "fixture")
+            .unwrap();
+        repo.set_head("refs/heads/main").unwrap();
+        repo.remote("origin", source.workdir().unwrap().to_str().unwrap())
+            .unwrap();
+        repo.reference("refs/remotes/origin/main", tip, true, "fixture")
+            .unwrap();
+        repo.find_branch("main", BranchType::Local)
+            .unwrap()
+            .set_upstream(Some("origin/main"))
+            .unwrap();
+        repo.checkout_head(Some(CheckoutBuilder::new().recreate_missing(true)))
+            .unwrap();
+        assert!(repo.is_shallow());
+        assert!(repo.find_commit(parent).is_err());
+        check_clean("main", &repo).unwrap();
+        std::fs::write(checkout.join("keep"), b"local data").unwrap();
+        assert!(matches!(
+            check_clean("main", &repo),
+            Err(BucketError::Dirty { .. })
+        ));
+        std::fs::remove_file(checkout.join("keep")).unwrap();
+        let local = commit_fixture(&repo, "local");
+        // Missing ancestors must never make a local commit appear clean.
+        assert!(check_clean("main", &repo).is_err());
+        assert_eq!(repo.head().unwrap().target(), Some(local));
+    }
 
     #[test]
     fn progress_reports_initial_interval_and_completion_without_repeating_completion() {
