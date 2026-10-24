@@ -1,6 +1,6 @@
 # Implementation checklist
 
-Progress reviewed 2026-10-23. initial scaffold: `51f44f8`. Status is based on this
+Progress reviewed 2026-10-24. initial scaffold: `51f44f8`. Status is based on this
 checkout, not earlier conversation claims, ignored `work/` projects, or other
 copies of Dokan.
 
@@ -16,6 +16,7 @@ installation behavior. Keep this file as the single completion checklist.
 - [x] Use directory-based `mod.rs` roots for modules with child files.
 - [x] Shared dependency versions and committed Cargo.lock.
 - [x] Use unversioned development storage directory names. Keep schema versions in data.
+- [x] Keep storage file/directory names and temporary prefixes in module constants.
 - [x] Core uses Serde/serde_json and thiserror. CLI uses Clap derives.
 - [x] Generated CLI help and version handling.
 - [x] Local `inspect --manifest <path>` in text and JSON forms.
@@ -119,7 +120,7 @@ work. it is not implied by the parsing checkboxes above.
 - [ ] Support remote manifest URLs and version-pinned sources with explicit policies.
 - [x] Add core Git bucket add/update/remove and revision tracking for public HTTPS/local sources, with dirty/history checks and transfer/tree limits.
 - [x] Persist ordered core bucket registrations with atomic replacement and process writer leases. external local-directory removal preserves source files.
-- [ ] Apply the manual guide for bucket lifecycle CLI wiring and root precedence.
+- [x] Wire bucket lifecycle commands and explicit/environment/default root precedence.
 - [ ] Recover interrupted bucket publication/removal and stale registry revisions.
 - [ ] Measure shallow HTTPS clones and preserve fast-forward/history protection before changing clone depth.
 - [x] Search metadata with bounded Rust regex, avoiding installation validation and repeated field decoding.
@@ -127,7 +128,7 @@ work. it is not implied by the parsing checkboxes above.
 - [x] Recover corrupt/incompatible caches or fall back to fresh metadata, preserving diagnostics and incomplete-result errors.
 - [x] Bound source reads across indexing/fallback. keep database, row and aggregate byte limits distinct.
 - [x] Test cold/warm parity, locked-source hits, outdated-schema rebuilds, changed/deleted/renamed paths, corruption, limits and junctions.
-- [ ] Apply the manual guide for CLI search and explicit cache maintenance.
+- [x] Wire cached CLI search and refresh/cleanup of derived metadata after bucket changes.
 - [ ] Add cache disk quota/age policy and corrupt-database quarantine cleanup.
 
 ## Internal operation planning
@@ -164,14 +165,14 @@ work. it is not implied by the parsing checkboxes above.
 - [ ] Gate installation on each requested root's complete dependency readiness.
 - [x] Define core planning policy for absent hashes, nightly recipes, and explicit skips with distinct unverified reasons.
 - [x] Record core portable-install unverified reasons.
-- [ ] Apply the guide for CLI skip-hash mapping and warnings.
+- [x] Map CLI skip-hash policy and report explicit unverified reasons.
 - [x] Write partial downloads privately, attempt cleanup after orderly failure/cancellation, and return completed file ownership.
 - [x] Publish completed checked cache entries after revalidation and file sync, retaining the original download on cache errors.
 - [x] Identify cache entries by typed algorithm/digest and reverify hits using the same returned read-only handle.
 - [x] Implement core use/refresh/bypass modes, explicit entry eviction, and bounded interrupted-publication cleanup.
 - [x] Bypass unverified artifacts rather than treating nightly/missing/skipped downloads as checked cache hits.
 - [x] Honor core portable-install cache bypass without constructing ArtifactCache.
-- [ ] Apply the guide for CLI no-cache policy mapping.
+- [x] Map CLI no-cache to cache bypass.
 - [ ] Map future force/refresh flags to supported update/download operation policy.
 - [ ] Define unverified-cache freshness/provenance if persistent reuse is added.
 - [ ] Add total cache quota/age eviction and cache CLI listing/statistics.
@@ -202,7 +203,7 @@ work. it is not implied by the parsing checkboxes above.
 - [x] Use a short activation lock. download/extract outside that lock.
 - [x] Recover after process termination at each mutation boundary.
 - [x] Implement core journaled portable removal and installed listing/lookup.
-- [ ] Apply the manual guide for install/uninstall/list/prefix CLI callers.
+- [x] Wire portable install/uninstall/list/prefix CLI callers through `InstallStore`.
 - [ ] Implement upgrade, downgrade, reset and old-version cleanup.
 - [ ] Preserve holds and persistent data across updates.
 - [ ] Define global installation/elevation boundaries without silently changing user roots.
@@ -230,15 +231,15 @@ work. it is not implied by the parsing checkboxes above.
 - [x] Keep `inspect` as an existing development extension. do not add a plan command.
 - [ ] Check in a pinned Scoop command/flag contract and test parser parity.
 - [ ] Register `cleanup`. CleanupArgs currently exists without a command variant.
-- [ ] Apply the guide for accurate info help and registered/local recipe info/cat.
+- [x] Wire registered/local recipe info/cat with accurate help.
 - [ ] Extend info/cat compatibility to required installed-state and remote-source behavior.
 - [ ] Audit config read/set syntax. the current required ConfigAction blocks ordinary forms.
 - [ ] Audit all short/long flags, nested actions, positionals, and architecture aliases/case handling.
 - [ ] Add shell completion with clap_complete when completion work begins.
 - [ ] Define stable exit codes, progress/output behavior, no-color/noninteractive handling, and error context.
 - [x] Test text/JSON broken-pipe classification without masking core read failures.
-- [ ] Apply the guide's binary tests for help/version, invalid arguments, pending operations and closed JSON output.
-- [ ] Apply the guide's tested bucket/discovery and portable CLI workflows.
+- [x] Test help/version, invalid arguments, pending operations and closed JSON output.
+- [x] Test bucket/discovery and portable CLI workflows through the binary.
 
 The table records runtime support, not just whether Clap recognizes a name.
 Every unchecked runtime row needs implementation and command-level tests.
@@ -248,9 +249,9 @@ Every unchecked runtime row needs implementation and command-level tests.
 | `inspect` | Defined. local path, text/JSON | Implemented |
 | `help`, root help/version | Generated by Clap | Implemented |
 | `alias` | Defined | Pending |
-| `bucket` | Defined | Pending. Tested manual reference available |
+| `bucket` | Defined | Add/list/known/update/rm implemented for supported Git/local sources |
 | `cache` | Defined | Pending |
-| `cat` | Defined | Pending. Tested manual reference available |
+| `cat` | Defined | Registered/local manifests |
 | `checkup` | Defined | Pending |
 | `cleanup` | Missing command variant | Pending |
 | `config` | Defined. read/set syntax needs repair | Pending |
@@ -261,17 +262,17 @@ Every unchecked runtime row needs implementation and command-level tests.
 | `hold` | Defined | Pending |
 | `home` | Defined | Pending |
 | `import` | Defined | Pending |
-| `info` | Defined | Pending. Tested manual reference available |
-| `install` | Defined | Pending. Tested manual reference available |
-| `list` | Defined | Pending. Tested manual reference available |
-| `prefix` | Defined | Pending. Tested manual reference available |
+| `info` | Defined | Registered/local manifests with text/JSON output |
+| `install` | Defined | Dependency-free portable ZIP/plain-file recipes only |
+| `list` | Defined | Portable installed records |
+| `prefix` | Defined | Portable package payload path |
 | `reset` | Defined | Pending |
-| `search` | Defined | Pending. Tested manual reference available |
+| `search` | Defined | Cached metadata search with text/JSON output |
 | `shim` | Defined | Pending |
 | `status` | Defined | Pending |
 | `unhold` | Defined | Pending |
-| `uninstall` | Defined | Pending. Tested manual reference available |
-| `update` | Defined | Pending. Tested manual reference available |
+| `uninstall` | Defined | Journaled portable removal |
+| `update` | Defined | Bare invocation refreshes managed buckets. App/self-update pending |
 | `virustotal` | Defined | Pending |
 | `which` | Defined | Pending |
 
@@ -310,10 +311,10 @@ implemented, while release-discovery execution is not an installation prerequisi
 - [x] Download source/filename, rename, encoding, collision, and package-context regressions.
 - [x] Verification-policy, nightly/skip precedence, source validation, and per-dependency version regressions.
 - [x] Streaming vectors, chunk boundaries, mismatch, read failure, bypass, and size-limit regressions.
-- [x] Workspace strict Clippy and formatting passed on 2026-10-23.
+- [x] Workspace strict Clippy and formatting passed on 2026-10-24.
 - [x] Concurrent transfer limits, fairness, redirects, local failures, retention, and temporary ownership regressions.
-- [x] Most recent active workspace test run: 240 passing tests on Windows, 2026-10-23.
-- [x] Preserve the separately tested CLI reference with 253 workspace tests.
+- [x] Most recent active workspace test run: 253 passing tests on Windows, 2026-10-24.
+- [x] Apply CLI discovery/portable workflows and keep future CLI additions guide-based.
 - [ ] Extend parser tests with the pinned upstream contract and representative real recipes.
 - [ ] Add fuzz/property tests at manifest, path, archive, and state boundaries where useful.
 - [ ] Test Windows activation, locked files, permissions, links, and antivirus-related failures.

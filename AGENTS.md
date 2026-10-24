@@ -21,6 +21,8 @@
 ## Architecture and Rust conventions
 
 - Avoid semicolons in comments and user-facing messages.
+- Keep CLI help and messages simple and close to Scoop's wording.
+- Name storage files and directories with constants in their owning modules.
 - Keep dependency direction `dokan-cli -> dokan-core`. The core must not depend
   on Clap, print, prompt, exit, or select global configuration implicitly.
 - Use Clap derives for arguments, validation, help, and completion metadata.

@@ -7,7 +7,7 @@ in [AGENTS.md](AGENTS.md).
 ## Development environment
 
 The workspace declares Rust 1.90 or newer with edition 2024. Locked workspace
-tests pass on Rust 1.90.0 for x86_64-pc-windows-msvc (2026-10-23). Windows is the
+tests pass on Rust 1.90.0 for x86_64-pc-windows-msvc (2026-10-24). Windows is the
 primary runtime target. automated minimum-compiler and additional-target CI
 remain pending.
 
@@ -23,7 +23,7 @@ cargo clippy -p dokan-core --all-targets --locked --offline -- -D warnings
 cargo clippy --workspace --all-targets --locked --offline -- -D warnings
 ```
 
-The current checkout has 240 passing tests on Windows (2026-10-23), including
+The current checkout has 253 passing tests on Windows (2026-10-24), including
 local sources, dependency graphs, digests, download filenames, verification
 policy, concurrent loopback downloads, checked caching, ZIP staging and the
 combined pipeline and core bucket lifecycle/storage. Bucket tests construct local
@@ -37,9 +37,10 @@ including an intentional abrupt-exit fixture. Windows reparse tests use NTFS
 junctions in owned temporary roots without admin elevation. Download tests bind ephemeral loopback ports and use explicit disabled
 proxy settings. they require local socket access but never contact upstream
 services. Tests do not modify the process proxy environment or user Scoop root.
-The separate CLI reference adds source management, root selection, cached search
-and portable-command binary tests. Its dependency and lockfile changes are also
-guide-only. The active CLI remains unchanged until the user implements the guide.
+CLI binary tests cover source management, root selection, cached search and
+portable commands. Future CLI feature work remains guide-based for the user to
+apply. Runtime and signal features of Tokio are enabled by the CLI, and its
+test dependencies provide local Git, ZIP and loopback fixtures.
 Catalog tests cover direct/cached parity, loose metadata, nested precedence,
 Git/local edits, format migration, corrupt rows/databases, byte budgets and NTFS
 junctions. A Windows test denies reads on recipe files to prove that warm search

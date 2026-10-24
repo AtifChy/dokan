@@ -45,9 +45,8 @@ layouts and a rebuildable redb/postcard cache. A shared reader bounds actual
 source reads across indexing/fallback, while Git diffs and file stamps select
 changed rows. Metadata and revision publish in one transaction. incompatible
 schema-1 caches rebuild as schema 2. Search does not validate installation recipes.
-CLI bucket/search/info/cat wiring and root precedence are prepared in a tested
-manual reference. Their active execution remains pending until the user applies
-the guide. Interrupted
+CLI bucket/search/info/cat wiring and root precedence are implemented and tested.
+Future CLI additions remain guide-based for the user to apply. Interrupted
 bucket-operation recovery, cache quota/quarantine cleanup, installation/global configuration and
 additional source forms remain pending. Complete one callable operation before
 expanding policy controls. Artifact verification remains independent at current
@@ -98,13 +97,14 @@ verification now uses RustCrypto with a chunk API and bounded blocking-reader
 helper. A bounded native HTTP(S) batch downloader now writes unique temporary
 files, handles redirects/cancellation/timeouts, verifies streams, and returns
 per-artifact outcomes without cancelling independent work. Checked-only cache
-publication/reuse and bounded orphan-partial recovery are now core APIs. CLI
-execution remains pending. Unicode filenames and broader source adapters remain
+publication/reuse and bounded orphan-partial recovery are now core APIs. Portable
+installation calls these APIs through the CLI. A standalone download command,
+Unicode filenames and broader source adapters remain
 pending compatibility work.
 
 Remaining tasks: request-input/CLI wiring, bounded retry/resume policy, total
 cache quota/age policy, orphan download/staging recovery and unverified freshness.
-Core use/refresh/bypass modes exist. CLI no-cache mapping is in the manual guide.
+Core use/refresh/bypass modes exist. CLI no-cache maps to bypass.
 Future update/download force policy remains pending.
 The cache refuses unverified reuse and never replaces a corrupt entry implicitly. Filenames are already resolved before extraction planning.
 
@@ -159,8 +159,8 @@ Staging never escapes its owned root or alters the active installation on failur
 Implemented: marked private installation namespace, bounded schema-1 records,
 captured recipe fingerprints, journaled directory activation/removal, short writer
 leases and process-interruption recovery. Core callers install local or captured
-recipes and use installed listing/lookup/removal. The corresponding CLI remains
-guide-only. Required unsupported behavior fails
+recipes and use installed listing/lookup/removal through `InstallStore`.
+Portable CLI commands now call those APIs. Required unsupported behavior fails
 before transfer. Dependency execution, current-version links, upgrade/reset and
 orphan cleanup remain pending. Use the real portable caller to refine artifact
 ownership and avoid redundant preparation, without weakening independent API

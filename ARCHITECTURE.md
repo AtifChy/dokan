@@ -6,6 +6,10 @@
 flowchart LR
     Args[Command-line arguments] --> CLI[dokan-cli: Clap]
     CLI --> Inspect[inspect handler]
+    CLI --> Buckets[Bucket and discovery handlers]
+    Buckets --> Request
+    CLI --> Portable[Portable command handlers]
+    Portable --> Executor
     Inspect --> Loader[dokan-core: LoadedManifest]
     File[Local JSON file] --> Loader
     Loader --> Source[Typed Manifest and original JSON values]
@@ -33,10 +37,11 @@ APIs also provide checked artifact caching and private ZIP/plain-file staging.
 The search database is rebuildable metadata. Portable installed records and
 activation journals are authoritative state. Recipe process execution and package
 integration remain unimplemented.
-`dokan-cli` runs inspect and generated help/version. Other declared commands
-return an unimplemented-operation error. The complete bucket/discovery and portable
-CLI adapters are preserved separately as a manual implementation reference.
-The core executor remains implemented and receives explicit roots and recipes.
+`dokan-cli` runs inspection, bucket management, cached search, local/bucket
+information and portable install/list/prefix/removal. Bare update refreshes
+managed buckets. Other declared operations fail explicitly. CLI handlers select
+roots and render output, while core APIs receive explicit roots and recipes.
+Future CLI feature work remains guide-based for the user to apply.
 
 The core `BucketStore` takes an explicit root and stores an ordered schema-1
 registry in `buckets.json`, with managed checkouts in `buckets/<name>`. Native
@@ -47,9 +52,9 @@ registered by reference and their source files are preserved on removal. Git
 tree/transfer budgets and dirty/history checks protect managed operations.
 Checkout and registry updates are not a single crash-safe transaction. bucket
 crash recovery remains pending. Core metadata search and redb/postcard cache
-reconciliation are separate from bucket mutation. The CLI reference explicitly
+reconciliation are separate from bucket mutation. The CLI explicitly
 maintains the derived index after mutations, preserves independent refresh
-successes and keeps output failures distinct. That adapter is not active CLI code.
+successes and keeps output failures distinct.
 
 | File/module | Responsibility |
 | --- | --- |
@@ -77,11 +82,15 @@ successes and keeps output failures distinct. That adapter is not active CLI cod
 | `crates/dokan-core/src/download_source.rs` | HTTP(S) URL parsing, rename fragments, percent-decoded local basenames, Windows name policy |
 | `crates/dokan-core/src/error.rs` | Typed loading, validation, source, graph, and planning errors |
 | `crates/dokan-cli/src/cli.rs` | Typed argument tree, architecture spelling/aliases, generated help |
-| `crates/dokan-cli/src/inspection.rs` | Text/JSON serialization to locked stdout |
+| `crates/dokan-cli/src/inspect.rs` | Text/JSON inspection serialization to locked stdout |
+| `crates/dokan-cli/src/root.rs` | CLI-only root precedence |
+| `crates/dokan-cli/src/commands/bucket.rs` | Bucket lifecycle and derived-index maintenance |
+| `crates/dokan-cli/src/commands/discover.rs` | Cached search and registered/local recipe info/cat |
+| `crates/dokan-cli/src/commands/install.rs` | Portable core callers, runtime/cancellation and output |
 | `crates/dokan-cli/src/main.rs` | Dispatch and exit handling |
-| `crates/dokan-core/src/installation/engine.rs` | Owned recipe/artifact orchestration through bounded network and blocking phases |
-| `crates/dokan-core/src/installation/state.rs` | Marked root, schema-1 records, activation/removal journal and recovery |
-| `crates/dokan-core/src/installation/fs.rs` | Bounded state reads/tree traversal, containment and filesystem publication |
+| `crates/dokan-core/src/install/engine.rs` | Owned recipe/artifact orchestration through bounded network and blocking phases |
+| `crates/dokan-core/src/install/state.rs` | InstallStore, marked root, schema-1 records, activation/removal journal and recovery |
+| `crates/dokan-core/src/install/fs.rs` | Bounded state reads/tree traversal, containment and filesystem publication |
 | `crates/dokan-cli/src/error.rs` | CLI output/core errors and broken-pipe classification |
 
 ## Source model and reports
@@ -290,7 +299,7 @@ The 512 MiB database opening cap is separate from 2 MiB rows and a 128 MiB
 aggregate encoded catalog cap, enforced before publication. The redb page-cache
 budget is 8 MiB per opened bucket. inventory/decoded strings consume extra memory.
 This is not a total heap/disk quota. Disk quota, quarantine garbage collection,
-immutable source snapshots remain pending. The CLI reference uses this cached API and
+immutable source snapshots remain pending. The CLI uses this cached API and
 reports incomplete results separately from cache notices. Core bucket mutation
 does not implicitly build a search index. callers use explicit cache APIs.
 
@@ -362,9 +371,12 @@ external writers. These APIs do not run hooks, activate packages or update state
 
 ## Portable executor and authoritative state
 
-The core accepts a caller-owned root. The CLI reference proposes shared root
-selection and an `installation/` namespace for coexisting bucket/install data.
-Control files live in `.dokan/` inside that installation root. A marker prevents adopting foreign
+The core `InstallStore` accepts a caller-owned root. CLI root selection uses
+`--root`, `DOKAN_ROOT`, `%LOCALAPPDATA%\dokan`, then `%USERPROFILE%\.dokan`.
+The current CLI places the store at `<root>/apps`, and the core puts packages
+under its own `apps/` child. Prefixes are `<root>/apps/apps/<name>/payload`.
+Control files live in `.dokan/` inside that install store. Names are constants
+in their owning modules. A marker prevents adopting foreign
 nonempty installation directories. Apps hold payload, captured manifest and
 schema-1 installed record together. Journal intent records install/uninstall,
 canonical package name and random transaction generation before directory
@@ -374,7 +386,7 @@ power-loss atomicity guarantee is made. Preparation/work orphan cleanup is pendi
 
 PortableInstaller accepts explicit paths or already captured LoadedManifest values.
 A captured-recipe caller can consume LoadedPackage::into_parts and move its
-recipe through install_loaded without rereading it. The reference CLI does this. One Input enum owns either the CachedArtifact
+recipe through install_loaded without rereading it. The CLI does this. One Input enum owns either the CachedArtifact
 reader or DownloadedArtifact cleanup guard. Borrowed plans live through transfers,
 then manifests move into the awaited blocking stage/state phase. Cache publication
 constructs one plan per package. Cache errors preserve usable downloads. All
@@ -394,7 +406,7 @@ can be reset or rebuilt without a migration contract. Schema checks remain in
 place. Directory changes never automatically delete or adopt existing data.
 Released-format migration design is deferred until after release.
 
-The active Windows checkout has 240 passing tests (2026-10-23), including
+The active Windows checkout has 253 passing tests (2026-10-24), including
 installation, activation recovery and metadata/cache
 regressions and the existing core/CLI suites.
 These cover parsing,
@@ -407,13 +419,12 @@ Local bucket tests cover persistent ordering, native clone/refresh/removal,
 local edits/commits, rewritten history, unsupported tree entries, budgets,
 registry validation, writer leases and Windows junctions. They do not validate
 live HTTPS/proxy compatibility or execute a Git binary.
-The active CLI tests cover inspection and text/JSON broken-pipe classification.
-The separate reference adds 13 CLI integration workflows for discovery and portable
-installation, bringing its workspace to 253 tests. New catalog
+The active CLI tests cover inspection, text/JSON broken-pipe classification and
+13 integration workflows for discovery and portable installation. Catalog
 tests cover nested priority, loose metadata shapes, locked-source cache hits,
 Git/local changes, outdated formats, corruption, byte limits and NTFS junctions.
 
 There is no CI or measured performance baseline for this active implementation
-yet. Workspace strict Clippy passes after removal of unused CLI error variants. The existing
+yet. Workspace strict Clippy passes. The existing
 named-field test checks an authored fixture/list against a documented upstream
 revision. it does not automatically discover changes to upstream schema.json.

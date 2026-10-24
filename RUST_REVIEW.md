@@ -1,6 +1,6 @@
 # Rust skills review
 
-Reviewed the active checkout on 2026-10-23 against `rust-best-practices`,
+Reviewed the active checkout on 2026-10-24 against `rust-best-practices`,
 `rust-patterns`, `rust-async-patterns` and `rust-testing`. Repository requirements
 take precedence over illustrative skill examples. This covers the two crates and
 their ownership/error/async boundaries, without a coverage or speed claim.
@@ -9,18 +9,19 @@ their ownership/error/async boundaries, without a coverage or speed claim.
 
 | Area | Change and evidence |
 | --- | --- |
-| Real callers | The active core connects portable installation and recovery. CLI discovery/installation adapters and binary tests are preserved in a separate manual reference. |
+| Real callers | Core portable installation/recovery and user-applied CLI bucket/discovery/portable adapters are active, with binary tests. |
 | Captured recipes | Consume `LoadedPackage::into_parts()` and move its recipe into `install_loaded`. A regression changes the source file after loading and proves execution uses the captured recipe. |
 | Artifact ownership | One installer `Input` enum owns a cached reader or completed download. Consume cached handles directly and retain download cleanup guards through staging. Cache errors preserve usable downloads. |
 | Repeated work | Construct one cache-publication plan per package rather than per artifact. Avoid whole-manifest clones and serialization/reparsing to drive execution. |
 | Cache controls | Derive the checked key together with the bypass decision. Private checked lookup receives that key, removing repeated derivation and two assertions. |
 | Verifier state | Pair the expected digest and concrete hasher in `Check::Digest`, or retain an explicit bypass reason. Remove optional-hasher and checked-length assertions. Existing digest/streaming regressions remain green. |
 | Errors | Keep concrete thiserror errors and source chains. New installation code has no unwrap/expect outside tests. Partial failure survives closed stdout. |
-| Async boundaries | Transfer I/O stays async. Recipe/cache/hash/staging/sync/state work uses bounded, awaited blocking phases. Activation locks are never held across awaits. The reference constructs a CLI runtime only for installation. |
+| Async boundaries | Transfer I/O stays async. Recipe/cache/hash/staging/sync/state work uses bounded, awaited blocking phases. Activation locks are never held across awaits. The CLI constructs a runtime only for installation. |
 | Cancellation | Signal the existing token on Ctrl-C and await owned work. Once intent is journaled, settle the coherent mutation rather than cancel halfway. |
 | State safety | Bound metadata/tree work, reject existing reparse points and foreign installation directories, and publish records with payload. Test journal recovery after process interruption. |
 | Testing | Use temporary owned roots, local repositories, inert loopback payloads, deterministic gates and deliberate child-process exits. No application or recipe hook runs. |
-| Dependencies | The active core reuses existing crates. Tokio signal and its Unix-transitive dependency are part of the CLI guide only. The active Cargo.lock is unchanged. |
+| Dependencies | Core reuses existing crates. CLI enables Tokio runtime/signal support, adding signal-hook-registry transitively on Unix. Test dependencies provide local Git/ZIP/HTTP fixtures. Cargo.lock records these additions. |
+| Storage names | Module-local constants define file/directory names, database extensions and temporary prefixes without changing on-disk layout. |
 
 The redundant global request counter was removed before this change.
 `max_active_files` is the global active-file limit. Per-host limits, total byte
@@ -58,9 +59,9 @@ cargo +1.90.0 test --workspace --all-features --locked --offline
 cargo clippy --workspace --all-targets --all-features --locked --offline -- -D warnings -W clippy::redundant_clone -W clippy::needless_collect
 ```
 
-The active Windows x64 workspace passes **240 tests**, including 9 installation
-engine workflows and 13 state/recovery tests. The preserved CLI reference has
-**253 tests**, adding 9 discovery and 4 portable CLI workflows. Existing manifest, graph, digest, transfer, cache and ZIP suites remain
+The active Windows x64 workspace passes **253 tests**, including 9 installation
+engine workflows, 13 state/recovery tests, 9 discovery and 4 portable CLI
+workflows. Existing manifest, graph, digest, transfer, cache and ZIP suites remain
 included. Formatting and the Clippy command above pass.
 
 General Scoop installation remains pending. The first executor rejects

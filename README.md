@@ -10,13 +10,18 @@ cargo run -p dokan-cli -- inspect --manifest .\app.json --json
 ```
 
 Omit `--json` for readable output. Inspection reads a local manifest and never
-executes scripts or downloads artifacts. The active CLI currently runs only
-`inspect` and generated help/version. Other declared commands return an explicit
-unimplemented-operation error. There is no `plan` CLI command.
+executes scripts or downloads artifacts. The CLI also supports bucket management,
+cached search, local/bucket `info` and `cat`, and portable `install`, `list`,
+`prefix` and `uninstall`. Bare `update` refreshes managed buckets. Package updates,
+self-update and other declared commands return an explicit unsupported-operation
+error. There is no `plan` CLI command. Future CLI features remain guide-based so
+the user can apply them manually.
 
-Bucket/search and portable-install CLI wiring is supplied separately as a manual
-guide with tested reference code. The user applies those CLI changes. Core APIs
-and core tests described below are implemented in this checkout.
+Root selection uses `--root`, then `DOKAN_ROOT`, `%LOCALAPPDATA%\dokan`, and
+`%USERPROFILE%\.dokan`. Bucket data lives directly under that selected root.
+The CLI currently opens a separate install store at `<root>/apps`, whose own
+`apps/<name>/payload` layout makes package prefixes
+`<root>/apps/apps/<name>/payload`.
 
 The core library also supports explicitly registered local buckets, validated
 bare/qualified package requests, and stable dependency-first graphs with cycle,
@@ -35,7 +40,7 @@ atomic replacement. normal publication/removal failures attempt rollback.
 Git transfer/tree budgets are explicit. Crash recovery and a transaction spanning
 both registry and checkout remain pending. The bundled known list currently
 contains `main` and `extras`. Core callers explicitly refresh the derived search
-index after source mutations. The CLI reference demonstrates that orchestration.
+index after source mutations. The CLI performs that orchestration.
 
 git2 uses bundled libgit2 with HTTPS enabled and needs a native C toolchain/zlib.
 Windows HTTPS uses WinHTTP. SSH/libssh2 and vendored OpenSSL are disabled.
@@ -144,7 +149,7 @@ structured `source.request_url` and `source.filename`.
 
 `PortableInstaller` connects captured/local recipes to download, verification,
 checked caching, ZIP/plain-file staging and journaled directory activation.
-`InstallationRoot` exposes installed-package listing, lookup, removal and recovery.
+`InstallStore` exposes installed-package listing, lookup, removal and recovery.
 The caller supplies an explicit private root, a Tokio runtime, limits and a
 cancellation token. No core API chooses a global configuration or prints output.
 
@@ -153,7 +158,7 @@ environment, shortcuts, modules or installers. Required unsupported behavior,
 cookies, installation notes and unknown execution extensions fail before transfer.
 `install_loaded` consumes captured manifests without rereading changed recipe files.
 
-The root supplied to InstallationRoot contains:
+The root supplied to `InstallStore` contains:
 
 ```text
 private-root/
@@ -190,9 +195,9 @@ under the short activation lease. Tests cover abrupt exits at each recorded
 boundary, partial deletion, locked Windows files, corruption and junctions.
 Power-loss durability and orphan preparation/work cleanup remain pending.
 
-No new core dependency is required. CLI runtime, Ctrl-C handling, root selection
-and command output are documented in the separate manual reference and are not
-active CLI features. See [RUST_REVIEW.md](RUST_REVIEW.md) for review evidence.
+No new core dependency is required. The CLI uses Tokio for its installation
+runtime and Ctrl-C cancellation. Other supported commands run synchronously.
+See [RUST_REVIEW.md](RUST_REVIEW.md) for review evidence.
 
 ## Scoop schema coverage
 
@@ -241,7 +246,8 @@ recipes. Report schema versions describe Dokan output, not the Scoop input forma
 ## Development storage policy
 
 Storage directories use plain names: `search/`, `artifacts/`, `.dokan/`, and
-`installation/` in the CLI reference. Format/schema versions stay in the data,
+`apps/`. Names are constants in the modules that own their layout.
+Format/schema versions stay in the data,
 separate from directory names. During development, incompatible development
 databases can be discarded and rebuilt instead of migrated. Released-format
 migrations will be designed after release.
