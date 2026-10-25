@@ -431,7 +431,7 @@ impl InstallStore {
         {
             return Err(invalid(&path, "invalid/unsupported activation journal"));
         }
-        tracing::debug!(package = %journal.name, operation = ?journal.operation, "Recovering install state");
+        tracing::warn!(package = %journal.name, operation = ?journal.operation, "Recovering install state");
         self.settle(&journal, |_| Ok(()))?;
         if matches!(journal.operation, Operation::UninstallWithPostHook) {
             let pending = Journal {
@@ -440,7 +440,7 @@ impl InstallStore {
             };
             self.settle(&pending, |_| Ok(()))?;
         }
-        tracing::debug!("Install state recovered");
+        tracing::info!("Install state recovered");
         Ok(true)
     }
     /// Roll journaled publication or removal forward through idempotent filesystem steps.
@@ -1073,7 +1073,9 @@ impl InstallStore {
         };
         owned::replace_json(&self.journal(), &journal, &self.work())?;
         self.settle(&journal, |_| Ok(()))?;
-        self.read_package(&self.apps().join(&record.name), &record.name)
+        let package = self.read_package(&self.apps().join(&record.name), &record.name)?;
+        tracing::info!(package = %record.name, "Package activated");
+        Ok(package)
     }
     /// Commit integrations for recipes without a post-install script session.
     pub(super) fn commit_lifecycle(
@@ -1143,7 +1145,7 @@ impl InstallStore {
         checkpoint(Boundary::InstallIntent)?;
         self.settle(&journal, checkpoint)?;
         let installed = self.read_package(&target, &record.name)?;
-        tracing::debug!(package = %record.name, "Package activated");
+        tracing::info!(package = %record.name, "Package activated");
         Ok(installed)
     }
     /// Load the retained installed recipe without consulting a changed or removed bucket.
@@ -1178,6 +1180,7 @@ impl InstallStore {
         }
         let installed = self.read_package(&active, &package)?;
         let manifest = self.installed_manifest(&installed)?;
+        tracing::info!(package = %package, "Removing package");
         let links = super::persist::links(
             &installed.payload,
             &self.persist().join(&package),
@@ -1222,7 +1225,9 @@ impl InstallStore {
             purge,
         };
         owned::replace_json(&self.journal(), &journal, &self.work())?;
-        self.settle(&journal, |_| Ok(()))
+        self.settle(&journal, |_| Ok(()))?;
+        tracing::info!(package = %record.name, "Package removed");
+        Ok(())
     }
     /// Never replay failed removal scripts or purge saved data after a script failure.
     pub(super) fn abandon_uninstall(&self) -> Result<(), StateError> {
@@ -1254,8 +1259,8 @@ impl InstallStore {
     ) -> Result<(), StateError> {
         let _operation = self.operation_lock()?;
         let package = name(package)?;
-        let _span = tracing::debug_span!("package_uninstall", package = %package).entered();
-        tracing::debug!("Removing package");
+        let _span = tracing::info_span!("package_uninstall", package = %package).entered();
+        tracing::info!("Removing package");
         self.check_layout()?;
         let _guard = self.lock()?;
         owned::recover_metadata(&self.work())?;
@@ -1288,7 +1293,7 @@ impl InstallStore {
         owned::publish_json(&self.journal(), &journal, &self.work())?;
         checkpoint(Boundary::UninstallIntent)?;
         self.settle(&journal, checkpoint)?;
-        tracing::debug!("Package removed");
+        tracing::info!("Package removed");
         Ok(())
     }
 }

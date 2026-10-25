@@ -39,7 +39,7 @@ impl Downloader {
         if requests.is_empty() {
             return Ok(Vec::new());
         }
-        tracing::debug!(artifacts = requests.len(), "Starting downloads");
+        tracing::info!(artifacts = requests.len(), "Starting downloads");
         if cancel.is_cancelled() {
             return Ok((0..requests.len())
                 .map(|index| DownloadResult {
@@ -140,7 +140,7 @@ impl Downloader {
 
             match outcome {
                 Ok(super::transfer::Attempt::Complete(artifact)) => {
-                    tracing::debug!(artifact = job.index, "Download complete");
+                    tracing::info!(artifact = job.index, "Download complete");
                     results[job.index] = Some(Ok(artifact))
                 }
                 Ok(super::transfer::Attempt::Redirect(url)) => {
@@ -157,12 +157,12 @@ impl Downloader {
             }
         }
 
-        if tracing::enabled!(tracing::Level::DEBUG) {
+        if tracing::enabled!(tracing::Level::INFO) {
             let succeeded = results
                 .iter()
                 .filter(|result| matches!(result, Some(Ok(_))))
                 .count();
-            tracing::debug!(
+            tracing::info!(
                 succeeded,
                 failed = results.len() - succeeded,
                 "Downloads complete"

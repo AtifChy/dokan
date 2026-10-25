@@ -385,7 +385,7 @@ impl PowerShellSession {
             id: self.id,
             phase: phase.as_str(),
         };
-        tracing::debug!(
+        tracing::info!(
             phase = phase.as_str(),
             request_id = self.id,
             "Running PowerShell hook"

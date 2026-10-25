@@ -627,8 +627,8 @@ fn run(
     query: Option<&str>,
     limits: CatalogLimits,
 ) -> Result<CachedSearch, BucketError> {
-    let _span = tracing::debug_span!("catalog_search", refresh = selected.is_some()).entered();
-    tracing::debug!("Searching buckets");
+    let _span = tracing::info_span!("catalog_search", refresh = selected.is_some()).entered();
+    tracing::info!("Searching buckets");
     let regex = compile_query(query)?;
     let mut records = store.list()?;
     if let Some(name) = selected {
@@ -693,7 +693,7 @@ fn run(
             }
         }
     }
-    tracing::debug!(
+    tracing::info!(
         matches = result.report.matches.len(),
         errors = result.report.errors.len(),
         "Search complete"

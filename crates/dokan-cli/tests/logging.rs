@@ -25,11 +25,13 @@ fn plain_levels_and_module_filters_keep_json_clean_and_show_the_source() {
         (Some("off"), false, false),
         (Some("error"), false, false),
         (Some("warn"), false, false),
-        (Some("info"), false, false),
+        (Some("info"), false, true),
         (Some("debug"), true, true),
         (Some("trace"), true, true),
         (Some("dokan=debug"), true, true),
         (Some("dokan=debug,dokan_core=off"), true, false),
+        (Some("dokan_core=info"), false, true),
+        (Some("warn,dokan=info"), false, true),
         (Some("dokan_core=debug"), false, true),
         (Some("dokan=debug,dokan_core=debug"), true, true),
     ] {
@@ -75,20 +77,28 @@ fn invalid_filters_fail_before_work_but_help_and_version_need_no_logger() {
         assert!(output.status.success());
         assert!(output.stderr.is_empty());
     }
-    let output = Command::new(env!("CARGO_BIN_EXE_dokan"))
-        .args([
-            "--root".as_ref(),
-            root.as_os_str(),
-            "prefix".as_ref(),
-            "missing".as_ref(),
-        ])
-        .env("RUST_LOG", "off")
-        .output()
-        .unwrap();
-    assert!(!output.status.success());
-    assert!(
-        String::from_utf8(output.stderr)
-            .unwrap()
-            .starts_with("error: ")
-    );
+    for filter in ["off", "warn", "info", "debug"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_dokan"))
+            .args([
+                "--root".as_ref(),
+                root.as_os_str(),
+                "prefix".as_ref(),
+                "missing".as_ref(),
+            ])
+            .env("RUST_LOG", filter)
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        let logs = String::from_utf8(output.stderr).unwrap();
+        assert_eq!(
+            logs.lines()
+                .filter(|line| line.starts_with("error: "))
+                .count(),
+            1,
+            "{filter}: {logs}"
+        );
+        if filter == "off" {
+            assert!(logs.starts_with("error: "));
+        }
+    }
 }

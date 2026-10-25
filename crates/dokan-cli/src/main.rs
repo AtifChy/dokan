@@ -32,7 +32,7 @@ fn main() -> ExitCode {
 }
 
 fn run(cli: Cli) -> Result<(), CliError> {
-    tracing::debug!("Running command");
+    tracing::debug!("Running command...");
     match cli.command {
         None => {
             Cli::command().print_help()?;

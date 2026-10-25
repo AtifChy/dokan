@@ -163,7 +163,7 @@ pub(super) fn clone(
     if shallow {
         fetch.depth(INITIAL_CLONE_DEPTH);
     }
-    tracing::debug!(shallow, "Cloning bucket");
+    tracing::info!(shallow, "Cloning bucket");
     let source = if repository.is_absolute() {
         Url::from_file_path(repository)
             .map_err(|_| BucketError::InvalidRepository)?
@@ -196,12 +196,12 @@ pub(super) fn clone(
     check_tree(bucket, &repo, &tree, limits, cancel)?;
     check_cancelled(cancel)?;
 
-    tracing::debug!("Checking out bucket");
+    tracing::info!("Checking out bucket");
     repo.checkout_head(Some(checkout_options(cancel).recreate_missing(true)))
         .map_err(|source| clone_error(bucket, "checkout cloned tree", source, cancel))?;
     check_cancelled(cancel)?;
 
-    tracing::debug!("Bucket clone complete");
+    tracing::info!("Bucket clone complete");
     Ok(())
 }
 
@@ -357,7 +357,7 @@ pub(super) fn update(
             source(PathBuf::from(url))?;
         }
 
-        tracing::debug!("Fetching bucket");
+        tracing::info!("Fetching bucket");
         remote
             .fetch(
                 &[] as &[&str],
@@ -369,7 +369,7 @@ pub(super) fn update(
                 operation: "fetch",
                 source,
             })?;
-        tracing::debug!("Bucket fetch complete");
+        tracing::info!("Bucket fetch complete");
     }
 
     let upstream = upstream(&repo).map_err(|source| BucketError::Git {
@@ -393,7 +393,7 @@ pub(super) fn update(
             source,
         })?;
     if analysis.is_up_to_date() {
-        tracing::debug!("Bucket is up to date");
+        tracing::info!("Bucket is up to date");
         return Ok(());
     }
     if !analysis.is_fast_forward() {
@@ -420,7 +420,7 @@ pub(super) fn update(
     check_tree(bucket, &repo, &tree, limits, &cancel)?;
 
     // Safe checkout refuses collisions/edits. Advance the branch only after success.
-    tracing::debug!("Checking out bucket");
+    tracing::info!("Checking out bucket");
     repo.checkout_tree(&target, Some(&mut checkout_options(&cancel)))
         .map_err(|source| BucketError::Git {
             bucket: bucket.to_owned(),
@@ -435,7 +435,7 @@ pub(super) fn update(
             source,
         })?;
 
-    tracing::debug!("Bucket fast-forward complete");
+    tracing::info!("Bucket fast-forward complete");
     Ok(())
 }
 

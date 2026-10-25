@@ -264,8 +264,8 @@ pub fn stage_package(
     limits: StagingLimits,
     cancel: &CancellationToken,
 ) -> Result<StagedPackage, StagingError> {
-    let _span = tracing::debug_span!("package_stage", package = %plan.name).entered();
-    tracing::debug!(artifacts = inputs.len(), "Staging package");
+    let _span = tracing::info_span!("package_stage", package = %plan.name).entered();
+    tracing::info!(artifacts = inputs.len(), "Staging package");
     check_cancel(cancel)?;
     if inputs.len() != plan.downloads.len() {
         return Err(StagingError::InputCount {
@@ -499,7 +499,7 @@ pub fn stage_package(
         }
     }
     check_cancel(cancel)?;
-    tracing::debug!(
+    tracing::info!(
         files = report.files,
         bytes = report.bytes,
         archives = report.archives,

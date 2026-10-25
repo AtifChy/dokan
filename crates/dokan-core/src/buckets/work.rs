@@ -65,7 +65,7 @@ pub(super) fn recover(root: &Path) -> Result<PathBuf, BucketError> {
                 expected: "file",
             });
         }
-        tracing::debug!("Removed abandoned bucket temporary work");
+        tracing::info!("Removed abandoned bucket temporary work");
     }
     Ok(parent)
 }

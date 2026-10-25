@@ -257,7 +257,7 @@ impl PortableInstaller {
         let package = package.to_owned();
         let mut options = self.options.clone();
         let cancel = cancel.clone();
-        let span = tracing::Span::current();
+        let span = tracing::info_span!("package_uninstall", package = %package);
         let dispatch = tracing::dispatcher::get_default(Clone::clone);
         tokio::task::spawn_blocking(move || {
             let _subscriber = tracing::dispatcher::set_default(&dispatch);
@@ -281,7 +281,7 @@ impl PortableInstaller {
         manifests: Vec<PathBuf>,
         cancel: &CancellationToken,
     ) -> Result<Vec<PackageInstallResult>, InstallError> {
-        let span = tracing::debug_span!("install_batch", packages = manifests.len());
+        let span = tracing::info_span!("install_batch", packages = manifests.len());
         self.install_sources(
             root,
             manifests.into_iter().map(Source::File).collect(),
@@ -299,7 +299,7 @@ impl PortableInstaller {
         manifests: Vec<(PathBuf, LoadedManifest)>,
         cancel: &CancellationToken,
     ) -> Result<Vec<PackageInstallResult>, InstallError> {
-        let span = tracing::debug_span!("install_batch", packages = manifests.len());
+        let span = tracing::info_span!("install_batch", packages = manifests.len());
         self.install_sources(
             root,
             manifests
@@ -319,7 +319,7 @@ impl PortableInstaller {
         recipes: Vec<InstallRecipe>,
         cancel: &CancellationToken,
     ) -> Result<Vec<PackageInstallResult>, InstallError> {
-        let span = tracing::debug_span!("install_batch", packages = recipes.len());
+        let span = tracing::info_span!("install_batch", packages = recipes.len());
         self.install_sources(
             root,
             recipes
@@ -356,7 +356,7 @@ impl PortableInstaller {
         let (mut pending, cache, initial) = tokio::task::spawn_blocking(move || {
             let _subscriber = tracing::dispatcher::set_default(&dispatch);
             let _span = worker_span.enter();
-            tracing::debug!("Preparing installation");
+            tracing::info!("Preparing installation");
             worker_root.recover()?;
             let mut names = std::collections::HashSet::new();
             let mut initial = Vec::new();
@@ -610,7 +610,7 @@ impl PortableInstaller {
                     let mut item =
                         item.ok_or(InstallError::InputState("missing preflight result"))?;
                     let _package_span =
-                        tracing::debug_span!("package_install", package = %item.loaded.name())
+                        tracing::info_span!("package_install", package = %item.loaded.name())
                             .entered();
                     if let Some(error) = item.failure {
                         return Err(error);
@@ -694,9 +694,9 @@ impl PortableInstaller {
                     result,
                 });
             }
-            if tracing::enabled!(tracing::Level::DEBUG) {
+            if tracing::enabled!(tracing::Level::INFO) {
                 let succeeded = outcomes.iter().filter(|item| item.result.is_ok()).count();
-                tracing::debug!(
+                tracing::info!(
                     succeeded,
                     failed = outcomes.len() - succeeded,
                     "Installation finished"

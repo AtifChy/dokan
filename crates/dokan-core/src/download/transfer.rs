@@ -69,7 +69,7 @@ impl Downloader {
         budget: &AtomicU64,
         cancel: &CancellationToken,
     ) -> (Pending<'a>, Result<Attempt, DownloadError>) {
-        tracing::debug!("Sending download request");
+        tracing::trace!("Sending download request");
         let request = self.request(&job, directory, budget, cancel).await;
         (job, request)
     }
