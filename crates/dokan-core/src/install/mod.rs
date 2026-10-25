@@ -37,6 +37,14 @@ pub enum StateError {
     },
     #[error("invalid package name '{name}'")]
     Name { name: String },
+    #[error("installed manifest failed at '{}': {source}", dunce::simplified(path).display())]
+    Manifest {
+        path: std::path::PathBuf,
+        #[source]
+        source: Box<crate::Error>,
+    },
+    #[error("'{name}' requires the hook executor for uninstall")]
+    Hooks { name: String },
     #[error("the installation root is busy")]
     Busy,
     #[error("'{name}' is already installed. Upgrades are not supported yet")]

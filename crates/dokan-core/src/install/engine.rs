@@ -77,7 +77,7 @@ pub enum InstallError {
     #[cfg(windows)]
     #[error("{0}")]
     PowerShell(#[source] Box<crate::PowerShellSessionError>),
-    #[error("installation cancelled before activation")]
+    #[error("operation cancelled")]
     Cancelled,
     #[error("installation input state is inconsistent: {0}")]
     InputState(&'static str),
@@ -147,21 +147,18 @@ fn unsupported_fields(loaded: &LoadedManifest, plan: &InstallPlan<'_>) -> Vec<St
     let mut fields: Vec<_> = [
         ("depends", !plan.dependencies.is_empty()),
         (
-            "post_install",
-            present(|fields| fields.post_install.is_some()),
+            "installer",
+            overrides
+                .and_then(|fields| fields.installer.as_ref())
+                .or(root.installer.as_ref())
+                .is_some_and(|installer| installer.file.is_some() || installer.args.is_some()),
         ),
-        (
-            "pre_uninstall",
-            present(|fields| fields.pre_uninstall.is_some()),
-        ),
-        (
-            "post_uninstall",
-            present(|fields| fields.post_uninstall.is_some()),
-        ),
-        ("installer", present(|fields| fields.installer.is_some())),
         (
             "uninstaller",
-            present(|fields| fields.uninstaller.is_some()),
+            overrides
+                .and_then(|fields| fields.uninstaller.as_ref())
+                .or(root.uninstaller.as_ref())
+                .is_some_and(|installer| installer.file.is_some() || installer.args.is_some()),
         ),
         (
             "env_add_path",
@@ -215,6 +212,9 @@ pub(super) fn supported(
                 | RequiredCapability::Persistence
                 | RequiredCapability::Environment
                 | RequiredCapability::InstallHooks
+                | RequiredCapability::UninstallHooks
+                | RequiredCapability::Installer
+                | RequiredCapability::Uninstaller
         )
     }) {
         return Err(InstallError::Unsupported {
@@ -245,6 +245,33 @@ impl PortableInstaller {
         })
     }
 
+    /// Execute removal hooks on a bounded awaited worker, then journal native removal and purge.
+    pub async fn uninstall(
+        &self,
+        root: &InstallStore,
+        package: &str,
+        purge: bool,
+        cancel: &CancellationToken,
+    ) -> Result<Option<crate::ProcessOutput>, InstallError> {
+        let root = root.clone();
+        let package = package.to_owned();
+        let mut options = self.options.clone();
+        let cancel = cancel.clone();
+        let span = tracing::Span::current();
+        let dispatch = tracing::dispatcher::get_default(Clone::clone);
+        tokio::task::spawn_blocking(move || {
+            let _subscriber = tracing::dispatcher::set_default(&dispatch);
+            let _span = span.enter();
+            tokio::runtime::Handle::current().block_on(super::lifecycle::uninstall(
+                &root,
+                &package,
+                purge,
+                &mut options,
+                &cancel,
+            ))
+        })
+        .await?
+    }
     /// Preflight all roots, collect every transfer outcome, then stage/activate
     /// independent successful packages in input order on one blocking worker.
     /// An artifact failure blocks only its package. No dependency execution yet.
@@ -353,12 +380,28 @@ impl PortableInstaller {
                     super::persist::requested(&loaded)?;
                     let root_fields = &loaded.manifest().installation;
                     let selected = loaded.manifest().architecture.get(&options.architecture);
-                    let has_pre = selected.and_then(|v| v.pre_install.as_ref()).or(root_fields.pre_install.as_ref()).is_some();
-                    let has_env = selected.and_then(|v| v.env_set.as_ref()).or(root_fields.env_set.as_ref()).is_some();
+                    let has_pre =
+                        super::lifecycle::requires_install_session(&loaded, options.architecture);
+                    let has_env = selected
+                        .and_then(|v| v.env_set.as_ref())
+                        .or(root_fields.env_set.as_ref())
+                        .is_some();
                     #[cfg(not(windows))]
-                    if has_pre || has_env { return Err(InstallError::Unsupported { reason: "PowerShell integration requires Windows" }); }
-                    if (has_pre || has_env) && options.powershell.is_none() { return Err(InstallError::Options { reason: "a PowerShell executable is required for pre_install and env_set" }); }
-                    if has_env && options.user_environment.is_none() { return Err(InstallError::Options { reason: "an explicit user environment target is required for env_set" }); }
+                    if has_pre || has_env {
+                        return Err(InstallError::Unsupported {
+                            reason: "PowerShell integration requires Windows",
+                        });
+                    }
+                    if (has_pre || has_env) && options.powershell.is_none() {
+                        return Err(InstallError::Options {
+                            reason: "a PowerShell executable is required for hooks and env_set",
+                        });
+                    }
+                    if has_env && options.user_environment.is_none() {
+                        return Err(InstallError::Options {
+                            reason: "an explicit user environment target is required for env_set",
+                        });
+                    }
 
                     if plan
                         .required_capabilities
@@ -600,17 +643,16 @@ impl PortableInstaller {
                         .map_err(|error| InstallError::Manifest(Box::new(error)))?;
                     let stage = stage_package(&plan, files, work.path(), options.staging, &cancel)
                         .map_err(|error| InstallError::Stage(Box::new(error)))?;
-                    let fields = &item.loaded.manifest().installation;
-                    let branch = item
-                        .loaded
-                        .manifest()
-                        .architecture
-                        .get(&options.architecture);
                     // Empty hook arrays still need Scoop's runtime truthiness fallback.
                     let needs_lifecycle = item.loaded.manifest().persist.is_some()
-                        || fields.pre_install.is_some()
-                        || fields.env_set.is_some()
-                        || branch.is_some_and(|f| f.pre_install.is_some() || f.env_set.is_some());
+                        || super::lifecycle::requires_install_session(
+                            &item.loaded,
+                            options.architecture,
+                        )
+                        || super::lifecycle::has_uninstall_hooks(
+                            &item.loaded,
+                            options.architecture,
+                        );
                     let mut installed = if needs_lifecycle {
                         tokio::runtime::Handle::current().block_on(super::lifecycle::install(
                             &root,

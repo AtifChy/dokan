@@ -76,6 +76,10 @@ enum Operation {
     PreInstallStarted,
     PreInstallCompleted,
     AbandonPreparation,
+    InstallIntegrationsStarted,
+    UninstallScriptsStarted,
+    UninstallWithPostHook,
+    PostUninstallStarted,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -135,6 +139,35 @@ fn unclaimed_directory(path: &Path) -> Result<(), StateError> {
             path,
             "refusing to adopt a nonempty installation directory",
         ));
+    }
+    Ok(())
+}
+
+/// Validate every recorded native ownership field without requiring the current manifest fingerprint.
+fn validate_record(
+    record: &InstalledRecord,
+    expected: &str,
+    path: &Path,
+) -> Result<(), StateError> {
+    if record.schema_version != STATE_SCHEMA
+        || record.name != expected
+        || name(&record.name)? != record.name
+        || !generation(&record.generation)
+        || record.unverified_artifacts.len() > 64
+        || !super::shims::validate(&record.shims)
+        || !super::persist::valid(&record.persistence)
+        || !super::environment::valid(&record.environment)
+        || record
+            .environment_target
+            .as_ref()
+            .is_some_and(|v| !v.valid())
+        || (!record.environment.is_empty() && record.environment_target.is_none())
+        || (!record.shims.is_empty()
+            && !record.shim_launcher_sha256.as_ref().is_some_and(|hash| {
+                hash.len() == 64 && hash.bytes().all(|byte| byte.is_ascii_hexdigit())
+            }))
+    {
+        return Err(invalid(path, "invalid/unsupported installed record"));
     }
     Ok(())
 }
@@ -363,26 +396,7 @@ impl InstallStore {
         directory(&base.join(PAYLOAD_DIR))?;
         let path = base.join(RECORD_FILE);
         let record: InstalledRecord = owned::json(&path, RECORD_LIMIT)?;
-        if record.schema_version != STATE_SCHEMA
-            || record.name != expected
-            || name(&record.name)? != record.name
-            || !generation(&record.generation)
-            || record.unverified_artifacts.len() > 64
-            || !super::shims::validate(&record.shims)
-            || !super::persist::valid(&record.persistence)
-            || !super::environment::valid(&record.environment)
-            || record
-                .environment_target
-                .as_ref()
-                .is_some_and(|v| !v.valid())
-            || (!record.environment.is_empty() && record.environment_target.is_none())
-            || (!record.shims.is_empty()
-                && !record.shim_launcher_sha256.as_ref().is_some_and(|hash| {
-                    hash.len() == 64 && hash.bytes().all(|byte| byte.is_ascii_hexdigit())
-                }))
-        {
-            return Err(invalid(&path, "invalid/unsupported installed record"));
-        }
+        validate_record(&record, expected, &path)?;
         let manifest = owned::bytes(&base.join(MANIFEST_FILE), MANIFEST_LIMIT)?;
         if owned::digest(&manifest) != record.manifest_sha256 {
             return Err(invalid(&path, "installed manifest fingerprint mismatch"));
@@ -419,6 +433,13 @@ impl InstallStore {
         }
         tracing::debug!(package = %journal.name, operation = ?journal.operation, "Recovering install state");
         self.settle(&journal, |_| Ok(()))?;
+        if matches!(journal.operation, Operation::UninstallWithPostHook) {
+            let pending = Journal {
+                operation: Operation::PostUninstallStarted,
+                ..journal
+            };
+            self.settle(&pending, |_| Ok(()))?;
+        }
         tracing::debug!("Install state recovered");
         Ok(true)
     }
@@ -438,18 +459,30 @@ impl InstallStore {
         match journal.operation {
             Operation::PreInstallStarted
             | Operation::PreInstallCompleted
-            | Operation::AbandonPreparation => {
+            | Operation::AbandonPreparation
+            | Operation::InstallIntegrationsStarted => {
                 // Reconcile exposed native names before deleting preparation metadata.
                 if a {
                     self.package_layout(&active, Some(&journal.generation))?;
-                    if matches!(journal.operation, Operation::PreInstallCompleted) {
+                    if matches!(
+                        journal.operation,
+                        Operation::PreInstallCompleted | Operation::InstallIntegrationsStarted
+                    ) {
                         let record: InstalledRecord =
                             owned::json(&selected.join(RECORD_FILE), RECORD_LIMIT)?;
-                        if record.name != journal.name
-                            || record.generation != journal.generation
-                            || !super::shims::validate(&record.shims)
-                        {
+                        validate_record(&record, &journal.name, &selected.join(RECORD_FILE))?;
+                        if record.generation != journal.generation {
                             return Err(invalid(&selected, "preparation ownership mismatch"));
+                        }
+                        if matches!(journal.operation, Operation::InstallIntegrationsStarted) {
+                            super::persist::rollback(
+                                &selected.join(PAYLOAD_DIR),
+                                &self.persist().join(&journal.name),
+                                &record.persistence,
+                            )?;
+                            if let Some(target) = &record.environment_target {
+                                target.remove(&record.environment)?;
+                            }
                         }
                         super::shims::remove(
                             &self.shims(),
@@ -534,7 +567,21 @@ impl InstallStore {
                 )?;
                 checkpoint(Boundary::InstallPersistenceApplied)?;
             }
-            Operation::Uninstall => {
+            Operation::UninstallScriptsStarted => {
+                if !a || t {
+                    return Err(invalid(&active, "uninstall preparation ownership mismatch"));
+                }
+                let package = self.read_generation(&selected, &journal.name)?;
+                if package.record.generation != journal.generation {
+                    return Err(invalid(&selected, "uninstall generation mismatch"));
+                }
+            }
+            Operation::PostUninstallStarted => {
+                if a || t {
+                    return Err(invalid(&active, "post-uninstall payload is still present"));
+                }
+            }
+            Operation::Uninstall | Operation::UninstallWithPostHook => {
                 if a && t {
                     return Err(invalid(&active, "both active and transaction paths exist"));
                 }
@@ -609,6 +656,16 @@ impl InstallStore {
                 }
                 checkpoint(Boundary::UninstallPurged)?;
             }
+        }
+        if matches!(journal.operation, Operation::UninstallWithPostHook) {
+            let pending = Journal {
+                schema_version: STATE_SCHEMA,
+                operation: Operation::PostUninstallStarted,
+                name: journal.name.clone(),
+                generation: journal.generation.clone(),
+                purge: false,
+            };
+            return owned::replace_json(&self.journal(), &pending, &self.work());
         }
         fs::remove_file(self.journal())
             .map_err(|source| error("complete journal", &self.journal(), source))?;
@@ -845,16 +902,16 @@ impl InstallStore {
         )?;
         Ok(current)
     }
-    /// Replace the installed recipe with validated hook changes before recording native commit intent.
-    pub(super) fn commit_lifecycle(
+    /// Record reversible native integration ownership before exposing it to post-install hooks.
+    pub(super) fn integrate_lifecycle(
         &self,
-        mut record: InstalledRecord,
+        record: &mut InstalledRecord,
         base: &Path,
         manifest: &LoadedManifest,
         launcher: Option<&Path>,
         environment: Option<super::UserEnvironment>,
         values: BTreeMap<String, String>,
-    ) -> Result<InstalledPackage, StateError> {
+    ) -> Result<(), StateError> {
         let payload = base.join(PAYLOAD_DIR);
         owned::tree(&payload, true)?;
         let current = self.apps().join(&record.name).join(CURRENT_DIR);
@@ -915,7 +972,7 @@ impl InstallStore {
         }
         if record.shim_launcher_sha256.is_none() {
             (record.shims, record.shim_launcher_sha256) = super::shims::prepare(
-                base, &payload, &current, &payload, manifest, &record, launcher,
+                base, &payload, &current, &payload, manifest, record, launcher,
             )?;
             super::shims::preflight(&self.shims(), &record.shims)?;
         }
@@ -950,6 +1007,65 @@ impl InstallStore {
         )?;
         let journal = Journal {
             schema_version: STATE_SCHEMA,
+            operation: Operation::InstallIntegrationsStarted,
+            name: record.name.clone(),
+            generation: record.generation.clone(),
+            purge: false,
+        };
+        owned::replace_json(&self.journal(), &journal, &self.work())?;
+        super::current::publish(
+            &current,
+            &self
+                .apps()
+                .join(&record.name)
+                .join(format!("{CURRENT_PREFIX}{}", record.generation)),
+            &payload,
+        )?;
+        super::shims::publish(
+            &self.shims(),
+            base,
+            &record.shims,
+            record.shim_launcher_sha256.as_deref(),
+        )?;
+        if let Some(target) = &record.environment_target {
+            target.apply(&record.environment)?;
+        }
+        super::persist::apply(&payload, &persist, &record.persistence)?;
+        Ok(())
+    }
+    /// Save final validated hook metadata and commit native intent after successful script teardown.
+    pub(super) fn finish_lifecycle(
+        &self,
+        mut record: InstalledRecord,
+        base: &Path,
+        manifest: &LoadedManifest,
+    ) -> Result<InstalledPackage, StateError> {
+        let links = super::persist::links(
+            &base.join(PAYLOAD_DIR),
+            &self.persist().join(&record.name),
+            &record.persistence,
+        )?;
+        owned::tree_with_links(base, true, &links)?;
+        let bytes = serde_json::to_vec(manifest.document()).map_err(|source| StateError::Json {
+            path: base.to_owned(),
+            source,
+        })?;
+        if bytes.len() as u64 > MANIFEST_LIMIT {
+            return Err(invalid(base, "installed manifest too large"));
+        }
+        record.manifest_sha256 = owned::digest(&bytes);
+        let record_bytes = serde_json::to_vec(&record).map_err(|source| StateError::Json {
+            path: base.to_owned(),
+            source,
+        })?;
+        if record_bytes.len() as u64 > RECORD_LIMIT {
+            return Err(invalid(base, "installed record too large"));
+        }
+        owned::replace_bytes(&base.join(MANIFEST_FILE), &bytes, &self.work())?;
+        owned::replace_bytes(&base.join(RECORD_FILE), &record_bytes, &self.work())?;
+        let _writer = self.lock()?;
+        let journal = Journal {
+            schema_version: STATE_SCHEMA,
             operation: Operation::Install,
             name: record.name.clone(),
             generation: record.generation.clone(),
@@ -959,13 +1075,28 @@ impl InstallStore {
         self.settle(&journal, |_| Ok(()))?;
         self.read_package(&self.apps().join(&record.name), &record.name)
     }
+    /// Commit integrations for recipes without a post-install script session.
+    pub(super) fn commit_lifecycle(
+        &self,
+        mut record: InstalledRecord,
+        base: &Path,
+        manifest: &LoadedManifest,
+        launcher: Option<&Path>,
+        environment: Option<super::UserEnvironment>,
+        values: BTreeMap<String, String>,
+    ) -> Result<InstalledPackage, StateError> {
+        self.integrate_lifecycle(&mut record, base, manifest, launcher, environment, values)?;
+        self.finish_lifecycle(record, base, manifest)
+    }
     /// Clean up an interrupted preparation while retaining any started native commit intent.
     pub(super) fn abandon_lifecycle(&self) -> Result<(), StateError> {
         let _writer = self.lock()?;
         let journal: Journal = owned::json(&self.journal(), RECORD_LIMIT)?;
         if matches!(
             journal.operation,
-            Operation::PreInstallStarted | Operation::PreInstallCompleted
+            Operation::PreInstallStarted
+                | Operation::PreInstallCompleted
+                | Operation::InstallIntegrationsStarted
         ) {
             self.settle(&journal, |_| Ok(()))?;
         }
@@ -1015,6 +1146,89 @@ impl InstallStore {
         tracing::debug!(package = %record.name, "Package activated");
         Ok(installed)
     }
+    /// Load the retained installed recipe without consulting a changed or removed bucket.
+    pub(super) fn installed_manifest(
+        &self,
+        package: &InstalledPackage,
+    ) -> Result<LoadedManifest, StateError> {
+        let path = package
+            .payload
+            .parent()
+            .ok_or_else(|| invalid(&package.payload, "generation has no parent"))?
+            .join(MANIFEST_FILE);
+        LoadedManifest::from_slice(&package.record.name, &owned::bytes(&path, MANIFEST_LIMIT)?)
+            .map_err(|source| StateError::Manifest {
+                path,
+                source: Box::new(source),
+            })
+    }
+    /// Capture verified removal input and journal script preparation under an operation lease.
+    pub(super) fn begin_uninstall(
+        &self,
+        package: &str,
+    ) -> Result<(File, InstalledPackage, LoadedManifest), StateError> {
+        let operation = self.operation_lock()?;
+        self.check_layout()?;
+        let _writer = self.lock()?;
+        self.recover_locked()?;
+        let package = name(package)?;
+        let active = self.apps().join(&package);
+        if metadata(&active)?.is_none() {
+            return Err(StateError::NotInstalled { name: package });
+        }
+        let installed = self.read_package(&active, &package)?;
+        let manifest = self.installed_manifest(&installed)?;
+        let links = super::persist::links(
+            &installed.payload,
+            &self.persist().join(&package),
+            &installed.record.persistence,
+        )?;
+        owned::tree_with_links(&active.join(GENERATIONS_DIR), false, &links)?;
+        let journal = Journal {
+            schema_version: STATE_SCHEMA,
+            operation: Operation::UninstallScriptsStarted,
+            name: package,
+            generation: installed.record.generation.clone(),
+            purge: false,
+        };
+        owned::publish_json(&self.journal(), &journal, &self.work())?;
+        Ok((operation, installed, manifest))
+    }
+    /// Remove native state while retaining an explicit post-uninstall boundary and saved data.
+    pub(super) fn remove_for_hooks(&self, record: &InstalledRecord) -> Result<(), StateError> {
+        let _writer = self.lock()?;
+        let journal = Journal {
+            schema_version: STATE_SCHEMA,
+            operation: Operation::UninstallWithPostHook,
+            name: record.name.clone(),
+            generation: record.generation.clone(),
+            purge: false,
+        };
+        owned::replace_json(&self.journal(), &journal, &self.work())?;
+        self.settle(&journal, |_| Ok(()))
+    }
+    /// Complete removal only after successful post-uninstall teardown, then honor purge.
+    pub(super) fn finish_uninstall(
+        &self,
+        record: &InstalledRecord,
+        purge: bool,
+    ) -> Result<(), StateError> {
+        let _writer = self.lock()?;
+        let journal = Journal {
+            schema_version: STATE_SCHEMA,
+            operation: Operation::Uninstall,
+            name: record.name.clone(),
+            generation: record.generation.clone(),
+            purge,
+        };
+        owned::replace_json(&self.journal(), &journal, &self.work())?;
+        self.settle(&journal, |_| Ok(()))
+    }
+    /// Never replay failed removal scripts or purge saved data after a script failure.
+    pub(super) fn abandon_uninstall(&self) -> Result<(), StateError> {
+        let _writer = self.lock()?;
+        self.recover_locked().map(|_| ())
+    }
     /// Remove an installed package, its current link and only its recorded commands.
     pub fn uninstall(&self, package: &str) -> Result<(), StateError> {
         self.uninstall_with(package, |_| Ok(()))
@@ -1051,6 +1265,10 @@ impl InstallStore {
             return Err(StateError::NotInstalled { name: package });
         }
         let installed = self.read_package(&active, &package)?;
+        let manifest = self.installed_manifest(&installed)?;
+        if super::lifecycle::has_uninstall_hooks(&manifest, installed.record.architecture) {
+            return Err(StateError::Hooks { name: package });
+        }
         let links = super::persist::links(
             &installed.payload,
             &self.persist().join(&package),

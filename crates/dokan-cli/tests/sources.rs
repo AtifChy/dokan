@@ -95,7 +95,7 @@ fn windows_paths_are_readable_without_changing_recipe_or_machine_paths() {
     assert!(!installed.status.success());
     let error = String::from_utf8(installed.stderr).unwrap();
     assert!(
-        error.contains("local/tool: unsupported features: post_install, literal"),
+        error.contains("local/tool: unsupported features: literal"),
         "{error}"
     );
     assert!(!error.contains(&manifest.display().to_string()), "{error}");

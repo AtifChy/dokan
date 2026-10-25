@@ -1,12 +1,204 @@
-//! Stable pre-install execution followed by journaled native integrations.
+//! Scoop hook ordering around reversible native integration and journaled removal.
+#[cfg(windows)]
+use super::InstalledRecord;
+#[cfg(windows)]
 use super::state::{APPS_DIR, PAYLOAD_DIR};
 use super::{InstallError, InstallOptions, InstallStore, InstalledPackage};
-use crate::{CancellationToken, LoadedManifest, StagedPackage};
+use crate::{Architecture, CancellationToken, HookPhase, LoadedManifest, StagedPackage};
 use std::{collections::BTreeMap, path::PathBuf};
 
+#[cfg(windows)]
 const CONFIG_FILE: &str = "config.json";
+const INSTALL_PHASES: [HookPhase; 3] = [
+    HookPhase::PreInstall,
+    HookPhase::Installer,
+    HookPhase::PostInstall,
+];
 
-/// Prepare an owned generation, await all PowerShell cleanup and then publish native effects.
+/// Preserve Scoop's runtime truthiness fallback by retaining any declared phase for the bridge.
+pub(super) fn has_phase(
+    manifest: &LoadedManifest,
+    architecture: Architecture,
+    phase: HookPhase,
+) -> bool {
+    let select = |fields: &crate::manifest::InstallFields| match phase {
+        HookPhase::PreInstall => fields.pre_install.is_some(),
+        HookPhase::Installer => fields.installer.is_some(),
+        HookPhase::PostInstall => fields.post_install.is_some(),
+        HookPhase::PreUninstall => fields.pre_uninstall.is_some(),
+        HookPhase::Uninstaller => fields.uninstaller.is_some(),
+        HookPhase::PostUninstall => fields.post_uninstall.is_some(),
+    };
+    manifest
+        .manifest()
+        .architecture
+        .get(&architecture)
+        .is_some_and(select)
+        || select(&manifest.manifest().installation)
+}
+
+/// Identify recipes requiring a removal session without inspecting a live bucket.
+pub(super) fn has_uninstall_hooks(manifest: &LoadedManifest, architecture: Architecture) -> bool {
+    [
+        HookPhase::PreUninstall,
+        HookPhase::Uninstaller,
+        HookPhase::PostUninstall,
+    ]
+    .into_iter()
+    .any(|phase| has_phase(manifest, architecture, phase))
+}
+
+/// Installation scripts and environment expansion share a single retained scope.
+pub(super) fn requires_install_session(
+    manifest: &LoadedManifest,
+    architecture: Architecture,
+) -> bool {
+    INSTALL_PHASES
+        .into_iter()
+        .any(|phase| has_phase(manifest, architecture, phase))
+        || manifest.manifest().installation.env_set.is_some()
+        || manifest
+            .manifest()
+            .architecture
+            .get(&architecture)
+            .is_some_and(|fields| fields.env_set.is_some())
+}
+
+/// Reject changes to already staged inputs before any later execution or publication.
+#[cfg(windows)]
+fn validate_effective(
+    original: &LoadedManifest,
+    effective: &LoadedManifest,
+    options: &InstallOptions,
+) -> Result<(), InstallError> {
+    let before = original
+        .plan_with_policy(options.architecture, options.verification)
+        .map_err(|e| InstallError::Manifest(Box::new(e)))?;
+    let after = effective
+        .plan_with_policy(options.architecture, options.verification)
+        .map_err(|e| InstallError::Manifest(Box::new(e)))?;
+    super::engine::supported(effective, &after)?;
+    if before.version != after.version
+        || before.downloads != after.downloads
+        || before.extraction != after.extraction
+    {
+        return Err(InstallError::InputState(
+            "hook changed already staged downloads, extraction or version",
+        ));
+    }
+    Ok(())
+}
+
+/// Borrow the selected property without copying entire environment or binary definitions.
+#[cfg(windows)]
+fn integration_field<'a>(
+    manifest: &'a LoadedManifest,
+    architecture: Architecture,
+    field: &str,
+) -> Option<&'a serde_json::Value> {
+    manifest
+        .document()
+        .get("architecture")
+        .and_then(|value| value.get(architecture.as_str()))
+        .and_then(|value| value.get(field))
+        .or_else(|| manifest.document().get(field))
+}
+
+/// Once native effects exist, manifest edits may not redefine their ownership or removal inputs.
+#[cfg(windows)]
+fn validate_integrated(
+    before: &LoadedManifest,
+    after: &LoadedManifest,
+    options: &InstallOptions,
+) -> Result<(), InstallError> {
+    validate_effective(before, after, options)?;
+    for field in ["bin", "env_set", "persist"] {
+        if integration_field(before, options.architecture, field)
+            != integration_field(after, options.architecture, field)
+        {
+            return Err(InstallError::InputState(
+                "hook changed already applied native integrations",
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Supply saved source identity and explicit paths consistently for installation and removal.
+#[cfg(windows)]
+fn context(
+    root: &InstallStore,
+    manifest: &LoadedManifest,
+    record: &InstalledRecord,
+    cmd: crate::HookOperation,
+    dir: PathBuf,
+) -> Result<crate::HookContext, InstallError> {
+    let script_root = dunce::simplified(root.path()).to_owned();
+    let source = dunce::simplified(&record.source_manifest)
+        .to_string_lossy()
+        .into_owned();
+    Ok(crate::HookContext {
+        app: record.name.clone(),
+        architecture: record.architecture,
+        global: false,
+        cmd,
+        original_dir: dir.clone(),
+        dir,
+        persist_dir: dunce::simplified(&root.persist().join(&record.name)).to_owned(),
+        app_dir: script_root.join(APPS_DIR).join(&record.name),
+        scoop_dir: script_root.clone(),
+        global_dir: script_root.clone(),
+        cache_dir: dunce::simplified(&root.cache()).to_owned(),
+        config_file: script_root.join(CONFIG_FILE),
+        config: serde_json::json!({}),
+        bucket: record.bucket.clone(),
+        url: record.bucket.is_none().then(|| source.clone()),
+        filenames: manifest
+            .plan_with_policy(record.architecture, crate::VerificationPolicy::Skip)
+            .map_err(|e| InstallError::Manifest(Box::new(e)))?
+            .downloads
+            .iter()
+            .map(|a| a.source.filename().to_owned())
+            .collect(),
+        install_info: serde_json::json!({"architecture": record.architecture, "bucket": record.bucket, "url": record.bucket.is_none().then_some(source)}),
+    })
+}
+
+/// Start the caller-selected engine, keeping removal working directories outside the deleted payload.
+#[cfg(windows)]
+async fn start_session(
+    root: &InstallStore,
+    manifest: &LoadedManifest,
+    record: &InstalledRecord,
+    options: &InstallOptions,
+    cmd: crate::HookOperation,
+    payload: PathBuf,
+    cancel: &CancellationToken,
+) -> Result<crate::PowerShellSession, InstallError> {
+    let engine = options.powershell.as_ref().ok_or(InstallError::Options {
+        reason: "a PowerShell executable is required for hooks and env_set",
+    })?;
+    let directory = if matches!(cmd, crate::HookOperation::Uninstall) {
+        root.work()
+    } else {
+        payload.clone()
+    };
+    let mut session_options = crate::SessionOptions::new(
+        engine.clone(),
+        dunce::simplified(&directory).to_owned(),
+        root.work(),
+    );
+    session_options.environment = options.environment.clone();
+    session_options.execution_policy = options.execution_policy;
+    session_options.process_limits = options.process_limits;
+    let mut context = context(root, manifest, record, cmd, payload)?;
+    context.config = options.powershell_config.clone();
+    crate::PowerShellSession::start(session_options, context, manifest, cancel)
+        .await
+        .map_err(|e| InstallError::PowerShell(Box::new(e)))
+}
+
+/// Run pre-install and installer before native effects, then post-install before final commit.
 pub(super) async fn install(
     root: &InstallStore,
     stage: StagedPackage,
@@ -19,170 +211,243 @@ pub(super) async fn install(
     let (_lease, mut record, base) =
         root.begin_lifecycle(stage, original, source, options.architecture)?;
     record.bucket = bucket;
-    let mut script_output = None;
     let result = async {
-        let payload = base.join(PAYLOAD_DIR);
-        let script_payload = dunce::simplified(&payload).to_owned();
-        let effective;
-        let mut environment = BTreeMap::new();
         #[cfg(windows)]
-        {
-            use crate::{
-                HookContext, HookOperation, HookPhase, PhaseContext, PowerShellSession,
-                SessionOptions,
-            };
-            let fields = &original.manifest().installation;
-            let branch = original.manifest().architecture.get(&options.architecture);
-            let has_pre = branch
-                .and_then(|f| f.pre_install.as_ref())
-                .or(fields.pre_install.as_ref())
-                .is_some();
-            let has_env = branch
-                .and_then(|f| f.env_set.as_ref())
-                .or(fields.env_set.as_ref())
-                .is_some();
-            if has_pre || has_env {
-                let engine = options.powershell.as_ref().ok_or(InstallError::Options {
-                    reason: "a PowerShell executable is required for pre_install and env_set",
-                })?;
-                let mut session_options =
-                    SessionOptions::new(engine.clone(), script_payload.clone(), root.work());
-                session_options.environment = options.environment.clone();
-                session_options.execution_policy = options.execution_policy;
-                session_options.process_limits = options.process_limits;
-                let script_root = dunce::simplified(root.path()).to_owned();
-                let context = HookContext {
-                    app: original.name().to_owned(),
-                    architecture: options.architecture,
-                    global: false,
-                    cmd: HookOperation::Install,
-                    dir: script_payload.clone(),
-                    original_dir: script_payload.clone(),
-                    persist_dir: dunce::simplified(&root.persist().join(&record.name)).to_owned(),
-                    app_dir: script_root.join(APPS_DIR).join(&record.name),
-                    scoop_dir: script_root.clone(),
-                    global_dir: script_root.clone(),
-                    cache_dir: dunce::simplified(&root.cache()).to_owned(),
-                    config_file: script_root.join(CONFIG_FILE),
-                    config: options.powershell_config.clone(),
-                    bucket: record.bucket.clone(),
-                    url: record.bucket.is_none().then(|| dunce::simplified(&record.source_manifest).to_string_lossy().into_owned()),
-                    filenames: original
-                        .plan_with_policy(options.architecture, options.verification)
-                        .map_err(|e| InstallError::Manifest(Box::new(e)))?
-                        .downloads
-                        .iter()
-                        .map(|a| a.source.filename().to_owned())
-                        .collect(),
-                    install_info: serde_json::json!({"architecture": options.architecture, "bucket": record.bucket, "url": record.bucket.is_none().then(|| record.source_manifest.to_string_lossy())}),
-                };
-                let mut session =
-                    PowerShellSession::start(session_options, context, original, cancel)
-                        .await
-                        .map_err(|e| InstallError::PowerShell(Box::new(e)))?;
-                let prepared = async {
-                    let effective = if has_pre {
-                        Some(
-                            session
-                                .run(
-                                    HookPhase::PreInstall,
-                                    PhaseContext {
-                                        dir: script_payload.clone(),
-                                        environment: BTreeMap::new(),
-                                    },
-                                )
-                                .await
-                                .map_err(|e| InstallError::PowerShell(Box::new(e)))?
-                                .manifest,
+        if requires_install_session(original, options.architecture) {
+            let payload = dunce::simplified(&base.join(PAYLOAD_DIR)).to_owned();
+            let mut session = start_session(
+                root,
+                original,
+                &record,
+                options,
+                crate::HookOperation::Install,
+                payload.clone(),
+                cancel,
+            )
+            .await?;
+            let work = async {
+                let mut effective = None;
+                for phase in [HookPhase::PreInstall, HookPhase::Installer] {
+                    if has_phase(
+                        effective.as_ref().unwrap_or(original),
+                        options.architecture,
+                        phase,
+                    ) {
+                        let snapshot = session
+                            .run(
+                                phase,
+                                crate::PhaseContext {
+                                    dir: payload.clone(),
+                                    environment: BTreeMap::new(),
+                                },
+                            )
+                            .await
+                            .map_err(|e| InstallError::PowerShell(Box::new(e)))?
+                            .manifest;
+                        validate_effective(original, &snapshot, options)?;
+                        effective = Some(snapshot);
+                    }
+                }
+                let manifest = effective.as_ref().unwrap_or(original);
+                let has_environment = manifest
+                    .manifest()
+                    .architecture
+                    .get(&options.architecture)
+                    .and_then(|fields| fields.env_set.as_ref())
+                    .or(manifest.manifest().installation.env_set.as_ref())
+                    .is_some();
+                if has_environment && options.user_environment.is_none() {
+                    return Err(InstallError::Options {
+                        reason: "an explicit user environment target is required for env_set",
+                    });
+                }
+                root.lifecycle_commands(
+                    &mut record,
+                    &base,
+                    manifest,
+                    options.shim_launcher.as_deref(),
+                )?;
+                let current = dunce::simplified(&root.environment_scope(&record)?).to_owned();
+                let environment = session
+                    .environment(current.clone())
+                    .await
+                    .map_err(|e| InstallError::PowerShell(Box::new(e)))?;
+                root.integrate_lifecycle(
+                    &mut record,
+                    &base,
+                    manifest,
+                    options.shim_launcher.as_deref(),
+                    options.user_environment.clone(),
+                    environment,
+                )?;
+                if has_phase(manifest, options.architecture, HookPhase::PostInstall) {
+                    let snapshot = session
+                        .run(
+                            HookPhase::PostInstall,
+                            crate::PhaseContext {
+                                dir: current,
+                                environment: BTreeMap::new(),
+                            },
                         )
-                    } else {
-                        None
-                    };
-                    let manifest = effective.as_ref().unwrap_or(original);
-                    super::engine::supported(
-                        manifest,
-                        &manifest
-                            .plan_with_policy(options.architecture, options.verification)
-                            .map_err(|e| InstallError::Manifest(Box::new(e)))?,
-                    )?;
-                    let before = original
-                        .plan_with_policy(options.architecture, options.verification)
-                        .map_err(|e| InstallError::Manifest(Box::new(e)))?;
-                    let after = manifest
-                        .plan_with_policy(options.architecture, options.verification)
-                        .map_err(|e| InstallError::Manifest(Box::new(e)))?;
-                    if before.version != after.version
-                        || before.downloads != after.downloads
-                        || before.extraction != after.extraction
-                    {
-                        return Err(InstallError::InputState(
-                            "pre_install changed already staged downloads, extraction or version",
-                        ));
-                    }
-                    if manifest
-                        .manifest()
-                        .architecture
-                        .get(&options.architecture)
-                        .and_then(|f| f.env_set.as_ref())
-                        .or(manifest.manifest().installation.env_set.as_ref())
-                        .is_some()
-                        && options.user_environment.is_none()
-                    {
-                        return Err(InstallError::Options {
-                            reason: "an explicit user environment target is required for env_set",
-                        });
-                    }
-                    root.lifecycle_commands(&mut record, &base, manifest, options.shim_launcher.as_deref())?;
-                    let current = root.environment_scope(&record)?;
-                    environment = session
-                        .environment(dunce::simplified(&current).to_owned())
                         .await
-                        .map_err(|e| InstallError::PowerShell(Box::new(e)))?;
-                    Ok(effective)
+                        .map_err(|e| InstallError::PowerShell(Box::new(e)))?
+                        .manifest;
+                    validate_integrated(manifest, &snapshot, options)?;
+                    effective = Some(snapshot);
                 }
-                .await;
-                match prepared {
-                    Ok(manifest) => {
-                        script_output = Some(
-                            session
-                                .shutdown()
-                                .await
-                                .map_err(|e| InstallError::PowerShell(Box::new(e)))?,
-                        );
-                        effective = manifest;
-                    }
-                    Err(error) => {
-                        let _ = session.cancel().await;
-                        return Err(error);
-                    }
+                if cancel.is_cancelled() {
+                    return Err(InstallError::Cancelled);
                 }
-            } else {
-                effective = None;
+                Ok(effective)
             }
-        }
-        #[cfg(not(windows))]
-        {
-            effective = None::<LoadedManifest>;
+            .await;
+            let effective = match work {
+                Ok(manifest) => manifest,
+                Err(error) => {
+                    let _ = session.cancel().await;
+                    return Err(error);
+                }
+            };
+            let output = session
+                .shutdown()
+                .await
+                .map_err(|e| InstallError::PowerShell(Box::new(e)))?;
+            let mut installed =
+                root.finish_lifecycle(record, &base, effective.as_ref().unwrap_or(original))?;
+            installed.script_output = Some(output);
+            return Ok(installed);
         }
         if cancel.is_cancelled() {
             return Err(InstallError::Cancelled);
         }
-        let mut installed = root.commit_lifecycle(
+        root.commit_lifecycle(
             record,
             &base,
-            effective.as_ref().unwrap_or(original),
+            original,
             options.shim_launcher.as_deref(),
             options.user_environment.clone(),
-            environment,
-        )?;
-        installed.script_output = script_output;
-        Ok(installed)
+            BTreeMap::new(),
+        )
+        .map_err(InstallError::from)
     }
     .await;
     if result.is_err()
         && let Err(error) = root.abandon_lifecycle()
     {
         tracing::error!(%error, "Installation preparation needs recovery");
+    }
+    result
+}
+
+/// Run removal hooks from the installed recipe, retaining saved data until post-uninstall succeeds.
+pub(super) async fn uninstall(
+    root: &InstallStore,
+    package: &str,
+    purge: bool,
+    options: &mut InstallOptions,
+    cancel: &CancellationToken,
+) -> Result<Option<crate::ProcessOutput>, InstallError> {
+    if cancel.is_cancelled() {
+        return Err(InstallError::Cancelled);
+    }
+    let (_lease, installed, original) = root.begin_uninstall(package)?;
+    options.architecture = installed.record.architecture;
+    let result = async {
+        #[cfg(windows)]
+        if has_uninstall_hooks(&original, installed.record.architecture) {
+            let payload = dunce::simplified(&installed.payload).to_owned();
+            let mut session = start_session(
+                root,
+                &original,
+                &installed.record,
+                options,
+                crate::HookOperation::Uninstall,
+                payload.clone(),
+                cancel,
+            )
+            .await?;
+            let phases = async {
+                let mut effective = None;
+                let mut environment = match &installed.record.environment_target {
+                    Some(target) => target.process_patch(&installed.record.environment)?,
+                    None => BTreeMap::new(),
+                };
+                for phase in [HookPhase::PreUninstall, HookPhase::Uninstaller] {
+                    if has_phase(
+                        effective.as_ref().unwrap_or(&original),
+                        options.architecture,
+                        phase,
+                    ) {
+                        let snapshot = session
+                            .run(
+                                phase,
+                                crate::PhaseContext {
+                                    dir: payload.clone(),
+                                    environment: std::mem::take(&mut environment),
+                                },
+                            )
+                            .await
+                            .map_err(|e| InstallError::PowerShell(Box::new(e)))?
+                            .manifest;
+                        validate_integrated(&original, &snapshot, options)?;
+                        effective = Some(snapshot);
+                    }
+                }
+                if cancel.is_cancelled() {
+                    return Err(InstallError::Cancelled);
+                }
+                root.remove_for_hooks(&installed.record)?;
+                let manifest = effective.as_ref().unwrap_or(&original);
+                if has_phase(manifest, options.architecture, HookPhase::PostUninstall) {
+                    let environment = match &installed.record.environment_target {
+                        Some(target) => target.process_patch(&installed.record.environment)?,
+                        None => BTreeMap::new(),
+                    };
+                    let snapshot = session
+                        .run(
+                            HookPhase::PostUninstall,
+                            crate::PhaseContext {
+                                dir: payload,
+                                environment,
+                            },
+                        )
+                        .await
+                        .map_err(|e| InstallError::PowerShell(Box::new(e)))?
+                        .manifest;
+                    validate_integrated(manifest, &snapshot, options)?;
+                }
+                if cancel.is_cancelled() {
+                    return Err(InstallError::Cancelled);
+                }
+                Ok(())
+            }
+            .await;
+            if let Err(error) = phases {
+                let _ = session.cancel().await;
+                return Err(error);
+            }
+            let output = session
+                .shutdown()
+                .await
+                .map_err(|e| InstallError::PowerShell(Box::new(e)))?;
+            root.finish_uninstall(&installed.record, purge)?;
+            return Ok(Some(output));
+        }
+        #[cfg(not(windows))]
+        if has_uninstall_hooks(&original, installed.record.architecture) {
+            return Err(InstallError::Unsupported {
+                reason: "PowerShell integration requires Windows",
+            });
+        }
+        root.remove_for_hooks(&installed.record)?;
+        root.finish_uninstall(&installed.record, purge)?;
+        Ok(None)
+    }
+    .await;
+    if result.is_err()
+        && let Err(error) = root.abandon_uninstall()
+    {
+        tracing::error!(%error, "Removal needs recovery");
     }
     result
 }

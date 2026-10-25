@@ -318,3 +318,30 @@ pub(super) fn unlink(
     }
     Ok(())
 }
+
+/// Undo only already-published links during failed installation, retaining saved data and defaults.
+pub(super) fn rollback(
+    payload: &Path,
+    persist: &Path,
+    mappings: &[PersistMapping],
+) -> Result<(), StateError> {
+    for mapping in mappings {
+        let source = payload.join(&mapping.source);
+        let target = persist.join(&mapping.target);
+        if metadata(&target)?.is_some() && linked(&source, &target, mapping.kind)? {
+            match mapping.kind {
+                PersistKind::File => fs::remove_file(&source)
+                    .map_err(|e| error("unlink failed installation persistence", &source, e))?,
+                PersistKind::Directory => {
+                    super::current::unpublish(&source, &temporary(&source), &target)?
+                }
+            }
+        } else if mapping.kind == PersistKind::Directory
+            && fs::symlink_metadata(&source)
+                .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+        {
+            super::current::unpublish(&source, &temporary(&source), &target)?;
+        }
+    }
+    Ok(())
+}

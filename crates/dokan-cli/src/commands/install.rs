@@ -59,6 +59,28 @@ fn ordinary_root(path: &Path, create: bool) -> Result<(), CliError> {
     Ok(())
 }
 
+/// Select the CLI engine and process snapshot without moving global policy into the core.
+fn lifecycle_options(architecture: dokan_core::Architecture) -> Result<InstallOptions, CliError> {
+    let mut options = InstallOptions::new(architecture);
+    options.shim_launcher = std::env::current_exe()?
+        .parent()
+        .map(|path| path.join(SHIM_LAUNCHER_FILE));
+    #[cfg(windows)]
+    {
+        options.powershell = std::env::var_os("PATH").and_then(|path| {
+            ["pwsh.exe", "powershell.exe"].into_iter().find_map(|name| {
+                std::env::split_paths(&path)
+                    .map(|dir| dir.join(name))
+                    .find(|candidate| candidate.is_absolute() && candidate.is_file())
+            })
+        });
+        options.environment = std::env::vars_os().collect();
+        options.user_environment = Some(dokan_core::UserEnvironment::current_user());
+        options.execution_policy = dokan_core::PowerShellExecutionPolicy::Bypass;
+    }
+    Ok(options)
+}
+
 /// Resolve requested recipes and run the core installer with cancellation and reporting.
 pub(crate) fn install(path: Option<PathBuf>, args: InstallArgs) -> Result<(), CliError> {
     if args.global {
@@ -84,23 +106,7 @@ pub(crate) fn install(path: Option<PathBuf>, args: InstallArgs) -> Result<(), Cl
         },
     };
 
-    let mut options = InstallOptions::new(architecture);
-    options.shim_launcher = std::env::current_exe()?
-        .parent()
-        .map(|path| path.join(SHIM_LAUNCHER_FILE));
-    #[cfg(windows)]
-    {
-        options.powershell = std::env::var_os("PATH").and_then(|path| {
-            ["pwsh.exe", "powershell.exe"].into_iter().find_map(|name| {
-                std::env::split_paths(&path)
-                    .map(|dir| dir.join(name))
-                    .find(|candidate| candidate.is_absolute() && candidate.is_file())
-            })
-        });
-        options.environment = std::env::vars_os().collect();
-        options.user_environment = Some(dokan_core::UserEnvironment::current_user());
-        options.execution_policy = dokan_core::PowerShellExecutionPolicy::Bypass;
-    }
+    let mut options = lifecycle_options(architecture)?;
     options.cache = if args.no_cache {
         CacheMode::Bypass
     } else {
@@ -261,17 +267,36 @@ pub(crate) fn uninstall(path: Option<PathBuf>, args: UninstallArgs) -> Result<()
         return Err(CliError::UnsupportedOption("--global"));
     }
 
-    // Ordinary removal retains persistent data. Purge is explicit and journaled.
     let root = root(path)?;
-    let mut outcomes = Vec::new();
-
-    for app in args.apps {
-        let result = text(&app).and_then(|name| {
-            root.uninstall_with_purge(name, args.purge)
-                .map_err(CliError::from)
+    let options = lifecycle_options(dokan_core::Architecture::X64)?;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    let outcomes = runtime.block_on(async move {
+        let executor = PortableInstaller::new(options)?;
+        let cancel = CancellationToken::new();
+        let signal_cancel = cancel.clone();
+        let signal = tokio::spawn(async move {
+            if tokio::signal::ctrl_c().await.is_ok() {
+                signal_cancel.cancel();
+            }
         });
-        outcomes.push((app, result));
-    }
+        tokio::task::yield_now().await;
+        let mut outcomes = Vec::new();
+        for app in args.apps {
+            let result = match text(&app) {
+                Ok(name) => executor
+                    .uninstall(&root, name, args.purge, &cancel)
+                    .await
+                    .map_err(CliError::from),
+                Err(error) => Err(error),
+            };
+            outcomes.push((app, result));
+        }
+        signal.abort();
+        let _ = signal.await;
+        Ok::<_, CliError>(outcomes)
+    })?;
 
     let mut stdout = io::stdout().lock();
     let mut stderr = io::stderr().lock();
@@ -283,7 +308,16 @@ pub(crate) fn uninstall(path: Option<PathBuf>, args: UninstallArgs) -> Result<()
     let report = (|| -> io::Result<()> {
         for (app, result) in outcomes {
             match result {
-                Ok(()) => writeln!(stdout, "Uninstalled {}", app.display())?,
+                Ok(output) => {
+                    if let Some(output) = output {
+                        stdout.write_all(&output.stdout.tail)?;
+                        stderr.write_all(&output.stderr.tail)?;
+                        if output.stdout.truncated() || output.stderr.truncated() {
+                            writeln!(stderr, "warning: script output was truncated")?;
+                        }
+                    }
+                    writeln!(stdout, "Uninstalled {}", app.display())?;
+                }
                 Err(error) => writeln!(stderr, "{}: {error}", app.display())?,
             }
         }

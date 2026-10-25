@@ -943,3 +943,88 @@ fn metadata_work_is_recovered_only_when_the_installation_operation_is_idle() {
     assert_eq!(fs::read(&unrelated).unwrap(), b"unrelated");
     assert_eq!(fs::read_dir(root.state()).unwrap().count(), 3);
 }
+
+/// Process termination at script boundaries must never replay hooks or accidentally honor deferred purge.
+#[test]
+fn lifecycle_script_boundaries_recover_after_abrupt_process_exit() {
+    const ROOT: &str = "DOKAN_LIFECYCLE_CRASH_ROOT";
+    const PHASE: &str = "DOKAN_LIFECYCLE_CRASH_PHASE";
+    if let Some(path) = std::env::var_os(ROOT) {
+        let root = InstallStore::initialize(Path::new(&path)).unwrap();
+        let phase = std::env::var(PHASE).unwrap();
+        fs::create_dir_all(root.persist().join("hook")).unwrap();
+        fs::write(root.persist().join("hook/count"), b"once").unwrap();
+        if phase == "integrations" {
+            let manifest = LoadedManifest::from_slice(
+                "hook",
+                br#"{"version":"1","url":"https://example.test/tool.txt","persist":"tool.txt"}"#,
+            )
+            .unwrap();
+            let (_lease, mut record, base) = root
+                .begin_lifecycle(
+                    lifecycle_stage(&root, &manifest),
+                    &manifest,
+                    PathBuf::from("source.json"),
+                    Architecture::X64,
+                )
+                .unwrap();
+            root.integrate_lifecycle(&mut record, &base, &manifest, None, None, BTreeMap::new())
+                .unwrap();
+            std::process::exit(86);
+        }
+        root.activate(prepared(&root, "hook")).unwrap();
+        let (_lease, installed, _) = root.begin_uninstall("hook").unwrap();
+        if phase == "native-removal" {
+            let journal = Journal {
+                schema_version: STATE_SCHEMA,
+                operation: Operation::UninstallWithPostHook,
+                name: "hook".into(),
+                generation: installed.record.generation.clone(),
+                purge: false,
+            };
+            owned::replace_json(&root.journal(), &journal, &root.work()).unwrap();
+            root.settle(&journal, |boundary| {
+                if boundary == Boundary::UninstallRenamed {
+                    std::process::exit(86);
+                }
+                Ok(())
+            })
+            .unwrap();
+        }
+        if phase == "post-removal" {
+            root.remove_for_hooks(&installed.record).unwrap();
+        }
+        std::process::exit(86);
+    }
+    let (_, module) = module_path!().split_once("::").unwrap();
+    let test = format!("{module}::lifecycle_script_boundaries_recover_after_abrupt_process_exit");
+    for phase in [
+        "integrations",
+        "pre-removal",
+        "native-removal",
+        "post-removal",
+    ] {
+        let fixture = tempfile::tempdir().unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", &test])
+            .env(ROOT, fixture.path())
+            .env(PHASE, phase)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(86), "{phase}: {output:?}");
+        let root = InstallStore::open(fixture.path()).unwrap();
+        assert!(root.recover().unwrap());
+        assert!(!root.recover().unwrap());
+        assert_eq!(root.find("hook").unwrap().is_some(), phase == "pre-removal");
+        assert_eq!(
+            fs::read(root.persist().join("hook/count")).unwrap(),
+            b"once"
+        );
+        if phase == "integrations" {
+            assert_eq!(
+                fs::read(root.persist().join("hook/tool.txt")).unwrap(),
+                b"defaults"
+            );
+        }
+    }
+}

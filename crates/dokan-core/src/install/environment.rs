@@ -173,6 +173,39 @@ impl UserEnvironment {
             Err(e) => Err(error("write user environment", Path::new(&self.key), e)),
         }
     }
+    /// Reflect the explicit registry target after native removal for post-uninstall process context.
+    #[cfg(windows)]
+    pub(super) fn process_patch(
+        &self,
+        changes: &[EnvironmentChange],
+    ) -> Result<BTreeMap<String, Option<String>>, StateError> {
+        changes
+            .iter()
+            .map(|change| {
+                let value = self
+                    .read(&change.name)?
+                    .map(|raw| {
+                        let (pairs, remainder) = raw.bytes.as_chunks::<2>();
+                        if !remainder.is_empty() {
+                            return Err(invalid(
+                                Path::new("env_set"),
+                                "invalid environment UTF-16",
+                            ));
+                        }
+                        let units: Vec<_> = pairs
+                            .iter()
+                            .map(|b| u16::from_le_bytes([b[0], b[1]]))
+                            .take_while(|u| *u != 0)
+                            .collect();
+                        String::from_utf16(&units).map_err(|_| {
+                            invalid(Path::new("env_set"), "invalid environment UTF-16")
+                        })
+                    })
+                    .transpose()?;
+                Ok((change.name.clone(), value))
+            })
+            .collect()
+    }
     /// Notify Windows listeners after changing the actual user environment.
     fn notify(&self) {
         #[cfg(windows)]

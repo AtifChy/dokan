@@ -208,12 +208,12 @@ async fn unsupported_required_behavior_and_extensions_fail_before_requests() {
         (json!({"depends":"dependency"}), Some("depends")),
         (json!({"bin":"tool.exe"}), None),
         (
-            json!({"post_install":"throw 'must never execute'"}),
-            Some("post_install"),
+            json!({"installer":{"file":"setup.exe","script":"throw 'must never execute'"}}),
+            Some("installer"),
         ),
         (
-            json!({"pre_uninstall":"throw 'must never execute'"}),
-            Some("pre_uninstall"),
+            json!({"uninstaller":{"args":["/S"],"script":"throw 'must never execute'"}}),
+            Some("uninstaller"),
         ),
         (json!({"env_add_path":"bin"}), Some("env_add_path")),
         (json!({"cookie":{"secret":"value"}}), Some("cookie")),
@@ -266,7 +266,7 @@ async fn unsupported_features_follow_effective_fields_without_other_architecture
         "bat",
         json!({
             "version":"1", "url":server.url("/tool.exe"), "bin":"bat.exe",
-            "post_install":"throw 'private-hook'", "persist":["config", "themes"],
+            "post_install":"throw 'private-hook'", "shortcuts":[["tool.exe", "Tool"]], "persist":["config", "themes"],
             "env_set":{"BAT_CONFIG_DIR":"$dir"}, "innosetup":true,
             "architecture":{
                 "64bit":{"innosetup":false, "env_set":{}},
@@ -279,9 +279,9 @@ async fn unsupported_features_follow_effective_fields_without_other_architecture
         .await
         .unwrap();
     let error = results.into_iter().next().unwrap().result.unwrap_err();
-    assert_eq!(error.to_string(), "unsupported features: post_install");
+    assert_eq!(error.to_string(), "unsupported features: shortcuts");
     assert!(
-        matches!(error, InstallError::UnsupportedFeatures { fields } if fields == ["post_install"])
+        matches!(error, InstallError::UnsupportedFeatures { fields } if fields == ["shortcuts"])
     );
     assert_eq!(server.requests.load(Ordering::SeqCst), 0);
     assert!(root.list().unwrap().is_empty());
@@ -699,7 +699,7 @@ async fn failed_or_invalid_pre_install_never_publishes_native_integration() {
         for script in [
             "throw 'fixture failure'",
             "$manifest.version = 'changed'",
-            "$manifest | Add-Member post_install 'throw bad'",
+            "$manifest | Add-Member installer ([pscustomobject]@{file='setup.exe'})",
             "$manifest.persist = '..\\escape'",
         ] {
             let fixture = tempfile::tempdir().unwrap();
@@ -726,7 +726,7 @@ async fn failed_or_invalid_pre_install_never_publishes_native_integration() {
                 s if s.contains("version") => {
                     assert!(matches!(result, Err(InstallError::InputState(_))))
                 }
-                s if s.contains("post_install") => assert!(matches!(
+                s if s.contains("installer") => assert!(matches!(
                     result,
                     Err(InstallError::UnsupportedFeatures { .. })
                 )),
@@ -953,5 +953,370 @@ async fn lifecycle_keeps_one_installed_manifest_with_validated_hook_changes() {
         fs::write(generation.join("manifest.json"), bytes).unwrap();
         root.uninstall_with_purge("single", true).unwrap();
         assert!(!root.persist().join("single").exists());
+    }
+}
+
+/// Match Scoop's hook/native ordering while keeping scope and validated metadata across phases.
+#[cfg(windows)]
+#[tokio::test]
+async fn all_hook_phases_observe_scoop_order_and_share_operation_sessions() {
+    let server = Server::start(Vec::new()).await;
+    for engine in powershell_engines() {
+        let fixture = tempfile::tempdir().unwrap();
+        let registry = RegistryFixture::new(fixture.path());
+        registry
+            .open()
+            .set_value("DOKAN_PHASE_VALUE", &"before")
+            .unwrap();
+        let report = fixture.path().join("removed.txt");
+        let root = InstallStore::initialize(&fixture.path().join("root")).unwrap();
+        let recipe = manifest(
+            fixture.path(),
+            "phases",
+            json!({
+                "version":"1", "description":"original", "url":server.url("/data.txt"), "hash":hash(b"abc"),
+                "pre_install":[
+                    "New-Item -ItemType Directory -Force $persist_dir | Out-Null",
+                    "[IO.File]::AppendAllText(\"$persist_dir/order.txt\", \"pre:$PID`n\")",
+                    "[IO.File]::WriteAllText(\"$dir/config\", 'defaults')",
+                    "$script:SharedValue = 'retained'",
+                    "$manifest.description = 'pre'"
+                ],
+                "installer":{"script":[
+                    "if ($script:SharedValue -ne 'retained') { throw 'lost pre-install scope' }",
+                    "[IO.File]::AppendAllText(\"$persist_dir/order.txt\", \"installer:$PID`n\")",
+                    "[IO.File]::WriteAllText(\"$dir/tool.exe\", 'MZ inert target')",
+                    "$manifest.description += '|installer'"
+                ]},
+                "post_install":[
+                    "if ($dir -notlike '*\\current') { throw 'post_install needs current' }",
+                    "if (!(Test-Path \"$scoopdir/shims/phases.exe\")) { throw 'missing shim' }",
+                    "if ($env:DOKAN_PHASE_VALUE -ne $dir) { throw 'missing expanded environment' }",
+                    "if (!(Test-Path \"$persist_dir/config\")) { throw 'persistence not ready' }",
+                    "if ($script:SharedValue -ne 'retained') { throw 'lost installer scope' }",
+                    "[IO.File]::WriteAllText(\"$dir/config\", 'changed in post')",
+                    "[IO.File]::AppendAllText(\"$persist_dir/order.txt\", \"post:$PID`n\")",
+                    "$manifest.description += '|post'"
+                ],
+                "pre_uninstall":[
+                "if ($cmd -ne 'uninstall' -or $architecture -ne '64bit' -or $bucket -ne 'fixture') { throw 'wrong saved removal context' }",
+                "if ($manifest.description -ne 'pre|installer|post') { throw 'wrong installed manifest' }",
+                "if (!(Test-Path $dir) -or !(Test-Path \"$scoopdir/shims/phases.exe\")) { throw 'removed before pre_uninstall' }",
+                "if ($env:DOKAN_PHASE_VALUE -notlike '*\\current') { throw 'missing uninstall environment' }",
+                "$script:RemoveScope = 'retained'",
+                "[IO.File]::AppendAllText(\"$persist_dir/order.txt\", \"pre-uninstall:$PID`n\")"
+            ],
+            "uninstaller":{"script":"throw 'unselected root uninstaller'"},
+            "post_uninstall":[
+                "if (Test-Path $dir) { throw 'payload remains during post_uninstall' }",
+                "if (Test-Path \"$scoopdir/shims/phases.exe\") { throw 'shim remains during post_uninstall' }",
+                "if (!(Test-Path \"$persist_dir/config\")) { throw 'purged before post_uninstall' }",
+                "if ($env:DOKAN_PHASE_VALUE -ne 'before') { throw 'environment not restored before post_uninstall' }",
+                "if ($script:RemoveScope -ne 'retained') { throw 'lost uninstall scope' }",
+                "[IO.File]::AppendAllText(\"$persist_dir/order.txt\", \"post-uninstall:$PID`n\")",
+                "[IO.File]::WriteAllText($env:DOKAN_REPORT, [IO.File]::ReadAllText(\"$persist_dir/order.txt\"))"
+            ],
+            "bin":[["tool.exe","phases"]], "persist":"config", "env_set":{"DOKAN_PHASE_VALUE":"$dir"},
+                "architecture":{"64bit":{"post_install":[],"pre_uninstall":[],"uninstaller":{"script":[
+                "if ($script:RemoveScope -ne 'retained') { throw 'lost pre_uninstall scope' }",
+                "[IO.File]::AppendAllText(\"$persist_dir/order.txt\", \"uninstaller:$PID`n\")"
+            ]}},"32bit":{"post_install":"throw 'wrong architecture'"}}
+            }),
+        );
+        let mut options = hook_options(&engine, &registry);
+        options
+            .environment
+            .push(("DOKAN_REPORT".into(), report.clone().into_os_string()));
+        let launcher = fixture.path().join("launcher.exe");
+        fs::write(&launcher, b"MZ inert launcher").unwrap();
+        options.shim_launcher = Some(launcher);
+        let mut installer = PortableInstaller::new(options).unwrap();
+        let outcomes = installer
+            .install_recipes(
+                &root,
+                vec![dokan_core::InstallRecipe {
+                    path: recipe.clone(),
+                    manifest: dokan_core::LoadedManifest::from_path(&recipe).unwrap(),
+                    bucket: Some("fixture".into()),
+                }],
+                &CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        let installed = outcomes[0].result.as_ref().unwrap();
+        let events = fs::read_to_string(root.persist().join("phases/order.txt")).unwrap();
+        let rows: Vec<_> = events
+            .lines()
+            .map(|line| line.split_once(':').unwrap())
+            .collect();
+        assert_eq!(
+            rows.iter().map(|row| row.0).collect::<Vec<_>>(),
+            ["pre", "installer", "post"]
+        );
+        assert!(rows.iter().all(|row| row.1 == rows[0].1));
+        assert_eq!(
+            fs::read(root.persist().join("phases/config")).unwrap(),
+            b"changed in post"
+        );
+        let stored: Value = serde_json::from_slice(
+            &fs::read(installed.payload.parent().unwrap().join("manifest.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(stored["description"], "pre|installer|post");
+        assert_eq!(
+            serde_json::from_slice::<Value>(&fs::read(&recipe).unwrap()).unwrap()["description"],
+            "original"
+        );
+        assert!(matches!(
+            root.uninstall("phases"),
+            Err(StateError::Hooks { .. })
+        ));
+        fs::remove_file(&recipe).unwrap();
+        let no_engine = PortableInstaller::new(InstallOptions::new(Architecture::X64)).unwrap();
+        assert!(matches!(
+            no_engine
+                .uninstall(&root, "phases", true, &CancellationToken::new())
+                .await,
+            Err(InstallError::Options { .. })
+        ));
+        assert!(root.find("phases").unwrap().is_some());
+        installer
+            .uninstall(&root, "phases", true, &CancellationToken::new())
+            .await
+            .unwrap();
+        let events = fs::read_to_string(&report).unwrap();
+        let rows: Vec<_> = events
+            .lines()
+            .map(|line| line.split_once(':').unwrap())
+            .collect();
+        assert_eq!(
+            rows.iter().map(|row| row.0).collect::<Vec<_>>(),
+            [
+                "pre",
+                "installer",
+                "post",
+                "pre-uninstall",
+                "uninstaller",
+                "post-uninstall"
+            ]
+        );
+        assert!(rows[..3].iter().all(|row| row.1 == rows[0].1));
+        assert!(rows[3..].iter().all(|row| row.1 == rows[3].1));
+        assert!(!root.persist().join("phases").exists());
+        assert!(root.list().unwrap().is_empty());
+    }
+}
+
+/// Installer failures publish nothing, while post-install failures undo native ownership and retain saved edits.
+#[cfg(windows)]
+#[tokio::test]
+async fn installer_and_post_install_failures_restore_native_ownership() {
+    let server = Server::start(Vec::new()).await;
+    for engine in powershell_engines() {
+        for phase in ["installer", "post_install", "invalid_post"] {
+            let fixture = tempfile::tempdir().unwrap();
+            let registry = RegistryFixture::new(fixture.path());
+            registry
+                .open()
+                .set_value("DOKAN_ROLLBACK", &"before")
+                .unwrap();
+            let root = InstallStore::initialize(&fixture.path().join("root")).unwrap();
+            let post = if phase == "invalid_post" {
+                "[IO.File]::WriteAllText(\"$dir/config\", 'post edit')\n$manifest.env_set.DOKAN_ROLLBACK = 'late change'"
+            } else {
+                "[IO.File]::WriteAllText(\"$dir/config\", 'post edit')\nthrow 'post failure'"
+            };
+            let recipe = manifest(
+                fixture.path(),
+                "broken",
+                json!({
+                    "version":"1", "url":server.url("/a.txt"), "hash":hash(b"abc"),
+                    "pre_install":["[IO.File]::WriteAllText(\"$dir/tool.exe\", 'MZ inert')", "[IO.File]::WriteAllText(\"$dir/config\", 'defaults')"],
+                    "installer":{"script":if phase == "installer" { "throw 'installer failure'" } else { "Write-Output 'installer ok'" }},
+                    "post_install":post, "bin":[["tool.exe","rollback"]], "persist":"config", "env_set":{"DOKAN_ROLLBACK":"owned"}
+                }),
+            );
+            let mut options = hook_options(&engine, &registry);
+            let launcher = fixture.path().join("launcher.exe");
+            fs::write(&launcher, b"MZ inert launcher").unwrap();
+            options.shim_launcher = Some(launcher);
+            let result = PortableInstaller::new(options)
+                .unwrap()
+                .install(&root, vec![recipe], &CancellationToken::new())
+                .await
+                .unwrap()
+                .pop()
+                .unwrap()
+                .result;
+            if phase == "invalid_post" {
+                assert!(
+                    matches!(result, Err(InstallError::InputState(_))),
+                    "{result:?}"
+                );
+            } else {
+                assert!(
+                    matches!(result, Err(InstallError::PowerShell(_))),
+                    "{result:?}"
+                );
+            }
+            assert!(root.list().unwrap().is_empty());
+            assert!(!root.shims().join("rollback.exe").exists());
+            assert!(!root.shims().join("rollback.shim").exists());
+            assert_eq!(
+                registry
+                    .open()
+                    .get_value::<String, _>("DOKAN_ROLLBACK")
+                    .unwrap(),
+                "before"
+            );
+            let saved = root.persist().join("broken/config");
+            if phase == "installer" {
+                assert!(!saved.exists());
+            } else {
+                assert_eq!(fs::read(saved).unwrap(), b"post edit");
+            }
+            assert!(!root.recover().unwrap());
+        }
+    }
+}
+
+/// Failed pre/native-uninstaller hooks retain installation, and a failed post hook retains saved data after removal.
+#[cfg(windows)]
+#[tokio::test]
+async fn failed_uninstall_hooks_do_not_purge_or_replay() {
+    let server = Server::start(Vec::new()).await;
+    for engine in powershell_engines() {
+        for phase in ["pre_uninstall", "uninstaller", "post_uninstall"] {
+            let fixture = tempfile::tempdir().unwrap();
+            let registry = RegistryFixture::new(fixture.path());
+            let root = InstallStore::initialize(&fixture.path().join("root")).unwrap();
+            let mut document = json!({
+                "version":"1", "url":server.url("/a.txt"), "hash":hash(b"abc"), "persist":"config",
+                "pre_install":"[IO.File]::WriteAllText(\"$dir/config\", 'saved')"
+            });
+            let script =
+                "[IO.File]::AppendAllText(\"$persist_dir/count\", 'once')\nthrow 'removal failure'";
+            document[phase] = if phase == "uninstaller" {
+                json!({"script":script})
+            } else {
+                json!(script)
+            };
+            let recipe = manifest(fixture.path(), "remove", document);
+            let mut installer = PortableInstaller::new(hook_options(&engine, &registry)).unwrap();
+            installer
+                .install(&root, vec![recipe], &CancellationToken::new())
+                .await
+                .unwrap()
+                .pop()
+                .unwrap()
+                .result
+                .unwrap();
+            let result = installer
+                .uninstall(&root, "remove", true, &CancellationToken::new())
+                .await;
+            assert!(
+                matches!(result, Err(InstallError::PowerShell(_))),
+                "{phase}: {result:?}"
+            );
+            assert_eq!(
+                root.find("remove").unwrap().is_some(),
+                phase != "post_uninstall"
+            );
+            assert_eq!(
+                fs::read(root.persist().join("remove/config")).unwrap(),
+                b"saved"
+            );
+            assert_eq!(
+                fs::read(root.persist().join("remove/count")).unwrap(),
+                b"once"
+            );
+            assert!(!root.recover().unwrap());
+            assert_eq!(
+                fs::read(root.persist().join("remove/count")).unwrap(),
+                b"once"
+            );
+        }
+    }
+}
+
+/// Cancellation at live post-install and removal boundaries must unwind only the effects already owned.
+#[cfg(windows)]
+#[tokio::test]
+async fn cancellation_in_late_hooks_preserves_saved_data_and_correct_installation_state() {
+    let server = Server::start(Vec::new()).await;
+    for engine in powershell_engines() {
+        for phase in [
+            "post_install",
+            "pre_uninstall",
+            "uninstaller",
+            "post_uninstall",
+        ] {
+            let fixture = tempfile::tempdir().unwrap();
+            let registry = RegistryFixture::new(fixture.path());
+            let root = InstallStore::initialize(&fixture.path().join("root")).unwrap();
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let script = format!(
+                "$client = New-Object Net.Sockets.TcpClient('127.0.0.1', {port})\n$client.GetStream().ReadByte() | Out-Null"
+            );
+            let mut document = json!({"version":"1", "url":server.url("/a.txt"), "hash":hash(b"abc"), "persist":"config",
+                "pre_install":"[IO.File]::WriteAllText(\"$dir/config\", 'saved')"});
+            document[phase] = if phase == "uninstaller" {
+                json!({"script":script})
+            } else {
+                json!(script)
+            };
+            let recipe = manifest(fixture.path(), "cancel", document);
+            let mut installer = PortableInstaller::new(hook_options(&engine, &registry)).unwrap();
+            if phase != "post_install" {
+                installer
+                    .install(&root, vec![recipe.clone()], &CancellationToken::new())
+                    .await
+                    .unwrap()
+                    .pop()
+                    .unwrap()
+                    .result
+                    .unwrap();
+            }
+            let cancel = CancellationToken::new();
+            let operation = async {
+                if phase == "post_install" {
+                    installer
+                        .install(&root, vec![recipe], &cancel)
+                        .await
+                        .unwrap()
+                        .pop()
+                        .unwrap()
+                        .result
+                        .map(|_| ())
+                } else {
+                    installer
+                        .uninstall(&root, "cancel", true, &cancel)
+                        .await
+                        .map(|_| ())
+                }
+            };
+            let interrupt = async {
+                let (connection, _) =
+                    tokio::time::timeout(std::time::Duration::from_secs(15), listener.accept())
+                        .await
+                        .unwrap()
+                        .unwrap();
+                cancel.cancel();
+                connection
+            };
+            let (result, connection) = tokio::join!(operation, interrupt);
+            assert!(result.is_err(), "{phase}");
+            drop(connection);
+            assert_eq!(
+                root.find("cancel").unwrap().is_some(),
+                phase == "pre_uninstall" || phase == "uninstaller"
+            );
+            assert_eq!(
+                fs::read(root.persist().join("cancel/config")).unwrap(),
+                b"saved"
+            );
+            assert!(!root.recover().unwrap());
+        }
     }
 }

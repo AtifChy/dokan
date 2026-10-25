@@ -228,7 +228,7 @@ async fn cli_reports_recipe_blockers_by_operand_and_keeps_manifest_paths_in_debu
         "bat",
         json!({
             "version":"1", "url":url, "bin":"bat.exe",
-            "post_install":"throw 'private-hook'", "persist":["config", "themes"],
+            "post_install":"throw 'private-hook'", "shortcuts":[["tool.exe", "Tool"]], "persist":["config", "themes"],
             "env_set":{"BAT_CONFIG_DIR":"$dir"}
         }),
     );
@@ -252,7 +252,7 @@ async fn cli_reports_recipe_blockers_by_operand_and_keeps_manifest_paths_in_debu
         assert!(output.stdout.is_empty());
         assert_eq!(
             String::from_utf8(output.stderr).unwrap().trim(),
-            format!("{label}: unsupported features: post_install")
+            format!("{label}: unsupported features: shortcuts")
         );
     }
     let output = cli(&[
@@ -269,8 +269,8 @@ async fn cli_reports_recipe_blockers_by_operand_and_keeps_manifest_paths_in_debu
             .lines()
             .collect::<Vec<_>>(),
         [
-            "bat: unsupported features: post_install",
-            "main/bat: unsupported features: post_install",
+            "bat: unsupported features: shortcuts",
+            "main/bat: unsupported features: shortcuts",
         ]
     );
     let output = Command::new(env!("CARGO_BIN_EXE_dokan"))
@@ -423,7 +423,11 @@ async fn cli_connects_bucket_pre_install_persistence_and_purge() {
     source(
         &bucket,
         "scripted",
-        json!({"version":"1", "url":url, "hash":hex::encode(sha2::Sha256::digest(b"defaults")), "persist":"config", "pre_install":[
+        json!({"version":"1", "url":url, "hash":hex::encode(sha2::Sha256::digest(b"defaults")), "post_install":"Write-Output 'post install ran'",
+            "pre_uninstall":"Write-Output 'pre uninstall ran'",
+            "uninstaller":{"script":"Write-Output 'uninstaller ran'"},
+            "post_uninstall":["if (Test-Path $dir) { throw 'payload still present' }", "Write-Output 'post uninstall ran'"],
+            "persist":"config", "pre_install":[
             "if ($bucket -ne 'local' -or $null -ne $url -or $cmd -ne 'install') { throw 'incorrect source context' }",
             "if (!(Test-Path \"$persist_dir\\config\")) { [IO.File]::WriteAllText(\"$dir\\config\", 'created before persistence') }",
             "Write-Host 'fixture hook ran'"
@@ -445,18 +449,22 @@ async fn cli_connects_bucket_pre_install_persistence_and_purge() {
         "local/scripted".as_ref(),
     ]));
     assert!(output.contains("fixture hook ran"), "{output}");
+    assert!(output.contains("post install ran"), "{output}");
     assert!(output.contains("Installed scripted 1"), "{output}");
     assert_eq!(
         fs::read(root.join("persist/scripted/config")).unwrap(),
         b"created before persistence"
     );
     fs::write(root.join("apps/scripted/current/config"), b"user edit").unwrap();
-    success(cli(&[
+    let removed = success(cli(&[
         "--root".as_ref(),
         root.as_os_str(),
         "uninstall".as_ref(),
         "scripted".as_ref(),
     ]));
+    for message in ["pre uninstall ran", "uninstaller ran", "post uninstall ran"] {
+        assert!(removed.contains(message), "{removed}");
+    }
     assert_eq!(
         fs::read(root.join("persist/scripted/config")).unwrap(),
         b"user edit"
