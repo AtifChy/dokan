@@ -14,8 +14,8 @@ use reqwest::header::{
 
 use crate::{ArtifactVerifier, VerificationError};
 
-use super::scheduler::Pending;
 use super::{DownloadError, DownloadedArtifact, Downloader};
+use super::{progress::TransferProgress, scheduler::Pending};
 
 const DOWNLOAD_PREFIX: &str = ".dokan-download-";
 
@@ -74,6 +74,7 @@ impl Downloader {
         (job, request)
     }
 
+    /// Validate each response and settle writes before reporting a transfer outcome.
     async fn request(
         &self,
         job: &Pending<'_>,
@@ -189,9 +190,18 @@ impl Downloader {
             &job.request.artifact.verification,
             self.options.max_artifact_bytes,
         );
+        let mut progress = TransferProgress::new(self.observer.as_ref(), job, length);
         let transfer = self
-            .body(&mut response, &mut file, &mut verifier, budget, cancel)
+            .body(
+                &mut response,
+                &mut file,
+                &mut verifier,
+                budget,
+                cancel,
+                &mut progress,
+            )
             .await;
+        progress.flush();
 
         // Always settle buffered writes and close before TempPath cleanup, even
         // after cancellation or network failure. This avoids detached async file
@@ -222,6 +232,7 @@ impl Downloader {
         }))
     }
 
+    /// Stream response chunks while preserving cancellation and progress accounting.
     async fn body(
         &self,
         response: &mut reqwest::Response,
@@ -229,6 +240,7 @@ impl Downloader {
         verifier: &mut ArtifactVerifier<'_>,
         budget: &AtomicU64,
         cancel: &CancellationToken,
+        progress: &mut TransferProgress<'_>,
     ) -> Result<(), DownloadError> {
         loop {
             let chunk = tokio::select! {
@@ -238,11 +250,12 @@ impl Downloader {
             };
             let Some(chunk) = chunk else { return Ok(()) };
 
-            self.write_chunk(&chunk, file, verifier, budget, cancel)
+            self.write_chunk(&chunk, file, verifier, budget, cancel, progress)
                 .await?;
         }
     }
 
+    /// Hash and write bounded slices before advancing their observed byte count.
     async fn write_chunk(
         &self,
         chunk: &[u8],
@@ -250,6 +263,7 @@ impl Downloader {
         verifier: &mut ArtifactVerifier<'_>,
         budget: &AtomicU64,
         cancel: &CancellationToken,
+        progress: &mut TransferProgress<'_>,
     ) -> Result<(), DownloadError> {
         // Process each transport chunk in <=64 KiB slices. Hash exactly the
         // bytes written once, even when the transport yields a larger chunk.
@@ -265,6 +279,7 @@ impl Downloader {
                     operation: "write",
                     source,
                 })?;
+            progress.advance(bytes.len() as u64);
         }
         Ok(())
     }
@@ -335,6 +350,22 @@ mod tests {
             ..Default::default()
         })
         .unwrap();
+        let manifest = crate::LoadedManifest::from_slice(
+            "test",
+            br#"{"version":"1", "url":"https://example.test/file"}"#,
+        )
+        .unwrap();
+        let plan = manifest.plan(crate::Architecture::X64).unwrap();
+        let request = super::super::DownloadRequest::new(&plan.downloads[0]);
+        let job = Pending {
+            index: 0,
+            request: &request,
+            url: std::borrow::Cow::Borrowed(request.artifact.source.request_url()),
+            drop_headers: false,
+            redirects: 0,
+            deadline: None,
+        };
+        let mut progress = TransferProgress::new(None, &job, None);
         downloader
             .write_chunk(
                 &bytes,
@@ -342,6 +373,7 @@ mod tests {
                 &mut verifier,
                 &budget,
                 &CancellationToken::new(),
+                &mut progress,
             )
             .await
             .unwrap();

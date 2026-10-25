@@ -19,7 +19,8 @@ pub(crate) enum LoggingError {
     Subscriber(#[from] tracing::subscriber::SetGlobalDefaultError),
 }
 
-pub(crate) fn init() -> Result<(), LoggingError> {
+/// Configure diagnostic filtering without changing download progress visibility.
+pub(crate) fn init(progress: &crate::progress::Progress) -> Result<(), LoggingError> {
     let filter = match env::var(FILTER_ENV) {
         Ok(value) => value.parse::<Targets>()?,
         Err(env::VarError::NotPresent) => Targets::new(),
@@ -31,7 +32,7 @@ pub(crate) fn init() -> Result<(), LoggingError> {
             .with_ansi(io::stderr().is_terminal())
             .with_file(false)
             .with_target(true)
-            .with_writer(io::stderr),
+            .with_writer(progress.writer()),
     );
 
     tracing::subscriber::set_global_default(subscriber)?;

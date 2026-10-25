@@ -12,7 +12,9 @@ use tracing::Instrument;
 use url::Url;
 
 use super::transfer::validate_headers;
-use super::{DownloadError, DownloadRequest, DownloadResult, DownloadSetupError, Downloader};
+use super::{
+    DownloadError, DownloadRequest, DownloadResult, DownloadSetupError, DownloadState, Downloader,
+};
 
 pub(super) struct Pending<'a> {
     pub index: usize,
@@ -24,6 +26,8 @@ pub(super) struct Pending<'a> {
 }
 
 impl Downloader {
+    /// Run bounded concurrent transfers and retain one result per input.
+    /// Observers see dispatched artifacts only, independent of tracing filters.
     pub async fn download_batch(
         &mut self,
         requests: &[DownloadRequest<'_>],
@@ -93,6 +97,9 @@ impl Downloader {
         loop {
             if cancel.is_cancelled() {
                 for job in pending.drain(..) {
+                    if job.deadline.is_some() {
+                        self.notify(&job, DownloadState::Cancelled);
+                    }
                     results[job.index] = Some(Err(DownloadError::Cancelled));
                 }
             } else {
@@ -109,6 +116,9 @@ impl Downloader {
 
                     let Some(position) = eligible else { break };
                     let mut job = pending.remove(position).expect("eligible queued job");
+                    if job.deadline.is_none() {
+                        self.notify(&job, DownloadState::Started);
+                    }
                     job.deadline
                         .get_or_insert_with(|| Instant::now() + self.options.artifact_timeout);
 
@@ -140,6 +150,7 @@ impl Downloader {
 
             match outcome {
                 Ok(super::transfer::Attempt::Complete(artifact)) => {
+                    self.notify(&job, DownloadState::Complete);
                     tracing::info!(artifact = job.index, "Download complete");
                     results[job.index] = Some(Ok(artifact))
                 }
@@ -151,6 +162,14 @@ impl Downloader {
                     pending.push_back(job);
                 }
                 Err(error) => {
+                    self.notify(
+                        &job,
+                        if matches!(error, DownloadError::Cancelled) {
+                            DownloadState::Cancelled
+                        } else {
+                            DownloadState::Failed
+                        },
+                    );
                     tracing::debug!(artifact = job.index, "Download failed");
                     results[job.index] = Some(Err(error));
                 }

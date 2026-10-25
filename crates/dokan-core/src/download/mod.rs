@@ -1,6 +1,7 @@
 //! Native full-file HTTP(S) transfers into disposable owned temporary files.
 //! No cache publication, installation, retry/resume, or script execution.
 
+mod progress;
 mod scheduler;
 mod transfer;
 
@@ -14,6 +15,8 @@ use reqwest::{Client, header::HeaderMap};
 use tempfile::TempPath;
 
 use crate::{ArtifactPlan, VerificationError, VerificationOutcome};
+
+pub use progress::{DownloadEvent, DownloadObserver, DownloadState};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum ProxyPolicy {
@@ -66,6 +69,8 @@ impl Default for DownloadOptions {
 pub struct DownloadRequest<'a> {
     pub artifact: &'a ArtifactPlan<'a>,
     pub headers: HeaderMap,
+    /// Optional package identity for progress, independent of the download URL.
+    pub package: Option<&'a str>,
 }
 
 impl<'a> DownloadRequest<'a> {
@@ -73,6 +78,7 @@ impl<'a> DownloadRequest<'a> {
         Self {
             artifact,
             headers: HeaderMap::new(),
+            package: None,
         }
     }
 }
@@ -176,9 +182,17 @@ pub enum DownloadError {
 pub struct Downloader {
     client: Client,
     options: DownloadOptions,
+    observer: Option<DownloadObserver>,
 }
 
 impl Downloader {
+    /// Observe dispatched transfers without changing their scheduling or error handling.
+    /// Callbacks run synchronously and must return promptly without blocking or panicking.
+    /// Dropping the batch future can interrupt notifications before a terminal event.
+    pub fn set_observer(&mut self, observer: Option<DownloadObserver>) {
+        self.observer = observer;
+    }
+
     pub fn new(options: DownloadOptions) -> Result<Self, DownloadSetupError> {
         let invalid = |reason| DownloadSetupError::InvalidOptions { reason };
 
@@ -224,6 +238,10 @@ impl Downloader {
 
         let client = builder.build().map_err(DownloadSetupError::Client)?;
 
-        Ok(Self { client, options })
+        Ok(Self {
+            client,
+            options,
+            observer: None,
+        })
     }
 }

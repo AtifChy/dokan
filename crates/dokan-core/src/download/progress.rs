@@ -1,0 +1,169 @@
+use std::sync::Arc;
+
+/// A transfer snapshot identified by its input index within the current batch.
+/// Only local filenames and optional caller-supplied package names are exposed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DownloadEvent<'a> {
+    pub index: usize,
+    pub filename: &'a str,
+    pub package: Option<&'a str>,
+    pub state: DownloadState,
+}
+
+/// Started precedes requests and redirects. Complete follows flushing and verification.
+/// Receiving counts bytes successfully written, with an optional declared body length.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DownloadState {
+    Started,
+    Receiving { bytes: u64, total: Option<u64> },
+    Complete,
+    Failed,
+    Cancelled,
+}
+
+/// Optional synchronous observer shared by the caller and the downloader.
+/// Byte snapshots are throttled, while dispatched transfers always report their outcome.
+pub type DownloadObserver = Arc<dyn Fn(DownloadEvent<'_>) + Send + Sync>;
+
+use super::{DownloadRequest, Downloader, scheduler::Pending};
+use std::time::{Duration, Instant};
+
+const UPDATE_INTERVAL: Duration = Duration::from_millis(100);
+
+impl Downloader {
+    /// Notify only for work that actually entered the bounded transfer scheduler.
+    pub(super) fn notify(&self, job: &Pending<'_>, state: DownloadState) {
+        if let Some(observer) = &self.observer {
+            observer(DownloadEvent {
+                index: job.index,
+                filename: job.request.artifact.source.filename(),
+                package: job.request.package,
+                state,
+            });
+        }
+    }
+}
+
+pub(super) struct TransferProgress<'a> {
+    observer: Option<&'a DownloadObserver>,
+    index: usize,
+    request: &'a DownloadRequest<'a>,
+    bytes: u64,
+    total: Option<u64>,
+    last: Instant,
+    reported: u64,
+}
+
+impl<'a> TransferProgress<'a> {
+    /// Announce the validated response size without giving redirects a second identity.
+    pub(super) fn new(
+        observer: Option<&'a DownloadObserver>,
+        job: &'a Pending<'a>,
+        total: Option<u64>,
+    ) -> Self {
+        let mut progress = Self {
+            observer,
+            index: job.index,
+            request: job.request,
+            bytes: 0,
+            total,
+            last: Instant::now(),
+            reported: 0,
+        };
+        progress.emit();
+        progress
+    }
+
+    /// Count only completed writes and avoid clock reads when observation is disabled.
+    pub(super) fn advance(&mut self, count: u64) {
+        if self.observer.is_some() {
+            self.advance_at(count, Instant::now());
+        }
+    }
+
+    /// Throttle intermediate snapshots independently for every active artifact.
+    fn advance_at(&mut self, count: u64, now: Instant) {
+        self.bytes += count;
+        if now.duration_since(self.last) >= UPDATE_INTERVAL {
+            self.last = now;
+            self.emit();
+        }
+    }
+
+    /// Publish the final accepted byte count even when the last update was throttled.
+    pub(super) fn flush(&mut self) {
+        if self.bytes != self.reported {
+            self.emit();
+        }
+    }
+
+    /// Borrow progress labels without allocating or including remote request data.
+    fn emit(&mut self) {
+        if let Some(observer) = self.observer {
+            observer(DownloadEvent {
+                index: self.index,
+                filename: self.request.artifact.source.filename(),
+                package: self.request.package,
+                state: DownloadState::Receiving {
+                    bytes: self.bytes,
+                    total: self.total,
+                },
+            });
+            self.reported = self.bytes;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    /// Intermediate snapshots are throttled, but final bytes are never lost.
+    #[test]
+    fn throttling_preserves_final_bytes_without_per_chunk_notifications() {
+        let manifest = crate::LoadedManifest::from_slice(
+            "test",
+            br#"{"version":"1","url":"https://example.test/file"}"#,
+        )
+        .unwrap();
+        let plan = manifest.plan(crate::Architecture::X64).unwrap();
+        let request = DownloadRequest::new(&plan.downloads[0]);
+        let job = Pending {
+            index: 0,
+            request: &request,
+            url: std::borrow::Cow::Borrowed(request.artifact.source.request_url()),
+            drop_headers: false,
+            redirects: 0,
+            deadline: None,
+        };
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let captured = Arc::clone(&events);
+        let observer: DownloadObserver =
+            Arc::new(move |event| captured.lock().unwrap().push(event.state));
+        let mut progress = TransferProgress::new(Some(&observer), &job, Some(100));
+        let now = progress.last;
+        progress.advance_at(10, now);
+        progress.advance_at(20, now + UPDATE_INTERVAL);
+        progress.advance_at(5, now + UPDATE_INTERVAL + Duration::from_millis(1));
+        progress.flush();
+        progress.flush();
+        assert_eq!(
+            *events.lock().unwrap(),
+            [
+                DownloadState::Receiving {
+                    bytes: 0,
+                    total: Some(100)
+                },
+                DownloadState::Receiving {
+                    bytes: 30,
+                    total: Some(100)
+                },
+                DownloadState::Receiving {
+                    bytes: 35,
+                    total: Some(100)
+                },
+            ]
+        );
+    }
+}

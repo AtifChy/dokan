@@ -82,7 +82,11 @@ fn lifecycle_options(architecture: dokan_core::Architecture) -> Result<InstallOp
 }
 
 /// Resolve requested recipes and run the core installer with cancellation and reporting.
-pub(crate) fn install(path: Option<PathBuf>, args: InstallArgs) -> Result<(), CliError> {
+pub(crate) fn install(
+    path: Option<PathBuf>,
+    args: InstallArgs,
+    progress: &crate::progress::Progress,
+) -> Result<(), CliError> {
     if args.global {
         return Err(CliError::UnsupportedOption("--global"));
     }
@@ -152,7 +156,10 @@ pub(crate) fn install(path: Option<PathBuf>, args: InstallArgs) -> Result<(), Cl
         .enable_all()
         .build()?;
 
-    let results = runtime.block_on(async move {
+    let session = progress.session();
+    let observer = progress.observer();
+    let phases = progress.phase_observer();
+    let outcome = runtime.block_on(async move {
         let cancel = CancellationToken::new();
         let signal_cancel = cancel.clone();
 
@@ -172,6 +179,8 @@ pub(crate) fn install(path: Option<PathBuf>, args: InstallArgs) -> Result<(), Cl
             .await??;
 
             let mut installer = PortableInstaller::new(options)?;
+            installer.set_download_observer(observer);
+            installer.set_phase_observer(phases);
             installer
                 .install_recipes(&root, recipes, &cancel)
                 .await
@@ -183,9 +192,17 @@ pub(crate) fn install(path: Option<PathBuf>, args: InstallArgs) -> Result<(), Cl
         let _ = signal.await;
 
         outcome
-    })?;
+    });
+    let results = match outcome {
+        Ok(results) => results,
+        Err(error) => {
+            session.finish(false);
+            return Err(error);
+        }
+    };
 
     if results.len() != labels.len() {
+        session.finish(false);
         return Err(dokan_core::InstallError::InputState(
             "installation result count does not match requests",
         )
@@ -216,13 +233,6 @@ pub(crate) fn install(path: Option<PathBuf>, args: InstallArgs) -> Result<(), Cl
                         "Installed {} {}",
                         package.record.name, package.record.version
                     )?;
-                    if !package.record.shims.is_empty() {
-                        writeln!(
-                            stderr,
-                            "Add '{}' to PATH to run installed commands.",
-                            dunce::simplified(&package.shims_directory).display()
-                        )?;
-                    }
                     for (index, reason) in package.record.unverified_artifacts {
                         writeln!(
                             stderr,
@@ -255,6 +265,7 @@ pub(crate) fn install(path: Option<PathBuf>, args: InstallArgs) -> Result<(), Cl
         Ok(())
     })();
 
+    session.finish(failures == 0 && report.is_ok());
     super::complete(
         report.map_err(CliError::from),
         (failures > 0).then_some(CliError::Partial { count: failures }),

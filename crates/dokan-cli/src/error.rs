@@ -2,6 +2,9 @@ use std::io;
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum CliError {
+    #[error("invalid progress template: {0}")]
+    Progress(#[from] indicatif::style::TemplateError),
+
     #[error(transparent)]
     Logging(#[from] crate::logging::LoggingError),
 

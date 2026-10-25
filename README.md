@@ -127,6 +127,46 @@ redundant `max_active_requests` field has been removed. Each active file current
 has one HTTP request. Per-host limits remain separate and the default global
 concurrency remains four.
 
+Interactive commands use numbered steps and an elapsed-time outcome without
+emojis. Each implemented subcommand uses the shared flow, including bucket,
+search, info/cat, inspect, list/prefix, install/uninstall and bucket update.
+Single-phase operations use one step. Install reports real Preparing, Fetching and
+Installing boundaries.
+
+Known-length downloads use indicatif's native
+[download example](https://github.com/console-rs/indicatif/blob/main/examples/download.rs),
+with the full package/filename on its own line. The second line uses a green
+spinner, elapsed time, a cyan/blue `wide_bar`, byte counts and decimal-seconds ETA.
+No download number or filename truncation is added. Indicatif computes terminal
+width and renders colors. Unknown-length responses use its elapsed-time spinner
+with bytes and speed, without a percentage or ETA.
+
+Completion calls `finish_with_message` on the original ProgressBar. Finished
+handles remain owned while concurrent downloads or diagnostic redraws continue,
+as required by indicatif's MultiProgress lifecycle. At the next phase or command
+cleanup, the native drawing remains in terminal history before those handles are
+released. There is no replacement ASCII bar or manually formatted completion row.
+Cache hits do not create download rows. Failed/cancelled transfers clear their
+active rows and retain the existing package error report. Failed commands say
+`Finished with errors` instead of `Done`.
+
+Progress uses stderr and works with `RUST_LOG` unset or off. Redirected stderr
+has no progress callbacks or cursor-control output. A shared `MultiProgress`
+coordinates tracing writes above the bars. Headings and completed native download
+bars remain in terminal history. A command guard clears unfinished rows
+without erasing those records. `tracing-indicatif` is
+not required for this explicit download renderer. Core observers receive borrowed
+labels, batch indices and numeric snapshots, never URLs, headers or payloads.
+Intermediate snapshots and redraws are limited to ten per second per artifact,
+with initial/final snapshots delivered separately. Transfer callbacks must return
+promptly and must not panic. Dropping a batch future can stop notifications early,
+so renderers must clean up their own transient state.
+
+`indicatif` is a CLI-only dependency with `unicode-width` enabled for terminal
+alignment. Its default features are disabled, including WebAssembly timing.
+The core has no new dependencies. `in_memory` is enabled only in CLI tests to
+verify terminal redraws through vt100. Rayon and async adapters are disabled.
+
 `ArtifactCache` stores checked artifacts by algorithm and expected digest under an
 explicit private root. Hits are reverified and returned as rewound read-only
 handles. Publication copies into an owned temporary file, verifies and syncs it,

@@ -33,16 +33,16 @@ pub use catalog::{
 };
 pub use digest::{DigestAlgorithm, DigestParseError, ExpectedDigest};
 pub use download::{
-    DownloadError, DownloadOptions, DownloadRequest, DownloadResult, DownloadSetupError,
-    DownloadedArtifact, Downloader, ProxyPolicy,
+    DownloadError, DownloadEvent, DownloadObserver, DownloadOptions, DownloadRequest,
+    DownloadResult, DownloadSetupError, DownloadState, DownloadedArtifact, Downloader, ProxyPolicy,
 };
 pub use download_source::{DownloadSource, DownloadSourceError};
 pub use error::Error;
 pub use install::{
-    EnvironmentChange, InstallError, InstallOptions, InstallRecipe, InstallStore, InstalledPackage,
-    InstalledRecord, InstalledShim, PackageInstallResult, PersistKind, PersistMapping,
-    PortableInstaller, SHIM_CONFIG_LIMIT, SHIM_LAUNCHER_FILE, ShimConfig, StateError,
-    UserEnvironment,
+    EnvironmentChange, InstallError, InstallOptions, InstallPhase, InstallPhaseObserver,
+    InstallRecipe, InstallStore, InstalledPackage, InstalledRecord, InstalledShim,
+    PackageInstallResult, PersistKind, PersistMapping, PortableInstaller, SHIM_CONFIG_LIMIT,
+    SHIM_LAUNCHER_FILE, ShimConfig, StateError, UserEnvironment,
 };
 pub use manifest::{
     Architecture, DownloadInfo, InstallationInfo, LoadedManifest, MAX_MANIFEST_BYTES, Manifest,

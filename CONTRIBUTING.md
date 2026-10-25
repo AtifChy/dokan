@@ -24,7 +24,7 @@ cargo clippy -p dokan-core --all-targets --locked --offline -- -D warnings
 cargo clippy --workspace --all-targets --locked --offline -- -D warnings
 ```
 
-The current checkout has 358 passing tests on Windows (2026-10-25), including
+The current checkout has 368 passing tests on Windows (2026-10-25), including
 local sources, dependency graphs, digests, download filenames, verification
 policy, concurrent loopback downloads, checked caching, ZIP staging and the
 combined pipeline and core bucket lifecycle/storage. Layout tests assert the
@@ -72,6 +72,17 @@ feature unification and the terminal environment. Git logging
 tests exercise real local clone/refresh callbacks and deterministic throttling
 without sleeps. CLI logging tests cover level/module filtering, stderr output,
 invalid filters, single error rendering and initialization after help/version handling.
+Download progress tests cover overlapping transfers, known/unknown sizes, redirects,
+verification failure and cancellation. A supplied clock verifies throttling without
+sleeps. CLI tests use indicatif's in-memory terminal to check simultaneous rows,
+log placement, redirected writes, disabled diagnostics and abandoned-row cleanup.
+Regressions retain completed records through cleanup and later logs, cover unknown
+and empty artifact totals, and distinguish shared success/failure flow summaries.
+Native-bar regressions check full filenames, 80/160-column width expansion and
+retained handles across logging and cleanup. ANSI colors are checked in a child
+test process with child-only color settings, leaving parallel tests unchanged.
+The cached reinstall test checks that fetching precedes download notifications and
+installation starts only after transfers settle, while cache reuse has no transfer rows.
 The subprocess suite launches only its own Rust fixture binary in owned roots.
 It covers exact arguments/environment, closed stdin, bounded stdout/stderr tails,
 nonzero exits, timeout, cancellation and Windows Job Object descendant cleanup.

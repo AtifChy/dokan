@@ -120,6 +120,7 @@ successes and keeps output failures distinct.
 | `crates/dokan-core/src/stream_verification.rs` | Incremental digest comparison, completed outcomes, byte caps, bounded reader verification |
 | `crates/dokan-core/src/download/mod.rs` | Transfer options, native HTTP client, request/result ownership and typed errors |
 | `crates/dokan-core/src/download/scheduler.rs` | Bounded fair host eligibility, per-artifact outcomes, ordered results, redirect rescheduling |
+| `crates/dokan-core/src/download/progress.rs` | Optional borrowed transfer events and throttled accepted-byte snapshots |
 | `crates/dokan-core/src/download/transfer.rs` | HTTP validation, header/redirect policy, stream hashing/writes, byte budgets, close/cleanup |
 | `crates/dokan-core/src/cache/` | Checked-only immutable blobs, revalidated readers, no-overwrite publication, root leases and bounded partial recovery |
 | `crates/dokan-core/src/staging/` | Bounded classic ZIP/plain-file staging, envelope guard and Windows-safe output paths |
@@ -130,6 +131,7 @@ successes and keeps output failures distinct.
 | `crates/dokan-core/src/error.rs` | Typed loading, validation, source, graph, and planning errors |
 | `crates/dokan-core/src/process/mod.rs` | Explicit subprocess requests/limits, captured stream tails and structured failures |
 | `crates/dokan-core/src/process/windows.rs` | Tokio/process-wrap Windows jobs, concurrent pipe reads, timeout/cancellation and cleanup |
+| `crates/dokan-core/src/install/progress.rs` | Optional typed preparation/fetch/installation phase callbacks |
 | `crates/dokan-core/src/install/lifecycle.rs` | Ordered install/removal script phases, effective validation, saved context and awaited teardown |
 | `crates/dokan-core/src/install/persist.rs` | Owned persistence mappings, link validation and unlinking |
 | `crates/dokan-core/src/install/environment.rs` | Explicit user registry values and conditional ownership undo |
@@ -146,6 +148,7 @@ successes and keeps output failures distinct.
 | `crates/dokan-cli/src/commands/bucket.rs` | Bucket lifecycle and derived-index maintenance |
 | `crates/dokan-cli/src/commands/discover.rs` | Cached search and registered/local recipe info/cat |
 | `crates/dokan-cli/src/commands/install.rs` | Portable core callers, runtime/cancellation and output |
+| `crates/dokan-cli/src/progress/` | CLI-only indicatif rows, command cleanup guard and coordinated tracing writer |
 | `crates/dokan-cli/src/main.rs` | Dispatch and exit handling |
 | `crates/dokan-core/src/install/engine.rs` | Owned recipe/artifact orchestration through bounded network and blocking phases |
 | `crates/dokan-core/src/install/state.rs` | InstallStore, validated layout, schema-3 records, activation/removal journal and recovery |
@@ -176,6 +179,36 @@ tracing-subscriber's `Targets` for global levels and module prefixes, includes t
 target and timestamp in output, defaults off and rejects invalid filters. ANSI
 level colors are enabled only for terminal stderr.
 No logging thread, file rotation or exported telemetry is introduced.
+
+Download progress is a separate optional observer boundary. `Downloader` reports
+borrowed batch indices, package/file labels, accepted byte counts, optional declared
+lengths and terminal outcomes. It throttles intermediate updates to 100 ms per
+artifact and flushes final counts before completion/failure. Completion follows
+file flush/close and successful verification. Redirects retain the original input
+identity, and queued artifacts have no display until first dispatch. The installer
+forwards the observer and supplies package labels, while cache hits emit no transfer
+progress. Callbacks run synchronously and must return promptly without panicking.
+
+The installer also reports typed Preparing, Fetching and Installing boundaries
+through an optional phase observer. These callbacks occur around actual preflight,
+network and installation work, including cache reuse. Display text remains in the
+CLI. No progress subscriber is installed in the core.
+
+The CLI owns indicatif styles, MultiProgress, active rows and their cleanup guard.
+Every implemented subcommand uses shared numbered steps and an elapsed-time
+outcome without emojis. Single-phase commands use one step, while installation
+uses the three core phase notifications. Only interactive stderr enables observers. Diagnostic filtering still controls
+only tracing output, and neither the core nor its subscriber controls progress
+visibility. Tracing records are buffered and written within the same MultiProgress
+suspend lock so redraws do not overwrite diagnostics, including when progress is
+hidden. Successful downloads call finish_with_message on the original ProgressBar
+and retain its handle so later suspend/redraw operations can reconstruct it.
+Before later phase headings or raw output, the native drawing is detached from
+cursor tracking and its finished handles are released. No formatted completion
+replacement is printed. Full labels occupy their own line, leaving the native
+wide_bar to fill the following line. The guard clears only unfinished rows.
+Failure outcomes never print a successful Done message.
+There is no progress event queue, global observer or additional async renderer.
 
 Git progress uses existing git2 transfer and checkout callbacks. Readable messages
 show the current phase, percentage/counts and IEC byte sizes through bytesize.
@@ -562,7 +595,7 @@ can be reset or rebuilt without a migration contract. Schema checks remain in
 place. Directory changes never automatically delete or adopt existing data.
 Released-format migration design is deferred until after release.
 
-The active Windows checkout has 358 passing tests (2026-10-25), including
+The active Windows checkout has 368 passing tests (2026-10-25), including
 installation, activation recovery and metadata/cache
 regressions and the existing core/CLI suites.
 These cover parsing,

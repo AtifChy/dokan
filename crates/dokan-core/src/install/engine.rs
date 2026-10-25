@@ -99,6 +99,7 @@ pub struct InstallRecipe {
 pub struct PortableInstaller {
     options: InstallOptions,
     downloader: Downloader,
+    phase_observer: Option<crate::InstallPhaseObserver>,
 }
 
 struct Pending {
@@ -242,7 +243,25 @@ impl PortableInstaller {
         Ok(Self {
             options,
             downloader,
+            phase_observer: None,
         })
+    }
+
+    /// Forward optional download snapshots without bringing rendering into the core.
+    pub fn set_download_observer(&mut self, observer: Option<crate::DownloadObserver>) {
+        self.downloader.set_observer(observer);
+    }
+
+    /// Forward real batch boundaries without emitting user interface text from the core.
+    pub fn set_phase_observer(&mut self, observer: Option<crate::InstallPhaseObserver>) {
+        self.phase_observer = observer;
+    }
+
+    /// Keep phase reporting optional and independent of diagnostic filters.
+    fn notify_phase(&self, phase: crate::InstallPhase) {
+        if let Some(observer) = &self.phase_observer {
+            observer(phase);
+        }
     }
 
     /// Execute removal hooks on a bounded awaited worker, then journal native removal and purge.
@@ -347,6 +366,7 @@ impl PortableInstaller {
         if manifests.is_empty() {
             return Ok(Vec::new());
         }
+        self.notify_phase(crate::InstallPhase::Preparing);
         let options = self.options.clone();
         let worker_root = root.clone();
         let worker_cancel = cancel.clone();
@@ -527,7 +547,9 @@ impl PortableInstaller {
                         .as_ref()
                         .is_some_and(|item| item.inputs[artifact].is_none())
                     {
-                        requests.push(DownloadRequest::new(value));
+                        let mut request = DownloadRequest::new(value);
+                        request.package = Some(plan.name);
+                        requests.push(request);
                         positions.push((package, artifact));
                     }
                 }
@@ -546,12 +568,14 @@ impl PortableInstaller {
                 .map_err(|error| super::fs::error("create operation workspace", &work_root, error))
         })
         .await??;
+        self.notify_phase(crate::InstallPhase::Fetching);
         let transfers = self
             .downloader
             .download_batch(&requests, work.path(), cancel)
             .await?;
         drop(requests);
         drop(plans);
+        self.notify_phase(crate::InstallPhase::Installing);
 
         let root = root.clone();
         let mut options = self.options.clone();

@@ -126,11 +126,62 @@ async fn installs_lists_finds_uninstalls_and_reinstalls_a_cached_zip_offline() {
         json!({"version":"release/2026:stable", "url":server.url("/app.zip"), "hash":hash(&zip), "extract_dir":"release"}),
     );
     let mut installer = installer(CacheMode::Use);
+    let progress = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let phases = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let observed_phases = Arc::clone(&phases);
+    let phase_progress = Arc::clone(&progress);
+    installer.set_phase_observer(Some(Arc::new(move |phase| {
+        if phase == dokan_core::InstallPhase::Installing {
+            let events = phase_progress.lock().unwrap();
+            if let Some((_, state)) = events.last() {
+                assert_eq!(*state, dokan_core::DownloadState::Complete);
+            }
+        }
+        observed_phases.lock().unwrap().push(phase);
+    })));
+    let download_phases = Arc::clone(&phases);
+    let observed = Arc::clone(&progress);
+    installer.set_download_observer(Some(Arc::new(move |event| {
+        assert_eq!(
+            download_phases.lock().unwrap().last(),
+            Some(&dokan_core::InstallPhase::Fetching)
+        );
+        observed
+            .lock()
+            .unwrap()
+            .push((event.package.map(str::to_owned), event.state));
+    })));
     let results = installer
         .install(&root, vec![source.clone()], &CancellationToken::new())
         .await
         .unwrap();
     let installed = results[0].result.as_ref().unwrap();
+    assert_eq!(
+        *phases.lock().unwrap(),
+        [
+            dokan_core::InstallPhase::Preparing,
+            dokan_core::InstallPhase::Fetching,
+            dokan_core::InstallPhase::Installing
+        ]
+    );
+    phases.lock().unwrap().clear();
+    {
+        let mut events = progress.lock().unwrap();
+        assert!(
+            events
+                .iter()
+                .all(|(name, _)| name.as_deref() == Some("portable"))
+        );
+        assert_eq!(
+            events.first().unwrap().1,
+            dokan_core::DownloadState::Started
+        );
+        assert_eq!(
+            events.last().unwrap().1,
+            dokan_core::DownloadState::Complete
+        );
+        events.clear();
+    }
     assert_eq!(
         fs::read(installed.prefix.join("tool.exe")).unwrap(),
         b"inert portable payload"
@@ -152,6 +203,18 @@ async fn installs_lists_finds_uninstalls_and_reinstalls_a_cached_zip_offline() {
         .unwrap()
         .result
         .unwrap();
+    assert!(
+        progress.lock().unwrap().is_empty(),
+        "cache reuse must not start a transfer display"
+    );
+    assert_eq!(
+        *phases.lock().unwrap(),
+        [
+            dokan_core::InstallPhase::Preparing,
+            dokan_core::InstallPhase::Fetching,
+            dokan_core::InstallPhase::Installing
+        ]
+    );
     assert_ne!(result.record.generation, first_generation);
     assert_eq!(server.requests.load(Ordering::SeqCst), 1);
     assert_eq!(
