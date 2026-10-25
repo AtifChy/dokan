@@ -179,15 +179,16 @@ checked caching, ZIP/plain-file staging and journaled directory activation.
 The caller supplies an explicit private root, a Tokio runtime, limits and a
 cancellation token. No core API chooses a global configuration or prints output.
 
-Dependency-free recipes support `pre_install`, `persist` and `env_set`, alongside
-native commands. Other hooks, PATH edits, shortcuts, modules and installers remain
-unsupported. Native EXE/COM `bin` entries support aliases and fixed
+Dependency-free recipes support all six script phases: `pre_install`,
+`installer.script`, `post_install`, `pre_uninstall`, `uninstaller.script` and
+`post_uninstall`, alongside native commands, persistence and user env_set.
+Native installer files/arguments, PATH edits, shortcuts and modules remain unsupported. Native EXE/COM `bin` entries support aliases and fixed
 arguments. Required unsupported behavior,
 cookies, installation notes and unknown execution extensions fail before transfer.
 `install_loaded` consumes captured manifests without rereading changed recipe files.
 
 Install failures identify the requested operand and list the actual unsupported
-manifest fields, such as `app: unsupported features: post_install, shortcuts`.
+manifest fields, such as `app: unsupported features: shortcuts`.
 Each failure is reported once and the command exits unsuccessfully. The resolved
 manifest path is retained in CLI debug diagnostics. The three features used by
 `bat` now execute through the installation lifecycle.
@@ -255,11 +256,20 @@ features disabled. PowerShell retains its own console formatting, and the CLI
 forwards bounded final raw output. Open a new shell for persisted environment
 changes. Existing parent shells cannot be updated by a child executable.
 
-Interrupted scripts are never replayed. Recovery removes unfinished owned
-preparation and reconciles journaled native changes. Arbitrary effects a recipe
-makes outside the Dokan generation cannot be rolled back. Successful PowerShell
-teardown is required before final native publication. Other lifecycle phases,
-installers, upgrades, reset and PATH integration remain pending.
+Installation runs pre-install and installer scripts before native integrations,
+then post-install with current, shims, environment and persistence available.
+Each operation retains one PowerShell session and the final validated recipe.
+Removal uses that installed recipe even when the source bucket changes or vanishes.
+Pre-uninstall and uninstaller scripts run before native removal. Post-uninstall
+runs after payload removal and before optional purge, with saved context and a
+working directory outside the payload. The CLI awaits cancellation and teardown.
+
+Interrupted scripts are never replayed. Failed install preparation conditionally
+undoes native effects while keeping saved data. Failed early removal scripts keep
+the installation. A failed post-uninstall leaves the package removed and saved
+data intact, even with --purge. Native commit and successful purge intents recover
+without script execution. Arbitrary external script effects cannot be rolled back.
+Native installers, upgrades, reset, PATH and other integrations remain pending.
 
 Build both executables and keep `dokan.exe` and `dokan-shim.exe` together:
 
@@ -324,9 +334,9 @@ PowerShell owns helper text, colors and information-stream behavior. Structured
 events supply Rust diagnostics alongside those console captures. Custom Rust
 rendering is deferred until there is an installation lifecycle caller.
 This is a tested subset, not full Scoop compatibility. Live raw output events,
-native helper dispatch and the remaining lifecycle phases remain pending.
-Installation connects pre-install, persistence and user environment settings.
-Recipes requiring other hooks or unsupported integrations still fail explicitly.
+native helper dispatch and native installer files remain pending. Installation
+and removal connect all script phases, persistence and user environment settings.
+Recipes requiring unsupported native integrations still fail explicitly.
 
 ## Scoop schema coverage
 

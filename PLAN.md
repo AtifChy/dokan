@@ -209,19 +209,21 @@ Terminal failures retain that metadata even if display events are dropped.
 PowerShell owns helper console formatting and stream behavior. Typed events
 supply Rust diagnostic metadata. Custom Rust rendering is deferred until an
 installation lifecycle caller exists.
-Pre-install execution, persistence and user env_set are connected to installation.
-Live raw events, native helper dispatch and the remaining lifecycle phases are pending.
+All six script phases, persistence and user env_set are connected to installation
+and removal. Live raw events, native helper dispatch and native installer files
+remain pending.
 
 Implement in reviewable slices:
 
 1. Bounded process runner, explicit engine options, output handling and awaited cleanup.
 2. Dedicated control pipe, engine handshake, whole-block execution and basic helpers.
 3. Stable generations, current links, the operation lease and pre-install phase
-   recovery are implemented. Continue with the remaining lifecycle phases.
+   recovery are implemented. All script phases now use explicit recovery boundaries.
 4. Native EXE/COM shims and owned aliases/arguments are implemented in a separate
    launcher crate. Persistence and user env_set are implemented. Continue with PATH, shortcuts and
    modules, followed by helper dispatch and retained bucket execution assets.
-5. Continue the remaining installer/lifecycle phases with validated mutations and a CLI guide.
+5. Script-only installer/uninstaller and post-install/removal hooks are connected.
+   Continue with native installer files, helper dispatch and broader integration fixtures.
 
 Process-wrap now uses only its Tokio/Windows wrappers, with the windows bindings
 for creation flags, pipe ACLs and snapshot handle checks. Tokio process/net/sync
@@ -239,9 +241,11 @@ blocking workers. The core does not select a runtime implicitly.
 Acceptance: integration ownership is reversible for supported native operations.
 persistent data survives updates. command arguments remain exact. controlled
 hook tests demonstrate ordering, exit propagation, and documented recovery limits.
-Pre-install now runs after extraction with stable paths and interrupted-phase
-handling. Other lifecycle hooks remain disabled until their integrations exist. Do not automatically replay hooks
-after a crash or claim completion from a successful worker exit alone.
+All six script phases now run around native integrations using stable paths,
+validated mutations and explicit interruption handling. Post-install failure undoes
+owned native effects, early uninstall failure keeps the installation and failed
+post-uninstall preserves saved data. Do not automatically replay hooks after a
+crash or claim completion before native commit and successful worker teardown.
 
 ## Phase 7: Complete Scoop-compatible command execution
 

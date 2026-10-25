@@ -24,7 +24,7 @@ cargo clippy -p dokan-core --all-targets --locked --offline -- -D warnings
 cargo clippy --workspace --all-targets --locked --offline -- -D warnings
 ```
 
-The current checkout has 351 passing tests on Windows (2026-10-25), including
+The current checkout has 356 passing tests on Windows (2026-10-25), including
 local sources, dependency graphs, digests, download filenames, verification
 policy, concurrent loopback downloads, checked caching, ZIP staging and the
 combined pipeline and core bucket lifecycle/storage. Layout tests assert the
@@ -43,8 +43,10 @@ Windows path regressions check readable text/errors while retaining structured
 paths, machine-readable source metadata, literal recipes and required namespace syntax.
 Lifecycle tests verify one installed manifest containing validated hook changes
 and recovery between manifest/record replacement. They exercise bat-style
-pre-install on both PATH engines, persisted files
-and directories, conditional registry undo, failed hooks, cancellation and purge.
+all six script phases on both PATH engines, saved-source removal, persisted files
+and directories, conditional registry undo, failed hooks, late cancellation and purge.
+Abrupt-exit fixtures cover reversible post-install and both removal boundaries,
+without replaying scripts or purging data after a failed post-uninstall.
 Registry tests use private HKCU test keys and never HKCU/Environment.
 Installation reporting tests check exact unsupported fields, architecture fallback,
 original operand labels, debug-only source paths and zero requests for rejected recipes.

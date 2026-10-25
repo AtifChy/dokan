@@ -61,15 +61,15 @@ cargo +1.90.0 test --workspace --all-features --locked --offline
 cargo clippy --workspace --all-targets --all-features --locked --offline -- -D warnings -W clippy::redundant_clone -W clippy::needless_collect
 ```
 
-The active Windows x64 workspace passes **351 tests**, including installation,
+The active Windows x64 workspace passes **356 tests**, including installation,
 state/current-link recovery, native launchers, discovery, portable CLI workflows,
 diagnostic context/privacy and Git throttling/shallow-safety tests. Existing
 manifest, graph, digest, transfer, cache and ZIP suites remain included.
 Formatting and the Clippy command above pass.
 
-General Scoop installation remains pending. The executor supports pre-install
-hooks, persistent data, user env_set, native EXE/COM shims and current links.
-Dependencies, other hooks, installers, PATH, shortcuts/modules, script wrappers,
+General Scoop installation remains pending. The executor supports all six script phases,
+persistent data, user env_set, native EXE/COM shims and current links.
+Dependencies, native installer files/arguments, PATH, shortcuts/modules, script wrappers,
 upgrades/reset, global installation, source revision reconciliation and released
 state migrations remain pending.
 
@@ -102,10 +102,10 @@ Tests cover owner connectivity, duplicate pipe creation, invalid framing and
 handshakes, hard-link/oversized snapshot rejection, exit/cancellation and dropped
 future cleanup. Pinned Scoop functions provide a separate behavior reference
 for hook contexts, scopes, helpers and mutations on both local PowerShell engines.
-The full minimum-compiler suite has 351 passing tests. No throughput, startup or
+The full minimum-compiler suite has 356 passing tests. No throughput, startup or
 memory improvement is claimed. Live raw output events, native helper RPC and the
-remaining lifecycle phases remain pending. The installation engine connects
-pre-install, persistence and user environment values to this adapter.
+native installer files remain pending. The installation engine connects all
+script phases, persistence and user environment values to this adapter.
 
 Structured helper messages and error records now use a bounded Tokio receiver.
 Display sends do not await consumers. Queue drops and aggregate diagnostic bytes

@@ -2,8 +2,9 @@
 
 Status: managed subprocess supervision, explicit file invocation and a persistent
 hook session with a private control pipe and typed diagnostics are implemented.
-Pre-install, persistence and user env_set are connected to installation. Native
-helper dispatch, live raw output events and remaining lifecycle phases are pending.
+All six script phases, persistence and user env_set are connected to installation
+and removal. Native helper dispatch, live raw output events and native installer
+files/arguments remain pending.
 [TODO.md](../TODO.md) owns completion status and [PLAN.md](../PLAN.md) owns order.
 
 ## Decisions
@@ -41,7 +42,7 @@ crates/dokan-core/src/
     bridge.ps1      embedded worker entry point and hook invocation
     compat.ps1      the supported Scoop helper functions
   install/
-    scripts.rs      future lifecycle driver and native helper request dispatch
+    lifecycle.rs    ordered script phases, saved context and native integration boundaries
     engine.rs      package orchestration
     state.rs       installation records, leases and recovery journal
 ```
@@ -400,30 +401,34 @@ The original recipe remains in memory during validation. Each completed
 generation stores one `manifest.json` with the final validated values and one
 fingerprint in `install.json`. Versions remain metadata rather than path components.
 
-Pre-install, persistence and user env_set are implemented. The operation lease
-prevents concurrent recovery while PowerShell runs. Interrupted preparation is
-removed without replaying a script. Native environment, persistent links, shims
-and removal use the existing journal. The following order describes the broader
-intended lifecycle. Post-install and uninstall hooks and native installers remain
-unsupported by the executor.
+All six script phases are connected. An operation lease prevents concurrent
+recovery while PowerShell runs. Installation and removal reuse one process each,
+including script-only installer/uninstaller scope. Native installer files and
+arguments remain explicitly unsupported.
 
 Install ordering:
 
 1. Resolve, validate and freeze inputs, then download, verify and stage privately.
 2. Reserve the package operation and journal preparation of its stable generation.
-3. Run pre-install, validate mutations, then run the native or PowerShell installer
-   and its installer script in the required order.
-4. Publish current, apply shims, shortcuts, modules, environment and persistence
-   in the pinned lifecycle order, recording native ownership and undo information.
+3. Run pre-install, validate staged input identity, then run installer.script.
+4. Publish current and shims, expand/apply environment and publish persistence,
+   recording reversible native ownership before post-install. Shortcuts, modules
+   and PATH remain unsupported.
 5. Update the worker's phase context, run post-install and validate its result.
 6. Await worker teardown, then commit the completed installed record and journal.
 
 The record must not claim a completed installation while post-install or worker
-teardown is outstanding. Failed integration leaves an explicit incomplete state.
+teardown is outstanding. Failed installation attempts conditional native undo,
+preserving persistent data and leaving recoverable intent if cleanup cannot finish.
 Uninstall runs pre-uninstall and uninstaller before removing integrations and
 the payload. Run post-uninstall after payload removal using the retained context,
-manifest and worker workspace. It must not depend on files already deleted with
-the package. Purging persistent data is a separate, explicit operation option.
+manifest and worker workspace. Its working directory stays under temp/install,
+so the live PowerShell process does not lock the deleted payload directory.
+It must not depend on files already deleted with the package. Saved context and
+architecture come from the installed record, independent of the source bucket.
+The native-only synchronous removal API refuses recipes with removal scripts.
+PortableInstaller::uninstall and the CLI execute them with explicit cancellation.
+Purge is recorded only after post-uninstall and worker teardown succeed.
 
 Executable installer file/argument substitution, supported success codes, `keep`
 and `.ps1` installers need their own fixtures. Do not shell-join native arguments.
@@ -432,16 +437,25 @@ end merely to reuse the current portable activation call.
 
 ## Leases and recovery
 
-The current activation journal only describes directory mutations and rolls
-those forward. Its recovery function must not start evaluating recipes.
+Recovery never evaluates a recipe. The existing journal and ownership records
+cover these script boundaries without a second installation database:
 
-The implemented pre-install path records started/completed preparation and native
-commit intent. Extend the remaining lifecycle state with prepared, phase-started,
-phase-completed, integration-intent, integration-completed, failed and committed
-boundaries. Write phase-started before dispatch and phase-completed only after
-validating the response. Store bounded structured metadata, not whole output logs.
-Reuse the journal and native ownership records instead of adding a second database
-of installation truth. Control protocol IDs are not durable recovery records.
+| Journal operation | Recovery behavior |
+| --- | --- |
+| Pre-install preparation | Remove owned unfinished preparation |
+| Install integrations started | Conditionally undo native effects and retain saved data |
+| Install commit | Roll native publication forward after successful script teardown |
+| Uninstall scripts started | Keep the installation and never replay the script |
+| Native uninstall with post hook | Finish native deletion and retain saved data |
+| Post-uninstall started | Keep removal complete and retain saved data |
+| Final uninstall/purge | Finish the successfully authorized native removal or purge |
+
+Control protocol IDs are not durable recovery records. Pre/installer failure
+publishes no final installation. Post-install failure undoes recorded native
+integrations. Pre-uninstall/uninstaller failure retains the installation.
+Post-uninstall failure leaves the package removed and preserves saved data,
+including when purge was requested. An explicit retry can run a script again,
+but recovery never does so automatically.
 
 Use a separate operation lease for the initial serialized mutation lifecycle.
 Hold the existing short state writer lock only while checking/publishing state.

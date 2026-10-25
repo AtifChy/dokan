@@ -75,8 +75,8 @@ work. it is not implied by the parsing checkboxes above.
 | `persist` | File hard links, directory junctions, saved-data precedence and uninstall/purge | Upgrades and reset |
 | `env_add_path`, `env_set` | User env_set expansion, registry ownership and conditional undo | PATH and global environment integration |
 | `extract_dir`, `extract_to`, `innosetup` | Effective inputs and bounded classic ZIP staging | ZIP64, broader backends and installation wiring |
-| `installer`, `uninstaller` | Typed files, arguments, scripts/options | Execution adapter, substitutions, exit handling |
-| `pre_install`, `post_install`, `pre_uninstall`, `post_uninstall` | Pre-install execution with stable paths and interrupted-phase recovery | Remaining lifecycle phases |
+| `installer`, `uninstaller` | Script-only installation/removal with retained Scoop scope | Native files/arguments, substitutions and native exit handling |
+| `pre_install`, `post_install`, `pre_uninstall`, `post_uninstall` | Ordered execution with native integrations, stored context and interruption recovery | Native helper dispatch and broader compatibility coverage |
 | `shortcuts`, `psmodule` | Typed definitions | Shortcut and module integration/removal |
 | `notes` | Ordered literal text | Installation-time expansion/display |
 | `checkver`, `autoupdate` | Typed rules/templates | Release discovery, extraction, evaluation, recipe generation |
@@ -259,7 +259,12 @@ work. it is not implied by the parsing checkboxes above.
 - [x] Implement and test the documented Scoop variable, scope and basic helper subset against pinned upstream functions.
 - [ ] Dispatch mutating Scoop helpers through journaled native integration operations.
 - [x] Execute pre_install after extraction and validate effective changes before native integrations.
-- [ ] Connect the remaining installer/lifecycle hooks with defined ordering and error handling.
+- [x] Connect all six script hook phases with Scoop ordering and one session per operation.
+- [x] Run script-only installers before native publication and post-install after native integrations.
+- [x] Uninstall from the retained installed recipe with pre/uninstaller hooks before removal and post-uninstall before purge.
+- [x] Journal reversible install integrations, removal script boundaries and post-uninstall without automatic script replay.
+- [x] Test all hook phases, architecture fallback, retained scope, failure, cancellation, native rollback and abrupt exits on both PowerShell engines.
+- [ ] Execute native installer/uninstaller files and arguments with explicit substitutions and success codes.
 - [ ] Expand supported template variables at the correct phase.
 - [x] Document recovery limits for hooks that alter external state.
 - [ ] Retain required bucket execution assets and record source identity for uninstall.
@@ -313,7 +318,7 @@ Every unchecked runtime row needs implementation and command-level tests.
 | `shim` | Defined | Pending |
 | `status` | Defined | Pending |
 | `unhold` | Defined | Pending |
-| `uninstall` | Defined | Journaled portable removal |
+| `uninstall` | Defined | Ordered removal hooks, journaled native cleanup and optional purge |
 | `update` | Defined | Bare invocation refreshes managed buckets. App/self-update pending |
 | `virustotal` | Defined | Pending |
 | `which` | Defined | Pending |
@@ -355,7 +360,7 @@ implemented, while release-discovery execution is not an installation prerequisi
 - [x] Streaming vectors, chunk boundaries, mismatch, read failure, bypass, and size-limit regressions.
 - [x] Workspace strict Clippy and formatting passed on 2026-10-25.
 - [x] Concurrent transfer limits, fairness, redirects, local failures, retention, and temporary ownership regressions.
-- [x] Most recent active workspace test run: 351 passing tests on Windows, including precise installation rejections, readable path output/errors, shared-root layout/ownership, native shims/current-link recovery, CLI bucket-to-command execution, structured diagnostics, PATH-discovered PowerShell and pinned Scoop differential tests, 2026-10-25.
+- [x] Most recent active workspace test run: 356 passing tests on Windows, including precise installation rejections, readable path output/errors, shared-root layout/ownership, native shims/current-link recovery, CLI bucket-to-command execution, structured diagnostics, PATH-discovered PowerShell and pinned Scoop differential tests, 2026-10-25.
 - [x] Apply CLI discovery/portable workflows and keep future CLI additions guide-based.
 - [ ] Extend parser tests with the pinned upstream contract and representative real recipes.
 - [ ] Add fuzz/property tests at manifest, path, archive, and state boundaries where useful.

@@ -38,8 +38,8 @@ a Tokio runtime. the core does not initialize one implicitly. Explicit blocking
 APIs also provide checked artifact caching and private ZIP/plain-file staging.
 The search database is rebuildable metadata. Portable installed records and
 activation journals are authoritative state. Owned native EXE/COM command
-integration, pre-install scheduling, persistence and user env_set are implemented.
-Other lifecycle phases and integrations remain pending. `dokan-shim` contains a shared JSON sidecar type and
+integration, all six script phases, persistence and user env_set are implemented.
+Native installer files and other integrations remain pending. `dokan-shim` contains a shared JSON sidecar type and
 an independent launcher binary. The core depends on its library. The launcher
 does not link the core, Clap, Tokio or Git. `dokan-cli` locates the built launcher
 beside itself, so release builds and distribution include both executables.
@@ -130,7 +130,7 @@ successes and keeps output failures distinct.
 | `crates/dokan-core/src/error.rs` | Typed loading, validation, source, graph, and planning errors |
 | `crates/dokan-core/src/process/mod.rs` | Explicit subprocess requests/limits, captured stream tails and structured failures |
 | `crates/dokan-core/src/process/windows.rs` | Tokio/process-wrap Windows jobs, concurrent pipe reads, timeout/cancellation and cleanup |
-| `crates/dokan-core/src/install/lifecycle.rs` | Stable pre-install scheduling, effective validation, context and awaited teardown |
+| `crates/dokan-core/src/install/lifecycle.rs` | Ordered install/removal script phases, effective validation, saved context and awaited teardown |
 | `crates/dokan-core/src/install/persist.rs` | Owned persistence mappings, link validation and unlinking |
 | `crates/dokan-core/src/install/environment.rs` | Explicit user registry values and conditional ownership undo |
 | `crates/dokan-core/src/powershell/mod.rs` | Explicit PowerShell .ps1 invocation and hook session exports |
@@ -489,10 +489,20 @@ their ownership. Saved data is never traversed during ordinary package deletion.
 The operation lease serializes mutations and blocks automatic recovery during a
 live script. The short writer lease covers state publication, never PowerShell
 awaits or payload sync. Pre-install runs at its final generation path. Current is
-published for environment expansion in that retained PowerShell scope. Successful
-worker teardown and validated effective inputs precede native commit intent.
-Recovery discards unfinished preparation without script replay and rolls native
-publication/removal forward idempotently. Registry values retain exact prior type
+published for environment expansion in that retained PowerShell scope. Installer
+scripts run before native integrations, and post-install sees their applied effects.
+A reversible integration journal precedes post-install. Successful worker teardown
+and validated effective inputs precede final commit intent. Failed or interrupted
+installation conditionally undoes native ownership while keeping persisted data.
+
+The removal executor reads the stored installed manifest and context. Pre-uninstall
+and uninstaller run before native removal. Post-uninstall runs after payload removal
+from a worker whose working directory remains under temp/install. Environment
+patches reflect conditional native undo. Purge intent is recorded only after
+successful post-uninstall and teardown. Recovery preserves early interrupted
+removal, finishes native deletion when started and never evaluates scripts.
+Failed post-uninstall leaves saved data intact. Native publication/removal and
+successful purge intents roll forward idempotently. Registry values retain exact prior type
 and bytes, and uninstall restores them only while the recorded value still matches.
 Persistence uses file hard links and directory junctions, retaining existing saved
 data and `.original` defaults. Explicit purge is journaled independently of ordinary
@@ -545,7 +555,7 @@ can be reset or rebuilt without a migration contract. Schema checks remain in
 place. Directory changes never automatically delete or adopt existing data.
 Released-format migration design is deferred until after release.
 
-The active Windows checkout has 351 passing tests (2026-10-25), including
+The active Windows checkout has 356 passing tests (2026-10-25), including
 installation, activation recovery and metadata/cache
 regressions and the existing core/CLI suites.
 These cover parsing,
