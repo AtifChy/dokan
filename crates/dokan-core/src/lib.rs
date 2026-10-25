@@ -22,7 +22,8 @@ pub use reqwest::header as download_headers;
 pub use tokio_util::sync::CancellationToken;
 
 pub use buckets::{
-    BucketError, BucketLimits, BucketRecord, BucketSource, BucketStore, KNOWN_BUCKETS, MAX_BUCKETS,
+    BucketError, BucketEvent, BucketLimits, BucketObserver, BucketRecord, BucketSource,
+    BucketStore, KNOWN_BUCKETS, MAX_BUCKETS,
 };
 pub use cache::{
     ArtifactCache, CacheBypassReason, CacheError, CacheKey, CacheLookup, CacheMode, CacheOptions,
@@ -39,10 +40,11 @@ pub use download::{
 pub use download_source::{DownloadSource, DownloadSourceError};
 pub use error::Error;
 pub use install::{
-    EnvironmentChange, InstallError, InstallOptions, InstallPhase, InstallPhaseObserver,
-    InstallRecipe, InstallStore, InstalledPackage, InstalledRecord, InstalledShim,
-    PackageInstallResult, PersistKind, PersistMapping, PortableInstaller, SHIM_CONFIG_LIMIT,
-    SHIM_LAUNCHER_FILE, ShimConfig, StateError, UserEnvironment,
+    EnvironmentChange, InstallError, InstallOptions, InstallPackageEvent, InstallPackageObserver,
+    InstallPhase, InstallPhaseObserver, InstallRecipe, InstallStore, InstalledPackage,
+    InstalledRecord, InstalledShim, PackageInstallResult, PersistKind, PersistMapping,
+    PortableInstaller, SHIM_CONFIG_LIMIT, SHIM_LAUNCHER_FILE, ShimConfig, StateError,
+    UserEnvironment,
 };
 pub use manifest::{
     Architecture, DownloadInfo, InstallationInfo, LoadedManifest, MAX_MANIFEST_BYTES, Manifest,

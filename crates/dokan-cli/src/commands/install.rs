@@ -159,6 +159,7 @@ pub(crate) fn install(
     let session = progress.session();
     let observer = progress.observer();
     let phases = progress.phase_observer();
+    let packages = progress.package_observer();
     let outcome = runtime.block_on(async move {
         let cancel = CancellationToken::new();
         let signal_cancel = cancel.clone();
@@ -181,6 +182,7 @@ pub(crate) fn install(
             let mut installer = PortableInstaller::new(options)?;
             installer.set_download_observer(observer);
             installer.set_phase_observer(phases);
+            installer.set_package_observer(packages);
             installer
                 .install_recipes(&root, recipes, &cancel)
                 .await
@@ -213,6 +215,18 @@ pub(crate) fn install(
     let mut stdout = io::stdout().lock();
     let mut stderr = io::stderr().lock();
     let failures = rejected.len() + results.iter().filter(|item| item.result.is_err()).count();
+    // Keep the failure inventory before reporting moves the request lists.
+    let total = labels.len() + rejected.len();
+    let installed = results.iter().filter(|item| item.result.is_ok()).count();
+    let mut failed_names: Vec<String> = rejected
+        .iter()
+        .map(|(app, _)| app.display().to_string())
+        .collect();
+    for (label, result) in labels.iter().zip(&results) {
+        if result.result.is_err() {
+            failed_names.push(label.display().to_string());
+        }
+    }
 
     let report = (|| -> io::Result<()> {
         for (app, error) in rejected {
@@ -265,7 +279,17 @@ pub(crate) fn install(
         Ok(())
     })();
 
-    session.finish(failures == 0 && report.is_ok());
+    session.finish_with(if failures == 0 && report.is_ok() {
+        crate::progress::Outcome::Done(Some(format!("{installed} packages installed")))
+    } else if failed_names.is_empty() {
+        crate::progress::Outcome::Done(None)
+    } else {
+        crate::progress::Outcome::Failed(Some(format!(
+            "Failed: {failures} of {total} packages ({}). Retry with 'dokan install {}'",
+            failed_names.join(", "),
+            failed_names.join(" ")
+        )))
+    });
     super::complete(
         report.map_err(CliError::from),
         (failures > 0).then_some(CliError::Partial { count: failures }),

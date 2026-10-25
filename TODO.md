@@ -31,10 +31,13 @@ installation behavior. Keep this file as the single completion checklist.
 - [x] Classify operation milestones as INFO, internals as DEBUG/TRACE, recovery as WARN and unreturned cleanup failures as ERROR. Test filtered context, privacy, JSON output and single error rendering.
 - [x] Log Git clone/fetch/tree/checkout phases with throttled transfer and checkout counters.
 - [x] Format Git progress with phase percentages, counts and readable byte sizes.
-- [x] Render concurrent artifact downloads with indicatif, known/unknown-size styles and shared tracing output coordination. Keep progress independent of diagnostic filtering and hidden for redirected stderr.
-- [x] Test progress byte/outcome identity, redirects, cancellation, throttling, cache reuse and virtual-terminal logging/cleanup.
-- [x] Preserve native indicatif finished bars through later logs and command cleanup. Keep full labels, omit download counters and use the example's colors and terminal-width layout.
-- [x] Share emoji-free numbered command flows and elapsed-time outcomes across implemented subcommands. Report actual installation phase boundaries and distinguish failure summaries.
+- [x] Render package-row downloads with indicatif: one aligned row per package announced before dispatch, a fixed gauge for known totals, accepted bytes for unknown totals and shared tracing output coordination. Keep progress independent of diagnostic filtering and hidden for redirected stderr.
+- [x] Test progress byte/outcome identity, redirects, cancellation, throttling, cache reuse, invalid-UTF8-free labels and virtual-terminal logging/cleanup.
+- [x] Throttle bucket observers before rendering, format waiting rows once per batch, tick only active work and preserve failed install marks without short reasons. Cover dense callbacks, static queued/cache rows and batch reuse without timing assertions.
+- [x] Show bucket connection feedback before transport starts, followed by clone and checkout steps. Preserve cancellation and failure cleanup before the first transfer callback.
+- [x] Keep one spinner across clone transfer stages and attach checkout rows within the same callback, preserving their message through heading and diagnostic redraws.
+- [x] Commit finished rows as immutable aligned lines in batch order with green check marks, red ✘ cross marks, reasons, sizes and per-row timing. Keep orphan-free cache-only rows and detach finished handles before later headings.
+- [x] Share numbered command flows and elapsed-time outcomes across implemented subcommands. Report actual installation phase boundaries, live per-package install rows and retry-suggestion failure summaries.
 - [x] Ignore build output and scratch/staging files.
 - [x] Initial Conventional Commit.
 - [x] Remove unused CLI error variants and pass workspace-wide strict Clippy.
@@ -365,7 +368,7 @@ implemented, while release-discovery execution is not an installation prerequisi
 - [x] Streaming vectors, chunk boundaries, mismatch, read failure, bypass, and size-limit regressions.
 - [x] Workspace strict Clippy and formatting passed on 2026-10-25.
 - [x] Concurrent transfer limits, fairness, redirects, local failures, retention, and temporary ownership regressions.
-- [x] Most recent active workspace test run: 368 passing tests on Windows, including precise installation rejections, readable path output/errors, shared-root layout/ownership, native shims/current-link recovery, CLI bucket-to-command execution, structured diagnostics, PATH-discovered PowerShell and pinned Scoop differential tests, 2026-10-25.
+- [x] Most recent active workspace test run: 375 passing tests on Windows, including precise installation rejections, readable path output/errors, shared-root layout/ownership, native shims/current-link recovery, CLI bucket-to-command execution, structured diagnostics, PATH-discovered PowerShell and pinned Scoop differential tests, 2026-10-25.
 - [x] Apply CLI discovery/portable workflows and keep future CLI additions guide-based.
 - [ ] Extend parser tests with the pinned upstream contract and representative real recipes.
 - [ ] Add fuzz/property tests at manifest, path, archive, and state boundaries where useful.

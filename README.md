@@ -127,28 +127,30 @@ redundant `max_active_requests` field has been removed. Each active file current
 has one HTTP request. Per-host limits remain separate and the default global
 concurrency remains four.
 
-Interactive commands use numbered steps and an elapsed-time outcome without
-emojis. Each implemented subcommand uses the shared flow, including bucket,
-search, info/cat, inspect, list/prefix, install/uninstall and bucket update.
-Single-phase operations use one step. Install reports real Preparing, Fetching and
-Installing boundaries.
+Oneshot commands print no progress framing. Bucket add renders live clone rows.
+It shows Connecting to bucket before transport starts, then Cloning bucket on the
+first transfer callback and Checking out bucket when files begin checkout.
+One spinner stays active through receiving, indexing and delta resolution.
+Checkout attaches its live row immediately below its heading.
+Install reports real Preparing, Fetching and Installing boundaries plus the
+elapsed-time Done summary.
 
-Known-length downloads use indicatif's native
-[download example](https://github.com/console-rs/indicatif/blob/main/examples/download.rs),
-with the full package/filename on its own line. The second line uses a green
-spinner, elapsed time, a cyan/blue `wide_bar`, byte counts and decimal-seconds ETA.
-No download number or filename truncation is added. Indicatif computes terminal
-width and renders colors. Unknown-length responses use its elapsed-time spinner
-with bytes and speed, without a percentage or ETA.
+Downloads use one aligned indicatif row per package, with a fixed gauge for known
+totals and accepted byte counts for unknown totals. Package announcements collect
+labels without drawing. Waiting rows are formatted once with the final batch
+width when the first transfer starts. Waiting and cache-only rows stay static,
+and active transfer rows pause their ticker between queued artifacts. Installation
+ticks only the current package row. This bounds ticker threads to active work.
 
 Completion calls `finish_with_message` on the original ProgressBar. Finished
 handles remain owned while concurrent downloads or diagnostic redraws continue,
 as required by indicatif's MultiProgress lifecycle. At the next phase or command
 cleanup, the native drawing remains in terminal history before those handles are
-released. There is no replacement ASCII bar or manually formatted completion row.
-Cache hits do not create download rows. Failed/cancelled transfers clear their
-active rows and retain the existing package error report. Failed commands say
-`Finished with errors` instead of `Done`.
+released. Successful rows show a check mark, while failed/cancelled rows show a
+cross and an optional short reason. Installation failures retain the cross even
+when no short reason is available. Cache-only rows commit with a cached label
+at the installing boundary. Failed commands show their failure summary instead
+of `Done`.
 
 Progress uses stderr and works with `RUST_LOG` unset or off. Redirected stderr
 has no progress callbacks or cursor-control output. A shared `MultiProgress`
@@ -157,8 +159,10 @@ bars remain in terminal history. A command guard clears unfinished rows
 without erasing those records. `tracing-indicatif` is
 not required for this explicit download renderer. Core observers receive borrowed
 labels, batch indices and numeric snapshots, never URLs, headers or payloads.
-Intermediate snapshots and redraws are limited to ten per second per artifact,
-with initial/final snapshots delivered separately. Transfer callbacks must return
+Intermediate download snapshots are limited to ten per second per artifact.
+Bucket observers apply the same interval before invoking the renderer, preserving
+phase changes and final counts. Terminal redraws use a shared ten-per-second
+target. Initial/final events are delivered separately. Transfer callbacks must return
 promptly and must not panic. Dropping a batch future can stop notifications early,
 so renderers must clean up their own transient state.
 

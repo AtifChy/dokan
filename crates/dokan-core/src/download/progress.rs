@@ -1,4 +1,8 @@
-use std::sync::Arc;
+use super::{DownloadError, DownloadRequest, Downloader, scheduler::Pending};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 /// A transfer snapshot identified by its input index within the current batch.
 /// Only local filenames and optional caller-supplied package names are exposed.
@@ -12,21 +16,19 @@ pub struct DownloadEvent<'a> {
 
 /// Started precedes requests and redirects. Complete follows flushing and verification.
 /// Receiving counts bytes successfully written, with an optional declared body length.
+/// Failed and Cancelled carry short static phrases without paths or transport detail.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DownloadState {
     Started,
     Receiving { bytes: u64, total: Option<u64> },
     Complete,
-    Failed,
+    Failed { reason: &'static str },
     Cancelled,
 }
 
 /// Optional synchronous observer shared by the caller and the downloader.
 /// Byte snapshots are throttled, while dispatched transfers always report their outcome.
 pub type DownloadObserver = Arc<dyn Fn(DownloadEvent<'_>) + Send + Sync>;
-
-use super::{DownloadRequest, Downloader, scheduler::Pending};
-use std::time::{Duration, Instant};
 
 const UPDATE_INTERVAL: Duration = Duration::from_millis(100);
 
@@ -40,6 +42,24 @@ impl Downloader {
                 package: job.request.package,
                 state,
             });
+        }
+    }
+}
+
+impl DownloadError {
+    /// Short phrases for progress rows that never include paths or transport detail.
+    pub fn progress_reason(&self) -> &'static str {
+        match self {
+            DownloadError::Cancelled => "cancelled",
+            DownloadError::Deadline => "timed out",
+            DownloadError::Headers { .. }
+            | DownloadError::Response { .. }
+            | DownloadError::Redirect { .. } => "invalid response",
+            DownloadError::Http(_) | DownloadError::Worker(_) => "network error",
+            DownloadError::Status { .. } => "unexpected status",
+            DownloadError::TotalBytes { .. } => "too large",
+            DownloadError::Verification(_) => "hash mismatch",
+            DownloadError::File { .. } => "file error",
         }
     }
 }
@@ -165,5 +185,16 @@ mod tests {
                 },
             ]
         );
+    }
+
+    /// Failure phrases stay short so rows never render paths or transport detail.
+    #[test]
+    fn progress_reasons_map_error_categories_to_brief_phrases() {
+        assert_eq!(DownloadError::Deadline.progress_reason(), "timed out");
+        assert_eq!(
+            DownloadError::Status { code: 404 }.progress_reason(),
+            "unexpected status"
+        );
+        assert_eq!(DownloadError::Cancelled.progress_reason(), "cancelled");
     }
 }

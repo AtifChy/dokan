@@ -162,12 +162,13 @@ impl Downloader {
                     pending.push_back(job);
                 }
                 Err(error) => {
+                    let reason = error.progress_reason();
                     self.notify(
                         &job,
                         if matches!(error, DownloadError::Cancelled) {
                             DownloadState::Cancelled
                         } else {
-                            DownloadState::Failed
+                            DownloadState::Failed { reason }
                         },
                     );
                     tracing::debug!(artifact = job.index, "Download failed");

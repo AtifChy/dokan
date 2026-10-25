@@ -89,6 +89,18 @@ pub struct PackageInstallResult {
     pub result: Result<InstalledPackage, InstallError>,
 }
 
+impl InstallError {
+    /// Short failure phrases for progress rows without manifest paths or details.
+    pub fn progress_reason(&self) -> Option<&'static str> {
+        match self {
+            Self::Cancelled => Some("cancelled"),
+            Self::Download { source, .. } => Some(source.progress_reason()),
+            Self::DownloadSetup(_) => Some("setup error"),
+            _ => None,
+        }
+    }
+}
+
 /// A captured manifest and its source context, supplied by the resolver.
 pub struct InstallRecipe {
     pub path: PathBuf,
@@ -100,6 +112,7 @@ pub struct PortableInstaller {
     options: InstallOptions,
     downloader: Downloader,
     phase_observer: Option<crate::InstallPhaseObserver>,
+    package_observer: Option<crate::InstallPackageObserver>,
 }
 
 struct Pending {
@@ -244,6 +257,7 @@ impl PortableInstaller {
             options,
             downloader,
             phase_observer: None,
+            package_observer: None,
         })
     }
 
@@ -255,6 +269,18 @@ impl PortableInstaller {
     /// Forward real batch boundaries without emitting user interface text from the core.
     pub fn set_phase_observer(&mut self, observer: Option<crate::InstallPhaseObserver>) {
         self.phase_observer = observer;
+    }
+
+    /// Forward optional per-package outcome rows without rendering text in the core.
+    pub fn set_package_observer(&mut self, observer: Option<crate::InstallPackageObserver>) {
+        self.package_observer = observer;
+    }
+
+    /// Send borrowed package events synchronously without blocking engine progress.
+    fn notify_package(&self, event: crate::InstallPackageEvent<'_>) {
+        if let Some(observer) = &self.package_observer {
+            observer(event);
+        }
     }
 
     /// Keep phase reporting optional and independent of diagnostic filters.
@@ -569,6 +595,22 @@ impl PortableInstaller {
         })
         .await??;
         self.notify_phase(crate::InstallPhase::Fetching);
+        // Stable input-order announcements precede every transfer so a renderer
+        // can pre-create aligned rows in batch order before any dispatch.
+        for item in pending.iter().flatten() {
+            let cached = item
+                .inputs
+                .iter()
+                .filter(|input| matches!(input, Some(Input::Cached(_))))
+                .count();
+            let downloads = item.inputs.iter().filter(|input| input.is_none()).count();
+            self.notify_package(crate::InstallPackageEvent::Fetched {
+                name: item.loaded.name(),
+                version: &item.loaded.manifest().version,
+                cached,
+                downloads,
+            });
+        }
         let transfers = self
             .downloader
             .download_batch(&requests, work.path(), cancel)
@@ -582,6 +624,7 @@ impl PortableInstaller {
         let cancel = cancel.clone();
         let worker_span = tracing::Span::current();
         let dispatch = tracing::dispatcher::get_default(Clone::clone);
+        let package_observer = self.package_observer.clone();
         tokio::task::spawn_blocking(move || {
             let _subscriber = tracing::dispatcher::set_default(&dispatch);
             let _span = worker_span.enter();
@@ -627,6 +670,15 @@ impl PortableInstaller {
             }
             let mut outcomes = Vec::new();
             for ((path, initial_error), item) in initial.into_iter().zip(pending) {
+                let name = item.as_ref().map(|item| item.loaded.name().to_owned());
+                let notify = |event: crate::InstallPackageEvent<'_>| {
+                    if let Some(observer) = &package_observer {
+                        observer(event);
+                    }
+                };
+                if let Some(name) = &name {
+                    notify(crate::InstallPackageEvent::Installing { name });
+                }
                 let result = (|| {
                     if let Some(error) = initial_error {
                         return Err(error);
@@ -713,6 +765,15 @@ impl PortableInstaller {
                     installed.notices.append(&mut item.notices);
                     Ok(installed)
                 })();
+                if let Some(name) = &name {
+                    match &result {
+                        Ok(_) => notify(crate::InstallPackageEvent::Installed { name }),
+                        Err(error) => notify(crate::InstallPackageEvent::Failed {
+                            name,
+                            reason: error.progress_reason(),
+                        }),
+                    }
+                }
                 outcomes.push(PackageInstallResult {
                     manifest: path,
                     result,

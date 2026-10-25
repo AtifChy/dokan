@@ -171,6 +171,83 @@ fn native_clone_refresh_and_remove_work_without_a_git_executable() {
     assert!(repo.workdir().unwrap().join("bucket/app.json").exists());
 }
 
+/// Real checkout callbacks retain their initial and final counts through throttling.
+#[test]
+fn observed_clone_preserves_checkout_boundaries() {
+    use dokan_core::{BucketEvent, CancellationToken};
+    use std::sync::{Arc, Mutex};
+
+    let fixture = TempDir::new().unwrap();
+    let repo = upstream(&fixture.path().join("upstream"));
+    commit(&repo, "1");
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let observer = {
+        let events = events.clone();
+        Arc::new(move |event| events.lock().unwrap().push(event))
+    };
+    let store = BucketStore::new(fixture.path().join("dokan"));
+    let record = store
+        .add_observed(
+            "main",
+            BucketSource::Git {
+                repository: repo.workdir().unwrap().to_owned(),
+            },
+            &CancellationToken::new(),
+            Some(observer),
+        )
+        .unwrap();
+    assert!(store.path(&record).join("bucket/app.json").is_file());
+    let events = events.lock().unwrap();
+    assert_eq!(events.first(), Some(&BucketEvent::Connecting));
+    let checkout: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            BucketEvent::Checkout { completed, total } => Some((*completed, *total)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(checkout.first().map(|(completed, _)| *completed), Some(0));
+    let &(completed, total) = checkout.last().expect("final checkout event");
+    assert!(total > 0);
+    assert_eq!(completed, total);
+}
+
+/// Cancelling before transport starts unwinds staging without entering Git transfer.
+#[test]
+fn connecting_observer_can_cancel_before_transport_starts() {
+    use dokan_core::{BucketEvent, CancellationToken};
+    use std::sync::Arc;
+
+    let fixture = TempDir::new().unwrap();
+    let repo = upstream(&fixture.path().join("upstream"));
+    commit(&repo, "1");
+    let store = BucketStore::new(fixture.path().join("dokan"));
+    let cancel = CancellationToken::new();
+    let observer = {
+        let cancel = cancel.clone();
+        Arc::new(move |event| {
+            assert_eq!(event, BucketEvent::Connecting);
+            cancel.cancel();
+        })
+    };
+    let result = store.add_observed(
+        "main",
+        BucketSource::Git {
+            repository: repo.workdir().unwrap().to_owned(),
+        },
+        &cancel,
+        Some(observer),
+    );
+    assert!(matches!(result, Err(BucketError::Cancelled)));
+    assert!(store.list().unwrap().is_empty());
+    assert_eq!(
+        fs::read_dir(store.root().join("temp/buckets"))
+            .unwrap()
+            .count(),
+        0
+    );
+}
+
 #[test]
 fn dirty_and_locally_committed_checkouts_are_preserved() {
     let fixture = TempDir::new().unwrap();

@@ -10,7 +10,10 @@ use git2::{
 };
 use url::Url;
 
-use super::{BucketError, BucketLimits, check_cancelled, io_error, storage};
+use super::{
+    BucketError, BucketEvent, BucketLimits, BucketObserver, check_cancelled, io_error,
+    progress::BucketProgress, storage,
+};
 use crate::CancellationToken;
 
 const GIT_DIR: &str = ".git";
@@ -42,13 +45,24 @@ impl ProgressLog {
 }
 
 /// Observe cancellation between checkout entries while preserving throttled progress.
-fn checkout_options(cancel: &CancellationToken) -> CheckoutBuilder<'_> {
+/// Bound observer work while retaining initial and final checkout counts.
+fn checkout_options<'a>(
+    cancel: &'a CancellationToken,
+    notify: Option<&'a BucketObserver>,
+) -> CheckoutBuilder<'a> {
     let mut options = CheckoutBuilder::new();
     let mut progress = ProgressLog::default();
+    let mut observer_progress = BucketProgress::default();
     options
         .notify_on(git2::CheckoutNotificationType::all())
         .notify(move |_, _, _, _, _| !cancel.is_cancelled());
-    options.safe().progress(move |_, completed, total| {
+    options.safe().progress(move |_path, completed, total| {
+        if let Some(notify) = notify {
+            let event = BucketEvent::Checkout { completed, total };
+            if observer_progress.ready(Instant::now(), event) {
+                notify(event);
+            }
+        }
         if tracing::enabled!(tracing::Level::DEBUG)
             && progress.ready(Instant::now(), total > 0 && completed == total)
         {
@@ -87,7 +101,11 @@ pub(super) fn source(repository: PathBuf) -> Result<PathBuf, BucketError> {
 }
 
 /// Bound transfer progress and stop libgit2 callbacks after caller cancellation.
-fn fetch_options(limits: BucketLimits, cancel: &CancellationToken) -> git2::FetchOptions<'_> {
+fn fetch_options<'a>(
+    limits: BucketLimits,
+    cancel: &'a CancellationToken,
+    notify: Option<&'a BucketObserver>,
+) -> git2::FetchOptions<'a> {
     let mut options = git2::FetchOptions::new();
 
     // Retain certificate validation. No credential callback, helper or prompts.
@@ -95,6 +113,7 @@ fn fetch_options(limits: BucketLimits, cancel: &CancellationToken) -> git2::Fetc
 
     let mut callbacks = git2::RemoteCallbacks::new();
     let mut logging = ProgressLog::default();
+    let mut observer_progress = BucketProgress::default();
 
     callbacks.sideband_progress(move |_| !cancel.is_cancelled());
 
@@ -105,6 +124,30 @@ fn fetch_options(limits: BucketLimits, cancel: &CancellationToken) -> git2::Fetc
             || progress.received_objects() > limits.max_transfer_objects
         {
             return false;
+        }
+        if let Some(notify) = notify {
+            let received = progress.received_objects();
+            let indexed = progress.indexed_objects();
+            let total = progress.total_objects();
+            let deltas = progress.total_deltas();
+            let resolved = progress.indexed_deltas();
+            let event = if deltas > 0 && resolved < deltas {
+                BucketEvent::Deltas {
+                    resolved,
+                    total: deltas,
+                }
+            } else if total > 0 && indexed < total {
+                BucketEvent::Indexing { indexed, total }
+            } else {
+                BucketEvent::Receiving {
+                    received,
+                    total,
+                    bytes: progress.received_bytes() as u64,
+                }
+            };
+            if observer_progress.ready(Instant::now(), event) {
+                notify(event);
+            }
         }
         if tracing::enabled!(tracing::Level::DEBUG) {
             let complete = progress.total_objects() > 0
@@ -156,10 +199,11 @@ pub(super) fn clone(
     checkout: &Path,
     limits: BucketLimits,
     cancel: &CancellationToken,
+    notify: Option<&BucketObserver>,
 ) -> Result<(), BucketError> {
     check_cancelled(cancel)?;
     let shallow = !repository.is_absolute();
-    let mut fetch = fetch_options(limits, cancel);
+    let mut fetch = fetch_options(limits, cancel, notify);
     if shallow {
         fetch.depth(INITIAL_CLONE_DEPTH);
     }
@@ -178,6 +222,10 @@ pub(super) fn clone(
     let mut dry_checkout = CheckoutBuilder::new();
     dry_checkout.dry_run();
 
+    if let Some(notify) = notify {
+        notify(BucketEvent::Connecting);
+    }
+    check_cancelled(cancel)?;
     let repo = RepoBuilder::new()
         .clone_local(CloneLocal::None)
         .fetch_options(fetch)
@@ -197,8 +245,10 @@ pub(super) fn clone(
     check_cancelled(cancel)?;
 
     tracing::info!("Checking out bucket");
-    repo.checkout_head(Some(checkout_options(cancel).recreate_missing(true)))
-        .map_err(|source| clone_error(bucket, "checkout cloned tree", source, cancel))?;
+    repo.checkout_head(Some(
+        checkout_options(cancel, notify).recreate_missing(true),
+    ))
+    .map_err(|source| clone_error(bucket, "checkout cloned tree", source, cancel))?;
     check_cancelled(cancel)?;
 
     tracing::info!("Bucket clone complete");
@@ -361,7 +411,7 @@ pub(super) fn update(
         remote
             .fetch(
                 &[] as &[&str],
-                Some(&mut fetch_options(limits, &cancel)),
+                Some(&mut fetch_options(limits, &cancel, None)),
                 None,
             )
             .map_err(|source| BucketError::Git {
@@ -421,7 +471,7 @@ pub(super) fn update(
 
     // Safe checkout refuses collisions/edits. Advance the branch only after success.
     tracing::info!("Checking out bucket");
-    repo.checkout_tree(&target, Some(&mut checkout_options(&cancel)))
+    repo.checkout_tree(&target, Some(&mut checkout_options(&cancel, None)))
         .map_err(|source| BucketError::Git {
             bucket: bucket.to_owned(),
             operation: "checkout fetched tree",

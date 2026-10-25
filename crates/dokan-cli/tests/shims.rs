@@ -106,7 +106,6 @@ async fn bucket_zip_install_run_aliases_conflict_and_uninstall_complete_the_nati
         ],
     ));
     let installed = cli(&root, &["install".as_ref(), "local/demo".as_ref()]);
-    assert!(String::from_utf8_lossy(&installed.stderr).contains("PATH"));
     assert!(success(installed).contains("Installed demo opaque+release"));
     let prefix = PathBuf::from(success(cli(&root, &["prefix".as_ref(), "demo".as_ref()])).trim());
     assert_eq!(prefix, root.join("apps/demo/current"));

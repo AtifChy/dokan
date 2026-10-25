@@ -120,7 +120,7 @@ successes and keeps output failures distinct.
 | `crates/dokan-core/src/stream_verification.rs` | Incremental digest comparison, completed outcomes, byte caps, bounded reader verification |
 | `crates/dokan-core/src/download/mod.rs` | Transfer options, native HTTP client, request/result ownership and typed errors |
 | `crates/dokan-core/src/download/scheduler.rs` | Bounded fair host eligibility, per-artifact outcomes, ordered results, redirect rescheduling |
-| `crates/dokan-core/src/download/progress.rs` | Optional borrowed transfer events and throttled accepted-byte snapshots |
+| `crates/dokan-core/src/download/progress.rs` | Optional borrowed transfer events, throttled accepted-byte snapshots and short failure phrases |
 | `crates/dokan-core/src/download/transfer.rs` | HTTP validation, header/redirect policy, stream hashing/writes, byte budgets, close/cleanup |
 | `crates/dokan-core/src/cache/` | Checked-only immutable blobs, revalidated readers, no-overwrite publication, root leases and bounded partial recovery |
 | `crates/dokan-core/src/staging/` | Bounded classic ZIP/plain-file staging, envelope guard and Windows-safe output paths |
@@ -131,7 +131,7 @@ successes and keeps output failures distinct.
 | `crates/dokan-core/src/error.rs` | Typed loading, validation, source, graph, and planning errors |
 | `crates/dokan-core/src/process/mod.rs` | Explicit subprocess requests/limits, captured stream tails and structured failures |
 | `crates/dokan-core/src/process/windows.rs` | Tokio/process-wrap Windows jobs, concurrent pipe reads, timeout/cancellation and cleanup |
-| `crates/dokan-core/src/install/progress.rs` | Optional typed preparation/fetch/installation phase callbacks |
+| `crates/dokan-core/src/install/progress.rs` | Optional typed phase boundaries and per-package fetch/install outcome callbacks |
 | `crates/dokan-core/src/install/lifecycle.rs` | Ordered install/removal script phases, effective validation, saved context and awaited teardown |
 | `crates/dokan-core/src/install/persist.rs` | Owned persistence mappings, link validation and unlinking |
 | `crates/dokan-core/src/install/environment.rs` | Explicit user registry values and conditional ownership undo |
@@ -148,7 +148,7 @@ successes and keeps output failures distinct.
 | `crates/dokan-cli/src/commands/bucket.rs` | Bucket lifecycle and derived-index maintenance |
 | `crates/dokan-cli/src/commands/discover.rs` | Cached search and registered/local recipe info/cat |
 | `crates/dokan-cli/src/commands/install.rs` | Portable core callers, runtime/cancellation and output |
-| `crates/dokan-cli/src/progress/` | CLI-only indicatif rows, command cleanup guard and coordinated tracing writer |
+| `crates/dokan-cli/src/progress/` | CLI-only indicatif package rows, aligned committed columns, command cleanup guard and coordinated tracing writer |
 | `crates/dokan-cli/src/main.rs` | Dispatch and exit handling |
 | `crates/dokan-core/src/install/engine.rs` | Owned recipe/artifact orchestration through bounded network and blocking phases |
 | `crates/dokan-core/src/install/state.rs` | InstallStore, validated layout, schema-3 records, activation/removal journal and recovery |
@@ -185,32 +185,56 @@ borrowed batch indices, package/file labels, accepted byte counts, optional decl
 lengths and terminal outcomes. It throttles intermediate updates to 100 ms per
 artifact and flushes final counts before completion/failure. Completion follows
 file flush/close and successful verification. Redirects retain the original input
-identity, and queued artifacts have no display until first dispatch. The installer
-forwards the observer and supplies package labels, while cache hits emit no transfer
-progress. Callbacks run synchronously and must return promptly without panicking.
+identity. Failed and Cancelled carry short static report phrases mapped from
+typed errors through `progress_reason`, so rows never render paths or transport
+detail. The installer forwards the observer and supplies package labels, while
+cache hits emit no transfer progress. Callbacks run synchronously and must return
+promptly without panicking.
 
 The installer also reports typed Preparing, Fetching and Installing boundaries
-through an optional phase observer. These callbacks occur around actual preflight,
-network and installation work, including cache reuse. Display text remains in the
-CLI. No progress subscriber is installed in the core.
+through an optional phase observer, plus per-package `Fetched`, `Installing`,
+`Installed` and `Failed` events. `Fetched` events announce every surviving package
+in batch order before dispatching, including cache-only packages, so a renderer
+can pre-create rows and align columns before any bytes flow. Per-package install
+events fire around each sequential package inside the installing worker. Display
+text remains in the CLI. No progress subscriber is installed in the core.
 
-The CLI owns indicatif styles, MultiProgress, active rows and their cleanup guard.
-Every implemented subcommand uses shared numbered steps and an elapsed-time
-outcome without emojis. Single-phase commands use one step, while installation
-uses the three core phase notifications. Only interactive stderr enables observers. Diagnostic filtering still controls
-only tracing output, and neither the core nor its subscriber controls progress
-visibility. Tracing records are buffered and written within the same MultiProgress
-suspend lock so redraws do not overwrite diagnostics, including when progress is
-hidden. Successful downloads call finish_with_message on the original ProgressBar
-and retain its handle so later suspend/redraw operations can reconstruct it.
-Before later phase headings or raw output, the native drawing is detached from
-cursor tracking and its finished handles are released. No formatted completion
-replacement is printed. Full labels occupy their own line, leaving the native
-wide_bar to fill the following line. The guard clears only unfinished rows.
-Failure outcomes never print a successful Done message.
+The CLI owns indicatif styles, MultiProgress, package-keyed rows and their cleanup
+guard. Oneshot commands frame nothing; install prints the elapsed-time outcome
+and the three core phase notifications. Bucket add prints a Connecting to bucket
+step from a core event before transport starts, then Cloning bucket on the first
+transfer callback and Checking out bucket at checkout. No connection percentage
+is inferred. The connection event can cancel before entering the clone call.
+The transfer row commits under the clone step when checkout starts, and its own
+row commits under the checkout step at completion. Rows are keyed by package name
+and commit one line in
+batch order with bold names, dim versions and short byte phrases; committed
+finished lines never redraw, while active and committed rows share a fixed
+two-segment gauge column and right-aligned columns, so size, reason and time
+fields never move. Announcements collect labels without drawing, and the first
+transfer formats waiting rows once with the final batch width. Cache-only batches
+materialize at the installing boundary. Waiting and cached rows stay static.
+Only packages with active transfers tick, pausing between queued artifacts, and
+the current sequential install row ticks. Cache-only rows commit at the installing
+boundary. Failures retain their cross mark even without a short reason.
+Install rows commit live per package as the sequential
+installing loop reports. The palette styles through the console crate (green
+checks, red cross marks, cyan numbering, gauges and spinners) and applies colors
+only on interactive stderr, honoring NO_COLOR and CLICOLOR detection.
+Only interactive stderr enables observers. Diagnostic filtering still
+controls only tracing output, and neither the core nor its subscriber controls
+progress visibility. Tracing records are buffered and written within the same
+MultiProgress suspend lock so redraws do not overwrite diagnostics, including
+when progress is hidden. Committed rows keep their handles until a heading or
+stop detaches the native draw target before release, avoiding zombie redraws.
+The guard clears only unfinished rows. Failure outcomes never print a successful
+Done message, and install failures show a retry suggestion with the failed names.
 There is no progress event queue, global observer or additional async renderer.
 
-Git progress uses existing git2 transfer and checkout callbacks. Readable messages
+Git observers use the existing git2 callbacks and throttle intermediate snapshots
+to 100 ms before invoking the renderer, preserving initial states, phase changes
+and final counts. Cancellation and resource checks still run on every callback.
+Readable diagnostic messages
 show the current phase, percentage/counts and IEC byte sizes through bytesize.
 Formatting happens only for enabled, throttled events. Each callback
 reports its initial state, at most one intermediate update per second, and
@@ -595,7 +619,7 @@ can be reset or rebuilt without a migration contract. Schema checks remain in
 place. Directory changes never automatically delete or adopt existing data.
 Released-format migration design is deferred until after release.
 
-The active Windows checkout has 368 passing tests (2026-10-25), including
+The active Windows checkout has 375 passing tests (2026-10-25), including
 installation, activation recovery and metadata/cache
 regressions and the existing core/CLI suites.
 These cover parsing,

@@ -9,11 +9,16 @@ use crate::{
     cli::{BucketAction, BucketArgs},
     commands::{complete, refresh_catalog, warnings},
     error::CliError,
+    progress::Outcome,
     root::store,
 };
 
 /// Manage bucket sources and render their paths for the terminal.
-pub(crate) fn bucket(root: Option<PathBuf>, args: BucketArgs) -> Result<(), CliError> {
+pub(crate) fn bucket(
+    root: Option<PathBuf>,
+    args: BucketArgs,
+    progress: crate::progress::Progress,
+) -> Result<(), CliError> {
     // Known names, like help/version, do not need a root or initalize storage.
     if matches!(args.action, BucketAction::Known) {
         let mut out = io::stdout().lock();
@@ -31,14 +36,35 @@ pub(crate) fn bucket(root: Option<PathBuf>, args: BucketArgs) -> Result<(), CliE
     let mut out = io::stdout().lock();
     match args.action {
         BucketAction::Add { name, repo, local } => {
-            let (store, record) = add(store, name, repo, local)?;
-            warnings(refresh_catalog(&store, &record.name))?;
-            writeln!(
-                out,
-                "Added bucket '{}' ({}).",
-                record.name,
-                dunce::simplified(&store.path(&record)).display()
-            )?;
+            // Add frames like install: clone steps then a shared Done outcome.
+            let session = progress.session();
+            // Clone rows key by the lowercase name the core will confirm anyway.
+            let observed = if local {
+                None
+            } else {
+                progress.bucket_observer(&name)
+            };
+            let added = add(store, name.clone(), repo, local, observed);
+            match added {
+                Ok((store, record)) => {
+                    progress.finish_bucket(&name, true);
+                    warnings(refresh_catalog(&store, &record.name))?;
+                    writeln!(
+                        out,
+                        "Added bucket '{}' ({}).",
+                        record.name,
+                        dunce::simplified(&store.path(&record)).display()
+                    )?;
+                    session.finish_with(Outcome::Done(Some(format!(
+                        "bucket '{}' added",
+                        record.name
+                    ))));
+                }
+                Err(error) => {
+                    progress.finish_bucket(&name, false);
+                    return Err(error);
+                }
+            }
         }
         BucketAction::List => {
             let records = store.list()?;
@@ -85,6 +111,7 @@ fn add(
     name: String,
     repo: Option<PathBuf>,
     local: bool,
+    notify: Option<dokan_core::BucketObserver>,
 ) -> Result<(BucketStore, BucketRecord), CliError> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -100,12 +127,13 @@ fn add(
                         BucketSource::Local { path },
                         &worker_cancel,
                     )?,
-                    (Some(repository), false) => store.add_with_cancel(
+                    (Some(repository), false) => store.add_observed(
                         &name,
                         BucketSource::Git { repository },
                         &worker_cancel,
+                        notify,
                     )?,
-                    (None, false) => store.add_known_with_cancel(&name, &worker_cancel)?,
+                    (None, false) => store.add_known_observed(&name, &worker_cancel, notify)?,
                     (None, true) => unreachable!("Clap requires a local path"),
                 };
                 Ok((store, record))

@@ -13,7 +13,9 @@ pub use engine::{
 };
 pub use environment::{EnvironmentChange, UserEnvironment};
 pub use persist::{PersistKind, PersistMapping};
-pub use progress::{InstallPhase, InstallPhaseObserver};
+pub use progress::{
+    InstallPackageEvent, InstallPackageObserver, InstallPhase, InstallPhaseObserver,
+};
 pub use shims::{InstalledShim, SHIM_CONFIG_LIMIT, SHIM_LAUNCHER_FILE, ShimConfig};
 pub use state::{InstallStore, InstalledPackage, InstalledRecord};
 

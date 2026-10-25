@@ -3,6 +3,7 @@
 //! Listing/constructing repositories never synchronizes Git. Roots must be private and stable.
 
 mod git;
+mod progress;
 mod storage;
 mod work;
 
@@ -18,6 +19,7 @@ use storage::Registry;
 
 pub const MAX_BUCKETS: usize = 256;
 use crate::layout::{BUCKETS_DIR, STATE_DIR};
+pub use progress::{BucketEvent, BucketObserver};
 const CHECKOUT_DIR: &str = "checkout";
 const REMOVE_PREFIX: &str = "remove-";
 const REMOVALS_DIR: &str = "bucket-removals";
@@ -214,7 +216,7 @@ impl BucketStore {
 
     /// Add a bundled known bucket with ordinary failure cleanup.
     pub fn add_known(&self, name: &str) -> Result<BucketRecord, BucketError> {
-        self.add_known_with_cancel(name, &CancellationToken::new())
+        self.add_known_observed(name, &CancellationToken::new(), None)
     }
 
     /// Add a known bucket with caller-controlled cooperative cancellation.
@@ -222,6 +224,16 @@ impl BucketStore {
         &self,
         name: &str,
         cancel: &CancellationToken,
+    ) -> Result<BucketRecord, BucketError> {
+        self.add_known_observed(name, cancel, None)
+    }
+
+    /// Add a known bucket and route live clone observations to the caller.
+    pub fn add_known_observed(
+        &self,
+        name: &str,
+        cancel: &CancellationToken,
+        notify: Option<BucketObserver>,
     ) -> Result<BucketRecord, BucketError> {
         check_cancelled(cancel)?;
         let canonical = name.to_ascii_lowercase();
@@ -231,18 +243,19 @@ impl BucketStore {
             .ok_or_else(|| BucketError::UnknownKnownBucket {
                 name: name.to_owned(),
             })?;
-        self.add_with_cancel(
+        self.add_observed(
             name,
             BucketSource::Git {
                 repository: url.into(),
             },
             cancel,
+            notify,
         )
     }
 
     /// Add a local reference or validated managed clone under the writer lease.
     pub fn add(&self, name: &str, source: BucketSource) -> Result<BucketRecord, BucketError> {
-        self.add_with_cancel(name, source, &CancellationToken::new())
+        self.add_observed(name, source, &CancellationToken::new(), None)
     }
 
     /// Cancel preparation before publication, then finish the short registry commit without interruption.
@@ -251,6 +264,17 @@ impl BucketStore {
         name: &str,
         source: BucketSource,
         cancel: &CancellationToken,
+    ) -> Result<BucketRecord, BucketError> {
+        self.add_observed(name, source, cancel, None)
+    }
+
+    /// Add a managed clone and route live transfer observations to the caller.
+    pub fn add_observed(
+        &self,
+        name: &str,
+        source: BucketSource,
+        cancel: &CancellationToken,
+        notify: Option<BucketObserver>,
     ) -> Result<BucketRecord, BucketError> {
         check_cancelled(cancel)?;
         let name = checked_name(name)?;
@@ -288,7 +312,14 @@ impl BucketStore {
                     .tempdir_in(&lease.temp)
                     .map_err(|e| io_error("stage bucket", &destination, e))?;
                 let checkout = temp.path().join(CHECKOUT_DIR);
-                git::clone(&name, &repository, &checkout, self.limits, cancel)?;
+                git::clone(
+                    &name,
+                    &repository,
+                    &checkout,
+                    self.limits,
+                    cancel,
+                    notify.as_ref(),
+                )?;
 
                 let revision = git::revision(&name, &checkout)?;
                 let mut reader = LocalRepository::new();

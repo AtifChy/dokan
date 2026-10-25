@@ -69,11 +69,12 @@ async fn concurrent_progress_reports_each_written_size_and_verified_outcome() {
                 .count(),
             2
         );
-        assert!(
-            !snapshot
-                .iter()
-                .any(|event| matches!(event.2, DownloadState::Complete | DownloadState::Failed))
-        );
+        assert!(!snapshot.iter().any(|event| {
+            matches!(
+                event.2,
+                DownloadState::Complete | DownloadState::Failed { .. }
+            )
+        }));
         server.release();
     };
     let (result, ()) = tokio::join!(
@@ -99,7 +100,9 @@ async fn concurrent_progress_reports_each_written_size_and_verified_outcome() {
         assert_eq!(
             states.last(),
             Some(&if index == 2 {
-                DownloadState::Failed
+                DownloadState::Failed {
+                    reason: "hash mismatch",
+                }
             } else {
                 DownloadState::Complete
             })
@@ -113,7 +116,9 @@ async fn concurrent_progress_reports_each_written_size_and_verified_outcome() {
                 .iter()
                 .filter(|state| matches!(
                     state,
-                    DownloadState::Complete | DownloadState::Failed | DownloadState::Cancelled
+                    DownloadState::Complete
+                        | DownloadState::Failed { .. }
+                        | DownloadState::Cancelled
                 ))
                 .count(),
             1
