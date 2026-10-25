@@ -157,12 +157,19 @@ successes and keeps output failures distinct.
 Core operations emit `tracing` events/spans through macros, with no formatting,
 environment reads or subscriber initialization. Events summarize operation and
 artifact outcomes rather than recording each transport chunk or indexed file.
-Additional aggregate scans are gated on debug diagnostics. No performance gain
+Additional aggregate scans are gated on the corresponding event's level. No performance gain
 is claimed. Dokan events omit URLs, headers, recipe bodies and payload contents.
 
 The installer instruments futures and propagates both its subscriber and current
 span into bounded blocking workers. Entered-span guards stay in synchronous code.
 These diagnostics do not replace structured errors, returned notices or journals.
+
+Operation milestones and their package/bucket spans use INFO so filtering out
+DEBUG retains their identity. Internal decisions and throttled Git counters use
+DEBUG, and download request dispatch uses TRACE. Interrupted installation
+recovery uses WARN, while cleanup failures that cannot be returned use ERROR.
+Returned errors and notices remain the caller's responsibility and are not
+repeated as warning/error events at each layer.
 
 The CLI owns subscriber configuration and stderr formatting. It uses
 tracing-subscriber's `Targets` for global levels and module prefixes, includes the
@@ -555,7 +562,7 @@ can be reset or rebuilt without a migration contract. Schema checks remain in
 place. Directory changes never automatically delete or adopt existing data.
 Released-format migration design is deferred until after release.
 
-The active Windows checkout has 356 passing tests (2026-10-25), including
+The active Windows checkout has 358 passing tests (2026-10-25), including
 installation, activation recovery and metadata/cache
 regressions and the existing core/CLI suites.
 These cover parsing,

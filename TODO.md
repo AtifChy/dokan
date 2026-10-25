@@ -28,6 +28,7 @@ installation behavior. Keep this file as the single completion checklist.
 - [x] Broken-pipe handling in the CLI entry point.
 - [x] Emit core tracing macros at operation boundaries with async/blocking context and privacy regressions.
 - [x] Configure CLI level/module filtering and stderr diagnostics with terminal colors.
+- [x] Classify operation milestones as INFO, internals as DEBUG/TRACE, recovery as WARN and unreturned cleanup failures as ERROR. Test filtered context, privacy, JSON output and single error rendering.
 - [x] Log Git clone/fetch/tree/checkout phases with throttled transfer and checkout counters.
 - [x] Format Git progress with phase percentages, counts and readable byte sizes.
 - [x] Ignore build output and scratch/staging files.
@@ -360,7 +361,7 @@ implemented, while release-discovery execution is not an installation prerequisi
 - [x] Streaming vectors, chunk boundaries, mismatch, read failure, bypass, and size-limit regressions.
 - [x] Workspace strict Clippy and formatting passed on 2026-10-25.
 - [x] Concurrent transfer limits, fairness, redirects, local failures, retention, and temporary ownership regressions.
-- [x] Most recent active workspace test run: 356 passing tests on Windows, including precise installation rejections, readable path output/errors, shared-root layout/ownership, native shims/current-link recovery, CLI bucket-to-command execution, structured diagnostics, PATH-discovered PowerShell and pinned Scoop differential tests, 2026-10-25.
+- [x] Most recent active workspace test run: 358 passing tests on Windows, including precise installation rejections, readable path output/errors, shared-root layout/ownership, native shims/current-link recovery, CLI bucket-to-command execution, structured diagnostics, PATH-discovered PowerShell and pinned Scoop differential tests, 2026-10-25.
 - [x] Apply CLI discovery/portable workflows and keep future CLI additions guide-based.
 - [ ] Extend parser tests with the pinned upstream contract and representative real recipes.
 - [ ] Add fuzz/property tests at manifest, path, archive, and state boundaries where useful.

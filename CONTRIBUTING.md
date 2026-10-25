@@ -24,7 +24,7 @@ cargo clippy -p dokan-core --all-targets --locked --offline -- -D warnings
 cargo clippy --workspace --all-targets --locked --offline -- -D warnings
 ```
 
-The current checkout has 356 passing tests on Windows (2026-10-25), including
+The current checkout has 358 passing tests on Windows (2026-10-25), including
 local sources, dependency graphs, digests, download filenames, verification
 policy, concurrent loopback downloads, checked caching, ZIP staging and the
 combined pipeline and core bucket lifecycle/storage. Layout tests assert the
@@ -65,12 +65,13 @@ portable commands. Future CLI feature work remains guide-based for the user to
 apply. Runtime and signal features of Tokio are enabled by the CLI, and its
 test dependencies provide local Git, ZIP and loopback fixtures.
 Core logging tests use scoped subscribers to verify source labels, caller context
-through blocking workers and omission of recipe/download secrets. The capture
+through blocking workers, INFO/DEBUG/TRACE filtering, WARN recovery and omission
+of recipe/download secrets. The capture
 subscriber disables ANSI explicitly so assertions are independent of Cargo
 feature unification and the terminal environment. Git logging
 tests exercise real local clone/refresh callbacks and deterministic throttling
 without sleeps. CLI logging tests cover level/module filtering, stderr output,
-invalid filters and initialization after help/version handling.
+invalid filters, single error rendering and initialization after help/version handling.
 The subprocess suite launches only its own Rust fixture binary in owned roots.
 It covers exact arguments/environment, closed stdin, bounded stdout/stderr tails,
 nonzero exits, timeout, cancellation and Windows Job Object descendant cleanup.

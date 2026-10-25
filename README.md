@@ -384,10 +384,16 @@ recipes. Report schema versions describe Dokan output, not the Scoop input forma
 
 ## Diagnostic logging
 
-The core emits structured `tracing::debug!` events and `debug_span!` spans for
-bucket operations, search/cache decisions, downloads, staging, activation/removal
-and recovery. It never initializes a subscriber, reads logging configuration or
-prints diagnostics itself. Async operations and installer blocking workers retain
+The core uses `tracing` macros with levels chosen for the event:
+
+- `INFO` reports bucket/search operations, download summaries, staging, hooks and activation/removal.
+- `DEBUG` explains cache decisions, validation, process setup and throttled Git progress.
+- `TRACE` includes individual download request dispatch.
+- `WARN` reports interrupted installation state requiring recovery.
+- `ERROR` reports cleanup failures that cannot be returned to the caller.
+
+Returned operation failures are printed once by the CLI. The core never
+initializes a subscriber, reads logging configuration or prints diagnostics itself. Async operations and installer blocking workers retain
 the caller's logging context. Events omit URLs, headers, recipe text and payloads.
 
 The CLI accepts plain levels such as `RUST_LOG=debug` and module-prefix filters,
@@ -397,8 +403,17 @@ include resolved manifest paths only in debug diagnostics. Batch completion logs
 say `Installation finished` with success/failure counts, and empty transfer
 batches do not announce downloads. File logging is deferred.
 
-Git bucket logs identify cloning/fetching, tree checks, checkout and completion.
-Readable progress shows receiving/indexing/delta percentages, counts and byte
+For operational messages without dependency debug output, use:
+
+```powershell
+$env:RUST_LOG = "warn,dokan=info"
+```
+
+Use `warn,dokan=debug` for Dokan internals. Plain `debug` also enables debug
+logging from dependencies.
+
+Git bucket logs identify cloning/fetching, checkout and completion at INFO.
+Tree checks and readable progress use DEBUG. Progress shows receiving/indexing/delta percentages, counts and byte
 sizes such as `18.4 MiB`. Checkout reports completed/total steps. `bytesize`
 handles byte formatting without optional features or transitive dependencies.
 Callback progress is throttled to once
