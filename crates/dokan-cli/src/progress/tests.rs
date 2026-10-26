@@ -5,6 +5,54 @@ use indicatif::{InMemoryTerm, ProgressDrawTarget, TermLike};
 use std::io::Write;
 use tracing_subscriber::{Layer, layer::SubscriberExt};
 
+/// Script output and contextual diagnostics stop before time and fit narrow terminals.
+#[test]
+fn output_blocks_wrap_before_time_columns() {
+    for (terminal, label) in [(80, 24), (100, 35), (30, 24)] {
+        let term = InMemoryTerm::new(40, terminal as u16);
+        let progress = Progress::with_flags(
+            {
+                let term = term.clone();
+                move || ProgressDrawTarget::term_like(Box::new(term.clone()))
+            },
+            true,
+            false,
+            move || terminal,
+        )
+        .unwrap();
+        progress.inner.rows.lock().unwrap().max_label = label;
+        progress.inner.output.lock().unwrap().writer = Some(Box::new(TerminalWriter(term.clone())));
+        let note = "The 'liberationmono-nf' Font family has been uninstalled and will not be present after restarting your computer.";
+        let mut output = dokan_core::ProcessOutput::default();
+        output.stdout.tail = note.as_bytes().to_vec();
+        output.stderr.tail =
+            b"Additional script diagnostic with enough words to wrap at a narrow width.".to_vec();
+        progress.process_output(&output, true);
+        progress.error(
+            "error: a contextual diagnostic with enough words to wrap before the elapsed time",
+        );
+        progress.warning("a contextual warning with enough words to wrap before the elapsed time");
+        let text = term.contents();
+        let lines: Vec<_> = text.lines().collect();
+        let edge = terminal.min(4 + label.max(LABEL_WIDTH) + GAUGE_SLOT + SIZE_WIDTH);
+        assert!(lines.len() > 4, "{text}");
+        for line in &lines {
+            assert!(line.starts_with("  │ "), "{line:?}");
+            assert!(console::measure_text_width(line) <= edge, "{line:?}");
+        }
+        if terminal == 80 {
+            assert_eq!(
+                lines[0],
+                "  │ The 'liberationmono-nf' Font family has been uninstalled and"
+            );
+            assert_eq!(
+                lines[1],
+                "  │ will not be present after restarting your computer."
+            );
+        }
+    }
+}
+
 /// One receiving event creates an active clone row.
 #[test]
 fn bucket_event_creates_row() {
@@ -228,9 +276,9 @@ fn bucket_spinner_stays_visible_across_phase_and_logging_handoffs() {
     drop(session);
 }
 
-/// A successful add ends with the shared Done outcome line.
+/// A successful add names its bucket in the final outcome line.
 #[test]
-fn bucket_success_prints_done_outcome() {
+fn bucket_success_prints_action_outcome() {
     let (progress, term) = progress();
     let observe = progress.bucket_observer("main").unwrap();
     observe(BucketEvent::Receiving {
@@ -240,10 +288,13 @@ fn bucket_success_prints_done_outcome() {
     });
     progress.finish_bucket("main", true);
     let session = progress.session();
-    session.finish_with(Outcome::Done(Some("bucket 'main' added".to_owned())));
+    session.finish_with(Outcome::Bucket {
+        change: BucketChange::Add,
+        name: "main",
+        succeeded: true,
+    });
     let text = term.contents();
-    assert!(text.contains("Done in "), "{text}");
-    assert!(text.contains("bucket 'main' added"), "{text}");
+    assert!(text.contains("Added bucket 'main' in "), "{text}");
 }
 
 /// Send complete tracing lines to the same virtual terminal used by indicatif.
@@ -343,6 +394,8 @@ fn interactive_install_uninstall_and_local_bucket_commands_share_one_transcript(
     .unwrap_or_else(|error| panic!("{error:?}\n{}", term.contents()));
     let text = term.contents();
     assert_eq!(text.matches("recipe-owned line").count(), 1, "{text}");
+    assert!(text.contains("\n\nInstalled 1 package in "), "{text}");
+    assert!(!text.contains("\n\n\nInstalled 1 package in "), "{text}");
     assert!(!text.contains("Running pre_install script"), "{text}");
     assert!(!text.contains("Installed sample"), "{text}");
     assert!(
@@ -357,10 +410,17 @@ fn interactive_install_uninstall_and_local_bucket_commands_share_one_transcript(
     )
     .unwrap();
     let text = term.contents();
-    assert_eq!(text.matches("Done in").count(), 4, "{text}");
+    for ending in [
+        "Added bucket 'local' in ",
+        "Installed 1 package in ",
+        "Removed 1 package in ",
+        "Removed bucket 'local' in ",
+    ] {
+        assert_eq!(text.matches(ending).count(), 1, "{text}");
+    }
     for duplicate in [
-        "Added bucket",
-        "Removed bucket",
+        "Added bucket 'local' (",
+        "Removed bucket 'local'.",
         "Installed sample",
         "Uninstalled sample",
     ] {
@@ -413,9 +473,156 @@ fn interactive_bucket_clone_refresh_and_bare_update_share_one_transcript() {
     run_command(&progress, &root, &["update".as_ref()]).unwrap();
     let text = term.contents();
     assert!(text.contains("[4/4] Updating search index"), "{text}");
-    assert_eq!(text.matches("Done in").count(), 3, "{text}");
-    assert!(!text.contains("Added bucket"), "{text}");
+    assert_eq!(text.matches("Updated 1 bucket in ").count(), 2, "{text}");
+    assert_eq!(text.matches("Added bucket 'main' in ").count(), 1, "{text}");
     assert!(!text.contains("Refreshed main at"), "{text}");
+    run_command(
+        &progress,
+        &root,
+        &[
+            "bucket".as_ref(),
+            "add".as_ref(),
+            "other".as_ref(),
+            source.as_os_str(),
+        ],
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("buckets/other/bucket/sample.json"),
+        br#"{"version":"dirty"}"#,
+    )
+    .unwrap();
+    assert!(run_command(&progress, &root, &["update".as_ref()]).is_err());
+    let text = term.contents();
+    assert_eq!(
+        text.matches("Updated 1 of 2 buckets in ").count(),
+        1,
+        "{text}"
+    );
+    assert!(text.trim_end().ends_with("(1 failed)"), "{text}");
+}
+
+/// Empty refreshes have one footer, no empty phase and no leading separator.
+#[test]
+fn empty_bucket_updates_have_only_one_summary_line() {
+    for args in [
+        vec!["update".as_ref()],
+        vec!["bucket".as_ref(), "update".as_ref()],
+    ] {
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path().join("root");
+        let (progress, term) = progress();
+        run_command(&progress, &root, &args).unwrap();
+        let text = term.contents();
+        assert!(text.starts_with("No managed buckets to update ("), "{text}");
+        assert!(text.ends_with("s)"), "{text}");
+        assert_eq!(text.lines().count(), 1, "{text}");
+        assert!(!root.exists());
+    }
+}
+
+/// Rejected requests count as failures even when no installation work can start.
+#[test]
+fn rejected_install_requests_have_one_counted_failure_summary() {
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path().join("root");
+    let missing_a = fixture.path().join("missing-a.json");
+    let missing_b = fixture.path().join("missing-b.json");
+    let (progress, term) = progress_with_size(80, 120);
+    assert!(
+        run_command(
+            &progress,
+            &root,
+            &[
+                "install".as_ref(),
+                missing_a.as_os_str(),
+                missing_b.as_os_str()
+            ]
+        )
+        .is_err()
+    );
+    let text = term.contents();
+    assert_eq!(
+        text.matches("Failed to install 2 packages in ").count(),
+        1,
+        "{text}"
+    );
+    assert!(
+        text.contains("\n\nFailed to install 2 packages in "),
+        "{text}"
+    );
+    assert!(!text.contains("\n\n\nFailed"), "{text}");
+    assert!(
+        text.lines()
+            .last()
+            .unwrap()
+            .starts_with("Failed to install 2 packages in "),
+        "{text}"
+    );
+    assert!(
+        !text.contains("Done") && !text.contains("Retry with"),
+        "{text}"
+    );
+    assert!(!root.exists());
+}
+
+/// Mixed install and removal batches summarize completed work instead of repeating names.
+#[test]
+fn partial_package_summaries_include_resolution_failures_and_actual_successes() {
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path().join("root");
+    dokan_core::InstallStore::initialize(&root).unwrap();
+    let manifest = fixture.path().join("sample.json");
+    std::fs::write(&manifest, br#"{"version":"1","url":"http://127.0.0.1:9/data.txt","hash":"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"}"#).unwrap();
+    let loaded = dokan_core::LoadedManifest::from_path(&manifest).unwrap();
+    let plan = loaded.plan(dokan_core::Architecture::X64).unwrap();
+    let key = dokan_core::CacheKey::from_requirement(&plan.downloads[0].verification).unwrap();
+    let cache =
+        dokan_core::ArtifactCache::open(&root.join("cache"), dokan_core::CacheOptions::default())
+            .unwrap();
+    std::fs::write(root.join("cache/artifacts").join(key.to_string()), b"abc").unwrap();
+    drop(cache);
+    let missing = fixture.path().join("missing.json");
+    let (progress, term) = progress_with_size(80, 120);
+    assert!(
+        run_command(
+            &progress,
+            &root,
+            &[
+                "install".as_ref(),
+                manifest.as_os_str(),
+                missing.as_os_str()
+            ]
+        )
+        .is_err()
+    );
+    let text = term.contents();
+    assert_eq!(
+        text.matches("Installed 1 of 2 packages in ").count(),
+        1,
+        "{text}"
+    );
+    assert!(text.trim_end().ends_with("(1 failed)"), "{text}");
+    assert!(
+        run_command(
+            &progress,
+            &root,
+            &["uninstall".as_ref(), "sample".as_ref(), "missing".as_ref()]
+        )
+        .is_err()
+    );
+    let text = term.contents();
+    assert_eq!(
+        text.matches("Removed 1 of 2 packages in ").count(),
+        1,
+        "{text}"
+    );
+    assert!(text.contains("\n\nRemoved 1 of 2 packages in "), "{text}");
+    assert!(text.trim_end().ends_with("(1 failed)"), "{text}");
+    assert!(
+        !text.contains("Retry with") && !text.contains("Done in"),
+        "{text}"
+    );
 }
 
 /// Script output follows each terminal row and never reappears after the summary.
@@ -459,7 +666,11 @@ fn per_package_output_stays_ordered_and_is_not_replayed() {
         });
         observe(InstallPackageEvent::Removed { name });
     }
-    session.finish_with(Outcome::Done(Some("2 packages removed".into())));
+    session.finish_with(Outcome::Batch {
+        action: BatchAction::Remove,
+        succeeded: 2,
+        failed: 0,
+    });
     let text = term.contents();
     let mut previous = 0;
     for marker in [
@@ -469,7 +680,7 @@ fn per_package_output_stays_ordered_and_is_not_replayed() {
         "✔ second",
         "second stdout",
         "second stderr",
-        "Done in",
+        "Removed 2 packages in ",
     ] {
         let offset = text[previous..]
             .find(marker)
@@ -524,7 +735,11 @@ fn narrow_terminal_compacts_active_and_completed_downloads() {
     let message = rows(&progress).finished[0].message();
     assert!(console::measure_text_width(&message) <= 40, "{message}");
     assert!(message.contains("4.00 KiB"), "{message}");
-    session.finish(true);
+    session.finish_with(Outcome::Batch {
+        action: BatchAction::Install,
+        succeeded: 1,
+        failed: 0,
+    });
     assert_eq!(term.contents().matches("alpha 1.2.0").count(), 1);
 }
 
@@ -610,14 +825,101 @@ fn row_layout_preserves_columns_at_terminal_width_boundaries() {
             );
         }
         if gauge_visible {
-            // Right-aligned detail fields end at the same column in every state.
+            // Active counters end at the time column when that column fits.
             let active_end =
                 console::measure_text_width(&active[..active.find("KiB").unwrap() + 3]);
-            let completed_end =
-                console::measure_text_width(&completed[..completed.find("cached").unwrap() + 6]);
+            let completed_end = if time_visible {
+                console::measure_text_width(completed.trim_end())
+            } else {
+                console::measure_text_width(&completed[..completed.find("cached").unwrap() + 6])
+            };
             assert_eq!(active_end, completed_end, "width {width}");
+            let gauge_width = active
+                .chars()
+                .filter(|character| matches!(character, '━' | '╸'))
+                .count();
+            assert_eq!(
+                gauge_width,
+                if time_visible { 28 } else { 20 },
+                "width {width}"
+            );
+            let unknown = active_line(palette, layout, "alpha", "1.2.0", 4096, None);
+            assert!(!unknown.contains('━'), "{unknown}");
+            assert_eq!(
+                console::measure_text_width(&unknown),
+                console::measure_text_width(&completed[..completed.find("cached").unwrap() + 6]),
+                "width {width}"
+            );
         }
     }
+}
+
+/// Checkout counters trade spare time columns for gauge width without moving either edge.
+#[test]
+fn active_checkout_reuses_elapsed_space_with_fixed_gauge_start() {
+    let (progress, _term) = progress();
+    let observe = progress.bucket_observer("extras").unwrap();
+    observe(BucketEvent::Receiving {
+        received: 1,
+        total: 1,
+        bytes: 4096,
+    });
+    let mut gauge_column = None;
+    let completed = success_line(
+        Palette { colors: false },
+        RowLayout::new(6, 80),
+        "extras",
+        "",
+        Some("2.55 MiB"),
+        Some(Instant::now()),
+    );
+    for (count, expected_width) in [(0, 28), (539, 27), (2643, 26)] {
+        observe(BucketEvent::Checkout {
+            completed: count,
+            total: 2643,
+        });
+        let message = rows(&progress).bucket["extras"].bar.message();
+        let column = console::measure_text_width(&message[..message.find(['━', '╸']).unwrap()]);
+        assert_eq!(*gauge_column.get_or_insert(column), column, "{message}");
+        assert_eq!(
+            message
+                .chars()
+                .filter(|character| matches!(character, '━' | '╸'))
+                .count(),
+            expected_width,
+            "{message}"
+        );
+        assert_eq!(
+            console::measure_text_width(&message) + 4,
+            console::measure_text_width(&completed),
+            "{message}"
+        );
+        assert!(
+            message.contains(&format!("checkout {count}/2643")),
+            "{message}"
+        );
+        if count == 2643 {
+            assert!(!message.contains('╸'), "{message}");
+        }
+    }
+    observe(BucketEvent::Checkout {
+        completed: usize::MAX / 2,
+        total: usize::MAX,
+    });
+    let message = rows(&progress).bucket["extras"].bar.message();
+    assert_eq!(
+        message
+            .chars()
+            .filter(|character| matches!(character, '━' | '╸'))
+            .count(),
+        20,
+        "{message}"
+    );
+    assert!(
+        message.contains(&format!("checkout {}/{}", usize::MAX / 2, usize::MAX)),
+        "{message}"
+    );
+    progress.finish_bucket("extras", true);
 }
 
 /// Neither wide Unicode identities nor long failure details are truncated to fit a row.
@@ -652,8 +954,8 @@ fn empty_script_output_adds_no_block_or_blank_lines() {
     let session = progress.session();
     progress.process_output(&dokan_core::ProcessOutput::default(), true);
     assert!(term.contents().is_empty());
-    session.finish(true);
-    assert!(!term.contents().contains("script output"));
+    drop(session);
+    assert!(term.contents().is_empty());
 }
 
 /// Typed install errors follow the failed row and retain the original operand once.
@@ -677,16 +979,105 @@ fn borrowed_failure_report_uses_operand_and_commits_once() {
         name: "app",
         reason: None,
     });
-    session.finish(false);
+    session.finish_with(Outcome::Failed(BatchAction::Install));
     let text = term.contents();
     assert_eq!(text.matches("fixture blocker").count(), 1, "{text}");
-    assert!(text.contains("  │ main/app:"), "{text}");
+    assert!(text.contains("  │ error: main/app:"), "{text}");
     assert!(!text.contains("private/bucket"), "{text}");
     assert!(
         text.find("✘ app").unwrap() < text.find("fixture blocker").unwrap(),
         "{text}"
     );
     assert!(!text.contains("Done in"), "{text}");
+}
+
+/// Typed package errors omit redundant bare names while retaining qualified source operands.
+#[test]
+fn installation_errors_keep_source_context_without_repeating_bare_names() {
+    for (operand, expected) in [
+        ("bat", "error: 'bat' is already installed"),
+        ("BAT", "error: 'bat' is already installed"),
+        ("main/bat", "error: main/bat: 'bat' is already installed"),
+        (
+            r".\recipes\bat.json",
+            r"error: .\recipes\bat.json: 'bat' is already installed",
+        ),
+    ] {
+        let (progress, term) = progress();
+        let session = progress.session();
+        let manifest = Path::new("private/bucket/bat.json");
+        progress.register_operand(manifest, operand);
+        let result = Err(dokan_core::InstallError::State(
+            dokan_core::StateError::AlreadyInstalled { name: "bat".into() },
+        ));
+        progress.package_observer().unwrap()(InstallPackageEvent::Report {
+            manifest,
+            result: &result,
+        });
+        session.finish_with(Outcome::Failed(BatchAction::Install));
+        let text = term.contents();
+        assert!(text.contains(&format!("  │ {expected}")), "{text}");
+        assert_eq!(text.matches("already installed").count(), 1, "{text}");
+        assert!(!text.contains("private/bucket"), "{text}");
+    }
+}
+
+/// A successful bucket mutation keeps its indexing warning beneath the completed row.
+#[test]
+fn bucket_cache_warnings_follow_completed_rows_without_changing_success() {
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path().join("root");
+    let recipes = fixture.path().join("recipes");
+    std::fs::create_dir_all(root.join("cache")).unwrap();
+    std::fs::write(root.join("cache/search"), "occupied").unwrap();
+    std::fs::create_dir(&recipes).unwrap();
+    std::fs::write(recipes.join("sample.json"), br#"{"version":"1"}"#).unwrap();
+    let (progress, term) = progress_with_size(80, 120);
+    run_command(
+        &progress,
+        &root,
+        &[
+            "bucket".as_ref(),
+            "add".as_ref(),
+            "local".as_ref(),
+            recipes.as_os_str(),
+            "--local".as_ref(),
+        ],
+    )
+    .unwrap();
+    let text = term.contents();
+    let warning = text
+        .find("  │ warning:")
+        .unwrap_or_else(|| panic!("{text}"));
+    let indexing = text.find("Updating search index").unwrap();
+    assert!(text[indexing..warning].contains("✔ local"), "{text}");
+    assert!(
+        text[warning..].contains("Added bucket 'local' in "),
+        "{text}"
+    );
+    assert!(root.join("state/buckets.json").is_file());
+    assert_eq!(
+        std::fs::read_to_string(root.join("cache/search")).unwrap(),
+        "occupied"
+    );
+    run_command(
+        &progress,
+        &root,
+        &["bucket".as_ref(), "rm".as_ref(), "local".as_ref()],
+    )
+    .unwrap();
+    let text = term.contents();
+    let removing = text.find("[1/1] Removing bucket").unwrap();
+    let warning = text[removing..]
+        .find("  │ warning:")
+        .unwrap_or_else(|| panic!("{text}"))
+        + removing;
+    assert!(text[removing..warning].contains("✔ local"), "{text}");
+    assert!(
+        text[warning..].contains("Removed bucket 'local' in "),
+        "{text}"
+    );
+    assert!(recipes.join("sample.json").is_file());
 }
 
 /// Missing packages keep one prefixed error directly beneath each failed removal row.
@@ -720,7 +1111,7 @@ fn missing_package_removal_errors_follow_their_failed_rows() {
         previous = error_position + error.len();
     }
     assert!(
-        text[previous..].contains("Failed: 4 package removals"),
+        text[previous..].contains("Failed to remove 4 packages in "),
         "{text}"
     );
     assert!(!text.contains("Done in"), "{text}");
@@ -753,10 +1144,15 @@ fn output_failure_is_retained_until_mutations_finish() {
     observe(InstallPackageEvent::Removed { name: "first" });
     observe(InstallPackageEvent::Removing { name: "second" });
     observe(InstallPackageEvent::Removed { name: "second" });
-    session.finish(true);
+    session.finish_with(Outcome::Batch {
+        action: BatchAction::Remove,
+        succeeded: 2,
+        failed: 0,
+    });
     let text = term.contents();
     assert!(text.contains("✔ second"), "{text}");
     assert!(!text.contains("Done in"), "{text}");
+    assert!(!text.contains("Removed 2 packages in "), "{text}");
     assert_eq!(
         progress.take_output_error().unwrap().kind(),
         io::ErrorKind::BrokenPipe
@@ -812,7 +1208,11 @@ fn failed_script_output_is_written_once_after_the_cross() {
             name: "broken",
             reason: None,
         });
-        session.finish(false);
+        session.finish_with(Outcome::Failed(if removal {
+            BatchAction::Remove
+        } else {
+            BatchAction::Install
+        }));
         let text = term.contents();
         assert_eq!(text.matches("last recipe output").count(), 1, "{text}");
         assert_eq!(text.matches("✘ broken").count(), 1, "{text}");
@@ -904,11 +1304,13 @@ fn failed_packages_commit_visible_cross_rows_with_reasons() {
     assert!(text.contains("✘"), "{text}");
     assert!(rows(&progress).fetch["bat"].committed);
     drop(rows(&progress));
-    session.finish_with(Outcome::Failed(Some(
-        "Failed: 1 of 1 packages (bat). Retry with 'dokan install bat'".to_owned(),
-    )));
+    session.finish_with(Outcome::Batch {
+        action: BatchAction::Install,
+        succeeded: 0,
+        failed: 1,
+    });
     let text = term.contents();
-    assert!(text.contains("Failed: 1 of 1 packages (bat)"), "{text}");
+    assert!(text.contains("Failed to install 1 package in "), "{text}");
     assert!(!text.contains("Done"), "{text}");
 }
 
@@ -946,10 +1348,13 @@ fn completed_packages_commit_single_lines_with_sizes_and_times() {
         assert_eq!(rows.finished.len(), 1);
     }
     drop(rows(&progress));
-    session.finish_with(Outcome::Done(Some("1 packages installed".to_owned())));
+    session.finish_with(Outcome::Batch {
+        action: BatchAction::Install,
+        succeeded: 1,
+        failed: 0,
+    });
     let text = term.contents();
-    assert!(text.contains("Done in "), "{text}");
-    assert!(text.contains("1 packages installed"), "{text}");
+    assert!(text.contains("Installed 1 package in "), "{text}");
     assert!(text.contains("4.00 KiB"), "{text}");
     assert!(text.contains("✔"), "{text}");
     assert!(text.matches("bat 0.26.1").count() == 1, "{text}");
@@ -1024,13 +1429,15 @@ fn cached_packages_commit_early_and_install_rows_align() {
         name: "downloaded",
         reason: Some("hash mismatch"),
     });
-    session.finish_with(Outcome::Failed(Some(
-        "Failed: 1 of 2 packages (downloaded)".to_owned(),
-    )));
+    session.finish_with(Outcome::Batch {
+        action: BatchAction::Install,
+        succeeded: 1,
+        failed: 1,
+    });
     let text = term.contents();
     assert!(text.contains("cached 2"), "{text}");
     assert!(text.contains("hash mismatch"), "{text}");
-    assert!(text.contains("Failed: 1 of 2 packages"), "{text}");
+    assert!(text.contains("Installed 1 of 2 packages in "), "{text}");
     // Cache-only rows commit after the full announcement pass, so their shared
     // size field starts on the same byte column as every later failure reason.
     // Compare field starts, not text starts, since right-aligned words differ.
@@ -1047,7 +1454,7 @@ fn cached_packages_commit_early_and_install_rows_align() {
         "[2/3] Fetching packages",
         "cached 2",
         "[3/3] Installing packages",
-        "Failed: 1",
+        "Installed 1 of 2 packages in ",
     ] {
         let position = text[previous..]
             .find(marker)
@@ -1229,10 +1636,14 @@ fn colored_outcomes_wrap_lines_with_ansi_attributes() {
     let mut output = dokan_core::ProcessOutput::default();
     output.stdout.tail = b"configured\n".to_vec();
     progress.process_output(&output, true);
-    session.finish_with(Outcome::Done(None));
+    session.finish_with(Outcome::Batch {
+        action: BatchAction::Install,
+        succeeded: 1,
+        failed: 0,
+    });
     let formatted = String::from_utf8(term.contents_formatted()).unwrap();
     assert!(formatted.contains("[32m"), "{formatted:?}");
-    assert!(formatted.contains("Done"), "{formatted:?}");
+    assert!(formatted.contains("Installed 1 package"), "{formatted:?}");
     assert!(formatted.contains("[2m"), "{formatted:?}");
     assert!(!formatted.contains("script output:"), "{formatted:?}");
     assert!(formatted.contains("configured"), "{formatted:?}");

@@ -14,6 +14,7 @@ use dokan_core::{
 use crate::{
     cli::{AppArgs, InstallArgs, UninstallArgs},
     error::CliError,
+    progress::{BatchAction, Outcome},
 };
 
 /// Open installation state at the same selected root used for bucket storage.
@@ -149,15 +150,16 @@ pub(crate) fn install(
     if recipes.is_empty() {
         for (app, error) in &rejected {
             if progress.enabled() {
-                progress.error(&format!("{}: {error}", app.display()));
+                progress.error(&format!("error: {}: {error}", app.display()));
             } else {
                 eprintln!("{}: {error}", app.display());
             }
         }
-        session.finish_with(crate::progress::Outcome::Failed(Some(format!(
-            "Failed: {} package requests",
-            rejected.len()
-        ))));
+        session.finish_with(Outcome::Batch {
+            action: BatchAction::Install,
+            succeeded: 0,
+            failed: rejected.len(),
+        });
         return Err(CliError::Partial {
             count: rejected.len(),
         });
@@ -205,48 +207,40 @@ pub(crate) fn install(
 
         outcome
     });
+    let outcome = outcome.and_then(|results| {
+        if results.len() == labels.len() {
+            Ok(results)
+        } else {
+            Err(dokan_core::InstallError::InputState(
+                "installation result count does not match requests",
+            )
+            .into())
+        }
+    });
     let results = match outcome {
         Ok(results) => results,
         Err(error) => {
             if progress.enabled() {
                 progress.error(&format!("error: {error}"));
-                session.finish(false);
+                session.finish_with(Outcome::Failed(BatchAction::Install));
                 return Err(CliError::Partial { count: 1 });
             }
-            session.finish(false);
+            session.finish_with(Outcome::Failed(BatchAction::Install));
             return Err(error);
         }
     };
-
-    if results.len() != labels.len() {
-        session.finish(false);
-        return Err(dokan_core::InstallError::InputState(
-            "installation result count does not match requests",
-        )
-        .into());
-    }
 
     // Finish authorized work before reporting output (including broken pipes).
     let mut stdout = io::stdout();
     let mut stderr = io::stderr();
     let failures = rejected.len() + results.iter().filter(|item| item.result.is_err()).count();
-    // Keep the failure inventory before reporting moves the request lists.
-    let total = labels.len() + rejected.len();
+    // Preserve actual outcome counts before reporting moves the request lists.
     let installed = results.iter().filter(|item| item.result.is_ok()).count();
-    let mut failed_names: Vec<String> = rejected
-        .iter()
-        .map(|(app, _)| app.display().to_string())
-        .collect();
-    for (label, result) in labels.iter().zip(&results) {
-        if result.result.is_err() {
-            failed_names.push(label.display().to_string());
-        }
-    }
 
     let report = (|| -> io::Result<()> {
         for (app, error) in rejected {
             if progress.enabled() {
-                progress.error(&format!("{}: {error}", app.display()));
+                progress.error(&format!("error: {}: {error}", app.display()));
             } else {
                 writeln!(stderr, "{}: {error}", app.display())?;
             }
@@ -304,16 +298,14 @@ pub(crate) fn install(
         Ok(())
     })();
 
-    session.finish_with(if failures == 0 && report.is_ok() {
-        crate::progress::Outcome::Done(Some(format!("{installed} packages installed")))
-    } else if failed_names.is_empty() {
-        crate::progress::Outcome::Failed(None)
+    session.finish_with(if report.is_ok() {
+        Outcome::Batch {
+            action: BatchAction::Install,
+            succeeded: installed,
+            failed: failures,
+        }
     } else {
-        crate::progress::Outcome::Failed(Some(format!(
-            "Failed: {failures} of {total} packages ({}). Retry with 'dokan install {}'",
-            failed_names.join(", "),
-            failed_names.join(" ")
-        )))
+        Outcome::Failed(BatchAction::Install)
     });
     let report = report.and_then(|()| progress.take_output_error().map_or(Ok(()), Err));
     super::complete(
@@ -388,7 +380,7 @@ pub(crate) fn uninstall(
                 if !progress.was_reported(Path::new(&app))
                     && let Err(error) = result
                 {
-                    progress.error(&format!("{}: {error}", app.display()));
+                    progress.error(&format!("error: {}: {error}", app.display()));
                 }
                 continue;
             }
@@ -409,10 +401,14 @@ pub(crate) fn uninstall(
         Ok(())
     })();
 
-    session.finish_with(if failures == 0 && report.is_ok() {
-        crate::progress::Outcome::Done(Some(format!("{removed} packages removed")))
+    session.finish_with(if report.is_ok() {
+        Outcome::Batch {
+            action: BatchAction::Remove,
+            succeeded: removed,
+            failed: failures,
+        }
     } else {
-        crate::progress::Outcome::Failed(Some(format!("Failed: {failures} package removals")))
+        Outcome::Failed(BatchAction::Remove)
     });
     let report = report.and_then(|()| progress.take_output_error().map_or(Ok(()), Err));
     super::complete(

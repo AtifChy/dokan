@@ -1,5 +1,6 @@
 mod layout;
 mod output;
+mod summary;
 #[cfg(test)]
 mod tests;
 mod writer;
@@ -9,7 +10,7 @@ use dokan_core::{
     BucketEvent, BucketObserver, DownloadEvent, DownloadObserver, DownloadState,
     InstallPackageEvent, InstallPackageObserver, InstallPhase, InstallPhaseObserver,
 };
-use indicatif::{HumanDuration, MultiProgress, ProgressBar, ProgressDrawTarget, ProgressStyle};
+use indicatif::{MultiProgress, ProgressBar, ProgressDrawTarget, ProgressStyle};
 use layout::RowLayout;
 use std::{
     collections::{HashMap, HashSet},
@@ -19,6 +20,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub(crate) use summary::{BatchAction, BucketChange, Outcome};
 pub(crate) use writer::ProgressWriter;
 
 const REFRESH_HZ: u8 = 10;
@@ -27,7 +29,7 @@ const TICK_CHARS: &str = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏ ";
 const SPINNER_TEMPLATE: &str = "  {spinner:.cyan} {msg}";
 const WAITING_TEMPLATE: &str = "    {msg}";
 const COMMIT_TEMPLATE: &str = "{msg}";
-/// Fixed gauge so every active line matches the reference layout exactly.
+/// Baseline gauge width before active rows reuse the elapsed-time columns.
 const BAR_WIDTH: usize = 20;
 const LABEL_WIDTH: usize = 24;
 /// Right-aligned columns shared by all committed rows of a command.
@@ -35,8 +37,8 @@ const LABEL_WIDTH: usize = 24;
 const SIZE_WIDTH: usize = 16;
 const TIME_WIDTH: usize = 6;
 /// Columns between the label and size fields: gap, gauge, then another gap.
-/// Active rows show the gap around the gauge; committed rows blank the whole
-/// slot so size, reason and time columns never move while transfers run.
+/// Active gauges may extend into unused elapsed-time columns. Committed rows
+/// retain this base slot so their size and time fields keep their positions.
 const GAUGE_SLOT: usize = BAR_WIDTH + 2;
 
 #[derive(Clone)]
@@ -229,23 +231,23 @@ fn ratio_text(bytes: u64, total: u64) -> String {
     )
 }
 
-/// Fixed-width two-segment gauge with a half-block tip like the reference.
-fn bar_text(palette: Palette, bytes: u64, total: u64) -> String {
+/// Draw a two-segment gauge at the width selected by the terminal layout.
+fn bar_text(palette: Palette, bytes: u64, total: u64, width: usize) -> String {
     let fill = if total > 0 {
         let ratio = bytes as f64 / total as f64;
-        (ratio * BAR_WIDTH as f64) as usize
+        (ratio * width as f64) as usize
     } else {
         0
     };
-    let fill = fill.min(BAR_WIDTH);
+    let fill = fill.min(width);
     let segments = [
         (fill, palette.wrap(Style::new().cyan(), "━")),
         (
-            usize::from(fill < BAR_WIDTH),
+            usize::from(fill < width),
             palette.wrap(Style::new().cyan(), "╸"),
         ),
         (
-            BAR_WIDTH.saturating_sub(fill + usize::from(fill < BAR_WIDTH)),
+            width.saturating_sub(fill + usize::from(fill < width)),
             palette.dim("━"),
         ),
     ];
@@ -287,21 +289,12 @@ fn active_line(
     bytes: u64,
     total: Option<u64>,
 ) -> String {
-    let gauge = total
-        .filter(|total| *total > 0)
-        .map(|total| bar_text(palette, bytes, total));
+    let gauge = total.filter(|total| *total > 0).map(|total| (bytes, total));
     let size = match total.filter(|total| *total > 0) {
         Some(total) => ratio_text(bytes, total),
         None => size_text(bytes),
     };
-    layout.line(
-        palette,
-        name,
-        version,
-        gauge.as_deref(),
-        &palette.dim(&size),
-        None,
-    )
+    layout.line(palette, name, version, gauge, &palette.dim(&size), None)
 }
 
 /// Committed success row: check, labels, reserved gauge and ordered columns.
@@ -387,6 +380,16 @@ impl Progress {
 
     /// Put dim error details beneath completed rows with dim red prefixes.
     pub(crate) fn error(&self, text: &str) {
+        self.detail(text, false);
+    }
+
+    /// Keep dim warning details beneath the result without marking it as a failure.
+    pub(crate) fn warning(&self, text: &str) {
+        self.detail(&format!("warning: {text}"), true);
+    }
+
+    /// Preserve completed rows before writing outcome-styled diagnostic lines.
+    fn detail(&self, text: &str, succeeded: bool) {
         if !self.inner.enabled {
             return;
         }
@@ -400,19 +403,29 @@ impl Progress {
         }
         let style = output::BlockStyle {
             colors: self.inner.palette.colors,
-            succeeded: false,
+            succeeded,
             dim_text: true,
         };
+        let columns = self.block_columns();
         self.inner
             .output
             .lock()
             .unwrap_or_else(|error| error.into_inner())
-            .raw(&self.inner.multi, text.as_bytes(), true, style);
+            .raw(&self.inner.multi, text.as_bytes(), true, style, columns);
     }
 
-    /// Keep warning text under the same display owner as mutation results.
-    pub(crate) fn warning(&self, text: &str) {
-        self.message(&format!("warning: {text}"));
+    /// Keep output text within the completed row's content columns.
+    fn block_columns(&self) -> usize {
+        let max_label = self
+            .inner
+            .rows
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .max_label;
+        let columns = max_label.max(LABEL_WIDTH) + GAUGE_SLOT + SIZE_WIDTH;
+        columns
+            .min((self.inner.width)().saturating_sub(output::PREFIX_COLUMNS))
+            .max(1)
     }
 
     /// Capture original operands for contextual reports from a borrowed recipe result.
@@ -532,6 +545,7 @@ impl Progress {
         if output.stdout.tail.is_empty() && output.stderr.tail.is_empty() && !truncated {
             return;
         }
+        let columns = self.block_columns();
         let mut writer = self
             .inner
             .output
@@ -542,8 +556,14 @@ impl Progress {
             succeeded,
             dim_text: succeeded,
         };
-        writer.raw(&self.inner.multi, &output.stdout.tail, false, style);
-        writer.raw(&self.inner.multi, &output.stderr.tail, true, style);
+        writer.raw(
+            &self.inner.multi,
+            &output.stdout.tail,
+            false,
+            style,
+            columns,
+        );
+        writer.raw(&self.inner.multi, &output.stderr.tail, true, style, columns);
         if truncated {
             writer.line(
                 &self.inner.multi,
@@ -553,7 +573,7 @@ impl Progress {
     }
 
     /// Preserve available failure output before rendering the contextual error once.
-    fn operation_error(&self, label: &str, error: &dokan_core::InstallError) {
+    fn operation_error(&self, operand: Option<&str>, error: &dokan_core::InstallError) {
         #[cfg(windows)]
         if let dokan_core::InstallError::PowerShell(error) = error {
             let output = error
@@ -569,7 +589,23 @@ impl Progress {
                 self.process_output(output, false);
             }
         }
-        self.error(&format!("{label}: {error}"));
+        let redundant_operand = match error {
+            dokan_core::InstallError::State(
+                dokan_core::StateError::AlreadyInstalled { name }
+                | dokan_core::StateError::NotInstalled { name }
+                | dokan_core::StateError::Name { name }
+                | dokan_core::StateError::Hooks { name },
+            )
+            | dokan_core::InstallError::Duplicate { name } => {
+                operand.is_some_and(|operand| operand.eq_ignore_ascii_case(name))
+            }
+            _ => false,
+        };
+        if let Some(operand) = operand.filter(|_| !redundant_operand) {
+            self.error(&format!("error: {operand}: {error}"));
+        } else {
+            self.error(&format!("error: {error}"));
+        }
     }
 
     /// Keep output, integrity notices and cache warnings beside their package result.
@@ -843,13 +879,12 @@ impl Progress {
                     existing.files = total;
                 }
                 let width = console::measure_text_width(name);
-                let gauge =
-                    (total > 0).then(|| bar_text(self.inner.palette, worked as u64, total as u64));
+                let gauge = (total > 0).then_some((worked as u64, total as u64));
                 let line = self.layout(width).line(
                     self.inner.palette,
                     name,
                     "",
-                    gauge.as_deref(),
+                    gauge,
                     &self.inner.palette.dim(&text),
                     None,
                 );
@@ -921,6 +956,11 @@ impl Progress {
     /// Clear abandoned rows so committed labels stay aligned across commands.
     pub(crate) fn session(&self) -> Session {
         self.clear();
+        self.inner
+            .output
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .begin_session();
         Session {
             progress: self.clone(),
             started: Instant::now(),
@@ -1206,7 +1246,7 @@ impl Progress {
                 drop(rows);
                 match result {
                     Ok(package) => self.package_report(package),
-                    Err(error) => self.operation_error(&operand, error),
+                    Err(error) => self.operation_error(Some(&operand), error),
                 }
             }
             InstallPackageEvent::Removing { name } => {
@@ -1229,7 +1269,7 @@ impl Progress {
                 match result {
                     Ok(Some(output)) => self.process_output(output, true),
                     Ok(None) => (),
-                    Err(error) => self.operation_error("error", error),
+                    Err(error) => self.operation_error(None, error),
                 }
             }
             InstallPackageEvent::Removed { name } => {
@@ -1337,71 +1377,37 @@ fn hook_label(phase: dokan_core::HookPhase) -> &'static str {
     }
 }
 
-/// Outcomes rendered as final summary lines without changing machine-readable output.
-pub(crate) enum Outcome {
-    /// Success timing with an optional installed package count detail.
-    Done(Option<String>),
-    /// Failure detail replaces the timing line when install outcomes are known.
-    Failed(Option<String>),
-}
-
 pub(crate) struct Session {
     progress: Progress,
     started: Instant,
 }
 
 impl Session {
-    /// Preserve completed rows and report success only when the command succeeded.
-    pub(crate) fn finish(self, succeeded: bool) {
-        self.finish_with(if succeeded {
-            Outcome::Done(None)
-        } else {
-            Outcome::Failed(None)
-        });
-    }
-
     /// Print persistent outcome lines only on interactive stderr.
-    pub(crate) fn finish_with(self, outcome: Outcome) {
+    pub(crate) fn finish_with(self, outcome: Outcome<'_>) {
         self.progress.clear();
         if self.progress.inner.enabled {
             let palette = self.progress.inner.palette;
-            let outcome = if self
-                .progress
-                .inner
-                .output
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .failed()
-            {
-                Outcome::Failed(None)
+            let (reporting_failed, has_content) = {
+                let output = self
+                    .progress
+                    .inner
+                    .output
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner());
+                (output.failed(), output.has_content())
+            };
+            let outcome = if reporting_failed {
+                outcome.reporting_failed()
             } else {
                 outcome
             };
-            match outcome {
-                Outcome::Done(detail) => {
-                    let time =
-                        palette.dim(&format!("in {}", HumanDuration(self.started.elapsed())));
-                    let mut line =
-                        format!("{} {}", palette.wrap(Style::new().green(), "Done"), time);
-                    if let Some(detail) = detail {
-                        line.push_str(&palette.dim(&format!(" ({detail})")));
-                    }
-                    self.progress.message(&line);
-                }
-                Outcome::Failed(Some(summary)) => {
-                    self.progress
-                        .message(&palette.wrap(Style::new().red(), &summary));
-                }
-                Outcome::Failed(None) => {
-                    let time =
-                        palette.dim(&format!("in {}", HumanDuration(self.started.elapsed())));
-                    self.progress.message(&format!(
-                        "{} {}",
-                        palette.wrap(Style::new().red(), "Finished with errors"),
-                        time
-                    ));
-                }
-            }
+            let line = outcome.line(palette, self.started.elapsed());
+            self.progress.message(&if has_content {
+                format!("\n{line}")
+            } else {
+                line
+            });
         }
     }
 }

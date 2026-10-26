@@ -1,5 +1,6 @@
 use super::{
-    BAR_WIDTH, GAUGE_SLOT, LABEL_WIDTH, Palette, SIZE_WIDTH, TIME_WIDTH, label_width, time_text,
+    BAR_WIDTH, GAUGE_SLOT, LABEL_WIDTH, Palette, SIZE_WIDTH, TIME_WIDTH, bar_text, label_width,
+    time_text,
 };
 use std::time::Duration;
 
@@ -22,7 +23,7 @@ impl RowLayout {
         palette: Palette,
         name: &str,
         version: &str,
-        gauge: Option<&str>,
+        gauge: Option<(u64, u64)>,
         detail: &str,
         elapsed: Option<Duration>,
     ) -> String {
@@ -42,15 +43,23 @@ impl RowLayout {
             label
         };
         if grid {
+            let detail_field = SIZE_WIDTH.max(detail_columns);
+            let expansion = if gauge.is_some()
+                && elapsed.is_none()
+                && grid_prefix + SIZE_WIDTH + 2 + TIME_WIDTH <= self.terminal
+            {
+                (2 + TIME_WIDTH).saturating_sub(detail_field - SIZE_WIDTH)
+            } else {
+                0
+            };
             label.push(' ');
-            if let Some(gauge) = gauge {
-                label.push_str(gauge);
+            if let Some((worked, total)) = gauge {
+                label.push_str(&bar_text(palette, worked, total, BAR_WIDTH + expansion));
             } else {
                 label.push_str(&" ".repeat(BAR_WIDTH));
             }
             label.push(' ');
-            let detail_field = SIZE_WIDTH.max(detail_columns);
-            let grid_width = grid_prefix + detail_field;
+            let grid_width = grid_prefix + expansion + detail_field;
             if grid_width <= self.terminal {
                 label.push_str(&" ".repeat(detail_field - detail_columns));
                 label.push_str(detail);

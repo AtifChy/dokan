@@ -1,0 +1,339 @@
+use super::{Palette, sanitize};
+use console::Style;
+use std::time::Duration;
+
+/// Batch actions select wording and units without encoding presentation in callers.
+#[derive(Clone, Copy)]
+pub(crate) enum BatchAction {
+    Install,
+    Remove,
+    UpdateBuckets,
+}
+
+impl BatchAction {
+    /// Keep past tense, infinitive and countable noun together for each action.
+    fn words(self) -> (&'static str, &'static str, &'static str) {
+        match self {
+            Self::Install => ("Installed", "install", "package"),
+            Self::Remove => ("Removed", "remove", "package"),
+            Self::UpdateBuckets => ("Updated", "update", "bucket"),
+        }
+    }
+}
+
+/// Single-bucket changes keep their subject visible on both success and failure.
+#[derive(Clone, Copy)]
+pub(crate) enum BucketChange {
+    Add,
+    Remove,
+}
+
+/// Final outcomes borrow names and receive actual counts from completed command work.
+#[derive(Clone, Copy)]
+pub(crate) enum Outcome<'a> {
+    Batch {
+        action: BatchAction,
+        succeeded: usize,
+        failed: usize,
+    },
+    Bucket {
+        change: BucketChange,
+        name: &'a str,
+        succeeded: bool,
+    },
+    Failed(BatchAction),
+    NoBuckets,
+}
+
+impl Outcome<'_> {
+    /// Reporting failures must not turn completed operations into a success footer.
+    pub(super) fn reporting_failed(self) -> Self {
+        match self {
+            Self::Batch {
+                action, failed: 0, ..
+            } => Self::Failed(action),
+            Self::Bucket { change, name, .. } => Self::Bucket {
+                change,
+                name,
+                succeeded: false,
+            },
+            Self::NoBuckets => Self::Failed(BatchAction::UpdateBuckets),
+            _ => self,
+        }
+    }
+
+    /// Render one compact outcome after all rows and diagnostics have settled.
+    pub(super) fn line(self, palette: Palette, elapsed: Duration) -> String {
+        let elapsed = format!("{:.1}s", elapsed.as_secs_f64());
+        let (wording, failed, partial) = match self {
+            Self::Batch {
+                action,
+                succeeded,
+                failed,
+            } => {
+                let (past, verb, noun) = action.words();
+                let total = succeeded + failed;
+                let subject = format!("{noun}{}", if total == 1 { "" } else { "s" });
+                if failed == 0 {
+                    (format!("{past} {succeeded} {subject}"), false, None)
+                } else if succeeded == 0 {
+                    (format!("Failed to {verb} {failed} {subject}"), true, None)
+                } else {
+                    (
+                        format!("{past} {succeeded} of {total} {subject}"),
+                        true,
+                        Some(failed),
+                    )
+                }
+            }
+            Self::Bucket {
+                change,
+                name,
+                succeeded,
+            } => {
+                let (past, verb) = match change {
+                    BucketChange::Add => ("Added", "add"),
+                    BucketChange::Remove => ("Removed", "remove"),
+                };
+                let name = sanitize(name);
+                let wording = if succeeded {
+                    format!("{past} bucket '{name}'")
+                } else {
+                    format!("Failed to {verb} bucket '{name}'")
+                };
+                (wording, !succeeded, None)
+            }
+            Self::Failed(action) => {
+                let (_, verb, noun) = action.words();
+                (format!("Failed to {verb} {noun}s"), true, None)
+            }
+            Self::NoBuckets => {
+                return format!(
+                    "No managed buckets to update {}",
+                    palette.dim(&format!("({elapsed})"))
+                );
+            }
+        };
+        let style = if failed {
+            Style::new().red()
+        } else {
+            Style::new().green()
+        };
+        let mut line = format!(
+            "{} {}",
+            palette.wrap(style, &wording),
+            palette.dim(&format!("in {elapsed}"))
+        );
+        if let Some(failed) = partial {
+            line.push_str(&palette.wrap(Style::new().red(), &format!(" ({failed} failed)")));
+        }
+        line
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Summary wording covers real counts, partial completion and missing count information.
+    #[test]
+    fn outcomes_render_actions_counts_and_compact_elapsed_time() {
+        let palette = Palette { colors: false };
+        for (outcome, expected) in [
+            (
+                Outcome::Batch {
+                    action: BatchAction::Install,
+                    succeeded: 1,
+                    failed: 0,
+                },
+                "Installed 1 package in 2.4s",
+            ),
+            (
+                Outcome::Batch {
+                    action: BatchAction::Install,
+                    succeeded: 4,
+                    failed: 0,
+                },
+                "Installed 4 packages in 2.4s",
+            ),
+            (
+                Outcome::Batch {
+                    action: BatchAction::Remove,
+                    succeeded: 4,
+                    failed: 0,
+                },
+                "Removed 4 packages in 2.4s",
+            ),
+            (
+                Outcome::Batch {
+                    action: BatchAction::UpdateBuckets,
+                    succeeded: 1,
+                    failed: 0,
+                },
+                "Updated 1 bucket in 2.4s",
+            ),
+            (
+                Outcome::Batch {
+                    action: BatchAction::UpdateBuckets,
+                    succeeded: 2,
+                    failed: 0,
+                },
+                "Updated 2 buckets in 2.4s",
+            ),
+            (
+                Outcome::Batch {
+                    action: BatchAction::Install,
+                    succeeded: 2,
+                    failed: 1,
+                },
+                "Installed 2 of 3 packages in 2.4s (1 failed)",
+            ),
+            (
+                Outcome::Batch {
+                    action: BatchAction::Remove,
+                    succeeded: 1,
+                    failed: 2,
+                },
+                "Removed 1 of 3 packages in 2.4s (2 failed)",
+            ),
+            (
+                Outcome::Batch {
+                    action: BatchAction::UpdateBuckets,
+                    succeeded: 1,
+                    failed: 1,
+                },
+                "Updated 1 of 2 buckets in 2.4s (1 failed)",
+            ),
+            (
+                Outcome::Batch {
+                    action: BatchAction::Install,
+                    succeeded: 0,
+                    failed: 1,
+                },
+                "Failed to install 1 package in 2.4s",
+            ),
+            (
+                Outcome::Batch {
+                    action: BatchAction::Remove,
+                    succeeded: 0,
+                    failed: 4,
+                },
+                "Failed to remove 4 packages in 2.4s",
+            ),
+            (
+                Outcome::Batch {
+                    action: BatchAction::UpdateBuckets,
+                    succeeded: 0,
+                    failed: 2,
+                },
+                "Failed to update 2 buckets in 2.4s",
+            ),
+            (
+                Outcome::Bucket {
+                    change: BucketChange::Add,
+                    name: "extras",
+                    succeeded: true,
+                },
+                "Added bucket 'extras' in 2.4s",
+            ),
+            (
+                Outcome::Bucket {
+                    change: BucketChange::Remove,
+                    name: "extras",
+                    succeeded: true,
+                },
+                "Removed bucket 'extras' in 2.4s",
+            ),
+            (
+                Outcome::Bucket {
+                    change: BucketChange::Add,
+                    name: "extras",
+                    succeeded: false,
+                },
+                "Failed to add bucket 'extras' in 2.4s",
+            ),
+            (
+                Outcome::Bucket {
+                    change: BucketChange::Remove,
+                    name: "extras",
+                    succeeded: false,
+                },
+                "Failed to remove bucket 'extras' in 2.4s",
+            ),
+            (
+                Outcome::Failed(BatchAction::Install),
+                "Failed to install packages in 2.4s",
+            ),
+            (
+                Outcome::Failed(BatchAction::Remove),
+                "Failed to remove packages in 2.4s",
+            ),
+            (
+                Outcome::Failed(BatchAction::UpdateBuckets),
+                "Failed to update buckets in 2.4s",
+            ),
+            (Outcome::NoBuckets, "No managed buckets to update (2.4s)"),
+        ] {
+            let line = outcome.line(palette, Duration::from_millis(2400));
+            assert_eq!(line, expected);
+            assert_eq!(line.lines().count(), 1);
+            assert!(!line.contains("Done") && !line.contains("Retry with"));
+            assert!(!line.contains('\x1b'));
+        }
+    }
+
+    /// Report failures keep their action but cannot claim successful completion.
+    #[test]
+    fn reporting_failure_removes_success_wording() {
+        let palette = Palette { colors: false };
+        let outcome = Outcome::Batch {
+            action: BatchAction::Remove,
+            succeeded: 4,
+            failed: 0,
+        };
+        assert_eq!(
+            outcome.reporting_failed().line(palette, Duration::ZERO),
+            "Failed to remove packages in 0.0s"
+        );
+        let outcome = Outcome::Bucket {
+            change: BucketChange::Add,
+            name: "extras",
+            succeeded: true,
+        };
+        assert_eq!(
+            outcome.reporting_failed().line(palette, Duration::ZERO),
+            "Failed to add bucket 'extras' in 0.0s"
+        );
+    }
+
+    /// Outcome coloring does not bleed into dim elapsed time or omit partial failures.
+    #[test]
+    fn summary_colors_separate_status_from_elapsed_time() {
+        let palette = Palette { colors: true };
+        let success = Outcome::Batch {
+            action: BatchAction::Install,
+            succeeded: 1,
+            failed: 0,
+        }
+        .line(palette, Duration::from_millis(2400));
+        assert!(
+            success.contains("\x1b[32mInstalled 1 package\x1b[0m"),
+            "{success:?}"
+        );
+        assert!(success.contains("\x1b[2min 2.4s\x1b[0m"), "{success:?}");
+        let partial = Outcome::Batch {
+            action: BatchAction::Install,
+            succeeded: 1,
+            failed: 1,
+        }
+        .line(palette, Duration::from_millis(2400));
+        assert!(
+            partial.contains("\x1b[31mInstalled 1 of 2 packages\x1b[0m"),
+            "{partial:?}"
+        );
+        assert!(
+            partial.contains("\x1b[31m (1 failed)\x1b[0m"),
+            "{partial:?}"
+        );
+    }
+}

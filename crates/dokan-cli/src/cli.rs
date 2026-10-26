@@ -92,7 +92,7 @@ pub(crate) enum Command {
     Info(InfoArgs),
     /// Install apps.
     #[command(
-        after_help = "Accepts local JSON files or registered bucket packages. Hooks, shims and other integration remain unsupported and are rejected before download."
+        after_help = "Accepts local JSON files or registered bucket packages. Supports dependency-free portable installs, PowerShell hooks, native EXE/COM shims, persistence and user environment values. Required unsupported features are rejected before download."
     )]
     Install(InstallArgs),
     /// List installed apps.
@@ -273,10 +273,10 @@ pub(crate) struct InfoArgs {
 pub(crate) struct InstallArgs {
     #[arg(required = true, value_name = "APP")]
     pub apps: Vec<OsString>,
-    /// Install globally
+    /// Install globally (pending).
     #[arg(short, long)]
     pub global: bool,
-    /// Skip automatic dependency installation.
+    /// Skip automatic dependency installation (pending).
     #[arg(short, long)]
     pub independent: bool,
     /// Do not use the download cache.
@@ -341,6 +341,7 @@ pub(crate) struct StatusArgs {
 pub(crate) struct UninstallArgs {
     #[arg(required = true, value_name = "APP")]
     pub apps: Vec<OsString>,
+    /// Uninstall globally (pending).
     #[arg(short, long)]
     pub global: bool,
     /// Also remove persistent application data.
