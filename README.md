@@ -34,10 +34,9 @@ The core library also supports explicitly registered local buckets, validated
 bare/qualified package requests, and stable dependency-first graphs with cycle,
 source-conflict, and resource-limit checks. Architecture-specific previews pair
 URLs and optional hashes, preserve extraction settings, and report required
-integration capabilities. The portable executor supports dependency-free recipes
-with owned native EXE/COM `bin` entries. Dependency graph execution and other
-integration actions beyond pre-install, persistence and environment values remain
-pending even though the planner describes their requirements.
+integration capabilities. The portable executor installs explicit dependency
+graphs with owned native EXE/COM commands, all six script phases, persistence
+and user environment values. Broader native integrations remain pending.
 
 `BucketStore` now persists ordered registrations in `state/buckets.json` under an
 explicit caller-supplied root. It registers external local directories by reference, or clones public
@@ -279,13 +278,47 @@ checked caching, ZIP/plain-file staging and journaled directory activation.
 The caller supplies an explicit private root, a Tokio runtime, limits and a
 cancellation token. No core API chooses a global configuration or prints output.
 
-Dependency-free recipes support all six script phases: `pre_install`,
+Recipes with explicit dependencies can use all six script phases: `pre_install`,
 `installer.script`, `post_install`, `pre_uninstall`, `uninstaller.script` and
 `post_uninstall`, alongside native commands, persistence and user env_set.
 Native installer files/arguments, PATH edits, shortcuts and modules remain unsupported. Native EXE/COM `bin` entries support aliases and fixed
 arguments. Required unsupported behavior,
 cookies, installation notes and unknown execution extensions fail before transfer.
 `install_loaded` consumes captured manifests without rereading changed recipe files.
+
+`PortableInstaller::install_requests` accepts `InstallRequest::Package`,
+`Manifest` and boxed `Captured` recipes plus an explicit `LocalRepository`.
+The active CLI uses this dependency-aware path. Existing `install`,
+`install_loaded` and `install_recipes` APIs retain their dependency-free contract.
+The expanded graph is limited by `InstallOptions::max_packages` (64 by default),
+with the existing 16,384-edge resolution limit and artifact/transfer/staging limits.
+Dependencies use normal registered-bucket priority, including dependencies of
+local roots. Suggestions and implicit extraction helpers are not installed.
+
+`InstallBatchReport` separates original request results from unique package
+outcomes in dependency-first order. Duplicate roots share one package outcome.
+An installed dependency is reused when its bucket identity and architecture match,
+regardless of the current recipe version. Older records without bucket identity
+require a matching canonical source path. Reused generations follow their retained
+installed dependency records, not newer bucket recipes. Explicit requests for an
+already-installed package still fail rather than updating it.
+
+Preflight and transfer failures block affected requested closures. Unneeded
+dependencies are not activated. Every transfer settles before installation, and
+independent ready roots continue after another root fails. Successfully installed
+dependencies remain installed if a later package fails or cancellation occurs.
+Checked downloads remain cacheable. Hook changes to planned dependencies are rejected.
+
+Installed records retain validated direct dependency identities. Before hooks or
+activation, dependency generations are checked under the operation lease, which
+remains held through the package lifecycle. Removal checks installed dependents
+before scripts, deletion or purge. Remove dependents first, in command operand
+order. No force removal or automatic dependency cleanup is added.
+Hook workers receive the root's shim directory in their child PATH and committed
+dependency environment values. This does not change the parent shell or persistent
+PATH. CLI output distinguishes reused dependencies from new installations, and
+any failed requested root retains a nonzero exit status. `--independent`, upgrades
+and version constraints remain unsupported.
 
 Install failures identify the requested operand and list the actual unsupported
 manifest fields, such as `app: unsupported features: shortcuts`.

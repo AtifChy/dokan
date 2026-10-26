@@ -7,7 +7,7 @@ use std::{
 };
 
 use dokan_core::{
-    CacheMode, CancellationToken, InstallOptions, InstallStore, PortableInstaller,
+    CacheMode, CancellationToken, InstallOptions, InstallRequest, InstallStore, PortableInstaller,
     SHIM_LAUNCHER_FILE, StateError, VerificationPolicy,
 };
 
@@ -137,6 +137,9 @@ pub(crate) fn install(
         match super::discover::recipe(Some(path.clone()), &app) {
             Ok(recipe) => {
                 progress.register_operand(&recipe.path, &app.display().to_string());
+                if let Ok(canonical) = recipe.path.canonicalize() {
+                    progress.register_operand(&canonical, &app.display().to_string());
+                }
                 labels.push(app);
                 recipes.push(dokan_core::InstallRecipe {
                     path: recipe.path,
@@ -165,6 +168,7 @@ pub(crate) fn install(
         });
     }
 
+    let repository = crate::root::store(Some(path.clone()))?.repository()?;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
@@ -196,7 +200,15 @@ pub(crate) fn install(
             installer.set_phase_observer(phases);
             installer.set_package_observer(packages);
             installer
-                .install_recipes(&root, recipes, &cancel)
+                .install_requests(
+                    &root,
+                    repository,
+                    recipes
+                        .into_iter()
+                        .map(|recipe| InstallRequest::Captured(Box::new(recipe)))
+                        .collect(),
+                    &cancel,
+                )
                 .await
                 .map_err(CliError::from)
         }
@@ -208,7 +220,7 @@ pub(crate) fn install(
         outcome
     });
     let outcome = outcome.and_then(|results| {
-        if results.len() == labels.len() {
+        if results.requests.len() == labels.len() {
             Ok(results)
         } else {
             Err(dokan_core::InstallError::InputState(
@@ -233,9 +245,19 @@ pub(crate) fn install(
     // Finish authorized work before reporting output (including broken pipes).
     let mut stdout = io::stdout();
     let mut stderr = io::stderr();
-    let failures = rejected.len() + results.iter().filter(|item| item.result.is_err()).count();
+    let failures = rejected.len() + results.failed_requests();
     // Preserve actual outcome counts before reporting moves the request lists.
-    let installed = results.iter().filter(|item| item.result.is_ok()).count();
+    let installed = results.installed_count();
+    let reused = results.reused_count();
+    let mut package_labels = std::collections::HashMap::new();
+    for (label, request) in labels.iter().zip(&results.requests) {
+        if let Ok(index) = request {
+            package_labels
+                .entry(*index)
+                .or_insert_with(Vec::new)
+                .push(label.display().to_string());
+        }
+    }
 
     let report = (|| -> io::Result<()> {
         for (app, error) in rejected {
@@ -245,15 +267,38 @@ pub(crate) fn install(
                 writeln!(stderr, "{}: {error}", app.display())?;
             }
         }
-        for (label, result) in labels.into_iter().zip(results) {
+        for (label, request) in labels.iter().zip(results.requests) {
+            if let Err(error) = request {
+                if progress.enabled() {
+                    progress.error(&format!("error: {}: {error}", label.display()));
+                } else {
+                    writeln!(stderr, "{}: {error}", label.display())?;
+                }
+            }
+        }
+        for (index, result) in results.packages.into_iter().enumerate() {
+            let operands = package_labels
+                .remove(&index)
+                .unwrap_or_else(|| match &result.bucket {
+                    Some(bucket) => vec![format!("{bucket}/{}", result.name)],
+                    None => vec![result.name.clone()],
+                });
+            let label = &operands[0];
             if progress.enabled() && progress.was_reported(&result.manifest) {
-                if result.result.is_err() {
-                    tracing::debug!(package = %label.display(), manifest = %dunce::simplified(&result.manifest).display(), "Installation failed");
+                if result.outcome.error().is_some() {
+                    tracing::debug!(package = %label, manifest = %dunce::simplified(&result.manifest).display(), "Installation failed");
                 }
                 continue;
             }
-            match result.result {
-                Ok(package) => {
+            match result.outcome {
+                dokan_core::InstallPackageOutcome::Reused(package) => {
+                    writeln!(
+                        stdout,
+                        "{} {} is already installed",
+                        package.record.name, package.record.version
+                    )?;
+                }
+                dokan_core::InstallPackageOutcome::Installed(package) => {
                     if let Some(output) = &package.script_output {
                         stdout.write_all(&output.stdout.tail)?;
                         stderr.write_all(&output.stderr.tail)?;
@@ -284,13 +329,16 @@ pub(crate) fn install(
                         writeln!(stderr, "warning: {notice}")?
                     }
                 }
-                Err(error) => {
+                dokan_core::InstallPackageOutcome::Failed(error)
+                | dokan_core::InstallPackageOutcome::Blocked(error) => {
                     tracing::debug!(
-                        package = %label.display(),
+                        package = %label,
                         manifest = %dunce::simplified(&result.manifest).display(),
                         "Installation failed"
                     );
-                    writeln!(stderr, "{}: {error}", label.display())?;
+                    for operand in operands {
+                        writeln!(stderr, "{operand}: {error}")?;
+                    }
                 }
             }
         }
@@ -299,9 +347,9 @@ pub(crate) fn install(
     })();
 
     session.finish_with(if report.is_ok() {
-        Outcome::Batch {
-            action: BatchAction::Install,
-            succeeded: installed,
+        Outcome::Install {
+            installed,
+            reused,
             failed: failures,
         }
     } else {

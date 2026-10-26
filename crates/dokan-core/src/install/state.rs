@@ -1,6 +1,8 @@
 use super::StateError;
 use super::fs::{self as owned, directory, error, invalid, metadata};
-use crate::{Architecture, LoadedManifest, StagedPackage, UnverifiedReason};
+use crate::{
+    Architecture, LoadedManifest, PackageId, PackageSpec, StagedPackage, UnverifiedReason,
+};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
@@ -36,6 +38,8 @@ pub struct InstalledRecord {
     pub architecture: Architecture,
     pub source_manifest: PathBuf,
     pub bucket: Option<String>,
+    #[serde(default)]
+    pub dependencies: Vec<PackageId>,
     pub generation: String,
     pub manifest_sha256: String,
     pub unverified_artifacts: Vec<(usize, UnverifiedReason)>,
@@ -66,6 +70,20 @@ pub struct InstallStore {
 pub(super) struct Prepared {
     directory: TempDir,
     record: InstalledRecord,
+    dependencies: Vec<DependencySnapshot>,
+}
+
+#[derive(Clone)]
+pub(super) struct DependencySnapshot {
+    pub id: PackageId,
+    pub generation: String,
+    pub source: PathBuf,
+}
+
+#[derive(Default, Clone, Copy)]
+pub(super) struct InstallContext<'a> {
+    pub bucket: Option<&'a str>,
+    pub dependencies: &'a [DependencySnapshot],
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
@@ -153,6 +171,21 @@ fn validate_record(
         || record.name != expected
         || name(&record.name)? != record.name
         || !generation(&record.generation)
+        || record
+            .bucket
+            .as_ref()
+            .is_some_and(|b| !crate::package::valid_component(b) || *b != b.to_ascii_lowercase())
+        || record.dependencies.len() > 64
+        || record.dependencies.iter().enumerate().any(|(i, id)| {
+            !crate::package::valid_component(id.name())
+                || !crate::package::valid_component(id.bucket())
+                || id.name() != id.name().to_ascii_lowercase()
+                || id.bucket() != id.bucket().to_ascii_lowercase()
+                || id.name() == record.name
+                || record.dependencies[..i]
+                    .iter()
+                    .any(|d| d.name() == id.name())
+        })
         || record.unverified_artifacts.len() > 64
         || !super::shims::validate(&record.shims)
         || !super::persist::valid(&record.persistence)
@@ -401,6 +434,40 @@ impl InstallStore {
         if owned::digest(&manifest) != record.manifest_sha256 {
             return Err(invalid(&path, "installed manifest fingerprint mismatch"));
         }
+        let loaded = LoadedManifest::from_slice(expected, &manifest).map_err(|source| {
+            StateError::Manifest {
+                path: base.join(MANIFEST_FILE),
+                source: Box::new(source),
+            }
+        })?;
+        let declared = loaded
+            .manifest()
+            .depends
+            .as_ref()
+            .map_or(&[][..], |d| d.as_slice())
+            .iter()
+            .map(|s| s.parse::<PackageSpec>())
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|source| StateError::Manifest {
+                path: base.join(MANIFEST_FILE),
+                source: Box::new(source),
+            })?;
+        let matches = |spec: &PackageSpec, id: &PackageId| {
+            spec.name() == id.name() && spec.bucket().is_none_or(|bucket| bucket == id.bucket())
+        };
+        if declared
+            .iter()
+            .any(|s| !record.dependencies.iter().any(|id| matches(s, id)))
+            || record
+                .dependencies
+                .iter()
+                .any(|id| !declared.iter().any(|s| matches(s, id)))
+        {
+            return Err(invalid(
+                &path,
+                "installed dependency ownership differs from the recipe",
+            ));
+        }
         Ok(InstalledPackage {
             record,
             prefix: base.join(PAYLOAD_DIR),
@@ -538,6 +605,7 @@ impl InstallStore {
                 if package.record.generation != journal.generation {
                     return Err(invalid(base, "installation generation mismatch"));
                 }
+                self.check_record_dependencies(&package.record)?;
                 if t {
                     owned::tree(&transaction, false)?;
                     owned::ensure_directory(&active)?;
@@ -691,6 +759,11 @@ impl InstallStore {
         let _guard = self.lock()?;
         owned::recover_metadata(&self.work())?;
         self.recover_locked()?;
+        self.list_locked()
+    }
+
+    /// Inspect bounded installed records while the caller owns both store leases.
+    fn list_locked(&self) -> Result<Vec<InstalledPackage>, StateError> {
         let apps = self.apps();
         let mut packages = Vec::new();
         for entry in
@@ -711,6 +784,103 @@ impl InstallStore {
         }
         packages.sort_by(|a, b| a.record.name.cmp(&b.record.name));
         Ok(packages)
+    }
+
+    /// Refuse removal before scripts or native changes when another record needs this name.
+    fn check_dependents(&self, package: &str) -> Result<(), StateError> {
+        let dependents: Vec<_> = self
+            .list_locked()?
+            .into_iter()
+            .filter(|p| {
+                p.record.name != package
+                    && p.record.dependencies.iter().any(|id| id.name() == package)
+            })
+            .map(|p| p.record.name)
+            .collect();
+        if !dependents.is_empty() {
+            return Err(StateError::RequiredBy {
+                name: package.to_owned(),
+                dependents,
+            });
+        }
+        Ok(())
+    }
+
+    /// Revalidate admission snapshots under the operation lease before dependent execution.
+    fn check_dependencies(
+        &self,
+        dependencies: &[DependencySnapshot],
+        architecture: Architecture,
+    ) -> Result<(), StateError> {
+        for dependency in dependencies {
+            let path = self.apps().join(dependency.id.name());
+            if metadata(&path)?.is_none() {
+                return Err(StateError::DependencyChanged {
+                    name: dependency.id.to_string(),
+                });
+            }
+            let package = self.read_package(&path, dependency.id.name())?;
+            let record = &package.record;
+            if record.generation != dependency.generation
+                || record.architecture != architecture
+                || record.source_manifest != dependency.source
+                || record
+                    .bucket
+                    .as_deref()
+                    .is_some_and(|b| b != dependency.id.bucket())
+            {
+                return Err(StateError::DependencyChanged {
+                    name: dependency.id.to_string(),
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// Recovery validates recorded prerequisites without consulting a live source repository.
+    fn check_record_dependencies(&self, record: &InstalledRecord) -> Result<(), StateError> {
+        for id in &record.dependencies {
+            let path = self.apps().join(id.name());
+            if metadata(&path)?.is_none() {
+                return Err(StateError::DependencyChanged {
+                    name: id.to_string(),
+                });
+            }
+            let package = self.read_package(&path, id.name())?;
+            if package.record.architecture != record.architecture
+                || package
+                    .record
+                    .bucket
+                    .as_deref()
+                    .is_some_and(|b| b != id.bucket())
+            {
+                return Err(StateError::DependencyChanged {
+                    name: id.to_string(),
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// Attach source and dependency metadata to a private preparation before intent is published.
+    pub(super) fn contextualize(
+        &self,
+        prepared: &mut Prepared,
+        context: InstallContext<'_>,
+    ) -> Result<(), StateError> {
+        prepared.record.bucket = context.bucket.map(str::to_owned);
+        prepared.record.dependencies = context.dependencies.iter().map(|d| d.id.clone()).collect();
+        prepared.dependencies = context.dependencies.to_vec();
+        let path = prepared.directory.path().join(RECORD_FILE);
+        validate_record(&prepared.record, &prepared.record.name, &path)?;
+        let bytes = serde_json::to_vec(&prepared.record).map_err(|source| StateError::Json {
+            path: path.clone(),
+            source,
+        })?;
+        if bytes.len() as u64 > RECORD_LIMIT {
+            return Err(invalid(&path, "installed record too large"));
+        }
+        owned::replace_bytes(&path, &bytes, &self.work())
     }
 
     /// Prepare immutable generation metadata and native commands outside the writer lock.
@@ -753,6 +923,7 @@ impl InstallStore {
             architecture,
             source_manifest: source,
             bucket: None,
+            dependencies: Vec::new(),
             generation,
             manifest_sha256: owned::digest(&captured),
             unverified_artifacts,
@@ -792,7 +963,11 @@ impl InstallStore {
             .map_err(|source| error("prepare payload", directory.path(), source))?;
         // Payload files and metadata are synced outside the activation lock.
         owned::tree(directory.path(), true)?;
-        Ok(Prepared { directory, record })
+        Ok(Prepared {
+            directory,
+            record,
+            dependencies: Vec::new(),
+        })
     }
     /// Prepare native portable metadata without a script phase.
     pub(super) fn prepare(
@@ -806,6 +981,7 @@ impl InstallStore {
         self.prepare_inner(stage, manifest, source, architecture, launcher, false)
     }
     /// Keep payload paths stable during scripts and commit native effects only after teardown.
+    #[cfg(test)]
     pub(super) fn begin_lifecycle(
         &self,
         stage: StagedPackage,
@@ -813,11 +989,31 @@ impl InstallStore {
         source: PathBuf,
         architecture: Architecture,
     ) -> Result<(File, InstalledRecord, PathBuf), StateError> {
+        self.begin_lifecycle_context(
+            stage,
+            manifest,
+            source,
+            architecture,
+            InstallContext::default(),
+        )
+    }
+
+    /// Bind dependency ownership before any script or current-link publication.
+    pub(super) fn begin_lifecycle_context(
+        &self,
+        stage: StagedPackage,
+        manifest: &LoadedManifest,
+        source: PathBuf,
+        architecture: Architecture,
+        context: InstallContext<'_>,
+    ) -> Result<(File, InstalledRecord, PathBuf), StateError> {
         let operation = self.operation_lock()?;
         owned::ensure_directory(&self.persist())?;
-        let prepared = self.prepare_inner(stage, manifest, source, architecture, None, true)?;
+        let mut prepared = self.prepare_inner(stage, manifest, source, architecture, None, true)?;
+        self.contextualize(&mut prepared, context)?;
         let _writer = self.lock()?;
         self.recover_locked()?;
+        self.check_dependencies(&prepared.dependencies, architecture)?;
         let record = prepared.record;
         let active = self.apps().join(&record.name);
         if metadata(&active)?.is_some() {
@@ -1119,6 +1315,7 @@ impl InstallStore {
         let _guard = self.lock()?;
         owned::recover_metadata(&self.work())?;
         self.recover_locked()?;
+        self.check_dependencies(&prepared.dependencies, prepared.record.architecture)?;
         if prepared.directory.path().parent() != Some(self.transactions().as_path()) {
             return Err(invalid(
                 prepared.directory.path(),
@@ -1179,6 +1376,7 @@ impl InstallStore {
             return Err(StateError::NotInstalled { name: package });
         }
         let installed = self.read_package(&active, &package)?;
+        self.check_dependents(&package)?;
         let manifest = self.installed_manifest(&installed)?;
         tracing::info!(package = %package, "Removing package");
         let links = super::persist::links(
@@ -1270,6 +1468,7 @@ impl InstallStore {
             return Err(StateError::NotInstalled { name: package });
         }
         let installed = self.read_package(&active, &package)?;
+        self.check_dependents(&package)?;
         let manifest = self.installed_manifest(&installed)?;
         if super::lifecycle::has_uninstall_hooks(&manifest, installed.record.architecture) {
             return Err(StateError::Hooks { name: package });

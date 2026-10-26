@@ -40,8 +40,9 @@ pub use download::{
 pub use download_source::{DownloadSource, DownloadSourceError};
 pub use error::Error;
 pub use install::{
-    EnvironmentChange, InstallError, InstallOptions, InstallPackageEvent, InstallPackageObserver,
-    InstallPhase, InstallPhaseObserver, InstallRecipe, InstallStore, InstalledPackage,
+    EnvironmentChange, InstallBatchReport, InstallError, InstallOptions, InstallPackageEvent,
+    InstallPackageObserver, InstallPackageOutcome, InstallPackageResult, InstallPhase,
+    InstallPhaseObserver, InstallRecipe, InstallRequest, InstallStore, InstalledPackage,
     InstalledRecord, InstalledShim, PackageInstallResult, PersistKind, PersistMapping,
     PortableInstaller, SHIM_CONFIG_LIMIT, SHIM_LAUNCHER_FILE, ShimConfig, StateError,
     UserEnvironment,

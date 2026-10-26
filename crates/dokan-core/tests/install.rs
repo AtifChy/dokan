@@ -1100,6 +1100,7 @@ async fn all_hook_phases_observe_scoop_order_and_share_operation_sessions() {
             Arc::new(move |event| {
                 use dokan_core::InstallPackageEvent as Event;
                 let marker = match event {
+                    Event::Reused { .. } => panic!("fixture does not reuse dependencies"),
                     Event::Fetched { .. } => "fetched".to_owned(),
                     Event::Installing { .. } => "installing".to_owned(),
                     Event::Hook { phase, running, .. } => format!("hook:{phase:?}:{running}"),

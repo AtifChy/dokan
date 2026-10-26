@@ -38,6 +38,144 @@ fn interrupt() -> StateError {
     )
 }
 
+/// Prepare a dependent with a captured prerequisite generation and a retained source identity.
+fn prepared_dependent(root: &InstallStore, dependency: &InstalledPackage) -> Prepared {
+    let manifest = LoadedManifest::from_slice("dependent", br#"{"version":"opaque","url":"https://example.test/data.txt","depends":"main/dependency"}"#).unwrap();
+    let path = root.work().join("dependency-input");
+    fs::write(&path, b"data").unwrap();
+    let stage = stage_package(
+        &manifest.plan(Architecture::X64).unwrap(),
+        vec![File::open(path).unwrap()],
+        &root.work(),
+        StagingLimits::default(),
+        &CancellationToken::new(),
+    )
+    .unwrap();
+    let mut prepared = root
+        .prepare(
+            stage,
+            &manifest,
+            PathBuf::from("dependent.json"),
+            Architecture::X64,
+            None,
+        )
+        .unwrap();
+    root.contextualize(
+        &mut prepared,
+        InstallContext {
+            bucket: Some("main"),
+            dependencies: &[DependencySnapshot {
+                id: PackageId {
+                    bucket: "main".into(),
+                    name: "dependency".into(),
+                },
+                generation: dependency.record.generation.clone(),
+                source: dependency.record.source_manifest.clone(),
+            }],
+        },
+    )
+    .unwrap();
+    prepared
+}
+
+/// Replacing a prerequisite generation invalidates a preparation before it publishes intent.
+#[test]
+fn dependency_generation_replacement_blocks_prepared_activation() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = InstallStore::initialize(directory.path()).unwrap();
+    let mut first = prepared(&root, "dependency");
+    root.contextualize(
+        &mut first,
+        InstallContext {
+            bucket: Some("main"),
+            dependencies: &[],
+        },
+    )
+    .unwrap();
+    let dependency = root.activate(first).unwrap();
+    let parent = prepared_dependent(&root, &dependency);
+    root.uninstall("dependency").unwrap();
+    let mut second = prepared(&root, "dependency");
+    root.contextualize(
+        &mut second,
+        InstallContext {
+            bucket: Some("main"),
+            dependencies: &[],
+        },
+    )
+    .unwrap();
+    let replacement = root.activate(second).unwrap();
+    assert_ne!(dependency.record.generation, replacement.record.generation);
+    assert!(matches!(
+        root.activate(parent),
+        Err(StateError::DependencyChanged { .. })
+    ));
+    assert!(root.find("dependent").unwrap().is_none());
+    assert!(!root.journal().exists());
+}
+
+/// A dependent crash at each publication boundary retains its edges and protects the prerequisite after recovery.
+#[test]
+fn dependency_ownership_recovers_after_abrupt_activation_exit() {
+    const ROOT: &str = "DOKAN_DEPENDENCY_CRASH_ROOT";
+    const POINT: &str = "DOKAN_DEPENDENCY_CRASH_POINT";
+    if let Some(directory) = std::env::var_os(ROOT) {
+        let root = InstallStore::open(Path::new(&directory)).unwrap();
+        let dependency = root.find("dependency").unwrap().unwrap();
+        let stop = std::env::var(POINT).unwrap();
+        root.activate_with(prepared_dependent(&root, &dependency), |point| {
+            if format!("{point:?}") == stop {
+                std::process::exit(76);
+            }
+            Ok(())
+        })
+        .unwrap();
+        panic!("fixture did not reach the requested boundary");
+    }
+    let module = module_path!().split_once("::").unwrap().1;
+    let test = format!("{module}::dependency_ownership_recovers_after_abrupt_activation_exit");
+    for point in [
+        Boundary::InstallIntent,
+        Boundary::InstallRenamed,
+        Boundary::InstallLinked,
+        Boundary::InstallShimsPublished,
+        Boundary::InstallEnvironmentApplied,
+        Boundary::InstallPersistenceApplied,
+    ] {
+        let directory = tempfile::tempdir().unwrap();
+        let root = InstallStore::initialize(directory.path()).unwrap();
+        let mut dependency = prepared(&root, "dependency");
+        root.contextualize(
+            &mut dependency,
+            InstallContext {
+                bucket: Some("main"),
+                dependencies: &[],
+            },
+        )
+        .unwrap();
+        root.activate(dependency).unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", &test, "--nocapture"])
+            .env(ROOT, directory.path())
+            .env(POINT, format!("{point:?}"))
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(76), "{output:?}");
+        assert!(root.recover().unwrap());
+        assert!(!root.recover().unwrap());
+        assert_eq!(
+            root.find("dependent").unwrap().unwrap().record.dependencies[0].to_string(),
+            "main/dependency"
+        );
+        assert!(matches!(
+            root.uninstall("dependency"),
+            Err(StateError::RequiredBy { .. })
+        ));
+        root.uninstall("dependent").unwrap();
+        root.uninstall("dependency").unwrap();
+    }
+}
+
 /// Prepare native command metadata without running the inert launcher fixture.
 #[cfg(windows)]
 fn prepared_commands(root: &InstallStore, name: &str) -> Prepared {

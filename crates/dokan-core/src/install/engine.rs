@@ -84,6 +84,10 @@ pub enum InstallError {
     Cancelled,
     #[error("installation input state is inconsistent: {0}")]
     InputState(&'static str),
+    #[error("blocked by '{package}'")]
+    Blocked { package: String },
+    #[error("installed dependency '{name}' has a different source or architecture")]
+    DependencyMismatch { name: String },
 }
 
 #[derive(Debug)]
@@ -99,12 +103,14 @@ impl InstallError {
             Self::Cancelled => Some("cancelled"),
             Self::Download { source, .. } => Some(source.progress_reason()),
             Self::DownloadSetup(_) => Some("setup error"),
+            Self::Blocked { .. } => Some("blocked"),
             _ => None,
         }
     }
 }
 
 /// A captured manifest and its source context, supplied by the resolver.
+#[derive(Debug)]
 pub struct InstallRecipe {
     pub path: PathBuf,
     pub manifest: LoadedManifest,
@@ -134,27 +140,33 @@ enum Input {
     Downloaded(DownloadedArtifact),
 }
 
-enum Source {
+pub(super) enum Source {
     File(PathBuf),
     Loaded(PathBuf, Box<LoadedManifest>, Option<String>),
+    Unavailable(PathBuf),
 }
 
 impl Source {
     fn path(&self) -> &PathBuf {
         match self {
-            Self::File(path) | Self::Loaded(path, _, _) => path,
+            Self::File(path) | Self::Loaded(path, _, _) | Self::Unavailable(path) => path,
         }
     }
     fn load(self) -> Result<(LoadedManifest, Option<String>), crate::Error> {
         match self {
             Self::File(path) => LoadedManifest::from_path(&path).map(|loaded| (loaded, None)),
             Self::Loaded(_, manifest, bucket) => Ok((*manifest, bucket)),
+            Self::Unavailable(_) => unreachable!("graph placeholders have a prior outcome"),
         }
     }
 }
 
 /// Identify unsupported fields from the selected architecture without evaluating recipe data.
-fn unsupported_fields(loaded: &LoadedManifest, plan: &InstallPlan<'_>) -> Vec<String> {
+fn unsupported_fields(
+    loaded: &LoadedManifest,
+    plan: &InstallPlan<'_>,
+    dependencies: bool,
+) -> Vec<String> {
     let manifest = loaded.manifest();
     let root = &manifest.installation;
     let overrides = manifest.architecture.get(&plan.architecture);
@@ -162,7 +174,7 @@ fn unsupported_fields(loaded: &LoadedManifest, plan: &InstallPlan<'_>) -> Vec<St
         overrides.is_some_and(select) || select(root)
     };
     let mut fields: Vec<_> = [
-        ("depends", !plan.dependencies.is_empty()),
+        ("depends", !dependencies && !plan.dependencies.is_empty()),
         (
             "installer",
             overrides
@@ -211,6 +223,7 @@ fn unsupported_fields(loaded: &LoadedManifest, plan: &InstallPlan<'_>) -> Vec<St
 pub(super) fn supported(
     loaded: &LoadedManifest,
     plan: &InstallPlan<'_>,
+    dependencies: bool,
 ) -> Result<(), InstallError> {
     if !crate::package::valid_component(loaded.name()) {
         return Err(StateError::Name {
@@ -218,7 +231,7 @@ pub(super) fn supported(
         }
         .into());
     }
-    let fields = unsupported_fields(loaded, plan);
+    let fields = unsupported_fields(loaded, plan, dependencies);
     if !fields.is_empty() {
         return Err(InstallError::UnsupportedFeatures { fields });
     }
@@ -406,13 +419,74 @@ impl PortableInstaller {
         manifests: Vec<Source>,
         cancel: &CancellationToken,
     ) -> Result<Vec<PackageInstallResult>, InstallError> {
+        self.run_sources(root, manifests, cancel, None)
+            .await
+            .map(|(results, _)| results)
+    }
+
+    /// Resolve explicit requests on a blocking worker and execute only ready dependency closures.
+    pub async fn install_requests(
+        &mut self,
+        root: &InstallStore,
+        repository: crate::LocalRepository,
+        requests: Vec<super::InstallRequest>,
+        cancel: &CancellationToken,
+    ) -> Result<super::InstallBatchReport, InstallError> {
+        if requests.len() > self.options.max_packages {
+            return Err(InstallError::Options {
+                reason: "request count exceeds the batch limit",
+            });
+        }
+        tracing::info!(
+            requests = requests.len(),
+            "Resolving installation dependencies"
+        );
+        let store = root.clone();
+        let worker_cancel = cancel.clone();
+        let architecture = self.options.architecture;
+        let limit = self.options.max_packages;
+        let span = tracing::Span::current();
+        let dispatch = tracing::dispatcher::get_default(Clone::clone);
+        let (sources, graph) = tokio::task::spawn_blocking(move || {
+            let _subscriber = tracing::dispatcher::set_default(&dispatch);
+            let _span = span.enter();
+            super::graph::resolve(
+                &store,
+                repository,
+                requests,
+                architecture,
+                limit,
+                &worker_cancel,
+            )
+        })
+        .await??;
+        let (results, graph) = self.run_sources(root, sources, cancel, Some(graph)).await?;
+        Ok(graph
+            .ok_or(InstallError::InputState("missing dependency graph"))?
+            .report(results))
+    }
+
+    /// Share transfer, cache and staging ownership between legacy and dependency-aware callers.
+    async fn run_sources(
+        &mut self,
+        root: &InstallStore,
+        manifests: Vec<Source>,
+        cancel: &CancellationToken,
+        graph: Option<super::graph::ExecutionGraph>,
+    ) -> Result<
+        (
+            Vec<PackageInstallResult>,
+            Option<super::graph::ExecutionGraph>,
+        ),
+        InstallError,
+    > {
         if manifests.len() > self.options.max_packages {
             return Err(InstallError::Options {
                 reason: "package count exceeds the batch limit",
             });
         }
         if manifests.is_empty() {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), graph));
         }
         self.notify_phase(crate::InstallPhase::Preparing);
         let options = self.options.clone();
@@ -421,7 +495,7 @@ impl PortableInstaller {
         // Blocking workers do not inherit the caller's scoped subscriber or span.
         let worker_span = tracing::Span::current();
         let dispatch = tracing::dispatcher::get_default(Clone::clone);
-        let (mut pending, cache, initial) = tokio::task::spawn_blocking(move || {
+        let (mut pending, cache, mut initial, mut graph) = tokio::task::spawn_blocking(move || {
             let _subscriber = tracing::dispatcher::set_default(&dispatch);
             let _span = worker_span.enter();
             tracing::info!("Preparing installation");
@@ -429,8 +503,21 @@ impl PortableInstaller {
             let mut names = std::collections::HashSet::new();
             let mut initial = Vec::new();
             let mut pending = Vec::new();
-            for source in manifests {
+            let mut graph = graph;
+            for (index, source) in manifests.into_iter().enumerate() {
                 let path = source.path().to_owned();
+                if let Some(graph) = &mut graph {
+                    if let Some(error) = graph.errors[index].take() {
+                        initial.push((path, Some(error)));
+                        pending.push(None);
+                        continue;
+                    }
+                    if graph.reused[index].is_some() {
+                        initial.push((path, None));
+                        pending.push(None);
+                        continue;
+                    }
+                }
                 let item = (|| {
                     if worker_cancel.is_cancelled() {
                         return Err(InstallError::Cancelled);
@@ -444,7 +531,7 @@ impl PortableInstaller {
                     let plan = loaded
                         .plan_with_policy(options.architecture, options.verification)
                         .map_err(|error| InstallError::Manifest(Box::new(error)))?;
-                    supported(&loaded, &plan)?;
+                    supported(&loaded, &plan, graph.is_some())?;
                     super::persist::requested(&loaded)?;
                     let root_fields = &loaded.manifest().installation;
                     let selected = loaded.manifest().architecture.get(&options.architecture);
@@ -523,6 +610,7 @@ impl PortableInstaller {
                     }
                 }
             }
+            prune(&graph, &mut initial, &mut pending);
             let mut cache = None;
             if options.cache != CacheMode::Bypass && pending.iter().any(Option::is_some) {
                 match ArtifactCache::open(
@@ -569,7 +657,7 @@ impl PortableInstaller {
                     }
                 }
             }
-            Ok::<_, InstallError>((pending, cache, initial))
+            Ok::<_, InstallError>((pending, cache, initial, graph))
         })
         .await??;
 
@@ -690,23 +778,91 @@ impl PortableInstaller {
                     }
                 }
             }
-            let mut outcomes = Vec::new();
-            for ((path, initial_error), item) in initial.into_iter().zip(pending) {
-                let name = package_observer
-                    .as_ref()
-                    .and(item.as_ref())
-                    .map(|item| item.loaded.name().to_owned());
+            prune(&graph, &mut initial, &mut pending);
+            let mut outcomes: Vec<PackageInstallResult> = Vec::new();
+            let mut failed: Vec<bool> = initial
+                .iter()
+                .zip(&pending)
+                .map(|((_, error), item)| {
+                    error.is_some() || item.as_ref().is_some_and(|p| p.failure.is_some())
+                })
+                .collect();
+            for (index, ((path, initial_error), item)) in
+                initial.into_iter().zip(pending).enumerate()
+            {
+                let reused = graph.as_mut().and_then(|g| g.reused[index].take());
+                let is_reused = reused.is_some() && initial_error.is_none();
+                let name = if package_observer.is_some() {
+                    graph
+                        .as_ref()
+                        .map(|g| g.metadata[index].name.clone())
+                        .or_else(|| item.as_ref().map(|item| item.loaded.name().to_owned()))
+                } else {
+                    None
+                };
                 let notify = |event: crate::InstallPackageEvent<'_>| {
                     if let Some(observer) = &package_observer {
                         observer(event);
                     }
                 };
-                if let Some(name) = &name {
+                if let Some(name) = &name
+                    && !is_reused
+                {
                     notify(crate::InstallPackageEvent::Installing { name });
                 }
                 let result = (|| {
                     if let Some(error) = initial_error {
                         return Err(error);
+                    }
+                    let mut item = item;
+                    if let Some(error) = item.as_mut().and_then(|p| p.failure.take()) {
+                        return Err(error);
+                    }
+                    let mut dependencies = Vec::new();
+                    if let Some(graph) = &graph {
+                        if !graph.needed(&failed)[index] {
+                            return Err(InstallError::Blocked {
+                                package: graph.blocker(index, &failed),
+                            });
+                        }
+                        for &dependency in &graph.metadata[index].dependencies {
+                            let package = outcomes
+                                .get(dependency)
+                                .and_then(|result| result.result.as_ref().ok())
+                                .ok_or_else(|| InstallError::Blocked {
+                                    package: graph.metadata[dependency].name.clone(),
+                                })?;
+                            dependencies.push(super::state::DependencySnapshot {
+                                id: crate::PackageId {
+                                    name: graph.metadata[dependency].name.clone(),
+                                    bucket: graph.metadata[dependency].bucket.clone().ok_or(
+                                        InstallError::InputState(
+                                            "dependency has no bucket identity",
+                                        ),
+                                    )?,
+                                },
+                                generation: package.record.generation.clone(),
+                                source: package.record.source_manifest.clone(),
+                            });
+                        }
+                    }
+                    if let Some(package) = reused {
+                        if cancel.is_cancelled() {
+                            return Err(InstallError::Cancelled);
+                        }
+                        let current = root.find(&package.record.name)?.ok_or_else(|| {
+                            StateError::DependencyChanged {
+                                name: package.record.name.clone(),
+                            }
+                        })?;
+                        if current.record.generation != package.record.generation {
+                            return Err(StateError::DependencyChanged {
+                                name: package.record.name.clone(),
+                            }
+                            .into());
+                        }
+                        inherit_environment(&mut options, &current, true)?;
+                        return Ok(current);
                     }
                     let mut item =
                         item.ok_or(InstallError::InputState("missing preflight result"))?;
@@ -764,63 +920,173 @@ impl PortableInstaller {
                             super::lifecycle::LifecycleOptions {
                                 options: &options,
                                 observer: package_observer.as_ref(),
+                                dependencies: &dependencies,
                             },
                             &cancel,
                         ))?
                     } else {
-                        let prepared = root.prepare(
+                        let mut prepared = root.prepare(
                             stage,
                             &item.loaded,
                             item.source,
                             options.architecture,
                             options.shim_launcher.as_deref(),
                         )?;
+                        root.contextualize(
+                            &mut prepared,
+                            super::state::InstallContext {
+                                bucket: item.bucket.as_deref(),
+                                dependencies: &dependencies,
+                            },
+                        )?;
                         if cancel.is_cancelled() {
                             return Err(InstallError::Cancelled);
                         }
                         root.activate(prepared)?
                     };
-                    for change in &installed.record.environment {
-                        options.environment.retain(|(name, _)| {
-                            !name.to_string_lossy().eq_ignore_ascii_case(&change.name)
-                        });
-                        if !change.value.is_empty() {
-                            options
-                                .environment
-                                .push((change.name.clone().into(), change.value.clone().into()));
-                        }
-                    }
+                    inherit_environment(&mut options, &installed, false)?;
                     installed.notices.append(&mut item.notices);
                     Ok(installed)
                 })();
-                notify(crate::InstallPackageEvent::Report {
-                    manifest: &path,
-                    result: &result,
-                });
+                if is_reused && let Ok(package) = &result {
+                    notify(crate::InstallPackageEvent::Reused {
+                        name: &package.record.name,
+                        version: &package.record.version,
+                        manifest: &path,
+                    });
+                } else {
+                    notify(crate::InstallPackageEvent::Report {
+                        manifest: &path,
+                        result: &result,
+                    });
+                }
                 if let Some(name) = &name {
                     match &result {
-                        Ok(_) => notify(crate::InstallPackageEvent::Installed { name }),
+                        Ok(_) if !is_reused => {
+                            notify(crate::InstallPackageEvent::Installed { name })
+                        }
+                        Ok(_) => (),
                         Err(error) => notify(crate::InstallPackageEvent::Failed {
                             name,
                             reason: error.progress_reason(),
                         }),
                     }
                 }
+                failed[index] = result.is_err();
                 outcomes.push(PackageInstallResult {
                     manifest: path,
                     result,
                 });
             }
             if tracing::enabled!(tracing::Level::INFO) {
-                let succeeded = outcomes.iter().filter(|item| item.result.is_ok()).count();
+                let succeeded = outcomes
+                    .iter()
+                    .enumerate()
+                    .filter(|(index, item)| {
+                        item.result.is_ok() && graph.as_ref().is_none_or(|g| !g.is_reused(*index))
+                    })
+                    .count();
+                let reused = outcomes
+                    .iter()
+                    .enumerate()
+                    .filter(|(index, item)| {
+                        item.result.is_ok() && graph.as_ref().is_some_and(|g| g.is_reused(*index))
+                    })
+                    .count();
                 tracing::info!(
                     succeeded,
-                    failed = outcomes.len() - succeeded,
+                    reused,
+                    failed = outcomes.iter().filter(|item| item.result.is_err()).count(),
                     "Installation finished"
                 );
             }
-            Ok::<_, InstallError>(outcomes)
+            Ok::<_, InstallError>((outcomes, graph))
         })
         .await?
     }
+}
+
+/// Remove transfers and activation work that cannot contribute to a ready requested root.
+fn prune(
+    graph: &Option<super::graph::ExecutionGraph>,
+    initial: &mut [(PathBuf, Option<InstallError>)],
+    pending: &mut [Option<Pending>],
+) {
+    let Some(graph) = graph else {
+        return;
+    };
+    let mut failed: Vec<_> = initial
+        .iter()
+        .zip(pending.iter())
+        .map(|((_, error), item)| {
+            error.is_some() || item.as_ref().is_some_and(|p| p.failure.is_some())
+        })
+        .collect();
+    for _ in 0..failed.len() {
+        let mut changed = false;
+        for (index, meta) in graph.metadata.iter().enumerate() {
+            if !failed[index] && meta.dependencies.iter().any(|&i| failed[i]) {
+                failed[index] = true;
+                changed = true;
+                initial[index].1 = Some(InstallError::Blocked {
+                    package: graph.blocker(index, &failed),
+                });
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    let needed = graph.needed(&failed);
+    for index in 0..pending.len() {
+        if !needed[index] {
+            if initial[index].1.is_none()
+                && pending[index].as_ref().is_none_or(|p| p.failure.is_none())
+            {
+                initial[index].1 = Some(InstallError::Blocked {
+                    package: graph.blocker(index, &failed),
+                });
+            }
+            if pending[index].as_ref().is_some_and(|p| p.failure.is_none()) {
+                pending[index] = None;
+            }
+        }
+    }
+}
+
+/// Reflect committed registry values in later child sessions without mutating this process.
+fn inherit_environment(
+    options: &mut InstallOptions,
+    package: &InstalledPackage,
+    reused: bool,
+) -> Result<(), InstallError> {
+    #[cfg(windows)]
+    let patch = package
+        .record
+        .environment_target
+        .as_ref()
+        .filter(|_| reused)
+        .map(|target| target.process_patch(&package.record.environment))
+        .transpose()?;
+    for change in &package.record.environment {
+        options
+            .environment
+            .retain(|(name, _)| !name.to_string_lossy().eq_ignore_ascii_case(&change.name));
+        #[cfg(windows)]
+        let value = patch
+            .as_ref()
+            .and_then(|p| p.get(&change.name))
+            .map(|v| v.as_deref())
+            .unwrap_or(Some(change.value.as_str()));
+        #[cfg(not(windows))]
+        let _ = reused;
+        #[cfg(not(windows))]
+        let value = Some(change.value.as_str());
+        if let Some(value) = value.filter(|v| !v.is_empty()) {
+            options
+                .environment
+                .push((change.name.clone().into(), value.into()));
+        }
+    }
+    Ok(())
 }

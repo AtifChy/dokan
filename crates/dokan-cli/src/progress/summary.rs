@@ -31,6 +31,11 @@ pub(crate) enum BucketChange {
 /// Final outcomes borrow names and receive actual counts from completed command work.
 #[derive(Clone, Copy)]
 pub(crate) enum Outcome<'a> {
+    Install {
+        installed: usize,
+        reused: usize,
+        failed: usize,
+    },
     Batch {
         action: BatchAction,
         succeeded: usize,
@@ -49,6 +54,7 @@ impl Outcome<'_> {
     /// Reporting failures must not turn completed operations into a success footer.
     pub(super) fn reporting_failed(self) -> Self {
         match self {
+            Self::Install { failed: 0, .. } => Self::Failed(BatchAction::Install),
             Self::Batch {
                 action, failed: 0, ..
             } => Self::Failed(action),
@@ -64,8 +70,29 @@ impl Outcome<'_> {
 
     /// Render one compact outcome after all rows and diagnostics have settled.
     pub(super) fn line(self, palette: Palette, elapsed: Duration) -> String {
+        if let Self::Install {
+            installed,
+            reused,
+            failed,
+        } = self
+        {
+            let line = Self::Batch {
+                action: BatchAction::Install,
+                succeeded: installed,
+                failed,
+            }
+            .line(palette, elapsed);
+            return if reused == 0 {
+                line
+            } else {
+                format!("{line} ({reused} already installed)")
+            };
+        }
         let elapsed = format!("{:.1}s", elapsed.as_secs_f64());
         let (wording, failed, partial) = match self {
+            Self::Install { .. } => {
+                unreachable!("installation summaries delegate to batch wording")
+            }
             Self::Batch {
                 action,
                 succeeded,

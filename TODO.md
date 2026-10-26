@@ -86,7 +86,7 @@ work. it is not implied by the parsing checkboxes above.
 | `cookie` | String-valued source map | Request handling and exact supported value policy |
 | `url`, `hash` | Parsed sources, digests, bounded transfers and checked-only caching | Broader sources/names and CLI transfer execution |
 | `architecture` | Typed branches and inspection fallback | Host detection, explicit selection, emulation/fallback policy |
-| `depends`, `suggest` | Resolved explicit dependency graph. suggestion groups | Installed-state reconciliation, implicit helpers, suggestion presentation |
+| `depends`, `suggest` | Executed dependency graphs with installed source/architecture reuse and removal protection. suggestion groups | Update/hold reconciliation, implicit helpers, suggestion presentation |
 | `bin` | Binary paths, aliases, argument strings | Owned native EXE/COM aliases and fixed arguments implemented. Script/external targets pending |
 | `persist` | File hard links, directory junctions, saved-data precedence and uninstall/purge | Upgrades and reset |
 | `env_add_path`, `env_set` | User env_set expansion, registry ownership and conditional undo | PATH and global environment integration |
@@ -139,7 +139,8 @@ work. it is not implied by the parsing checkboxes above.
 - [x] Deduplicate shared dependencies and detect cycles and conflicting sources.
 - [x] Bound package/edge counts and use iterative graph traversal.
 - [ ] Infer required extraction/helper dependencies where compatibility requires them.
-- [ ] Reconcile requested packages with installed versions, holds, and sources.
+- [x] Reuse installed unversioned dependencies with matching source/architecture, retained dependency edges and generation revalidation. Keep explicit already-installed requests as errors.
+- [ ] Extend installed-state reconciliation to updates and holds.
 - [ ] Support remote manifest URLs and version-pinned sources with explicit policies.
 - [x] Add core Git bucket add/update/remove and revision tracking for public HTTPS/local sources, with dirty/history checks and transfer/tree limits.
 - [x] Persist ordered core bucket registrations with atomic replacement and process writer leases. external local-directory removal preserves source files.
@@ -164,7 +165,7 @@ work. it is not implied by the parsing checkboxes above.
 ## Internal operation planning
 
 - [x] Build partial typed previews from resolved local sources, dependencies, and explicit architecture.
-- [ ] Reconcile plans with observed installed state and produce executable actions.
+- [x] Produce bounded install/reuse/failed/blocked dependency actions with per-request outcomes and isolated root failures.
 - [x] Pair URLs with verification requirements. reject supplied hash-count mismatches when checking ordinary versions.
 - [x] Decode MD5/SHA-1/SHA-256/SHA-512 hashes with field/index/package error context.
 - [x] Keep extraction settings indexed by extracted archive, including empty placeholders. classification is deferred.
@@ -174,7 +175,8 @@ work. it is not implied by the parsing checkboxes above.
 - [x] Report required hooks, installers, and integration capabilities for the selected recipe.
 - [ ] Produce concrete integration actions and check available execution capabilities.
 - [ ] Reject unsupported required behavior before mutating package state.
-- [ ] Capture source identities/revisions and revalidate state before activation.
+- [x] Capture installed dependency identities/generations and revalidate them under the operation lease before hooks and activation.
+- [ ] Capture immutable source revisions beyond retained recipes and bucket identities.
 - [x] Keep planning an engine API. do not add a `plan` CLI command.
 
 ## Downloads and integrity
@@ -192,7 +194,7 @@ work. it is not implied by the parsing checkboxes above.
 - [x] Provide bounded chunk/reader APIs for MD5, SHA-1, SHA-256, and SHA-512 verification.
 - [x] Integrate streaming verification with HTTP completion checks and successful file writes/close.
 - [x] Collect per-artifact results and continue independent requests after failures.
-- [ ] Gate installation on each requested root's complete dependency readiness.
+- [x] Gate installation on each requested root's complete dependency readiness, preserving independent closures and checked cache work.
 - [x] Define core planning policy for absent hashes, nightly recipes, and explicit skips with distinct unverified reasons.
 - [x] Record core portable-install unverified reasons.
 - [x] Map CLI skip-hash policy and report explicit unverified reasons.
@@ -242,6 +244,8 @@ work. it is not implied by the parsing checkboxes above.
 - [ ] Preserve holds and persistent data across updates.
 - [ ] Define global installation/elevation boundaries without silently changing user roots.
 - [x] Retain unknown installed-record fields and reject unsupported schema versions.
+- [x] Persist validated direct dependency identities with default-empty compatibility for old dependency-free records. Protect both uninstall paths before scripts, deletion and purge.
+- [x] Reject hook dependency mutations and retain dependency ownership through abrupt-exit activation recovery.
 - [ ] Design installed-state migrations after release when compatibility is needed.
 - [ ] Recover orphan preparations and operation workspaces without committed intent.
 
@@ -327,7 +331,7 @@ Every unchecked runtime row needs implementation and command-level tests.
 | `home` | Defined | Pending |
 | `import` | Defined | Pending |
 | `info` | Defined | Registered/local manifests with text/JSON output |
-| `install` | Defined | Dependency-free ZIP/plain-file recipes with optional owned native EXE/COM shims |
+| `install` | Defined | Explicit dependency graphs of supported ZIP/plain-file recipes, installed dependency reuse and owned native EXE/COM shims |
 | `list` | Defined | Portable installed records |
 | `prefix` | Defined | Verified current link to the stable package payload |
 | `reset` | Defined | Pending |
@@ -377,8 +381,10 @@ implemented, while release-discovery execution is not an installation prerequisi
 - [x] Streaming vectors, chunk boundaries, mismatch, read failure, bypass, and size-limit regressions.
 - [x] Workspace strict Clippy and formatting passed on 2026-10-26.
 - [x] Concurrent transfer limits, fairness, redirects, local failures, retention, and temporary ownership regressions.
-- [x] Most recent active workspace test run: 400 passing tests on Windows, including precise installation rejections, readable path output/errors, shared-root layout/ownership, native shims/current-link recovery, CLI bucket-to-command execution, structured diagnostics, PATH-discovered PowerShell and pinned Scoop differential tests, 2026-10-26.
+- [x] Most recent active workspace test run: 435 passing tests on Windows, including explicit dependency execution/reuse, reverse-dependency protection, child hook commands/environment, graph failure isolation, precise installation rejections, readable paths, shared-root ownership, native shims/current-link recovery, CLI workflows, structured diagnostics and PowerShell compatibility, 2026-10-26.
 - [x] Apply CLI discovery/portable workflows and keep future CLI additions guide-based.
+- [x] Apply dependency-aware installation to the active CLI with unique dependency rows, reuse reporting, accurate new-install counts and per-request failure status.
+- [x] Test chains/diamonds, source conflicts, cycles, limits, retained dependency reuse, cancellation, offline caches, child PATH/environment, hook mutation rejection, removal protection and generation/crash recovery.
 - [ ] Extend parser tests with the pinned upstream contract and representative real recipes.
 - [ ] Add fuzz/property tests at manifest, path, archive, and state boundaries where useful.
 - [ ] Test Windows activation, locked files, permissions, links, and antivirus-related failures.

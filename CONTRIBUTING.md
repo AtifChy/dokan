@@ -26,7 +26,7 @@ cargo clippy -p dokan-core --all-targets --locked --offline -- -D warnings
 cargo clippy --workspace --all-targets --locked --offline -- -D warnings
 ```
 
-The current checkout has 400 passing tests on Windows (2026-10-26), including
+The current checkout has 435 passing tests on Windows (2026-10-26), including
 local sources, dependency graphs, digests, download filenames, verification
 policy, concurrent loopback downloads, checked caching, ZIP staging and the
 combined pipeline and core bucket lifecycle/storage. Layout tests assert the
@@ -36,6 +36,12 @@ cancellation and writer-locked temporary recovery. Bucket tests construct local
 Git repositories through git2, require no Git executable and make no remote
 requests. Core installation tests exercise download, checked cache, staging,
 activation/removal and offline reuse. Installation state tests
+also cover dependency generation replacement and real abrupt-process activation
+exits with retained edges and reverse-dependency protection. Dependency graph
+tests cover source/architecture reuse, old records, chains/diamonds, independent
+failures, cycles/conflicts, package/edge limits, cache reuse and cancellation.
+Synthetic hooks execute owned dependency commands and consume committed
+environment values on every available PowerShell engine. Installation state tests
 exercise deliberate abrupt-process exit at each journal mutation boundary.
 Native shim tests cover raw argument forwarding, Unicode, environment, working
 directory, streams, exit codes, command ownership and partially published pairs.
@@ -55,7 +61,10 @@ original operand labels, debug-only source paths and zero requests for rejected 
 The CLI native workflow builds a ZIP fixture and runs it through both installed
 aliases before uninstalling. Build the workspace so `dokan-shim.exe` is beside
 `dokan.exe` when running that CLI integration test alone. Release distribution
-must include both executables. The launcher has no dependency on the package engine.
+must include both executables. The dependency hook regressions also require the
+built launcher, running only a synthetic test executable through its owned shim.
+Build the workspace before running `dependency_install` alone. The launcher has
+no dependency on the package engine.
 Building bundled libgit2 requires the native C toolchain. Cache process
 tests launch this suite's own test executable,
 including an intentional abrupt-exit fixture. Windows reparse tests use NTFS

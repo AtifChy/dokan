@@ -40,6 +40,131 @@ fn source(parent: &Path, name: &str, doc: serde_json::Value) -> PathBuf {
     path
 }
 
+/// Exercise active dependency wiring, reuse, duplicate roots, failure isolation and removal protection.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cli_installs_dependency_graphs_reuses_existing_packages_and_protects_removal() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let requests = Arc::new(AtomicUsize::new(0));
+    let seen = requests.clone();
+    let app = axum::Router::new().fallback(move |request: axum::extract::Request| {
+        seen.fetch_add(1, Ordering::SeqCst);
+        let bad = request.uri().path() == "/bad.txt";
+        async move {
+            if bad {
+                b"bad".as_slice()
+            } else {
+                b"abc".as_slice()
+            }
+        }
+    });
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path().join("root");
+    let bucket = fixture.path().join("recipes");
+    fs::create_dir(&bucket).unwrap();
+    let hash = hex::encode(sha2::Sha256::digest(b"abc"));
+    for (name, depends) in [
+        ("shared", json!(null)),
+        ("left", json!("shared")),
+        ("right", json!("main/shared")),
+        ("app", json!(["left", "right"])),
+        ("addon", json!("shared")),
+        ("bad", json!("shared")),
+        ("good", json!(null)),
+    ] {
+        source(
+            &bucket,
+            name,
+            json!({"version":"opaque-release", "url":format!("{url}/{name}.txt"), "hash":hash, "depends":depends}),
+        );
+    }
+    success(cli(&[
+        "--root".as_ref(),
+        root.as_os_str(),
+        "bucket".as_ref(),
+        "add".as_ref(),
+        "main".as_ref(),
+        bucket.as_os_str(),
+        "--local".as_ref(),
+    ]));
+    let output = success(cli(&[
+        "--root".as_ref(),
+        root.as_os_str(),
+        "install".as_ref(),
+        "app".as_ref(),
+        "main/app".as_ref(),
+    ]));
+    for name in ["shared", "left", "right", "app"] {
+        assert_eq!(
+            output
+                .matches(&format!("Installed {name} opaque-release"))
+                .count(),
+            1,
+            "{output}"
+        );
+    }
+    let blocked = cli(&[
+        "--root".as_ref(),
+        root.as_os_str(),
+        "uninstall".as_ref(),
+        "shared".as_ref(),
+        "--purge".as_ref(),
+    ]);
+    assert!(!blocked.status.success());
+    assert!(String::from_utf8_lossy(&blocked.stderr).contains("required by left, right"));
+    let partial = cli(&[
+        "--root".as_ref(),
+        root.as_os_str(),
+        "install".as_ref(),
+        "bad".as_ref(),
+        "good".as_ref(),
+        "--no-cache".as_ref(),
+    ]);
+    assert!(!partial.status.success());
+    assert!(String::from_utf8_lossy(&partial.stdout).contains("Installed good opaque-release"));
+    assert!(!root.join("apps/bad/current").exists());
+    let count = requests.load(Ordering::SeqCst);
+    server.abort();
+    let output = success(cli(&[
+        "--root".as_ref(),
+        root.as_os_str(),
+        "install".as_ref(),
+        "addon".as_ref(),
+    ]));
+    assert!(
+        output.contains("shared opaque-release is already installed"),
+        "{output}"
+    );
+    assert!(
+        output.contains("Installed addon opaque-release"),
+        "{output}"
+    );
+    assert!(!output.contains("Installed shared"), "{output}");
+    assert_eq!(requests.load(Ordering::SeqCst), count);
+    let existing = cli(&[
+        "--root".as_ref(),
+        root.as_os_str(),
+        "install".as_ref(),
+        "shared".as_ref(),
+    ]);
+    assert!(!existing.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&existing.stderr)
+            .matches("already installed")
+            .count(),
+        1
+    );
+    for name in ["app", "left", "right", "addon", "shared", "good"] {
+        success(cli(&[
+            "--root".as_ref(),
+            root.as_os_str(),
+            "uninstall".as_ref(),
+            name.as_ref(),
+        ]));
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 /// Install beside bucket data and preserve it through removal and offline cache reuse.
 async fn cli_install_list_prefix_uninstall_and_offline_reinstall_complete_the_portable_path() {

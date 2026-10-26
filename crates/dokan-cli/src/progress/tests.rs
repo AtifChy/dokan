@@ -335,6 +335,59 @@ fn progress_with_size(height: u16, width: u16) -> (Progress, InMemoryTerm) {
     (progress, term)
 }
 
+/// Cached graph execution shows a reused prerequisite once and counts only the new package.
+#[test]
+fn interactive_dependency_reuse_has_a_static_row_and_truthful_install_count() {
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path().join("root");
+    let bucket = fixture.path().join("recipes");
+    std::fs::create_dir(&bucket).unwrap();
+    for (name, depends) in [
+        ("dependency", serde_json::Value::Null),
+        ("app", serde_json::json!("dependency")),
+    ] {
+        std::fs::write(bucket.join(format!("{name}.json")), serde_json::to_vec(&serde_json::json!({
+            "version":"1", "url":format!("http://127.0.0.1:9/{name}.txt"),
+            "hash":"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", "depends":depends,
+        })).unwrap()).unwrap();
+    }
+    let (progress, term) = progress_with_size(80, 140);
+    run_command(
+        &progress,
+        &root,
+        &[
+            "bucket".as_ref(),
+            "add".as_ref(),
+            "main".as_ref(),
+            bucket.as_os_str(),
+            "--local".as_ref(),
+        ],
+    )
+    .unwrap();
+    let cache =
+        dokan_core::ArtifactCache::open(&root.join("cache"), dokan_core::CacheOptions::default())
+            .unwrap();
+    std::fs::write(root.join("cache/artifacts/sha256-ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"), b"abc").unwrap();
+    drop(cache);
+    run_command(
+        &progress,
+        &root,
+        &["install".as_ref(), "dependency".as_ref()],
+    )
+    .unwrap();
+    let before = term.contents().len();
+    run_command(&progress, &root, &["install".as_ref(), "app".as_ref()]).unwrap();
+    let content = term.contents();
+    let text = &content[before..];
+    assert_eq!(text.matches("already installed").count(), 2, "{text}");
+    assert!(text.contains("Installed 1 package in "), "{text}");
+    assert!(!text.contains("Installed 2 packages"), "{text}");
+    assert!(
+        text.find("dependency").unwrap() < text.find("Installed 1 package").unwrap(),
+        "{text}"
+    );
+}
+
 /// Exercise actual command dispatch while retaining deterministic terminal capture.
 fn run_command(
     progress: &Progress,

@@ -1,8 +1,9 @@
-//! Dependency-free portable installation with owned native command shims.
+//! Portable installation with explicit dependency graphs and owned native commands.
 mod current;
 mod engine;
 mod environment;
 mod fs;
+mod graph;
 mod lifecycle;
 mod persist;
 mod progress;
@@ -12,6 +13,7 @@ pub use engine::{
     InstallError, InstallOptions, InstallRecipe, PackageInstallResult, PortableInstaller,
 };
 pub use environment::{EnvironmentChange, UserEnvironment};
+pub use graph::{InstallBatchReport, InstallPackageOutcome, InstallPackageResult, InstallRequest};
 pub use persist::{PersistKind, PersistMapping};
 pub use progress::{
     InstallPackageEvent, InstallPackageObserver, InstallPhase, InstallPhaseObserver,
@@ -55,4 +57,11 @@ pub enum StateError {
     AlreadyInstalled { name: String },
     #[error("'{name}' is not installed")]
     NotInstalled { name: String },
+    #[error("'{name}' is required by {}", dependents.join(", "))]
+    RequiredBy {
+        name: String,
+        dependents: Vec<String>,
+    },
+    #[error("dependency '{name}' changed or is unavailable")]
+    DependencyChanged { name: String },
 }

@@ -18,6 +18,7 @@ const INSTALL_PHASES: [HookPhase; 3] = [
 pub(super) struct LifecycleOptions<'a> {
     pub options: &'a InstallOptions,
     pub observer: Option<&'a crate::InstallPackageObserver>,
+    pub dependencies: &'a [super::state::DependencySnapshot],
 }
 
 /// Forward actual PowerShell hook boundaries through the caller's package observer.
@@ -102,13 +103,14 @@ fn validate_effective(
     let after = effective
         .plan_with_policy(options.architecture, options.verification)
         .map_err(|e| InstallError::Manifest(Box::new(e)))?;
-    super::engine::supported(effective, &after)?;
+    super::engine::supported(effective, &after, true)?;
     if before.version != after.version
         || before.downloads != after.downloads
         || before.extraction != after.extraction
+        || before.dependencies != after.dependencies
     {
         return Err(InstallError::InputState(
-            "hook changed already staged downloads, extraction or version",
+            "hook changed planned dependencies, downloads, extraction or version",
         ));
     }
     Ok(())
@@ -213,7 +215,7 @@ async fn start_session(
         dunce::simplified(&directory).to_owned(),
         root.work(),
     );
-    session_options.environment = options.environment.clone();
+    session_options.environment = hook_environment(root, &options.environment)?;
     session_options.execution_policy = options.execution_policy;
     session_options.process_limits = options.process_limits;
     session_options.show_hook_status = options.show_hook_status;
@@ -222,6 +224,29 @@ async fn start_session(
     crate::PowerShellSession::start(session_options, context, manifest, cancel)
         .await
         .map_err(|e| InstallError::PowerShell(Box::new(e)))
+}
+
+/// Make owned dependency commands available only to child workers, preserving the caller's PATH.
+#[cfg(windows)]
+fn hook_environment(
+    root: &InstallStore,
+    environment: &[(std::ffi::OsString, std::ffi::OsString)],
+) -> Result<Vec<(std::ffi::OsString, std::ffi::OsString)>, InstallError> {
+    let mut result = environment.to_vec();
+    let path = result
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case("PATH"))
+        .map(|(_, value)| value.clone());
+    result.retain(|(name, _)| !name.eq_ignore_ascii_case("PATH"));
+    let mut paths = vec![dunce::simplified(&root.shims()).to_owned()];
+    if let Some(path) = path {
+        paths.extend(std::env::split_paths(&path));
+    }
+    let path = std::env::join_paths(paths).map_err(|_| InstallError::Options {
+        reason: "child PATH contains an invalid component",
+    })?;
+    result.push(("PATH".into(), path));
+    Ok(result)
 }
 
 /// Run pre-install and installer before native effects, then post-install before final commit.
@@ -234,11 +259,23 @@ pub(super) async fn install(
     settings: LifecycleOptions<'_>,
     cancel: &CancellationToken,
 ) -> Result<InstalledPackage, InstallError> {
-    let LifecycleOptions { options, observer } = settings;
+    let LifecycleOptions {
+        options,
+        observer,
+        dependencies,
+    } = settings;
     #[cfg(not(windows))]
     let _ = observer;
-    let (_lease, mut record, base) =
-        root.begin_lifecycle(stage, original, source, options.architecture)?;
+    let (_lease, mut record, base) = root.begin_lifecycle_context(
+        stage,
+        original,
+        source,
+        options.architecture,
+        super::state::InstallContext {
+            bucket: bucket.as_deref(),
+            dependencies,
+        },
+    )?;
     record.bucket = bucket;
     let result = async {
         #[cfg(windows)]

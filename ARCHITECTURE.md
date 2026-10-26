@@ -52,7 +52,7 @@ to the install module.
 `-NoLogo -NoProfile -NonInteractive -File` and a caller-owned script path.
 `PowerShellSession` adds explicit Scoop context, a private local control pipe,
 persistent hook phases and validated effective snapshots. The installer connects pre-install, persistence and user environment values.
-Other hook phases remain explicitly unsupported.
+All six hook phases are connected. Native installer files and helper dispatch remain pending.
 Typed helper-message/error events use a bounded receiver with drop and byte
 counters. Terminal failures carry their own ErrorRecord projection. Console
 streams remain raw bounded captures, rather than parsed control data.
@@ -151,6 +151,7 @@ successes and keeps output failures distinct.
 | `crates/dokan-cli/src/progress/` | CLI-only indicatif package rows, aligned committed columns, command cleanup guard and coordinated tracing writer |
 | `crates/dokan-cli/src/main.rs` | Dispatch and exit handling |
 | `crates/dokan-core/src/install/engine.rs` | Owned recipe/artifact orchestration through bounded network and blocking phases |
+| `crates/dokan-core/src/install/graph.rs` | Explicit request binding, retained dependencies, bounded graph scheduling and per-request/package outcomes |
 | `crates/dokan-core/src/install/state.rs` | InstallStore, validated layout, schema-3 records, activation/removal journal and recovery |
 | `crates/dokan-core/src/install/fs.rs` | Bounded state reads/tree traversal, containment and filesystem publication |
 | `crates/dokan-cli/src/error.rs` | CLI output/core errors and broken-pipe classification |
@@ -308,9 +309,11 @@ flowchart LR
 ```
 
 Local source lookup, explicit dependency resolution, partial planning, native
-HTTP(S) transfers, checked caching and ZIP/plain-file staging exist. Activation,
-broader installed-state reconciliation and integration remain planned. Ordering is refined by lifecycle requirements.
-in particular, scripts/integration must be represented in the plan rather than
+HTTP(S) transfers, checked caching, ZIP/plain-file staging and journaled activation
+exist. Dependency installation reconciles installed source identities and
+architecture. Update/hold reconciliation and broader integration remain planned.
+Ordering follows lifecycle requirements.
+In particular, scripts/integration must be represented in the plan rather than
 bolted on after activation. Full Scoop hook ordering needs compatibility tests.
 
 Use operation-local source caches and deterministic dependency order. Keep
@@ -430,14 +433,12 @@ backend excludes OpenSSL and the Rustls cryptographic backend. Reqwest still
 selects rustls-pki-types for TLS data. Live HTTPS, proxy and HTTP/2 compatibility
 remain untested by the HTTP loopback fixtures.
 
-The future executor will wait for all download outcomes before installing ready
-requested roots' dependency closures. Artifact failures will block their owning
-packages and dependents. independent work continues. Download-phase completion
-will not require all requests to succeed. Preserve checked and explicitly
-unverified outcomes distinctly. only checked artifacts are cached in this slice.
-A future pipeline may install ready packages while transfers continue. Dependency
-readiness integration remains unimplemented. The current portable executor
-implements the same independent-failure policy for dependency-free packages.
+The executor waits for all download outcomes before installing ready requested
+roots' dependency closures. Artifact failures block their owning packages and
+dependents while independent work continues. Download-phase completion does not
+require all requests to succeed. Checked and explicitly unverified outcomes stay
+distinct, and only checked artifacts are cached. A future pipeline may install
+ready packages while transfers continue.
 
 Transfer and extraction are bounded parallel work. activation has one writer and
 short lock/transaction scopes. A database transaction cannot atomically commit
@@ -561,6 +562,37 @@ external writers. These APIs do not run hooks, activate packages or update state
 
 ## Portable executor and authoritative state
 
+The dependency-aware entry point takes explicit `InstallRequest` values and a
+caller-supplied `LocalRepository`. `install/graph.rs` extends source binding with
+bounded iterative dependency expansion, retained installed edges, source-conflict
+checks and stable dependency-first outcomes. It uses the repository's existing
+lookup/discovery policy. `InstallBatchReport` maps original requests to unique
+package outcomes, including installed, reused, failed and blocked states.
+The legacy dependency-free entry points keep their existing contract.
+
+All required transfers settle before activation. Only closures of ready requested
+roots contribute installation work. A failed package blocks dependents while
+disjoint roots continue. Completed installations and checked cache entries are
+retained rather than rolling back a whole graph. The installation package cap
+also bounds expanded graphs. Artifact, edge and staging budgets remain separate.
+
+Installed records have default-empty validated direct `PackageId` dependencies.
+The existing schema-3 dependency-free records remain readable. Reuse compares
+bucket identity and architecture, with canonical source-path matching for older
+records lacking a bucket. Version strings remain opaque and are not compared for
+unversioned dependencies. Retained recipe/edge metadata is authoritative for a
+reused version, even after bucket recipes change. Every install path preserves
+bucket context, including recipes without hooks.
+
+Captured prerequisite generations are rechecked under the operation lease before
+dependent hooks or activation. The lease remains held until commit or rollback.
+Dependency metadata precedes journal intent and survives recovery. Both uninstall
+paths scan bounded installed records under that lease and reject installed
+dependents before scripts or native mutation. Corrupt ownership records fail
+closed. Recovery never reruns scripts. Hooks may not change the resolved dependency
+list. Workers prepend the owned shim directory to child PATH and inherit committed
+dependency environment values without changing process-global or persistent PATH.
+
 The core `InstallStore` accepts a caller-owned root. CLI root selection uses
 `--root`, `DOKAN_ROOT`, `%LOCALAPPDATA%\dokan`, then `%USERPROFILE%\.dokan`.
 The CLI and core use the same selected root for installation and bucket storage.
@@ -649,7 +681,7 @@ can be reset or rebuilt without a migration contract. Schema checks remain in
 place. Directory changes never automatically delete or adopt existing data.
 Released-format migration design is deferred until after release.
 
-The active Windows checkout has 400 passing tests (2026-10-26), including
+The active Windows checkout has 435 passing tests (2026-10-26), including
 installation, activation recovery and metadata/cache
 regressions and the existing core/CLI suites.
 These cover parsing,

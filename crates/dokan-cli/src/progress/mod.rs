@@ -1177,6 +1177,25 @@ impl Progress {
             .lock()
             .unwrap_or_else(|error| error.into_inner());
         match event {
+            InstallPackageEvent::Reused {
+                name,
+                version,
+                manifest,
+            } => {
+                rows.reported.insert(manifest.to_owned());
+                rows.max_label = rows.max_label.max(label_width(name, version));
+                let line = success_line(
+                    self.inner.palette,
+                    self.layout(rows.max_label),
+                    &sanitize(name),
+                    &sanitize(version),
+                    Some("already installed"),
+                    None,
+                );
+                self.preserve_finished(&mut rows);
+                drop(rows);
+                self.message(&line);
+            }
             InstallPackageEvent::Fetched {
                 name,
                 version,
@@ -1234,6 +1253,7 @@ impl Progress {
                     .operands
                     .get(manifest)
                     .cloned()
+                    .or_else(|| rows.active_package.clone())
                     .unwrap_or_else(|| manifest.display().to_string());
                 if let Some(key) = rows.active_package.take() {
                     let outcome = result

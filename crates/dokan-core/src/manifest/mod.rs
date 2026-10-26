@@ -320,6 +320,12 @@ impl LoadedManifest {
         &self.name
     }
 
+    /// Bind an operation identity without copying or reparsing the captured recipe.
+    pub(crate) fn with_name(mut self, name: String) -> Self {
+        self.name = name;
+        self
+    }
+
     pub fn manifest(&self) -> &Manifest {
         &self.manifest
     }

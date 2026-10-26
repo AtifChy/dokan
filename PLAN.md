@@ -75,8 +75,10 @@ duplicate names, malformed recipes, and missing/inaccessible sources.
 ## Phase 2: Dependency resolution and internal planning
 
 Explicit local dependency graphs and architecture-specific download/extraction
-previews are implemented. Plans report required capabilities. concrete actions,
-installed-state reconciliation, and execution support checks remain pending.
+previews are implemented. Dependency-aware installation now binds explicit
+requests to install/reuse/failed/blocked actions, checks execution capabilities,
+and reconciles installed source identities and architecture. Update/hold
+reconciliation and broader source policies remain pending.
 
 Tasks: resolve explicit dependencies, deduplicate shared packages, detect cycles
 and source conflicts, select architecture, pair URLs/hashes, and preserve
@@ -115,9 +117,9 @@ Future update/download force policy remains pending.
 The cache refuses unverified reuse and never replaces a corrupt entry implicitly. Filenames are already resolved before extraction planning.
 
 The core now uses bounded concurrent downloads with one shared client and hashes
-each native transfer as it streams, then compares at completion. The future
-executor will initially finish the download
-phase before installation, collect per-artifact failures, and install only the
+each native transfer as it streams, then compares at completion. The executor
+finishes the download phase before installation, collects per-artifact failures,
+and installs only the
 dependency closures of ready requested roots in stable dependency-first order.
 An artifact failure blocks its package and dependents, while independent work
 continues. Explicit cancellation stops the whole operation. Preserve completed
@@ -172,7 +174,8 @@ CLI and core now share the selected bucket/install root, with packages under
 already owned installation namespaces. Incompatible development installation
 data can be cleared manually. Migration handling remains deferred until release.
 Portable CLI commands now call those APIs. Required unsupported behavior fails
-before transfer. Dependency execution, upgrade/reset and
+before transfer. Explicit dependency execution and uninstall protection are now
+implemented through the active CLI. Upgrade/reset and
 orphan cleanup remain pending. Use the real portable caller to refine artifact
 ownership and avoid redundant preparation, without weakening independent API
 verification contracts.

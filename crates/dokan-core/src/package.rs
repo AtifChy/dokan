@@ -1,7 +1,7 @@
 use core::fmt;
 use std::str::FromStr;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::Error;
 
@@ -55,7 +55,7 @@ impl fmt::Display for PackageSpec {
 }
 
 /// Canonical identifier after resolving a package to a registered bucket.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct PackageId {
     pub(crate) bucket: String,
     pub(crate) name: String,
