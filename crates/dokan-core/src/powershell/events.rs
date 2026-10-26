@@ -1,4 +1,9 @@
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
+
+/// Optional synchronous callback for actual script execution boundaries.
+/// Return promptly without blocking or panicking.
+pub type HookObserver = Arc<dyn Fn(HookPhase, bool) + Send + Sync>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

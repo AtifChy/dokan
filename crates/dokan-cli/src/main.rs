@@ -49,7 +49,7 @@ fn run(cli: Cli, progress: &progress::Progress) -> Result<(), CliError> {
         Some(Command::Install(args)) => commands::install(cli.root, args, progress),
         Some(Command::List { query }) => commands::list(cli.root, query),
         Some(Command::Prefix(args)) => commands::prefix(cli.root, args),
-        Some(Command::Uninstall(args)) => commands::uninstall(cli.root, args),
+        Some(Command::Uninstall(args)) => commands::uninstall(cli.root, args, progress),
         Some(Command::Update(args))
             if args.apps.is_empty()
                 && !args.global
@@ -60,7 +60,7 @@ fn run(cli: Cli, progress: &progress::Progress) -> Result<(), CliError> {
                 && !args.quiet
                 && !args.all =>
         {
-            commands::refresh(cli.root, None)
+            commands::refresh(cli.root, None, progress)
         }
         Some(Command::Inspect(args)) => inspect::run(args),
         Some(_) => Err(CliError::CommandNotImplemented),

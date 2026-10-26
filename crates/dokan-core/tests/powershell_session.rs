@@ -49,6 +49,67 @@ fn options(engine: &Path, root: &Path) -> SessionOptions {
     options
 }
 
+/// Suppress only helper framing and report only hooks that PowerShell actually selects.
+#[tokio::test]
+async fn hook_status_policy_preserves_authored_output_and_actual_boundaries() {
+    use std::sync::{Arc, Mutex};
+    for engine in engines() {
+        for show in [false, true] {
+            let root = TempDir::new().unwrap();
+            let manifest = LoadedManifest::from_slice("fixture", &serde_json::to_vec(&json!({
+                "version": "1",
+                "pre_install": ["Write-Host 'Running pre_install script... Done.'", "Write-Output 'owned output'"],
+                "post_install": ""
+            })).unwrap()).unwrap();
+            let source = manifest.document().clone();
+            let mut settings = options(&engine, root.path());
+            settings.show_hook_status = show;
+            let mut session = PowerShellSession::start(
+                settings,
+                context(root.path(), Architecture::X64, false),
+                &manifest,
+                &CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+            let observed = Arc::new(Mutex::new(Vec::new()));
+            session.set_hook_observer(Some({
+                let observed = observed.clone();
+                Arc::new(move |phase, running| observed.lock().unwrap().push((phase, running)))
+            }));
+            session
+                .run(HookPhase::PreInstall, phase(root.path()))
+                .await
+                .unwrap();
+            session
+                .run(HookPhase::PostInstall, phase(root.path()))
+                .await
+                .unwrap();
+            let output = session.shutdown().await.unwrap();
+            let text = String::from_utf8_lossy(&output.stdout.tail);
+            assert_eq!(
+                text.matches("Running pre_install script...").count(),
+                if show { 2 } else { 1 },
+                "{engine:?}: {text}"
+            );
+            assert_eq!(
+                text.matches("Done.").count(),
+                if show { 2 } else { 1 },
+                "{engine:?}: {text}"
+            );
+            assert!(text.contains("owned output"), "{text}");
+            assert_eq!(
+                *observed.lock().unwrap(),
+                [
+                    (HookPhase::PreInstall, true),
+                    (HookPhase::PreInstall, false)
+                ]
+            );
+            assert_eq!(manifest.document(), &source);
+        }
+    }
+}
+
 fn context(root: &Path, architecture: Architecture, global: bool) -> HookContext {
     HookContext {
         app: "fixture".into(),

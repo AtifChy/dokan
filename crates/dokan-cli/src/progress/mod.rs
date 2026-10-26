@@ -1,3 +1,5 @@
+mod layout;
+mod output;
 #[cfg(test)]
 mod tests;
 mod writer;
@@ -8,9 +10,11 @@ use dokan_core::{
     InstallPackageEvent, InstallPackageObserver, InstallPhase, InstallPhaseObserver,
 };
 use indicatif::{HumanDuration, MultiProgress, ProgressBar, ProgressDrawTarget, ProgressStyle};
+use layout::RowLayout;
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     io::{self, IsTerminal},
+    path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
@@ -25,6 +29,7 @@ const WAITING_TEMPLATE: &str = "    {msg}";
 const COMMIT_TEMPLATE: &str = "{msg}";
 /// Fixed gauge so every active line matches the reference layout exactly.
 const BAR_WIDTH: usize = 20;
+const LABEL_WIDTH: usize = 24;
 /// Right-aligned columns shared by all committed rows of a command.
 /// Sized for paired transfer ranges like `115.6/318.4 MiB`.
 const SIZE_WIDTH: usize = 16;
@@ -42,7 +47,9 @@ pub(crate) struct Progress {
 struct Inner {
     multi: MultiProgress,
     rows: Mutex<Rows>,
+    output: Mutex<output::Output>,
     target: Box<dyn Fn() -> ProgressDrawTarget + Send + Sync>,
+    width: Box<dyn Fn() -> usize + Send + Sync>,
     enabled: bool,
     palette: Palette,
     active_style: ProgressStyle,
@@ -60,6 +67,10 @@ struct Rows {
     fetch_ready: bool,
     fetch: HashMap<String, FetchRow>,
     install: HashMap<String, ProgressBar>,
+    operation_versions: HashMap<String, String>,
+    active_package: Option<String>,
+    operands: HashMap<PathBuf, String>,
+    reported: HashSet<PathBuf>,
     bucket: HashMap<String, BucketRow>,
     finished: Vec<ProgressBar>,
 }
@@ -246,107 +257,355 @@ fn bar_text(palette: Palette, bytes: u64, total: u64) -> String {
 
 /// Bold name and dim version padded to the batch-wide label column.
 fn label_with(palette: Palette, name: &str, version: &str, max_label: usize) -> String {
-    let plain = if version.is_empty() {
-        name.to_owned()
-    } else {
-        format!("{name} {version}")
-    };
     let mut label = palette.bold(name);
     if !version.is_empty() {
         label += &palette.dim(&format!(" {version}"));
     }
-    label.push_str(&" ".repeat(max_label.saturating_sub(plain.chars().count())));
+    label.push_str(
+        &" ".repeat(
+            max_label
+                .max(LABEL_WIDTH)
+                .saturating_sub(label_width(name, version)),
+        ),
+    );
     label
+}
+
+/// Match terminal display columns for opaque Unicode versions without allocating a label.
+fn label_width(name: &str, version: &str) -> usize {
+    console::measure_text_width(name)
+        + console::measure_text_width(version)
+        + usize::from(!version.is_empty())
 }
 
 /// Active transfer row: labels, the reserved gauge column and aligned bytes.
 fn active_line(
     palette: Palette,
-    max_label: usize,
+    layout: RowLayout,
     name: &str,
     version: &str,
     bytes: u64,
     total: Option<u64>,
 ) -> String {
-    let mut line = label_with(palette, name, version, max_label);
-    line.push_str(&" ".repeat(GAUGE_SLOT - BAR_WIDTH - 1));
-    if let Some(total) = total.filter(|total| *total > 0) {
-        line.push_str(&bar_text(palette, bytes, total));
-    } else {
-        // Unknown transfers keep the shared column layout with blank gauge.
-        line.push_str(&" ".repeat(BAR_WIDTH));
-    }
-    line.push(' ');
+    let gauge = total
+        .filter(|total| *total > 0)
+        .map(|total| bar_text(palette, bytes, total));
     let size = match total.filter(|total| *total > 0) {
         Some(total) => ratio_text(bytes, total),
         None => size_text(bytes),
     };
-    line.push_str(&palette.dim(&format!("{size:>SIZE_WIDTH$}")));
-    line
+    layout.line(
+        palette,
+        name,
+        version,
+        gauge.as_deref(),
+        &palette.dim(&size),
+        None,
+    )
 }
 
 /// Committed success row: check, labels, reserved gauge and ordered columns.
 fn success_line(
     palette: Palette,
-    max_label: usize,
+    layout: RowLayout,
     name: &str,
     version: &str,
     size: Option<&str>,
     started: Option<Instant>,
 ) -> String {
-    let mut line = format!(
+    format!(
         "  {} {}",
         palette.wrap(Style::new().green(), "✔"),
-        label_with(palette, name, version, max_label)
-    );
-    if let Some(size) = size
-        && !size.is_empty()
-    {
-        line.push_str(&" ".repeat(GAUGE_SLOT));
-        line.push_str(&palette.dim(&format!("{size:>SIZE_WIDTH$}")));
-    }
-    if let Some(started) = started {
-        line.push_str("  ");
-        line.push_str(&palette.dim(&time_text(started.elapsed())));
-    }
-    line
+        layout.line(
+            palette,
+            name,
+            version,
+            None,
+            &palette.dim(size.unwrap_or("")),
+            started.map(|started| started.elapsed())
+        )
+    )
 }
 
-/// Committed failure row that keeps its visible reason in the size column.
+/// Keep short failures in the detail column and preserve longer reasons below the label.
 fn failure_line(
     palette: Palette,
-    max_label: usize,
+    layout: RowLayout,
     name: &str,
     version: &str,
     reason: Option<&str>,
 ) -> String {
-    let mut line = format!(
+    format!(
         "  {} {}",
         palette.wrap(Style::new().red(), "✘"),
-        label_with(palette, name, version, max_label)
-    );
-    if let Some(reason) = reason
-        && !reason.is_empty()
-    {
-        line.push_str(&" ".repeat(GAUGE_SLOT));
-        line.push_str(&palette.wrap(Style::new().red(), &format!("{reason:>SIZE_WIDTH$}")));
-    }
-    line
+        layout.line(
+            palette,
+            name,
+            version,
+            None,
+            &palette.wrap(Style::new().red(), reason.unwrap_or("")),
+            None
+        )
+    )
 }
 
-/// Elapsed seconds with one decimal, right-padded to the shared time column.
+/// Elapsed seconds with one decimal, right-aligned in the shared time column.
 fn time_text(elapsed: Duration) -> String {
     format!("{:>TIME_WIDTH$}", format!("{:.1}s", elapsed.as_secs_f64()))
 }
 
 impl Progress {
+    /// Apply the same terminal budget to package, bucket and completed rows.
+    fn layout(&self, max_label: usize) -> RowLayout {
+        RowLayout::new(max_label, (self.inner.width)())
+    }
+
+    /// Select the coordinated terminal path without changing redirected output.
+    pub(crate) fn enabled(&self) -> bool {
+        self.inner.enabled
+    }
+
+    /// Retain one terminal reporting error until the caller finishes its mutations.
+    pub(crate) fn take_output_error(&self) -> Option<io::Error> {
+        self.inner
+            .output
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .take_error()
+    }
+
+    /// Write a persistent terminal record above the current active row.
+    pub(crate) fn message(&self, text: &str) {
+        if self.inner.enabled {
+            self.inner
+                .output
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .line(&self.inner.multi, text);
+        }
+    }
+
+    /// Put dim error details beneath completed rows with dim red prefixes.
+    pub(crate) fn error(&self, text: &str) {
+        if !self.inner.enabled {
+            return;
+        }
+        {
+            let mut rows = self
+                .inner
+                .rows
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            self.preserve_finished(&mut rows);
+        }
+        let style = output::BlockStyle {
+            colors: self.inner.palette.colors,
+            succeeded: false,
+            dim_text: true,
+        };
+        self.inner
+            .output
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .raw(&self.inner.multi, text.as_bytes(), true, style);
+    }
+
+    /// Keep warning text under the same display owner as mutation results.
+    pub(crate) fn warning(&self, text: &str) {
+        self.message(&format!("warning: {text}"));
+    }
+
+    /// Capture original operands for contextual reports from a borrowed recipe result.
+    pub(crate) fn register_operand(&self, path: &Path, label: &str) {
+        if self.inner.enabled {
+            self.inner
+                .rows
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .operands
+                .insert(path.to_owned(), label.to_owned());
+        }
+    }
+
+    /// Avoid replaying an outcome already delivered by the package observer.
+    pub(crate) fn was_reported(&self, path: &Path) -> bool {
+        self.inner
+            .rows
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .reported
+            .contains(path)
+    }
+
+    /// Determine the shared label column before a sequential mutation batch starts.
+    pub(crate) fn register_labels<'a>(&self, names: impl IntoIterator<Item = &'a str>) {
+        if !self.inner.enabled {
+            return;
+        }
+        let mut rows = self
+            .inner
+            .rows
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        for name in names {
+            rows.max_label = rows
+                .max_label
+                .max(console::measure_text_width(&sanitize(name)));
+        }
+    }
+
+    /// Start one sequential package or bucket operation using the shared row layout.
+    pub(crate) fn operation(&self, name: &str, status: &str) {
+        if self.inner.enabled {
+            let mut rows = self
+                .inner
+                .rows
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            self.start_operation(&mut rows, &sanitize(name), "", status);
+        }
+    }
+
+    /// Update real operation boundaries without replacing the active spinner.
+    pub(crate) fn operation_status(&self, name: &str, status: &str) {
+        if !self.inner.enabled {
+            return;
+        }
+        let rows = self
+            .inner
+            .rows
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        self.update_operation(&rows, &sanitize(name), status);
+    }
+
+    /// Commit one mutation result without conflating a missing reason with success.
+    pub(crate) fn finish_operation(&self, name: &str, ok: bool) {
+        if !self.inner.enabled {
+            return;
+        }
+        let mut rows = self
+            .inner
+            .rows
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        self.settle_install(
+            &mut rows,
+            &sanitize(name),
+            if ok { Ok(()) } else { Err(None) },
+        );
+    }
+
+    /// Keep prior completed records in history before starting the next active row.
+    fn start_operation(&self, rows: &mut Rows, name: &str, version: &str, status: &str) {
+        self.preserve_finished(rows);
+        rows.max_label = rows.max_label.max(label_width(name, version));
+        rows.operation_versions
+            .insert(name.to_owned(), version.to_owned());
+        rows.install.insert(name.to_owned(), self.new_bar());
+        self.update_operation(rows, name, status);
+    }
+
+    /// Script names and operation statuses occupy the shared detail column.
+    fn update_operation(&self, rows: &Rows, name: &str, status: &str) {
+        if let Some(bar) = rows.install.get(name) {
+            let version = rows
+                .operation_versions
+                .get(name)
+                .map(String::as_str)
+                .unwrap_or("");
+            let line = self.layout(rows.max_label).line(
+                self.inner.palette,
+                name,
+                version,
+                None,
+                &self.inner.palette.dim(status),
+                None,
+            );
+            bar.set_message(line);
+        }
+    }
+
+    /// Show captured script text without hiding authored messages or blank lines.
+    fn process_output(&self, output: &dokan_core::ProcessOutput, succeeded: bool) {
+        let truncated = output.stdout.truncated() || output.stderr.truncated();
+        if output.stdout.tail.is_empty() && output.stderr.tail.is_empty() && !truncated {
+            return;
+        }
+        let mut writer = self
+            .inner
+            .output
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let style = output::BlockStyle {
+            colors: self.inner.palette.colors,
+            succeeded,
+            dim_text: succeeded,
+        };
+        writer.raw(&self.inner.multi, &output.stdout.tail, false, style);
+        writer.raw(&self.inner.multi, &output.stderr.tail, true, style);
+        if truncated {
+            writer.line(
+                &self.inner.multi,
+                "    warning: script output was truncated",
+            );
+        }
+    }
+
+    /// Preserve available failure output before rendering the contextual error once.
+    fn operation_error(&self, label: &str, error: &dokan_core::InstallError) {
+        #[cfg(windows)]
+        if let dokan_core::InstallError::PowerShell(error) = error {
+            let output = error
+                .output
+                .as_deref()
+                .or_else(|| match error.worker_error.as_deref() {
+                    Some(dokan_core::PowerShellError::Process(error)) => {
+                        Some(error.output.as_ref())
+                    }
+                    _ => None,
+                });
+            if let Some(output) = output {
+                self.process_output(output, false);
+            }
+        }
+        self.error(&format!("{label}: {error}"));
+    }
+
+    /// Keep output, integrity notices and cache warnings beside their package result.
+    fn package_report(&self, package: &dokan_core::InstalledPackage) {
+        if let Some(output) = &package.script_output {
+            self.process_output(output, true);
+        }
+        for (index, reason) in &package.record.unverified_artifacts {
+            let reason = match reason {
+                dokan_core::UnverifiedReason::MissingHash => "no hash was supplied",
+                dokan_core::UnverifiedReason::Nightly => "nightly build",
+                dokan_core::UnverifiedReason::ExplicitSkip => {
+                    "hash checking was explicitly skipped"
+                }
+            };
+            self.warning(&format!(
+                "{} download {} is unverified: {reason}",
+                package.record.name,
+                index + 1
+            ));
+        }
+        for notice in &package.notices {
+            self.warning(notice);
+        }
+    }
+
     /// Draw only on interactive stderr, independently of diagnostic filtering.
     /// Colors follow console's stderr spec, liking NO_COLOR and CLICOLOR rules.
     pub(crate) fn new() -> Result<Self, indicatif::style::TemplateError> {
         let target = || ProgressDrawTarget::stderr_with_hz(REFRESH_HZ);
-        let enabled = io::stderr().is_terminal() && !target().is_hidden();
+        let enabled =
+            io::stderr().is_terminal() && io::stdout().is_terminal() && !target().is_hidden();
         let colors = enabled && console::colors_enabled_stderr();
-        Self::with_flags(target, enabled, colors)
+        Self::with_flags(target, enabled, colors, || {
+            usize::from(console::Term::stderr().size().1)
+        })
     }
 
     /// Test-friendly constructor with manual colors off and a fixed draw target.
@@ -355,7 +614,7 @@ impl Progress {
         target: impl Fn() -> ProgressDrawTarget + Send + Sync + 'static,
         enabled: bool,
     ) -> Result<Self, indicatif::style::TemplateError> {
-        Self::with_flags(target, enabled, false)
+        Self::with_flags(target, enabled, false, || 80)
     }
 
     /// Share one progress owner between downloads, phases and diagnostic writes.
@@ -363,12 +622,15 @@ impl Progress {
         target: impl Fn() -> ProgressDrawTarget + Send + Sync + 'static,
         enabled: bool,
         colors: bool,
+        width: impl Fn() -> usize + Send + Sync + 'static,
     ) -> Result<Self, indicatif::style::TemplateError> {
         Ok(Self {
             inner: Arc::new(Inner {
                 multi: MultiProgress::with_draw_target(target()),
                 rows: Mutex::new(Rows::default()),
+                output: Mutex::new(output::Output::default()),
                 target: Box::new(target),
+                width: Box::new(width),
                 enabled,
                 palette: Palette { colors },
                 active_style: ProgressStyle::with_template(SPINNER_TEMPLATE)?
@@ -435,7 +697,7 @@ impl Progress {
             // A detached row joins only for its final committed frame.
             self.attach_bucket_bar(&mut row);
         }
-        let width = name.chars().count();
+        let width = console::measure_text_width(name);
         // Checkout rows report the file total; transfer rows report pack bytes.
         let size = if row.files > 0 {
             format!("{} files", row.files)
@@ -445,14 +707,14 @@ impl Progress {
         let line = if ok {
             success_line(
                 self.inner.palette,
-                width,
+                self.layout(width),
                 name,
                 "",
                 Some(&size),
                 Some(row.started),
             )
         } else {
-            failure_line(self.inner.palette, width, name, "", None)
+            failure_line(self.inner.palette, self.layout(width), name, "", None)
         };
         row.bar.disable_steady_tick();
         row.bar.set_style(self.inner.committed_style.clone());
@@ -514,7 +776,7 @@ impl Progress {
             match row.as_mut() {
                 Some(existing) if phase == BucketPhase::Checkout && !existing.checkout_step => {
                     existing.checkout_step = true;
-                    heading = Some((3, 3, "Checking out bucket"));
+                    heading = Some((3, 4, "Checking out bucket"));
                     // Like install's fetch section, commit the transfer row so its
                     // ✔ line stays under the clone step. The checkout row starts
                     // detached and joins the multi after this event's heading
@@ -531,10 +793,10 @@ impl Progress {
                             phase: BucketPhase::Checkout,
                         },
                     );
-                    let width = name.chars().count();
+                    let width = console::measure_text_width(name);
                     let line = success_line(
                         self.inner.palette,
-                        width,
+                        self.layout(width),
                         name,
                         "",
                         Some(&size_text(finished.bytes)),
@@ -550,7 +812,7 @@ impl Progress {
                         && phase != BucketPhase::Connecting =>
                 {
                     existing.phase = phase;
-                    heading = Some((2, 3, "Cloning bucket"));
+                    heading = Some((2, 4, "Cloning bucket"));
                 }
                 Some(existing) if phase > existing.phase => {
                     // Keep the same ticking handle through all transfer stages.
@@ -562,7 +824,7 @@ impl Progress {
                         BucketPhase::Checkout => (3, "Checking out bucket"),
                         _ => (2, "Cloning bucket"),
                     };
-                    heading = Some((index, 3, label));
+                    heading = Some((index, 4, label));
                     row = Some(BucketRow {
                         bar: self.new_bar(),
                         attached: true,
@@ -580,16 +842,17 @@ impl Progress {
                 if phase == BucketPhase::Checkout {
                     existing.files = total;
                 }
-                let width = name.chars().count();
-                let mut line = label_with(self.inner.palette, name, "", width);
-                line.push_str(&" ".repeat(GAUGE_SLOT - BAR_WIDTH - 1));
-                if total > 0 {
-                    line.push_str(&bar_text(self.inner.palette, worked as u64, total as u64));
-                } else {
-                    line.push_str(&" ".repeat(BAR_WIDTH));
-                }
-                line.push(' ');
-                line.push_str(&self.inner.palette.dim(&format!("{text:>SIZE_WIDTH$}")));
+                let width = console::measure_text_width(name);
+                let gauge =
+                    (total > 0).then(|| bar_text(self.inner.palette, worked as u64, total as u64));
+                let line = self.layout(width).line(
+                    self.inner.palette,
+                    name,
+                    "",
+                    gauge.as_deref(),
+                    &self.inner.palette.dim(&text),
+                    None,
+                );
                 // A new checkout row attaches below its heading before this
                 // callback returns, even if no further callback arrives.
                 if !existing.attached && heading.is_none() {
@@ -626,7 +889,7 @@ impl Progress {
     }
 
     /// Print persistent headings without changing machine-readable command output.
-    fn step(&self, index: usize, total: usize, label: &str) {
+    pub(crate) fn step(&self, index: usize, total: usize, label: &str) {
         if self.inner.enabled {
             {
                 let mut rows = self
@@ -646,7 +909,7 @@ impl Progress {
                 close = palette.bold("]"),
                 label = palette.bold(label),
             );
-            let _ = self.inner.multi.println(heading);
+            self.message(&heading);
         }
     }
 
@@ -684,22 +947,21 @@ impl Progress {
                 continue;
             };
             let message = if row.downloads == 0 {
-                let mut line =
-                    label_with(self.inner.palette, &row.label, &row.version, rows.max_label);
-                line.push_str(&" ".repeat(GAUGE_SLOT));
-                if row.cached > 0 {
-                    line.push_str(
-                        &self
-                            .inner
-                            .palette
-                            .dim(&format!("{:>SIZE_WIDTH$}", "cached")),
-                    );
-                }
-                line
+                self.layout(rows.max_label).line(
+                    self.inner.palette,
+                    &row.label,
+                    &row.version,
+                    None,
+                    &self
+                        .inner
+                        .palette
+                        .dim(if row.cached > 0 { "cached" } else { "waiting" }),
+                    None,
+                )
             } else {
                 active_line(
                     self.inner.palette,
-                    rows.max_label,
+                    self.layout(rows.max_label),
                     &row.label,
                     &row.version,
                     0,
@@ -749,7 +1011,7 @@ impl Progress {
                     row.artifacts.entry(event.index).or_default();
                     let line = active_line(
                         palette,
-                        max_label,
+                        self.layout(max_label),
                         &row.label,
                         &row.version,
                         row.bytes,
@@ -770,7 +1032,7 @@ impl Progress {
                     row.total = total;
                     let line = active_line(
                         palette,
-                        max_label,
+                        self.layout(max_label),
                         &row.label,
                         &row.version,
                         row.bytes,
@@ -787,7 +1049,7 @@ impl Progress {
                         let size = size_text(row.bytes);
                         let line = success_line(
                             palette,
-                            max_label,
+                            self.layout(max_label),
                             &row.label,
                             &row.version,
                             Some(&size),
@@ -810,7 +1072,7 @@ impl Progress {
                     };
                     let line = failure_line(
                         palette,
-                        max_label,
+                        self.layout(max_label),
                         &row.label,
                         &row.version,
                         reason.as_deref(),
@@ -840,7 +1102,7 @@ impl Progress {
         {
             let line = success_line(
                 palette,
-                max_label,
+                self.layout(max_label),
                 &row.label,
                 &row.version,
                 (row.cached > 0).then_some("cached"),
@@ -874,7 +1136,6 @@ impl Progress {
             .rows
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        let palette = self.inner.palette;
         match event {
             InstallPackageEvent::Fetched {
                 name,
@@ -884,12 +1145,7 @@ impl Progress {
             } => {
                 let name = sanitize(name);
                 let version = sanitize(version);
-                let plain = if version.is_empty() {
-                    name.clone()
-                } else {
-                    format!("{name} {version}")
-                };
-                rows.max_label = rows.max_label.max(plain.chars().count());
+                rows.max_label = rows.max_label.max(label_width(&name, &version));
                 rows.labels.push((name.clone(), version.clone()));
                 let row = FetchRow::new(
                     ProgressBar::hidden(),
@@ -902,19 +1158,82 @@ impl Progress {
             }
             InstallPackageEvent::Installing { name } => {
                 let key = sanitize(name);
-                if !rows.install.contains_key(&key)
-                    && let Some(row) = rows.fetch.get(&key)
-                {
-                    let max_label = rows.max_label;
-                    let bar = self.new_bar();
-                    bar.set_message(palette.dim(&label_with(
-                        palette,
-                        &key,
-                        &row.version,
-                        max_label,
-                    )));
-                    rows.install.insert(key, bar);
+                let version = rows
+                    .fetch
+                    .get(&key)
+                    .map(|row| row.version.clone())
+                    .unwrap_or_default();
+                self.start_operation(&mut rows, &key, &version, "installing");
+                rows.active_package = Some(key);
+            }
+            InstallPackageEvent::Hook {
+                name,
+                phase,
+                running,
+            } => {
+                let key = sanitize(name);
+                let status = if running {
+                    hook_label(phase)
+                } else if matches!(
+                    phase,
+                    dokan_core::HookPhase::PreUninstall
+                        | dokan_core::HookPhase::Uninstaller
+                        | dokan_core::HookPhase::PostUninstall
+                ) {
+                    "removing"
+                } else {
+                    "installing"
+                };
+                self.update_operation(&rows, &key, status);
+            }
+            InstallPackageEvent::Report { manifest, result } => {
+                if !rows.reported.insert(manifest.to_owned()) && rows.active_package.is_none() {
+                    return;
                 }
+                let operand = rows
+                    .operands
+                    .get(manifest)
+                    .cloned()
+                    .unwrap_or_else(|| manifest.display().to_string());
+                if let Some(key) = rows.active_package.take() {
+                    let outcome = result
+                        .as_ref()
+                        .map(|_| ())
+                        .map_err(|error| error.progress_reason().or(Some("failed")));
+                    self.settle_install(&mut rows, &key, outcome);
+                }
+                self.preserve_finished(&mut rows);
+                drop(rows);
+                match result {
+                    Ok(package) => self.package_report(package),
+                    Err(error) => self.operation_error(&operand, error),
+                }
+            }
+            InstallPackageEvent::Removing { name } => {
+                let key = sanitize(name);
+                self.start_operation(&mut rows, &key, "", "removing");
+                rows.active_package = Some(key);
+            }
+            InstallPackageEvent::RemovalReport { name, result } => {
+                if !rows.reported.insert(PathBuf::from(name)) && rows.active_package.is_none() {
+                    return;
+                }
+                let key = rows.active_package.take().unwrap_or_else(|| sanitize(name));
+                let outcome = result
+                    .as_ref()
+                    .map(|_| ())
+                    .map_err(|error| error.progress_reason().or(Some("failed")));
+                self.settle_install(&mut rows, &key, outcome);
+                self.preserve_finished(&mut rows);
+                drop(rows);
+                match result {
+                    Ok(Some(output)) => self.process_output(output, true),
+                    Ok(None) => (),
+                    Err(error) => self.operation_error("error", error),
+                }
+            }
+            InstallPackageEvent::Removed { name } => {
+                self.settle_install(&mut rows, &key_of(name), Ok(()))
             }
             InstallPackageEvent::Installed { name } => {
                 self.settle_install(&mut rows, &key_of(name), Ok(()));
@@ -927,14 +1246,23 @@ impl Progress {
 
     /// Commit a finished install row so only remaining or future rows redraw.
     fn settle_install(&self, rows: &mut Rows, key: &str, outcome: Result<(), Option<&str>>) {
+        if rows.active_package.as_deref() == Some(key) {
+            rows.active_package = None;
+        }
         let palette = self.inner.palette;
         let max_label = rows.max_label;
-        if let Some(bar) = rows.install.remove(key)
-            && let Some(row) = rows.fetch.get(key)
-        {
+        if let Some(bar) = rows.install.remove(key) {
+            let version = rows.operation_versions.remove(key).unwrap_or_default();
             let line = match outcome {
-                Err(reason) => failure_line(palette, max_label, key, &row.version, reason),
-                Ok(()) => success_line(palette, max_label, key, &row.version, None, None),
+                Err(reason) => failure_line(palette, self.layout(max_label), key, &version, reason),
+                Ok(()) => success_line(
+                    palette,
+                    self.layout(max_label),
+                    key,
+                    &version,
+                    None,
+                    Some(Instant::now() - bar.elapsed()),
+                ),
             };
             bar.disable_steady_tick();
             bar.set_style(self.inner.committed_style.clone());
@@ -986,11 +1314,27 @@ impl Progress {
         rows.labels.clear();
         rows.max_label = 0;
         rows.fetch_ready = false;
+        rows.operation_versions.clear();
+        rows.active_package = None;
+        rows.operands.clear();
+        rows.reported.clear();
     }
 }
 
 fn key_of(name: &str) -> String {
     sanitize(name)
+}
+
+/// Keep the phase labels independent of PowerShell serialization and CLI argument types.
+fn hook_label(phase: dokan_core::HookPhase) -> &'static str {
+    match phase {
+        dokan_core::HookPhase::PreInstall => "pre_install",
+        dokan_core::HookPhase::Installer => "installer",
+        dokan_core::HookPhase::PostInstall => "post_install",
+        dokan_core::HookPhase::PreUninstall => "pre_uninstall",
+        dokan_core::HookPhase::Uninstaller => "uninstaller",
+        dokan_core::HookPhase::PostUninstall => "post_uninstall",
+    }
 }
 
 /// Outcomes rendered as final summary lines without changing machine-readable output.
@@ -1021,6 +1365,18 @@ impl Session {
         self.progress.clear();
         if self.progress.inner.enabled {
             let palette = self.progress.inner.palette;
+            let outcome = if self
+                .progress
+                .inner
+                .output
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .failed()
+            {
+                Outcome::Failed(None)
+            } else {
+                outcome
+            };
             match outcome {
                 Outcome::Done(detail) => {
                     let time =
@@ -1030,19 +1386,16 @@ impl Session {
                     if let Some(detail) = detail {
                         line.push_str(&palette.dim(&format!(" ({detail})")));
                     }
-                    let _ = self.progress.inner.multi.println(line);
+                    self.progress.message(&line);
                 }
                 Outcome::Failed(Some(summary)) => {
-                    let _ = self
-                        .progress
-                        .inner
-                        .multi
-                        .println(palette.wrap(Style::new().red(), &summary));
+                    self.progress
+                        .message(&palette.wrap(Style::new().red(), &summary));
                 }
                 Outcome::Failed(None) => {
                     let time =
                         palette.dim(&format!("in {}", HumanDuration(self.started.elapsed())));
-                    let _ = self.progress.inner.multi.println(format!(
+                    self.progress.message(&format!(
                         "{} {}",
                         palette.wrap(Style::new().red(), "Finished with errors"),
                         time

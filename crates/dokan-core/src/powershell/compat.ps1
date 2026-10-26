@@ -1,5 +1,6 @@
 # Scoop-compatible helpers, adapted from Scoop e6aa3b366bdee8ed138c1e0f7b85192ebdd35d0f.
 # Distributed under the MIT option of the accompanying SCOOP-LICENSE.
+$script:DokanShowHookStatus = $true
 
 function arch_specific($prop, $manifest, $architecture) {
     if ($manifest.architecture) {
@@ -28,9 +29,12 @@ function Invoke-HookScript {
         $script = $script.script
     }
     if ($script) {
-        Write-Host "Running $HookType script... " -NoNewline
+        $DokanHasStatus = $null -ne (Get-Command Write-DokanHookStatus -ErrorAction SilentlyContinue)
+        if ($DokanHasStatus) { Write-DokanHookStatus $true }
+        if ($script:DokanShowHookStatus) { Write-Host "Running $HookType script... " -NoNewline }
         Invoke-Command ([scriptblock]::Create($script -join "`r`n"))
-        Write-Host 'Done.' -ForegroundColor Green
+        if ($script:DokanShowHookStatus) { Write-Host 'Done.' -ForegroundColor Green }
+        if ($DokanHasStatus) { Write-DokanHookStatus $false }
     }
 }
 

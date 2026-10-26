@@ -9,6 +9,12 @@ $DokanUtf8 = New-Object System.Text.UTF8Encoding($false, $true)
 $DokanRoot = Split-Path -Parent $BootstrapPath
 $DokanBootstrap = [IO.File]::ReadAllText($BootstrapPath, $DokanUtf8) | ConvertFrom-Json
 . (Join-Path $PSScriptRoot 'compat.ps1')
+$script:DokanShowHookStatus = [bool] $DokanBootstrap.show_hook_status
+
+# Hook status stays on the control pipe, separate from captured recipe output.
+function Write-DokanHookStatus([bool] $Running) {
+    Write-DokanFrame @{ type = 'hook'; id = $script:DokanActiveId; running = $Running }
+}
 
 function Read-DokanFrame {
     $ErrorActionPreference = 'Stop'

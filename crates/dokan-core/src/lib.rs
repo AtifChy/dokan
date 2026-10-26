@@ -58,9 +58,9 @@ pub use powershell::{
     PowerShellSessionError, SessionFailure, SessionOptions,
 };
 pub use powershell::{
-    HookPhase, PowerShellError, PowerShellErrorRecord, PowerShellEvent, PowerShellEventKind,
-    PowerShellEventStats, PowerShellExecutionPolicy, PowerShellMessageLevel, PowerShellPosition,
-    PowerShellScript, run_powershell,
+    HookObserver, HookPhase, PowerShellError, PowerShellErrorRecord, PowerShellEvent,
+    PowerShellEventKind, PowerShellEventStats, PowerShellExecutionPolicy, PowerShellMessageLevel,
+    PowerShellPosition, PowerShellScript, run_powershell,
 };
 pub use process::{
     CapturedOutput, ProcessCommand, ProcessError, ProcessFailure, ProcessLimits, ProcessOutput,

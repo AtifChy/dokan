@@ -10,8 +10,8 @@ mod protocol;
 mod session;
 
 pub use events::{
-    HookPhase, PowerShellErrorRecord, PowerShellEvent, PowerShellEventKind, PowerShellEventStats,
-    PowerShellMessageLevel, PowerShellPosition,
+    HookObserver, HookPhase, PowerShellErrorRecord, PowerShellEvent, PowerShellEventKind,
+    PowerShellEventStats, PowerShellMessageLevel, PowerShellPosition,
 };
 #[cfg(windows)]
 pub use session::{

@@ -82,6 +82,8 @@ pub struct PhaseContext {
 /// Process limits apply to the entire session, phase_timeout to each hook exchange.
 #[derive(Debug)]
 pub struct SessionOptions {
+    /// Emit only compatibility-helper framing, independently of recipe output.
+    pub show_hook_status: bool,
     pub engine: PathBuf,
     pub directory: PathBuf,
     pub workspace_parent: PathBuf,
@@ -99,6 +101,7 @@ pub struct SessionOptions {
 impl SessionOptions {
     pub fn new(engine: PathBuf, directory: PathBuf, workspace_parent: PathBuf) -> Self {
         Self {
+            show_hook_status: true,
             engine,
             directory,
             workspace_parent,
@@ -202,6 +205,7 @@ type WorkerResult = Result<ProcessOutput, PowerShellError>;
 /// One persistent process, one package and one phase at a time.
 /// Await shutdown or a failed run for cleanup. Drop cancels and aborts as fallback.
 pub struct PowerShellSession {
+    hook_observer: Option<crate::HookObserver>,
     workspace: Arc<TempDir>,
     pipe: NamedPipeServer,
     worker: Option<JoinHandle<WorkerResult>>,
@@ -280,6 +284,7 @@ impl PowerShellSession {
         );
         let (event_sender, event_receiver) = mpsc::channel(options.event_capacity);
         let mut session = Self {
+            hook_observer: None,
             workspace,
             pipe,
             worker: Some(worker),
@@ -317,6 +322,11 @@ impl PowerShellSession {
 
     pub fn engine(&self) -> &PowerShellEngine {
         &self.engine
+    }
+
+    /// Observe actual selected hooks without parsing their console output.
+    pub fn set_hook_observer(&mut self, observer: Option<crate::HookObserver>) {
+        self.hook_observer = observer;
     }
 
     /// Take the live diagnostic receiver once. Drain it concurrently with run to
@@ -547,12 +557,30 @@ impl PowerShellSession {
             Ok(protocol::write(&mut self.pipe, request).await?)
         })
         .await?;
+        let mut hook_running = false;
+        let mut hook_finished = false;
         loop {
             let (response, bytes) = guarded(&self.cancel, &self.exited, deadline, async {
                 Ok(protocol::read_counted::<protocol::Response>(&mut self.pipe).await?)
             })
             .await?;
             let (id, kind) = match response {
+                protocol::Response::Hook { id, running } => {
+                    let phase = phase.ok_or(SessionFailure::Protocol(
+                        "hook status outside an active hook",
+                    ))?;
+                    if id != self.id || running == hook_running || hook_finished {
+                        return Err(SessionFailure::Protocol(
+                            "invalid hook status sequence or request ID",
+                        ));
+                    }
+                    hook_running = running;
+                    hook_finished = !running;
+                    if let Some(observer) = &self.hook_observer {
+                        observer(phase, running);
+                    }
+                    continue;
+                }
                 protocol::Response::Message {
                     id,
                     level,
@@ -749,7 +777,7 @@ async fn prepare(
     getrandom::fill(&mut random)?;
     let pipe_name = format!("dokan-{}", hex::encode(random));
     let pipe = pipe::create(&pipe_name)?;
-    let bootstrap = serde_json::json!({ "pipe": pipe_name, "nonce": nonce, "context": context });
+    let bootstrap = serde_json::json!({ "pipe": pipe_name, "nonce": nonce, "context": context, "show_hook_status": options.show_hook_status });
     write_json(workspace.path().join(BOOTSTRAP_FILE), &bootstrap).await?;
     write_json(workspace.path().join(MANIFEST_FILE), manifest.document()).await?;
     for (name, source) in [

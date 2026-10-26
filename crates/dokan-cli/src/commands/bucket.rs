@@ -29,40 +29,67 @@ pub(crate) fn bucket(
     }
 
     if let BucketAction::Update { name } = args.action {
-        return refresh(root, name);
+        return refresh(root, name, &progress);
     }
 
     let store = store(root)?;
-    let mut out = io::stdout().lock();
+    let mut out = io::stdout();
     match args.action {
         BucketAction::Add { name, repo, local } => {
             // Add frames like install: clone steps then a shared Done outcome.
             let session = progress.session();
+            let key = name.to_ascii_lowercase();
             // Clone rows key by the lowercase name the core will confirm anyway.
             let observed = if local {
+                progress.step(1, 2, "Registering bucket");
+                progress.operation(&key, "registering");
                 None
             } else {
-                progress.bucket_observer(&name)
+                progress.bucket_observer(&key)
             };
-            let added = add(store, name.clone(), repo, local, observed);
+            let added = add(store, name, repo, local, observed);
             match added {
                 Ok((store, record)) => {
-                    progress.finish_bucket(&name, true);
-                    warnings(refresh_catalog(&store, &record.name))?;
-                    writeln!(
-                        out,
-                        "Added bucket '{}' ({}).",
-                        record.name,
-                        dunce::simplified(&store.path(&record)).display()
-                    )?;
+                    if local {
+                        progress.finish_operation(&key, true);
+                    } else {
+                        progress.finish_bucket(&key, true);
+                    }
+                    let steps = if local { 2 } else { 4 };
+                    progress.step(steps, steps, "Updating search index");
+                    progress.operation(&key, "indexing");
+                    let notices = refresh_catalog(&store, &record.name);
+                    if progress.enabled() {
+                        for notice in notices {
+                            progress.warning(&notice);
+                        }
+                    } else {
+                        warnings(notices)?;
+                    }
+                    progress.finish_operation(&key, true);
+                    if !progress.enabled() {
+                        writeln!(
+                            out,
+                            "Added bucket '{}' ({}).",
+                            record.name,
+                            dunce::simplified(&store.path(&record)).display()
+                        )?;
+                    }
                     session.finish_with(Outcome::Done(Some(format!(
                         "bucket '{}' added",
                         record.name
                     ))));
+                    if let Some(error) = progress.take_output_error() {
+                        return Err(error.into());
+                    }
                 }
                 Err(error) => {
-                    progress.finish_bucket(&name, false);
-                    return Err(error);
+                    if local {
+                        progress.finish_operation(&key, false);
+                    } else {
+                        progress.finish_bucket(&key, false);
+                    }
+                    return Err(failure(&progress, session, error));
                 }
             }
         }
@@ -91,13 +118,31 @@ pub(crate) fn bucket(
             }
         }
         BucketAction::Rm { name } => {
-            store.remove(&name)?;
-            if let Err(error) = store.remove_search_cache(&name) {
-                warnings(vec![format!(
-                    "bucket removed, but search cache cleanup failed: {error}"
-                )])?;
+            let session = progress.session();
+            let key = name.to_ascii_lowercase();
+            progress.step(1, 1, "Removing bucket");
+            progress.operation(&key, "removing");
+            if let Err(error) = store.remove(&name) {
+                progress.finish_operation(&key, false);
+                return Err(failure(&progress, session, error.into()));
             }
-            writeln!(out, "Removed bucket '{}'.", name.to_ascii_lowercase())?;
+            progress.operation_status(&key, "clearing cache");
+            if let Err(error) = store.remove_search_cache(&name) {
+                let warning = format!("bucket removed, but search cache cleanup failed: {error}");
+                if progress.enabled() {
+                    progress.warning(&warning);
+                } else {
+                    warnings(vec![warning])?;
+                }
+            }
+            progress.finish_operation(&key, true);
+            if !progress.enabled() {
+                writeln!(out, "Removed bucket '{key}'.")?;
+            }
+            session.finish_with(Outcome::Done(Some(format!("bucket '{key}' removed"))));
+            if let Some(error) = progress.take_output_error() {
+                return Err(error.into());
+            }
         }
         BucketAction::Known | BucketAction::Update { .. } => unreachable!(),
     }
@@ -154,7 +199,11 @@ fn add(
     })
 }
 
-pub(crate) fn refresh(root: Option<PathBuf>, name: Option<String>) -> Result<(), CliError> {
+pub(crate) fn refresh(
+    root: Option<PathBuf>,
+    name: Option<String>,
+    progress: &crate::progress::Progress,
+) -> Result<(), CliError> {
     let store = store(root)?;
     let names = match name {
         Some(name) => vec![name],
@@ -165,28 +214,52 @@ pub(crate) fn refresh(root: Option<PathBuf>, name: Option<String>) -> Result<(),
             .map(|b| b.name)
             .collect(),
     };
+    let session = progress.session();
+    progress.register_labels(names.iter().map(String::as_str));
+    progress.step(1, 1, "Updating buckets");
 
     // Finish every authorized refresh before output can fail. Buckets are
     // independent and the batch is bounded by the registry's 256-entry limit.
     let outcomes: Vec<_> = names
         .into_iter()
         .map(|name| {
-            store.update(&name).map(|record| {
+            progress.operation(&name, "updating");
+            let result = store.update(&name).map(|record| {
+                progress.operation_status(&name, "indexing");
                 let notices = refresh_catalog(&store, &record.name);
+                if progress.enabled() {
+                    for notice in &notices {
+                        progress.warning(notice);
+                    }
+                }
                 (record, notices)
-            })
+            });
+            progress.finish_operation(&name, result.is_ok());
+            if progress.enabled()
+                && let Err(error) = &result
+            {
+                progress.error(&format!("error: {error}"));
+            }
+            result
         })
         .collect();
 
     let failed = outcomes.iter().any(Result::is_err);
-    let mut out = io::stdout().lock();
+    let mut out = io::stdout();
 
     let report = (|| -> Result<(), CliError> {
         if outcomes.is_empty() {
-            writeln!(out, "No managed buckets to refresh")?;
+            if progress.enabled() {
+                progress.message("No managed buckets to refresh");
+            } else {
+                writeln!(out, "No managed buckets to refresh")?;
+            }
         }
 
         for outcome in outcomes {
+            if progress.enabled() {
+                continue;
+            }
             match outcome {
                 Ok((record, notices)) => {
                     warnings(notices)?;
@@ -206,5 +279,40 @@ pub(crate) fn refresh(root: Option<PathBuf>, name: Option<String>) -> Result<(),
         Ok(())
     })();
 
-    complete(report, failed.then_some(CliError::BucketRefreshFailed))
+    session.finish(!failed && report.is_ok());
+    let report = report.and_then(|()| {
+        progress
+            .take_output_error()
+            .map_or(Ok(()), |error| Err(error.into()))
+    });
+    complete(
+        report,
+        failed.then_some(if progress.enabled() {
+            CliError::Partial { count: 1 }
+        } else {
+            CliError::BucketRefreshFailed
+        }),
+    )
+}
+
+/// Complete terminal failure reporting once, leaving plain error rendering to main.
+fn failure(
+    progress: &crate::progress::Progress,
+    session: crate::progress::Session,
+    error: CliError,
+) -> CliError {
+    if progress.enabled() {
+        progress.error(&format!("error: {error}"));
+    }
+    session.finish(false);
+    if let Some(error) = progress.take_output_error()
+        && error.kind() != io::ErrorKind::BrokenPipe
+    {
+        return error.into();
+    }
+    if progress.enabled() {
+        CliError::Partial { count: 1 }
+    } else {
+        error
+    }
 }

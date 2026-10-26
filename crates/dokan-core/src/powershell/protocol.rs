@@ -19,6 +19,10 @@ pub(super) enum Request<'a> {
 #[derive(Debug, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub(super) enum Response {
+    Hook {
+        id: u64,
+        running: bool,
+    },
     Hello {
         protocol: u32,
         nonce: String,

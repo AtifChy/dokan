@@ -1094,6 +1094,31 @@ async fn all_hook_phases_observe_scoop_order_and_share_operation_sessions() {
         fs::write(&launcher, b"MZ inert launcher").unwrap();
         options.shim_launcher = Some(launcher);
         let mut installer = PortableInstaller::new(options).unwrap();
+        let observed = Arc::new(std::sync::Mutex::new(Vec::new()));
+        installer.set_package_observer(Some({
+            let observed = observed.clone();
+            Arc::new(move |event| {
+                use dokan_core::InstallPackageEvent as Event;
+                let marker = match event {
+                    Event::Fetched { .. } => "fetched".to_owned(),
+                    Event::Installing { .. } => "installing".to_owned(),
+                    Event::Hook { phase, running, .. } => format!("hook:{phase:?}:{running}"),
+                    Event::Report { result, .. } => {
+                        assert!(result.as_ref().unwrap().script_output.is_some());
+                        "report".to_owned()
+                    }
+                    Event::Installed { .. } => "installed".to_owned(),
+                    Event::Removing { .. } => "removing".to_owned(),
+                    Event::RemovalReport { result, .. } => {
+                        assert!(result.as_ref().unwrap().is_some());
+                        "removal-report".to_owned()
+                    }
+                    Event::Removed { .. } => "removed".to_owned(),
+                    Event::Failed { .. } => panic!("fixture must succeed"),
+                };
+                observed.lock().unwrap().push(marker);
+            })
+        }));
         let outcomes = installer
             .install_recipes(
                 &root,
@@ -1167,6 +1192,30 @@ async fn all_hook_phases_observe_scoop_order_and_share_operation_sessions() {
         assert!(rows[3..].iter().all(|row| row.1 == rows[3].1));
         assert!(!root.persist().join("phases").exists());
         assert!(root.list().unwrap().is_empty());
+        assert_eq!(
+            *observed.lock().unwrap(),
+            [
+                "fetched",
+                "installing",
+                "hook:PreInstall:true",
+                "hook:PreInstall:false",
+                "hook:Installer:true",
+                "hook:Installer:false",
+                "hook:PostInstall:true",
+                "hook:PostInstall:false",
+                "report",
+                "installed",
+                "removing",
+                "hook:PreUninstall:true",
+                "hook:PreUninstall:false",
+                "hook:Uninstaller:true",
+                "hook:Uninstaller:false",
+                "hook:PostUninstall:true",
+                "hook:PostUninstall:false",
+                "removal-report",
+                "removed",
+            ]
+        );
     }
 }
 

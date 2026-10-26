@@ -26,6 +26,8 @@ pub struct InstallOptions {
     pub execution_policy: crate::PowerShellExecutionPolicy,
     pub process_limits: crate::ProcessLimits,
     pub powershell_config: serde_json::Value,
+    /// Preserve helper console framing unless the caller supplies its own presentation.
+    pub show_hook_status: bool,
 }
 impl InstallOptions {
     /// Start with explicit integration defaults and no implicitly selected engine or environment.
@@ -44,6 +46,7 @@ impl InstallOptions {
             execution_policy: crate::PowerShellExecutionPolicy::Inherit,
             process_limits: crate::ProcessLimits::default(),
             powershell_config: serde_json::json!({}),
+            show_hook_status: true,
         }
     }
 }
@@ -304,16 +307,35 @@ impl PortableInstaller {
         let cancel = cancel.clone();
         let span = tracing::info_span!("package_uninstall", package = %package);
         let dispatch = tracing::dispatcher::get_default(Clone::clone);
+        let observer = self.package_observer.clone();
         tokio::task::spawn_blocking(move || {
             let _subscriber = tracing::dispatcher::set_default(&dispatch);
             let _span = span.enter();
-            tokio::runtime::Handle::current().block_on(super::lifecycle::uninstall(
+            if let Some(observer) = &observer {
+                observer(crate::InstallPackageEvent::Removing { name: &package });
+            }
+            let result = tokio::runtime::Handle::current().block_on(super::lifecycle::uninstall(
                 &root,
                 &package,
                 purge,
                 &mut options,
                 &cancel,
-            ))
+                observer.as_ref(),
+            ));
+            if let Some(observer) = &observer {
+                observer(crate::InstallPackageEvent::RemovalReport {
+                    name: &package,
+                    result: &result,
+                });
+                match &result {
+                    Ok(_) => observer(crate::InstallPackageEvent::Removed { name: &package }),
+                    Err(error) => observer(crate::InstallPackageEvent::Failed {
+                        name: &package,
+                        reason: error.progress_reason(),
+                    }),
+                }
+            }
+            result
         })
         .await?
     }
@@ -670,7 +692,10 @@ impl PortableInstaller {
             }
             let mut outcomes = Vec::new();
             for ((path, initial_error), item) in initial.into_iter().zip(pending) {
-                let name = item.as_ref().map(|item| item.loaded.name().to_owned());
+                let name = package_observer
+                    .as_ref()
+                    .and(item.as_ref())
+                    .map(|item| item.loaded.name().to_owned());
                 let notify = |event: crate::InstallPackageEvent<'_>| {
                     if let Some(observer) = &package_observer {
                         observer(event);
@@ -736,7 +761,10 @@ impl PortableInstaller {
                             &item.loaded,
                             item.source,
                             item.bucket,
-                            &options,
+                            super::lifecycle::LifecycleOptions {
+                                options: &options,
+                                observer: package_observer.as_ref(),
+                            },
                             &cancel,
                         ))?
                     } else {
@@ -765,6 +793,10 @@ impl PortableInstaller {
                     installed.notices.append(&mut item.notices);
                     Ok(installed)
                 })();
+                notify(crate::InstallPackageEvent::Report {
+                    manifest: &path,
+                    result: &result,
+                });
                 if let Some(name) = &name {
                     match &result {
                         Ok(_) => notify(crate::InstallPackageEvent::Installed { name }),

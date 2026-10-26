@@ -15,6 +15,31 @@ const INSTALL_PHASES: [HookPhase; 3] = [
     HookPhase::PostInstall,
 ];
 
+pub(super) struct LifecycleOptions<'a> {
+    pub options: &'a InstallOptions,
+    pub observer: Option<&'a crate::InstallPackageObserver>,
+}
+
+/// Forward actual PowerShell hook boundaries through the caller's package observer.
+#[cfg(windows)]
+fn observe_hooks(
+    session: &mut crate::PowerShellSession,
+    name: &str,
+    observer: Option<&crate::InstallPackageObserver>,
+) {
+    if let Some(observer) = observer {
+        let observer = observer.clone();
+        let name = name.to_owned();
+        session.set_hook_observer(Some(std::sync::Arc::new(move |phase, running| {
+            observer(crate::InstallPackageEvent::Hook {
+                name: &name,
+                phase,
+                running,
+            });
+        })));
+    }
+}
+
 /// Preserve Scoop's runtime truthiness fallback by retaining any declared phase for the bridge.
 pub(super) fn has_phase(
     manifest: &LoadedManifest,
@@ -191,6 +216,7 @@ async fn start_session(
     session_options.environment = options.environment.clone();
     session_options.execution_policy = options.execution_policy;
     session_options.process_limits = options.process_limits;
+    session_options.show_hook_status = options.show_hook_status;
     let mut context = context(root, manifest, record, cmd, payload)?;
     context.config = options.powershell_config.clone();
     crate::PowerShellSession::start(session_options, context, manifest, cancel)
@@ -205,9 +231,12 @@ pub(super) async fn install(
     original: &LoadedManifest,
     source: PathBuf,
     bucket: Option<String>,
-    options: &InstallOptions,
+    settings: LifecycleOptions<'_>,
     cancel: &CancellationToken,
 ) -> Result<InstalledPackage, InstallError> {
+    let LifecycleOptions { options, observer } = settings;
+    #[cfg(not(windows))]
+    let _ = observer;
     let (_lease, mut record, base) =
         root.begin_lifecycle(stage, original, source, options.architecture)?;
     record.bucket = bucket;
@@ -225,6 +254,7 @@ pub(super) async fn install(
                 cancel,
             )
             .await?;
+            observe_hooks(&mut session, &record.name, observer);
             let work = async {
                 let mut effective = None;
                 for phase in [HookPhase::PreInstall, HookPhase::Installer] {
@@ -346,7 +376,10 @@ pub(super) async fn uninstall(
     purge: bool,
     options: &mut InstallOptions,
     cancel: &CancellationToken,
+    observer: Option<&crate::InstallPackageObserver>,
 ) -> Result<Option<crate::ProcessOutput>, InstallError> {
+    #[cfg(not(windows))]
+    let _ = observer;
     if cancel.is_cancelled() {
         return Err(InstallError::Cancelled);
     }
@@ -366,6 +399,7 @@ pub(super) async fn uninstall(
                 cancel,
             )
             .await?;
+            observe_hooks(&mut session, package, observer);
             let phases = async {
                 let mut effective = None;
                 let mut environment = match &installed.record.environment_target {
