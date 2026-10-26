@@ -31,7 +31,7 @@ installation behavior. Keep this file as the single completion checklist.
 - [x] Classify operation milestones as INFO, internals as DEBUG/TRACE, recovery as WARN and unreturned cleanup failures as ERROR. Test filtered context, privacy, JSON output and single error rendering.
 - [x] Log Git clone/fetch/tree/checkout phases with throttled transfer and checkout counters.
 - [x] Format Git progress with phase percentages, counts and readable byte sizes.
-- [x] Render package-row downloads with indicatif: one aligned row per package announced before dispatch, a fixed gauge for known totals, accepted bytes for unknown totals and shared tracing output coordination. Keep progress independent of diagnostic filtering and hidden for redirected stderr.
+- [x] Render package-row downloads with indicatif: one aligned row per package announced before dispatch, a gauge for known totals, accepted bytes for unknown totals and shared tracing output coordination. Keep progress independent of diagnostic filtering and hidden for redirected stderr.
 - [x] Test progress byte/outcome identity, redirects, cancellation, throttling, cache reuse, invalid-UTF8-free labels and virtual-terminal logging/cleanup.
 - [x] Throttle bucket observers before rendering, format waiting rows once per batch, tick only active work and preserve failed install marks without short reasons. Cover dense callbacks, static queued/cache rows and batch reuse without timing assertions.
 - [x] Show bucket connection feedback before transport starts, followed by clone and checkout steps. Preserve cancellation and failure cleanup before the first transfer callback.
@@ -39,10 +39,13 @@ installation behavior. Keep this file as the single completion checklist.
 - [x] Coordinate all mutation results, diagnostics and per-package captured script output through indicatif, with one final summary and no duplicate interactive confirmations. Preserve redirected plain output and authoritative failure status.
 - [x] Report actual hook boundaries on the control pipe and update package rows without parsing recipe output. Suppress only helper framing through explicit caller options, retaining compatibility defaults.
 - [x] Share 24-column minimum label spacing, gauge/detail/time columns and Unicode display-width handling between package and bucket flows. Test output ordering, failure output, reporting errors and redirected compatibility.
+- [x] Expand visible active gauges into unused elapsed-time columns on wide terminals, up to 28 columns, keeping their left edge fixed and counters aligned with completed timing. Preserve the 20-column minimum and existing narrow/unknown-total layouts.
 - [x] Adapt package and bucket rows to terminal width, hiding time before the gauge and preserving full labels/details in compact rows. Render captured output beneath its completed package row without headings or added blank separators. Use dim neutral bars and text for success, and dim red bars with normal-brightness text for failure.
 - [x] Render contextual mutation errors with dim red vertical prefixes and dim text beneath failed rows, preserving plain redirected errors. Use `error:` for removal details without duplicating the package label.
+- [x] Wrap interactive script output, errors and warnings before the elapsed-time column with repeated styled prefixes. Respect terminal width, authored line breaks, Unicode display widths and CRLF, retaining non-UTF8 lines unchanged and preserving redirected output.
+- [x] Standardize interactive installation errors with `error:` and necessary source context, and place compact bucket warnings beneath completed rows without changing successful mutation outcomes.
 - [x] Commit finished rows as immutable aligned lines in batch order with green check marks, red ✘ cross marks, reasons, sizes and per-row timing. Keep orphan-free cache-only rows and detach finished handles before later headings.
-- [x] Share numbered command flows and elapsed-time outcomes across implemented subcommands. Report actual installation phase boundaries, live per-package install rows and retry-suggestion failure summaries.
+- [x] Share numbered command flows and structured outcome-first endings across implemented mutations, with actual counts, singular/plural wording and one-decimal elapsed seconds. Separate the footer with one blank line, omit legacy Done/retry text, and show only one line for empty bucket updates.
 - [x] Ignore build output and scratch/staging files.
 - [x] Initial Conventional Commit.
 - [x] Remove unused CLI error variants and pass workspace-wide strict Clippy.
@@ -292,6 +295,7 @@ work. it is not implied by the parsing checkboxes above.
 - [ ] Check in a pinned Scoop command/flag contract and test parser parity.
 - [ ] Register `cleanup`. CleanupArgs currently exists without a command variant.
 - [x] Wire registered/local recipe info/cat with accurate help.
+- [x] Describe supported install hooks, native shims, persistence and environment values accurately in help, and mark unsupported global/dependency flags as pending.
 - [ ] Extend info/cat compatibility to required installed-state and remote-source behavior.
 - [ ] Audit config read/set syntax. the current required ConfigAction blocks ordinary forms.
 - [ ] Audit all short/long flags, nested actions, positionals, and architecture aliases/case handling.

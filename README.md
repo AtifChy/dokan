@@ -137,16 +137,22 @@ Checkout attaches its live row immediately below its heading.
 Search indexing follows checkout before the final bucket-add summary. Local
 registration skips clone phases. Refresh and removal show their actual cache work.
 Install reports real Preparing, Fetching and Installing boundaries plus the
-elapsed-time Done summary.
+outcome-first summary with elapsed time.
 
-Downloads use one aligned indicatif row per package, with a fixed gauge for known
+Downloads use one aligned indicatif row per package, with a gauge for known
 totals and accepted byte counts for unknown totals. Package announcements collect
 labels without drawing. Waiting rows are formatted once with the final batch
 width when the first transfer starts. Waiting and cache-only rows stay static,
 and active transfer rows pause their ticker between queued artifacts. Installation
 ticks only the current package row. This bounds ticker threads to active work.
-Package and bucket rows share a 24-column minimum label area, a 20-column gauge
-and aligned detail/time columns. Longer names or opaque Unicode versions expand
+Package and bucket rows share a 24-column minimum label area, a 20-column baseline
+gauge and aligned detail/time columns. On wide terminals, active gauges reuse the
+unused time column and its gap, expanding up to 28 columns while counters end at
+the completed row's time-column edge. Longer counters consume that spare space
+first, without moving the gauge's left edge or shrinking it below 20 columns.
+Completed rows keep their separate size and elapsed-time fields. Unknown totals
+without a visible gauge keep the baseline layout.
+Longer names or opaque Unicode versions expand
 the label area without truncation, using terminal display width.
 
 Rows adapt to the current stderr terminal width. Elapsed time is omitted first,
@@ -160,16 +166,32 @@ Captured script stdout/stderr and warnings appear once after each package settle
 directly beneath its final check or cross. Each captured line has a `  │ ` prefix,
 without a heading or added blank separator lines. Successful output has a dim
 neutral bar and dim text. Failed output has a dim red bar and normal-brightness
-text. Prefix styling resets before the content. Authored bytes, line breaks and
-stdout/stderr destinations are preserved, and empty captures add nothing.
+text. Prefix styling resets before the content. Interactive text wraps at word
+boundaries before the elapsed-time column, repeating the prefix on every continuation.
+Long words split to fit. Authored line breaks and indentation are retained,
+with CRLF preserved and soft wraps using the authored line ending. Non-UTF8 lines
+remain unchanged and unwrapped. Empty captures add nothing, and redirected output
+and stdout/stderr destinations are preserved.
 Contextual operation errors use the same dim red prefixes with dim text,
 directly beneath their failed row, including packages that are not installed.
-Removal details start with `error:` rather than repeating the package label.
+Operation details start with `error:`. Installation errors retain qualified bucket
+or file operands where needed, without repeating bare package names already
+identified by typed errors. Warnings use dim neutral `│ warning:` lines beneath
+completed results, including bucket cache refresh and cleanup notices.
 Interactive runs suppress only the PowerShell
 helper's generated Running/Done framing, and do not replay Installed/Uninstalled
 or bucket confirmation lines after the rows. Recipe-authored text is preserved,
 including text identical to helper framing. Script output remains bounded and
-is not streamed live. One final summary follows all results and diagnostics.
+is not streamed live. One final summary follows all results and diagnostics,
+separated by one blank line. Empty bucket updates print only
+`No managed buckets to update (0.0s)`, without a phase or leading blank line.
+
+Interactive endings name the action and actual result counts, such as
+`Installed 1 package in 2.4s` or
+`Installed 2 of 3 packages in 8.4s (1 failed)`. Bucket additions/removals name the
+bucket. Elapsed time always uses seconds to one decimal place. Singular/plural
+wording follows the counts. Failure summaries retain a nonzero exit status and
+do not repeat failed-package lists or print automatic retry commands.
 
 Completion calls `finish_with_message` on the original ProgressBar. Finished
 handles remain owned while concurrent downloads or diagnostic redraws continue,
@@ -178,8 +200,8 @@ cleanup, the native drawing remains in terminal history before those handles are
 released. Successful rows show a check mark, while failed/cancelled rows show a
 cross and an optional short reason. Installation failures retain the cross even
 when no short reason is available. Cache-only rows commit with a cached label
-at the installing boundary. Failed commands show their failure summary instead
-of `Done`.
+at the installing boundary. Failed commands show an action-specific failure
+summary, with counts when available.
 
 Progress uses stderr and works with `RUST_LOG` unset or off. Redirecting either
 stdout or stderr selects the existing plain reporting path, including helper
@@ -192,7 +214,7 @@ not required for this explicit download renderer. Transfer observers receive bor
 labels, batch indices and numeric snapshots, never URLs, headers or payloads.
 Package observers additionally borrow completed results, bounded script output
 and diagnostics. Reporting I/O failures are retained until authorized work finishes,
-and never produce a successful Done summary.
+and never produce a successful summary.
 Intermediate download snapshots are limited to ten per second per artifact.
 Bucket observers apply the same interval before invoking the renderer, preserving
 phase changes and final counts. Terminal redraws use a shared ten-per-second

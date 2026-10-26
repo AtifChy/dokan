@@ -95,6 +95,13 @@ ANSI colors are checked without changing the parent process environment.
 Prefix checks distinguish dim success content from bright failure content and
 reset prefix styling before text. Repeated terminal events do not duplicate rows
 or captured output.
+CLI regressions retain qualified installation operands while omitting redundant
+bare names, describe implemented install capabilities in help, and place cache
+warnings beneath successful bucket add/removal rows.
+Summary regressions cover singular/plural counts, rejected requests, partial
+install/removal/bucket updates, unknown-count failures, bucket names, one footer
+separator and standalone empty-update results. Redirected transcripts remain
+covered by the binary integration suite.
 The cached reinstall test checks that fetching precedes download notifications and
 installation starts only after transfers settle, while cache reuse has no transfer rows.
 The subprocess suite launches only its own Rust fixture binary in owned roots.

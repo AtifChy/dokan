@@ -248,8 +248,10 @@ progress visibility. Tracing records are buffered and written within the same
 MultiProgress suspend lock so redraws do not overwrite diagnostics, including
 when progress is hidden. Committed rows keep their handles until a heading or
 stop detaches the native draw target before release, avoiding zombie redraws.
-The guard clears only unfinished rows. Failure outcomes never print a successful
-Done message, and install failures show a retry suggestion with the failed names.
+The guard clears only unfinished rows. Failure outcomes never print a success
+message. Structured CLI outcomes format action/count summaries and named
+bucket results with compact elapsed seconds, without repeated package lists or
+automatic retry commands.
 Captured output is written once under MultiProgress suspension beneath the committed
 package row, with vertical prefixes and outcome-dependent styling. Contextual errors
 use dim text beneath dim red prefixes. Prior completed rows enter history before
