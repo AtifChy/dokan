@@ -199,19 +199,38 @@ can pre-create rows and align columns before any bytes flow. Per-package install
 events fire around each sequential package inside the installing worker. Display
 text remains in the CLI. No progress subscriber is installed in the core.
 
+Package observers also borrow each settled installation/removal result before its
+terminal notification and before the next package starts. The CLI uses original
+operand context to report errors and forwards bounded process tails and notices
+once per package. Existing returned results retain their ownership and do not get
+cloned for reporting. Removal uses the same optional observer boundary.
+
+Actual script start/finish frames travel over the existing PowerShell control pipe
+and bypass the lossy diagnostic queue. A synchronous optional HookObserver forwards
+them to package observers. Empty/unselected hooks emit no status frames. Explicit
+show_hook_status options in installation/session configuration default to true,
+preserving compatibility framing. The interactive CLI disables only this helper
+framing at its source. Authored scripts and output are never filtered by matching text.
+
 The CLI owns indicatif styles, MultiProgress, package-keyed rows and their cleanup
-guard. Oneshot commands frame nothing; install prints the elapsed-time outcome
+guard. Read-only commands frame nothing. All supported mutations use one coordinated
+display and summary, including uninstall, bucket removal/refresh and bare update.
+Install prints the elapsed-time outcome
 and the three core phase notifications. Bucket add prints a Connecting to bucket
 step from a core event before transport starts, then Cloning bucket on the first
 transfer callback and Checking out bucket at checkout. No connection percentage
 is inferred. The connection event can cancel before entering the clone call.
+Bucket add includes a final search-indexing phase. Local registration skips clone
+stages, and refresh/removal rows describe their real cache operations.
 The transfer row commits under the clone step when checkout starts, and its own
 row commits under the checkout step at completion. Rows are keyed by package name
 and commit one line in
 batch order with bold names, dim versions and short byte phrases; committed
 finished lines never redraw, while active and committed rows share a fixed
 two-segment gauge column and right-aligned columns, so size, reason and time
-fields never move. Announcements collect labels without drawing, and the first
+fields use shared marker/gauge/detail/time spacing and a 24-column minimum label
+area across command families. Longer labels expand using terminal display width,
+including opaque Unicode versions, without truncation. Announcements collect labels without drawing, and the first
 transfer formats waiting rows once with the final batch width. Cache-only batches
 materialize at the installing boundary. Waiting and cached rows stay static.
 Only packages with active transfers tick, pausing between queued artifacts, and
@@ -221,7 +240,9 @@ Install rows commit live per package as the sequential
 installing loop reports. The palette styles through the console crate (green
 checks, red cross marks, cyan numbering, gauges and spinners) and applies colors
 only on interactive stderr, honoring NO_COLOR and CLICOLOR detection.
-Only interactive stderr enables observers. Diagnostic filtering still
+Only interactive stdout and stderr with a supported draw target enable observers.
+Redirecting either stream preserves the existing plain transcript and stream destinations.
+Diagnostic filtering still
 controls only tracing output, and neither the core nor its subscriber controls
 progress visibility. Tracing records are buffered and written within the same
 MultiProgress suspend lock so redraws do not overwrite diagnostics, including
@@ -229,6 +250,13 @@ when progress is hidden. Committed rows keep their handles until a heading or
 stop detaches the native draw target before release, avoiding zombie redraws.
 The guard clears only unfinished rows. Failure outcomes never print a successful
 Done message, and install failures show a retry suggestion with the failed names.
+Captured output is written once under MultiProgress suspension beneath the committed
+package row, with vertical prefixes and outcome-dependent styling. Contextual errors
+use dim text beneath dim red prefixes. Prior completed rows enter history before
+the next package starts. Warnings, errors and mutation confirmations share the same display owner.
+Interactive results replace duplicate plain confirmations. A first reporting I/O
+error is retained until mutation work settles and follows the existing broken-pipe
+and partial-failure policy. It suppresses a successful summary.
 There is no progress event queue, global observer or additional async renderer.
 
 Git observers use the existing git2 callbacks and throttle intermediate snapshots
@@ -619,7 +647,7 @@ can be reset or rebuilt without a migration contract. Schema checks remain in
 place. Directory changes never automatically delete or adopt existing data.
 Released-format migration design is deferred until after release.
 
-The active Windows checkout has 375 passing tests (2026-10-25), including
+The active Windows checkout has 400 passing tests (2026-10-26), including
 installation, activation recovery and metadata/cache
 regressions and the existing core/CLI suites.
 These cover parsing,
@@ -627,7 +655,8 @@ local lookup, dependency graphs, digests, download names, verification policy,
 streaming comparison, concurrent loopback transfers, cache corruption/leases/
 recovery, real NTFS junctions, ZIP safety/resource limits, and the combined
 download/cache/staging pipeline and installations in owned temporary roots.
-Locked workspace tests pass on Rust 1.90.0 for Windows x64.
+Locked workspace tests pass on Rust 1.99.1 for Windows x64, and all targets
+check successfully on the minimum Rust 1.90.0 compiler.
 Local bucket tests cover persistent ordering, native clone/refresh/removal,
 local edits/commits, rewritten history, unsupported tree entries, budgets,
 registry validation, writer leases and Windows junctions. They do not validate

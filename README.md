@@ -127,11 +127,15 @@ redundant `max_active_requests` field has been removed. Each active file current
 has one HTTP request. Per-host limits remain separate and the default global
 concurrency remains four.
 
-Oneshot commands print no progress framing. Bucket add renders live clone rows.
+Read-only commands print no progress framing. All supported mutations share the
+indicatif display: install, uninstall, bucket add/remove/refresh and bare update.
+Bucket add renders live clone rows.
 It shows Connecting to bucket before transport starts, then Cloning bucket on the
 first transfer callback and Checking out bucket when files begin checkout.
 One spinner stays active through receiving, indexing and delta resolution.
 Checkout attaches its live row immediately below its heading.
+Search indexing follows checkout before the final bucket-add summary. Local
+registration skips clone phases. Refresh and removal show their actual cache work.
 Install reports real Preparing, Fetching and Installing boundaries plus the
 elapsed-time Done summary.
 
@@ -141,6 +145,31 @@ labels without drawing. Waiting rows are formatted once with the final batch
 width when the first transfer starts. Waiting and cache-only rows stay static,
 and active transfer rows pause their ticker between queued artifacts. Installation
 ticks only the current package row. This bounds ticker threads to active work.
+Package and bucket rows share a 24-column minimum label area, a 20-column gauge
+and aligned detail/time columns. Longer names or opaque Unicode versions expand
+the label area without truncation, using terminal display width.
+
+Rows adapt to the current stderr terminal width. Elapsed time is omitted first,
+then the gauge and its reserved space when the full grid no longer fits. Compact
+rows retain complete labels and byte counts or statuses. Details move below the
+label when they cannot fit alongside it. Text longer than the terminal width
+wraps naturally rather than being truncated.
+
+Actual script phases update the active package row through typed notifications.
+Captured script stdout/stderr and warnings appear once after each package settles,
+directly beneath its final check or cross. Each captured line has a `  │ ` prefix,
+without a heading or added blank separator lines. Successful output has a dim
+neutral bar and dim text. Failed output has a dim red bar and normal-brightness
+text. Prefix styling resets before the content. Authored bytes, line breaks and
+stdout/stderr destinations are preserved, and empty captures add nothing.
+Contextual operation errors use the same dim red prefixes with dim text,
+directly beneath their failed row, including packages that are not installed.
+Removal details start with `error:` rather than repeating the package label.
+Interactive runs suppress only the PowerShell
+helper's generated Running/Done framing, and do not replay Installed/Uninstalled
+or bucket confirmation lines after the rows. Recipe-authored text is preserved,
+including text identical to helper framing. Script output remains bounded and
+is not streamed live. One final summary follows all results and diagnostics.
 
 Completion calls `finish_with_message` on the original ProgressBar. Finished
 handles remain owned while concurrent downloads or diagnostic redraws continue,
@@ -152,13 +181,18 @@ when no short reason is available. Cache-only rows commit with a cached label
 at the installing boundary. Failed commands show their failure summary instead
 of `Done`.
 
-Progress uses stderr and works with `RUST_LOG` unset or off. Redirected stderr
-has no progress callbacks or cursor-control output. A shared `MultiProgress`
+Progress uses stderr and works with `RUST_LOG` unset or off. Redirecting either
+stdout or stderr selects the existing plain reporting path, including helper
+framing and original stdout/stderr destinations, without progress callbacks or
+cursor-control output. A shared `MultiProgress`
 coordinates tracing writes above the bars. Headings and completed native download
 bars remain in terminal history. A command guard clears unfinished rows
 without erasing those records. `tracing-indicatif` is
-not required for this explicit download renderer. Core observers receive borrowed
+not required for this explicit download renderer. Transfer observers receive borrowed
 labels, batch indices and numeric snapshots, never URLs, headers or payloads.
+Package observers additionally borrow completed results, bounded script output
+and diagnostics. Reporting I/O failures are retained until authorized work finishes,
+and never produce a successful Done summary.
 Intermediate download snapshots are limited to ten per second per artifact.
 Bucket observers apply the same interval before invoking the renderer, preserving
 phase changes and final counts. Terminal redraws use a shared ten-per-second
@@ -296,8 +330,8 @@ values only when the package still owns the current value.
 The CLI prefers `pwsh.exe`, then `powershell.exe` on PATH, without retrying a failed
 script on another engine. Core callers supply the engine, environment and registry
 target explicitly. `winreg` is a Windows-only registry dependency with default
-features disabled. PowerShell retains its own console formatting, and the CLI
-forwards bounded final raw output. Open a new shell for persisted environment
+features disabled. PowerShell retains its own recipe console formatting, and the CLI
+forwards bounded raw output once per package. Open a new shell for persisted environment
 changes. Existing parent shells cannot be updated by a child executable.
 
 Installation runs pre-install and installer scripts before native integrations,

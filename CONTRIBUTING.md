@@ -6,8 +6,9 @@ in [AGENTS.md](AGENTS.md).
 
 ## Development environment
 
-The workspace declares Rust 1.90 or newer with edition 2024. Locked workspace
-tests pass on Rust 1.90.0 for x86_64-pc-windows-msvc (2026-10-25). Windows is the
+The workspace declares Rust 1.90 or newer with edition 2024. All targets check
+on Rust 1.90.0, and locked workspace tests pass on Rust 1.99.1 for
+x86_64-pc-windows-msvc (2026-10-25). Windows is the
 primary runtime target. automated minimum-compiler and additional-target CI
 remain pending.
 
@@ -17,6 +18,7 @@ cached. An initial dependency fetch requires network access. do not remove
 
 ```powershell
 cargo fmt --all --check
+cargo +1.90.0 check --workspace --all-targets --locked --offline
 cargo +1.90.0 build --workspace --release --locked --offline
 cargo test --workspace --locked --offline
 cargo +1.90.0 test --workspace --locked --offline
@@ -24,7 +26,7 @@ cargo clippy -p dokan-core --all-targets --locked --offline -- -D warnings
 cargo clippy --workspace --all-targets --locked --offline -- -D warnings
 ```
 
-The current checkout has 368 passing tests on Windows (2026-10-25), including
+The current checkout has 400 passing tests on Windows (2026-10-26), including
 local sources, dependency graphs, digests, download filenames, verification
 policy, concurrent loopback downloads, checked caching, ZIP staging and the
 combined pipeline and core bucket lifecycle/storage. Layout tests assert the
@@ -78,9 +80,21 @@ sleeps. CLI tests use indicatif's in-memory terminal to check simultaneous rows,
 log placement, redirected writes, disabled diagnostics and abandoned-row cleanup.
 Regressions retain completed records through cleanup and later logs, cover unknown
 and empty artifact totals, and distinguish shared success/failure flow summaries.
-Native-bar regressions check full filenames, 80/160-column width expansion and
-retained handles across logging and cleanup. ANSI colors are checked in a child
-test process with child-only color settings, leaving parallel tests unchanged.
+Shared-layout regressions check the 24-column minimum, long labels and opaque
+Unicode versions, narrow-terminal package and bucket rows, and exact width
+boundaries for dropping elapsed time and gauges. Script-block checks preserve
+authored CRLF, empty lines and non-UTF8 bytes with outcome-styled vertical prefixes
+and no headings.
+Interactive command tests cover cached script installation,
+removal and bucket mutations through an in-memory terminal, including bare update.
+Reporting tests verify per-package stdout/stderr beneath the completed row, original
+operand errors, retained failed-worker output, truncation warnings and suppression
+of successful summaries after I/O failures. PowerShell tests run both available
+engines and preserve recipe-authored text identical to helper framing.
+ANSI colors are checked without changing the parent process environment.
+Prefix checks distinguish dim success content from bright failure content and
+reset prefix styling before text. Repeated terminal events do not duplicate rows
+or captured output.
 The cached reinstall test checks that fetching precedes download notifications and
 installation starts only after transfers settle, while cache reuse has no transfer rows.
 The subprocess suite launches only its own Rust fixture binary in owned roots.

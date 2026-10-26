@@ -1,6 +1,6 @@
 # Implementation checklist
 
-Progress reviewed 2026-10-25. initial scaffold: `51f44f8`. Status is based on this
+Progress reviewed 2026-10-26. initial scaffold: `51f44f8`. Status is based on this
 checkout, not earlier conversation claims, ignored `work/` projects, or other
 copies of Dokan.
 
@@ -36,6 +36,11 @@ installation behavior. Keep this file as the single completion checklist.
 - [x] Throttle bucket observers before rendering, format waiting rows once per batch, tick only active work and preserve failed install marks without short reasons. Cover dense callbacks, static queued/cache rows and batch reuse without timing assertions.
 - [x] Show bucket connection feedback before transport starts, followed by clone and checkout steps. Preserve cancellation and failure cleanup before the first transfer callback.
 - [x] Keep one spinner across clone transfer stages and attach checkout rows within the same callback, preserving their message through heading and diagnostic redraws.
+- [x] Coordinate all mutation results, diagnostics and per-package captured script output through indicatif, with one final summary and no duplicate interactive confirmations. Preserve redirected plain output and authoritative failure status.
+- [x] Report actual hook boundaries on the control pipe and update package rows without parsing recipe output. Suppress only helper framing through explicit caller options, retaining compatibility defaults.
+- [x] Share 24-column minimum label spacing, gauge/detail/time columns and Unicode display-width handling between package and bucket flows. Test output ordering, failure output, reporting errors and redirected compatibility.
+- [x] Adapt package and bucket rows to terminal width, hiding time before the gauge and preserving full labels/details in compact rows. Render captured output beneath its completed package row without headings or added blank separators. Use dim neutral bars and text for success, and dim red bars with normal-brightness text for failure.
+- [x] Render contextual mutation errors with dim red vertical prefixes and dim text beneath failed rows, preserving plain redirected errors. Use `error:` for removal details without duplicating the package label.
 - [x] Commit finished rows as immutable aligned lines in batch order with green check marks, red ✘ cross marks, reasons, sizes and per-row timing. Keep orphan-free cache-only rows and detach finished handles before later headings.
 - [x] Share numbered command flows and elapsed-time outcomes across implemented subcommands. Report actual installation phase boundaries, live per-package install rows and retry-suggestion failure summaries.
 - [x] Ignore build output and scratch/staging files.
@@ -366,9 +371,9 @@ implemented, while release-discovery execution is not an installation prerequisi
 - [x] Download source/filename, rename, encoding, collision, and package-context regressions.
 - [x] Verification-policy, nightly/skip precedence, source validation, and per-dependency version regressions.
 - [x] Streaming vectors, chunk boundaries, mismatch, read failure, bypass, and size-limit regressions.
-- [x] Workspace strict Clippy and formatting passed on 2026-10-25.
+- [x] Workspace strict Clippy and formatting passed on 2026-10-26.
 - [x] Concurrent transfer limits, fairness, redirects, local failures, retention, and temporary ownership regressions.
-- [x] Most recent active workspace test run: 375 passing tests on Windows, including precise installation rejections, readable path output/errors, shared-root layout/ownership, native shims/current-link recovery, CLI bucket-to-command execution, structured diagnostics, PATH-discovered PowerShell and pinned Scoop differential tests, 2026-10-25.
+- [x] Most recent active workspace test run: 400 passing tests on Windows, including precise installation rejections, readable path output/errors, shared-root layout/ownership, native shims/current-link recovery, CLI bucket-to-command execution, structured diagnostics, PATH-discovered PowerShell and pinned Scoop differential tests, 2026-10-26.
 - [x] Apply CLI discovery/portable workflows and keep future CLI additions guide-based.
 - [ ] Extend parser tests with the pinned upstream contract and representative real recipes.
 - [ ] Add fuzz/property tests at manifest, path, archive, and state boundaries where useful.
