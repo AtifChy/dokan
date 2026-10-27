@@ -127,6 +127,78 @@ async fn install(f: &Fixture, names: &[&str]) {
     assert_eq!(report.failed_requests(), 0, "{report:?}");
 }
 
+/// Discovery-only updates keep their outcomes and verification without claiming package work.
+#[tokio::test]
+async fn unchanged_and_rejected_updates_emit_no_work_phases_but_changed_updates_do() {
+    use dokan_core::InstallPhase;
+    let f = Fixture::new().await;
+    f.write("main", "app", Value::Null);
+    install(&f, &["app"]).await;
+    let initial = f.root.find("app").unwrap().unwrap();
+    let requests = f.requests.lock().unwrap().len();
+    let phases = Arc::new(Mutex::new(Vec::new()));
+    let mut installer = f.installer();
+    installer.set_phase_observer(Some({
+        let phases = phases.clone();
+        Arc::new(move |phase| phases.lock().unwrap().push(phase))
+    }));
+    let report = installer
+        .update_requests(
+            &f.root,
+            f.repository(&["main"]),
+            vec![UpdateRequest::All],
+            UpdateOptions::default(),
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(report.unchanged_count(), 1);
+    assert_eq!(report.failed_requests(), 0);
+    assert!(phases.lock().unwrap().is_empty());
+    assert_eq!(f.requests.lock().unwrap().len(), requests);
+    let unchanged = report.packages[0].outcome.package().unwrap();
+    assert_eq!(unchanged.record.generation, initial.record.generation);
+    assert_eq!(unchanged.record.updated_at, initial.record.updated_at);
+
+    let mut unavailable = LocalRepository::new();
+    unavailable.add_unavailable_bucket("main").unwrap();
+    let report = installer
+        .update_requests(
+            &f.root,
+            unavailable,
+            vec![UpdateRequest::All],
+            UpdateOptions::default(),
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(report.failed_requests(), 1);
+    assert_eq!(report.unchanged_count(), 0);
+    assert!(phases.lock().unwrap().is_empty());
+
+    f.edit("main", "app", "version", json!("2.0"));
+    let report = installer
+        .update_requests(
+            &f.root,
+            f.repository(&["main"]),
+            vec![UpdateRequest::All],
+            UpdateOptions::default(),
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(report.updated_count(), 1);
+    assert_eq!(report.failed_requests(), 0);
+    assert_eq!(
+        *phases.lock().unwrap(),
+        [
+            InstallPhase::Preparing,
+            InstallPhase::Fetching,
+            InstallPhase::Installing
+        ]
+    );
+}
+
 /// Resolve every operand from the explicit fixture repository.
 async fn update(f: &Fixture, names: &[&str], force: bool) -> dokan_core::UpdateBatchReport {
     f.installer()

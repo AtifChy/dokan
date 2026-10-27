@@ -176,8 +176,10 @@ Search indexing follows checkout before the final bucket-add summary. Local
 registration skips clone phases. Refresh and removal show their actual cache work.
 Install reports real Preparing, Fetching and Installing boundaries plus the
 outcome-first summary with elapsed time.
-Package updates start with `[1/4] Syncing buckets` above the bucket results,
-followed by Preparing, Fetching and Installing as steps two through four.
+Package updates show `[1/?] Syncing buckets` above the bucket results, then
+`[2/?] Checking for updates`. Unchanged updates go directly to the up-to-date
+summary. When packages need work, Preparing, Fetching and Installing continue
+as steps three through five with the total now known.
 
 Downloads use one aligned indicatif row per package, with a gauge for known
 totals and accepted byte counts for unknown totals. Package announcements collect

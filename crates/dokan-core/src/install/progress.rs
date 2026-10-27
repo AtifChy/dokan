@@ -3,6 +3,7 @@ use crate::{HookPhase, ProcessOutput};
 use std::{path::Path, sync::Arc};
 
 /// Execution boundaries for one installation batch, independent of its renderer.
+/// Updates that only revalidate unchanged generations emit package results without work phases.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InstallPhase {
     Preparing,

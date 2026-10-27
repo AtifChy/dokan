@@ -721,7 +721,7 @@ impl Progress {
         self.phase_observer_after(0)
     }
 
-    /// Continue package phase numbering after earlier command work such as bucket sync.
+    /// Continue package numbering once update discovery has found work to perform.
     pub(crate) fn phase_observer_after(
         &self,
         preceding_steps: usize,
@@ -1022,27 +1022,42 @@ impl Progress {
 
     /// Print persistent headings without changing machine-readable command output.
     pub(crate) fn step(&self, index: usize, total: usize, label: &str) {
+        self.step_with_total(index, &total.to_string(), label);
+    }
+
+    /// Keep discovery numbered before the remaining work and total are known.
+    pub(crate) fn step_unknown_total(&self, index: usize, label: &str) {
+        self.step_with_total(index, "?", label);
+    }
+
+    /// Share heading styling for known totals and update discovery's unknown total.
+    fn step_with_total(&self, index: usize, total: &str, label: &str) {
         if self.inner.enabled {
-            {
-                let mut rows = self
-                    .inner
-                    .rows
-                    .lock()
-                    .unwrap_or_else(|error| error.into_inner());
-                self.preserve_finished(&mut rows);
-            }
             let palette = self.inner.palette;
             let heading = format!(
                 "{bracket}{index}{slash}{total}{close} {label}",
                 bracket = palette.bold("["),
                 index = palette.wrap(Style::new().cyan(), &index.to_string()),
                 slash = palette.bold("/"),
-                total = palette.bold(&total.to_string()),
+                total = palette.bold(total),
                 close = palette.bold("]"),
                 label = palette.bold(label),
             );
-            self.message(&heading);
+            self.write_heading(&heading);
         }
+    }
+
+    /// Commit completed rows before the next heading enters terminal history.
+    fn write_heading(&self, heading: &str) {
+        {
+            let mut rows = self
+                .inner
+                .rows
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            self.preserve_finished(&mut rows);
+        }
+        self.message(heading);
     }
 
     /// Buffer each tracing record before writing above the active progress rows.

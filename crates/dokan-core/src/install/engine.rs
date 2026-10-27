@@ -511,7 +511,18 @@ impl PortableInstaller {
         if manifests.is_empty() {
             return Ok((Vec::new(), graph));
         }
-        self.notify_phase(crate::InstallPhase::Preparing);
+        // Keep generation revalidation and error reporting even when update work phases are omitted.
+        let has_work = graph.as_ref().is_none_or(|graph| {
+            graph.update.is_none()
+                || graph
+                    .errors
+                    .iter()
+                    .zip(&graph.reused)
+                    .any(|(error, reused)| error.is_none() && reused.is_none())
+        });
+        if has_work {
+            self.notify_phase(crate::InstallPhase::Preparing);
+        }
         let options = self.options.clone();
         let worker_root = root.clone();
         let worker_cancel = cancel.clone();
@@ -826,7 +837,9 @@ impl PortableInstaller {
                 .map_err(|error| super::fs::error("create operation workspace", &work_root, error))
         })
         .await??;
-        self.notify_phase(crate::InstallPhase::Fetching);
+        if has_work {
+            self.notify_phase(crate::InstallPhase::Fetching);
+        }
         // Stable input-order announcements precede every transfer so a renderer
         // can pre-create aligned rows in batch order before any dispatch.
         for item in pending.iter().flatten() {
@@ -849,7 +862,9 @@ impl PortableInstaller {
             .await?;
         drop(requests);
         drop(plans);
-        self.notify_phase(crate::InstallPhase::Installing);
+        if has_work {
+            self.notify_phase(crate::InstallPhase::Installing);
+        }
 
         let root = root.clone();
         let mut options = self.options.clone();

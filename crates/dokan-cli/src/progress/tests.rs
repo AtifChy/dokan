@@ -5,7 +5,7 @@ use indicatif::{InMemoryTerm, ProgressDrawTarget, TermLike};
 use std::io::Write;
 use tracing_subscriber::{Layer, layer::SubscriberExt};
 
-/// Package updates group parallel bucket rows before the numbered package phases.
+/// Unchanged updates stop after discovery, while forced work retains its numbered phases.
 #[cfg(windows)]
 #[test]
 fn package_updates_group_bucket_rows_under_the_syncing_phase() {
@@ -54,29 +54,69 @@ fn package_updates_group_bucket_rows_under_the_syncing_phase() {
     run_command(&progress, &root, &["update".as_ref(), "--all".as_ref()]).unwrap();
     let text = term.contents();
     let syncing = text
-        .find("[1/4] Syncing buckets")
+        .find("[1/?] Syncing buckets")
         .unwrap_or_else(|| panic!("{text}"));
-    let preparing = text
-        .find("[2/4] Preparing packages")
+    let checking = text
+        .find("[2/?] Checking for updates")
         .unwrap_or_else(|| panic!("{text}"));
-    assert!(syncing < preparing, "{text}");
+    assert!(syncing < checking, "{text}");
     for name in names {
         let row = format!("✔ {name} ");
         assert_eq!(text.matches(&row).count(), 1, "{text}");
         let position = text.find(&row).unwrap();
-        assert!(syncing < position && position < preparing, "{text}");
+        assert!(syncing < position && position < checking, "{text}");
     }
-    let mut previous = preparing;
-    for marker in [
-        "[3/4] Fetching packages",
-        "[4/4] Installing packages",
-        "Everything is up to date in ",
+    assert!(
+        checking < text.find("Everything is up to date in ").unwrap(),
+        "{text}"
+    );
+    for label in [
+        "Preparing packages",
+        "Fetching packages",
+        "Installing packages",
     ] {
-        let position = text.find(marker).unwrap_or_else(|| panic!("{text}"));
-        assert!(previous < position, "{text}");
-        previous = position;
+        assert!(!text.contains(label), "{text}");
     }
-    assert_eq!(text.matches("[1/4] Syncing buckets").count(), 1, "{text}");
+    assert_eq!(text.matches("Syncing buckets").count(), 1, "{text}");
+    assert_eq!(text.matches("Checking for updates").count(), 1, "{text}");
+
+    let (progress, term) = progress_with_size(40, 120);
+    run_command(
+        &progress,
+        &root,
+        &["update".as_ref(), "--all".as_ref(), "--force".as_ref()],
+    )
+    .unwrap();
+    let text = term.contents();
+    let mut previous = 0;
+    for marker in [
+        "[1/?] Syncing buckets",
+        "[2/?] Checking for updates",
+        "[3/5] Preparing packages",
+        "[4/5] Fetching packages",
+        "[5/5] Installing packages",
+        "Updated 1 package in ",
+    ] {
+        let position = text[previous..]
+            .find(marker)
+            .unwrap_or_else(|| panic!("{text}"));
+        previous += position + marker.len();
+    }
+
+    std::fs::write(root.join("buckets/main/dirty"), b"keep local edits").unwrap();
+    let (progress, term) = progress_with_size(40, 120);
+    assert!(run_command(&progress, &root, &["update".as_ref(), "--all".as_ref()]).is_err());
+    let text = term.contents();
+    assert!(text.contains("Checking for updates"), "{text}");
+    assert!(text.contains("unavailable"), "{text}");
+    assert!(!text.contains("Everything is up to date"), "{text}");
+    for label in [
+        "Preparing packages",
+        "Fetching packages",
+        "Installing packages",
+    ] {
+        assert!(!text.contains(label), "{text}");
+    }
 }
 
 /// Concurrent refresh rows pause independently and keep each final record and diagnostic once.
