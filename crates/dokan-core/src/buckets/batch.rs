@@ -1,0 +1,301 @@
+//! Bounded blocking Git workers share one lease and publish registry entries serially.
+
+use std::{
+    collections::HashSet,
+    num::NonZeroUsize,
+    panic::{AssertUnwindSafe, catch_unwind},
+    sync::{Arc, mpsc},
+    thread,
+};
+
+use super::{
+    BUCKETS_DIR, BucketError, BucketEvent, BucketObserver, BucketRecord, BucketSource, BucketStore,
+    MAX_BUCKETS, checked_name, find, git, storage,
+};
+use crate::CancellationToken;
+
+/// Limits concurrent Git work independently of per-bucket transfer and tree budgets.
+#[derive(Debug, Clone, Copy)]
+pub struct BucketUpdateOptions {
+    pub max_parallel_buckets: NonZeroUsize,
+}
+
+impl Default for BucketUpdateOptions {
+    /// Four workers is a bounded initial policy, not a measured optimum.
+    fn default() -> Self {
+        Self {
+            max_parallel_buckets: NonZeroUsize::new(4).unwrap_or(NonZeroUsize::MIN),
+        }
+    }
+}
+
+/// One result per requested canonical name, returned in request order.
+#[derive(Debug)]
+pub struct BucketUpdateResult {
+    pub name: String,
+    pub result: Result<BucketRecord, BucketError>,
+}
+
+/// Live events identify the input index even when workers complete out of order.
+#[derive(Debug)]
+pub enum BucketBatchEvent<'a> {
+    Started {
+        index: usize,
+        name: &'a str,
+    },
+    Progress {
+        index: usize,
+        name: &'a str,
+        event: BucketEvent,
+    },
+    /// The checkout and registry publication have settled, including failed or unstarted work.
+    Completed {
+        index: usize,
+        name: &'a str,
+        result: &'a Result<BucketRecord, BucketError>,
+    },
+}
+
+/// Callbacks may overlap across buckets. Return promptly without blocking or panicking.
+pub type BucketBatchObserver = Arc<dyn Fn(BucketBatchEvent<'_>) + Send + Sync>;
+
+impl BucketStore {
+    /// Refresh explicit unique targets with one writer lease and ordered independent results.
+    /// Setup errors precede dispatch. Cancellation stops new work and joins active workers.
+    /// Git and registry work is blocking. Cache maintenance remains an explicit caller operation.
+    pub fn update_many_observed(
+        &self,
+        names: &[String],
+        options: BucketUpdateOptions,
+        cancel: &CancellationToken,
+        notify: Option<BucketBatchObserver>,
+    ) -> Result<Vec<BucketUpdateResult>, BucketError> {
+        if names.len() > MAX_BUCKETS {
+            return Err(BucketError::Limit);
+        }
+        let names = names
+            .iter()
+            .map(|name| checked_name(name))
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut seen = HashSet::new();
+        for name in &names {
+            if !seen.insert(name) {
+                return Err(BucketError::DuplicateUpdate { name: name.clone() });
+            }
+        }
+        if names.is_empty() {
+            return Ok(Vec::new());
+        }
+        // An already cancelled batch has no storage side effects and still reports every target.
+        if cancel.is_cancelled() {
+            return Ok(names
+                .into_iter()
+                .enumerate()
+                .map(|(index, name)| {
+                    complete(index, name, Err(BucketError::Cancelled), notify.as_ref())
+                })
+                .collect());
+        }
+        let lease = storage::writer(&self.root)?;
+        let mut registry = storage::read(&lease.root)?;
+        let records: Vec<_> = names
+            .iter()
+            .map(|name| {
+                find(&registry, name)
+                    .ok()
+                    .map(|index| registry.buckets[index].clone())
+            })
+            .collect();
+        let mut results: Vec<_> = (0..names.len()).map(|_| None).collect();
+        let worker_count = options.max_parallel_buckets.get().min(names.len());
+        let dispatch = tracing::dispatcher::get_default(Clone::clone);
+        let parent = tracing::Span::current();
+
+        thread::scope(|scope| -> Result<(), BucketError> {
+            let (finished_tx, finished_rx) = mpsc::sync_channel(worker_count);
+            let mut senders = Vec::new();
+            let mut handles = Vec::new();
+            // Workers receive nothing until all threads have started successfully.
+            for worker in 0..worker_count {
+                let (tx, rx) = mpsc::channel::<usize>();
+                let finished = finished_tx.clone();
+                let names = &names;
+                let records = &records;
+                let root = &lease.root;
+                let notify = notify.as_ref();
+                let dispatch = dispatch.clone();
+                let parent = parent.clone();
+                let handle = thread::Builder::new()
+                    .name("dokan-bucket".into())
+                    .spawn_scoped(scope, move || {
+                        tracing::dispatcher::with_default(&dispatch, || {
+                            let _entered = parent.enter();
+                            while let Ok(index) = rx.recv() {
+                                let name = &names[index];
+                                let result = catch_unwind(AssertUnwindSafe(|| {
+                                    let _span =
+                                        tracing::info_span!("bucket_update", bucket = %name)
+                                            .entered();
+                                    super::check_cancelled(cancel)?;
+                                    if let Some(notify) = notify {
+                                        notify(BucketBatchEvent::Started { index, name });
+                                    }
+                                    let observer = notify.map(|notify| {
+                                        let notify = Arc::clone(notify);
+                                        let name = name.clone();
+                                        Arc::new(move |event| {
+                                            notify(BucketBatchEvent::Progress {
+                                                index,
+                                                name: &name,
+                                                event,
+                                            })
+                                        }) as BucketObserver
+                                    });
+                                    refresh(
+                                        name,
+                                        records[index].as_ref(),
+                                        root,
+                                        self.limits,
+                                        cancel,
+                                        observer,
+                                    )
+                                }))
+                                .unwrap_or_else(|_| {
+                                    Err(BucketError::WorkerPanicked { name: name.clone() })
+                                });
+                                if finished.send((worker, index, result)).is_err() {
+                                    break;
+                                }
+                            }
+                        });
+                    });
+                match handle {
+                    Ok(handle) => {
+                        handles.push(handle);
+                        senders.push(tx);
+                    }
+                    Err(source) => {
+                        drop(senders);
+                        for handle in handles {
+                            let _ = handle.join();
+                        }
+                        return Err(BucketError::WorkerStart { source });
+                    }
+                }
+            }
+            drop(finished_tx);
+            let mut next = 0;
+            let mut active = 0;
+            for sender in &senders {
+                if !cancel.is_cancelled() && next < names.len() {
+                    if sender.send(next).is_ok() {
+                        active += 1;
+                    }
+                    next += 1;
+                }
+            }
+            while active > 0 {
+                let Ok((worker, index, result)) = finished_rx.recv() else {
+                    break;
+                };
+                active -= 1;
+                let result = result.and_then(|record| publish(&lease, &mut registry, record));
+                results[index] = Some(complete(
+                    index,
+                    names[index].clone(),
+                    result,
+                    notify.as_ref(),
+                ));
+                if !cancel.is_cancelled() && next < names.len() {
+                    if senders[worker].send(next).is_ok() {
+                        active += 1;
+                    }
+                    next += 1;
+                }
+            }
+            drop(senders);
+            for handle in handles {
+                let _ = handle.join();
+            }
+            Ok(())
+        })?;
+
+        Ok(results
+            .into_iter()
+            .zip(names)
+            .enumerate()
+            .map(|(index, (result, name))| {
+                result.unwrap_or_else(|| {
+                    let error = if cancel.is_cancelled() {
+                        BucketError::Cancelled
+                    } else {
+                        BucketError::WorkerPanicked { name: name.clone() }
+                    };
+                    complete(index, name, Err(error), notify.as_ref())
+                })
+            })
+            .collect())
+    }
+}
+
+/// Each worker owns its Git handles and returns metadata without touching the shared registry.
+fn refresh(
+    name: &str,
+    record: Option<&BucketRecord>,
+    root: &std::path::Path,
+    limits: super::BucketLimits,
+    cancel: &CancellationToken,
+    notify: Option<BucketObserver>,
+) -> Result<BucketRecord, BucketError> {
+    tracing::info!("Updating bucket");
+    let record = record.ok_or_else(|| crate::Error::UnknownBucket {
+        name: name.to_owned(),
+    })?;
+    if matches!(record.source, BucketSource::Local { .. }) {
+        return Err(BucketError::LocalUpdate {
+            name: name.to_owned(),
+        });
+    }
+    let checkout = root.join(BUCKETS_DIR).join(name);
+    storage::directory(&checkout)?;
+    git::update(name, &checkout, limits, cancel, notify.as_ref())?;
+    let (revision, updated_at) = git::head_metadata(name, &checkout)?;
+    Ok(BucketRecord {
+        revision: Some(revision),
+        updated_at: Some(updated_at),
+        ..record.clone()
+    })
+}
+
+/// Failed saves restore the in-memory entry so a later success cannot publish a failed result.
+fn publish(
+    lease: &storage::Writer,
+    registry: &mut storage::Registry,
+    record: BucketRecord,
+) -> Result<BucketRecord, BucketError> {
+    let index = find(registry, &record.name)?;
+    let previous = std::mem::replace(&mut registry.buckets[index], record.clone());
+    if let Err(error) = storage::save(lease, registry) {
+        registry.buckets[index] = previous;
+        return Err(error);
+    }
+    tracing::info!(bucket = %record.name, "Bucket updated");
+    Ok(record)
+}
+
+/// Publication events borrow results before ownership moves into the ordered report.
+fn complete(
+    index: usize,
+    name: String,
+    result: Result<BucketRecord, BucketError>,
+    notify: Option<&BucketBatchObserver>,
+) -> BucketUpdateResult {
+    if let Some(notify) = notify {
+        notify(BucketBatchEvent::Completed {
+            index,
+            name: &name,
+            result: &result,
+        });
+    }
+    BucketUpdateResult { name, result }
+}

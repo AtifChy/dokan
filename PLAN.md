@@ -43,6 +43,11 @@ with fast-forward refresh/removal, revision records, writer leases and atomic
 registry replacement. New HTTPS clones are depth 1, with incremental refresh
 retaining connecting history. Local clones remain full-depth. Live TLS/proxy
 compatibility and representative clone benchmarks remain pending.
+Batch refresh uses bounded blocking workers under one writer lease and serialized
+registry publication. All CLI refresh paths use four workers and index successful
+sources sequentially afterward. Ordered results, unavailable sources and joined
+cancellation preserve package lookup and publication boundaries. The concurrency
+default remains unmeasured.
 Core metadata search now supports modern/legacy/nested
 layouts and a rebuildable redb/postcard cache. A shared reader bounds actual
 source reads across indexing/fallback, while Git diffs and file stamps select

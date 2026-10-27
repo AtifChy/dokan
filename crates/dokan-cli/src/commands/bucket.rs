@@ -284,37 +284,27 @@ pub(super) fn refresh_with_output(
             }
         });
         let result = tokio::task::spawn_blocking(move || {
-            names
-                .into_iter()
-                .map(|name| {
-                    worker_progress.operation(&name, "updating");
-                    let result = store
-                        .update_observed(&name, &cancel, worker_progress.refresh_observer(&name))
-                        .map(|record| {
-                            worker_progress.operation_status(&name, "indexing");
-                            let notices = refresh_catalog(&store, &record.name);
-                            (record, notices)
-                        });
-                    worker_progress.finish_operation(&name, result.is_ok());
-                    if worker_progress.enabled() {
-                        match &result {
-                            Ok((_, notices)) => {
-                                for notice in notices {
-                                    worker_progress.warning(notice);
-                                }
-                            }
-                            Err(error) => worker_progress.error(&format!("error: {error}")),
-                        }
-                    }
-                    result
-                })
-                .collect::<Vec<_>>()
+            let results = super::refresh_buckets(&store, &names, &cancel, &worker_progress)?;
+            Ok::<_, dokan_core::BucketError>(
+                results
+                    .into_iter()
+                    .map(|outcome| {
+                        let notices = super::finish_refresh(
+                            &store,
+                            &outcome.name,
+                            &outcome.result,
+                            &worker_progress,
+                        );
+                        outcome.result.map(|record| (record, notices))
+                    })
+                    .collect::<Vec<_>>(),
+            )
         })
         .await;
         signal.abort();
         let _ = signal.await;
         result
-    })?;
+    })??;
 
     let failures = outcomes.iter().filter(|result| result.is_err()).count();
     let updated = outcomes.len() - failures;

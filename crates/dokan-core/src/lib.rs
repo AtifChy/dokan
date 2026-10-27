@@ -24,8 +24,9 @@ pub use reqwest::header as download_headers;
 pub use tokio_util::sync::CancellationToken;
 
 pub use buckets::{
-    BucketError, BucketEvent, BucketLimits, BucketObserver, BucketRecord, BucketSource,
-    BucketStore, KNOWN_BUCKETS, MAX_BUCKETS,
+    BucketBatchEvent, BucketBatchObserver, BucketError, BucketEvent, BucketLimits, BucketObserver,
+    BucketRecord, BucketSource, BucketStore, BucketUpdateOptions, BucketUpdateResult,
+    KNOWN_BUCKETS, MAX_BUCKETS,
 };
 pub use cache::{
     ArtifactCache, CacheBypassReason, CacheError, CacheKey, CacheLookup, CacheMode, CacheOptions,

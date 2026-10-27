@@ -5,6 +5,90 @@ use indicatif::{InMemoryTerm, ProgressDrawTarget, TermLike};
 use std::io::Write;
 use tracing_subscriber::{Layer, layer::SubscriberExt};
 
+/// Concurrent refresh rows pause independently and keep each final record and diagnostic once.
+#[test]
+fn parallel_refresh_rows_wait_for_indexing_and_retain_all_results() {
+    let (progress, term) = progress_with_size(40, 120);
+    let session = progress.session();
+    let observer = progress.refresh_batch_observer().unwrap();
+    progress.register_labels(["first", "second", "third"]);
+    for (index, name) in ["first", "second", "third"].into_iter().enumerate() {
+        observer(BucketBatchEvent::Started { index, name });
+        observer(BucketBatchEvent::Progress {
+            index,
+            name,
+            event: BucketEvent::Connecting,
+        });
+    }
+    assert_eq!(progress.inner.rows.lock().unwrap().install.len(), 3);
+    let success = Ok(dokan_core::BucketRecord {
+        name: "first".into(),
+        source: dokan_core::BucketSource::Git {
+            repository: "fixture".into(),
+        },
+        revision: Some("abc".into()),
+        updated_at: None,
+    });
+    observer(BucketBatchEvent::Completed {
+        index: 0,
+        name: "first",
+        result: &success,
+    });
+    let failed = Err(dokan_core::BucketError::Cancelled);
+    observer(BucketBatchEvent::Completed {
+        index: 1,
+        name: "second",
+        result: &failed,
+    });
+    {
+        let rows = progress.inner.rows.lock().unwrap();
+        assert!(
+            rows.install["first"]
+                .message()
+                .contains("waiting for index")
+        );
+        assert!(rows.install["second"].message().contains("failed"));
+        assert!(rows.install["third"].message().contains("connecting"));
+        assert!(rows.finished.is_empty());
+    }
+    progress.resume_operation("first", "indexing");
+    progress.finish_operation("first", true);
+    progress.warning("first cache warning");
+    progress.resume_operation("second", "failed");
+    progress.finish_operation("second", false);
+    progress.error("error: second: bucket operation cancelled");
+    observer(BucketBatchEvent::Completed {
+        index: 2,
+        name: "third",
+        result: &success,
+    });
+    progress.resume_operation("third", "indexing");
+    progress.finish_operation("third", true);
+    session.finish_with(Outcome::Batch {
+        action: BatchAction::UpdateBuckets,
+        succeeded: 2,
+        failed: 1,
+    });
+    let text = term.contents();
+    for label in ["first", "second", "third"] {
+        assert!(text.contains(label), "{text}");
+    }
+    assert_eq!(text.matches("first cache warning").count(), 1, "{text}");
+    assert_eq!(text.matches("error: second:").count(), 1, "{text}");
+    assert_eq!(
+        text.matches("Updated 2 of 3 buckets in ").count(),
+        1,
+        "{text}"
+    );
+    assert!(!text.contains("waiting for index"), "{text}");
+    assert!(
+        Progress::quiet()
+            .unwrap()
+            .refresh_batch_observer()
+            .is_none()
+    );
+}
+
 /// Update rows retain version transitions while unchanged packages stay out of the summary.
 #[test]
 fn update_progress_distinguishes_replacement_unchanged_and_blocked_work() {

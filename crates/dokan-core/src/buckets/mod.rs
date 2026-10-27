@@ -2,6 +2,7 @@
 //! Git work is blocking and only performed by explicit add/update/remove calls.
 //! Listing/constructing repositories never synchronizes Git. Roots must be private and stable.
 
+mod batch;
 mod git;
 mod progress;
 mod storage;
@@ -19,6 +20,7 @@ use storage::Registry;
 
 pub const MAX_BUCKETS: usize = 256;
 use crate::layout::{BUCKETS_DIR, STATE_DIR};
+pub use batch::{BucketBatchEvent, BucketBatchObserver, BucketUpdateOptions, BucketUpdateResult};
 pub use progress::{BucketEvent, BucketObserver};
 const CHECKOUT_DIR: &str = "checkout";
 const REMOVE_PREFIX: &str = "remove-";
@@ -123,6 +125,18 @@ pub enum BucketError {
 
     #[error("bucket operation cancelled")]
     Cancelled,
+
+    #[error("bucket '{name}' was selected more than once")]
+    DuplicateUpdate { name: String },
+
+    #[error("could not start bucket worker: {source}")]
+    WorkerStart {
+        #[source]
+        source: std::io::Error,
+    },
+
+    #[error("bucket worker failed for '{name}'")]
+    WorkerPanicked { name: String },
 
     #[error("bucket limit of {MAX_BUCKETS} exceeded")]
     Limit,
@@ -407,28 +421,27 @@ impl BucketStore {
         notify: Option<BucketObserver>,
     ) -> Result<BucketRecord, BucketError> {
         check_cancelled(cancel)?;
-        let name = checked_name(name)?;
-        let _span = tracing::info_span!("bucket_update", bucket = %name).entered();
-        tracing::info!("Updating bucket");
-        let lease = storage::writer(&self.root)?;
-        let mut registry = storage::read(&lease.root)?;
-        let index = find(&registry, &name)?;
-
-        if matches!(registry.buckets[index].source, BucketSource::Local { .. }) {
-            return Err(BucketError::LocalUpdate { name });
-        }
-
-        let checkout = lease.root.join(BUCKETS_DIR).join(&name);
-        storage::directory(&checkout)?;
-        git::update(&name, &checkout, self.limits, cancel, notify.as_ref())?;
-
-        let (revision, updated_at) = git::head_metadata(&name, &checkout)?;
-        registry.buckets[index].revision = Some(revision);
-        registry.buckets[index].updated_at = Some(updated_at);
-        storage::save(&lease, &registry)?;
-
-        tracing::info!("Bucket updated");
-        Ok(registry.buckets.remove(index))
+        let observer = notify.map(|notify| {
+            std::sync::Arc::new(move |event: BucketBatchEvent<'_>| {
+                if let BucketBatchEvent::Progress { event, .. } = event {
+                    notify(event);
+                }
+            }) as BucketBatchObserver
+        });
+        self.update_many_observed(
+            &[name.to_owned()],
+            BucketUpdateOptions {
+                max_parallel_buckets: std::num::NonZeroUsize::MIN,
+            },
+            cancel,
+            observer,
+        )?
+        .into_iter()
+        .next()
+        .ok_or_else(|| BucketError::WorkerPanicked {
+            name: name.to_owned(),
+        })?
+        .result
     }
 
     pub fn remove(&self, name: &str) -> Result<(), BucketError> {

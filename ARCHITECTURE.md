@@ -86,6 +86,19 @@ Writer leases serialize mutations. registry replacement is atomic, and normal
 publication/removal failures attempt rollback. External local buckets are
 registered by reference and their source files are preserved on removal. Git
 tree/transfer budgets and dirty/history checks protect managed operations.
+`update_many_observed` holds one writer lease while bounded scoped threads open
+independent Git repositories. The coordinator saves each successful registry
+entry serially and restores its previous in-memory value after a save failure.
+Named per-bucket results retain input order. Started/progress callbacks can overlap,
+and completion follows registry publication. Single-bucket APIs use the same path
+with one worker. Thread startup failures precede dispatch, and worker panics become
+contextual per-bucket failures. Cancellation stops dispatch and joins active workers,
+finishing publication that has already crossed the checkout commit boundary.
+The CLI uses four workers for bare/package update and bucket update, then indexes
+successful sources sequentially. Failed Git sources retain their ordered unavailable
+entries for package resolution. Waiting index rows do not tick. Core concurrency
+is caller-selected and independent of per-bucket budgets, with no performance
+claim or change to the existing crash-recovery boundary.
 Unpublished clone and registry temporary files live under `temp/buckets` on the
 same filesystem as their destinations. Bucket add accepts an explicit cancellation
 token. The CLI registers Ctrl+C before starting the blocking worker and awaits

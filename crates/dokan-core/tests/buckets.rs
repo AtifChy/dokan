@@ -1,6 +1,9 @@
 use std::{fs, path::Path};
 
-use dokan_core::{BucketError, BucketLimits, BucketSource, BucketStore, Error};
+use dokan_core::{
+    BucketBatchEvent, BucketError, BucketEvent, BucketLimits, BucketSource, BucketStore,
+    BucketUpdateOptions, CancellationToken, Error,
+};
 use git2::{IndexAddOption, Repository, RepositoryInitOptions, Signature};
 use tempfile::TempDir;
 
@@ -40,6 +43,507 @@ fn upstream(path: &Path) -> Repository {
         .set_bool("core.autocrlf", false)
         .unwrap();
     repo
+}
+
+/// Two real refreshes overlap, publication stays locked and result order follows the input.
+#[test]
+fn batch_refresh_bounds_overlap_and_preserves_order_under_one_lease() {
+    use std::sync::{
+        Arc, Barrier, Condvar, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    };
+    let fixture = TempDir::new().unwrap();
+    let repo = upstream(&fixture.path().join("upstream"));
+    commit(&repo, "1");
+    let store = BucketStore::new(fixture.path().join("dokan"));
+    let names = ["first", "second", "third", "fourth"].map(String::from);
+    for name in &names {
+        store
+            .add(
+                name,
+                BucketSource::Git {
+                    repository: repo.workdir().unwrap().to_owned(),
+                },
+            )
+            .unwrap();
+    }
+    let revision = commit(&repo, "2");
+    let rendezvous = Arc::new(Barrier::new(2));
+    let published = Arc::new((Mutex::new(false), Condvar::new()));
+    let active = Arc::new(AtomicUsize::new(0));
+    let peak = Arc::new(AtomicUsize::new(0));
+    let completed = Arc::new(Mutex::new(Vec::new()));
+    let observer = {
+        let (rendezvous, published, active, peak, completed) = (
+            rendezvous.clone(),
+            published.clone(),
+            active.clone(),
+            peak.clone(),
+            completed.clone(),
+        );
+        let root = store.root().to_owned();
+        Arc::new(move |event: BucketBatchEvent<'_>| match event {
+            BucketBatchEvent::Started { .. } => {
+                let count = active.fetch_add(1, Ordering::SeqCst) + 1;
+                peak.fetch_max(count, Ordering::SeqCst);
+            }
+            BucketBatchEvent::Progress {
+                index,
+                event: BucketEvent::Connecting,
+                ..
+            } if index < 2 => {
+                let other = BucketStore::new(&root);
+                assert!(matches!(
+                    other.remove("first"),
+                    Err(BucketError::Busy { .. })
+                ));
+                assert!(matches!(
+                    other.update("second"),
+                    Err(BucketError::Busy { .. })
+                ));
+                assert!(matches!(
+                    other.add("extra", BucketSource::Local { path: root.clone() }),
+                    Err(BucketError::Busy { .. })
+                ));
+                rendezvous.wait();
+                if index == 0 {
+                    let (lock, ready) = &*published;
+                    let (done, timeout) = ready
+                        .wait_timeout_while(
+                            lock.lock().unwrap(),
+                            std::time::Duration::from_secs(10),
+                            |done| !*done,
+                        )
+                        .unwrap();
+                    assert!(
+                        *done && !timeout.timed_out(),
+                        "second bucket must publish while first is active"
+                    );
+                }
+            }
+            BucketBatchEvent::Completed {
+                index,
+                name,
+                result,
+            } => {
+                let record = result.as_ref().unwrap();
+                let saved = BucketStore::new(&root)
+                    .list()
+                    .unwrap()
+                    .into_iter()
+                    .find(|record| record.name == name)
+                    .unwrap();
+                assert_eq!(saved.revision, record.revision);
+                active.fetch_sub(1, Ordering::SeqCst);
+                completed.lock().unwrap().push(index);
+                if index == 1 {
+                    let (lock, ready) = &*published;
+                    *lock.lock().unwrap() = true;
+                    ready.notify_all();
+                }
+            }
+            _ => {}
+        })
+    };
+    let results = store
+        .update_many_observed(
+            &names,
+            BucketUpdateOptions {
+                max_parallel_buckets: std::num::NonZeroUsize::new(2).unwrap(),
+            },
+            &CancellationToken::new(),
+            Some(observer),
+        )
+        .unwrap();
+    assert_eq!(peak.load(Ordering::SeqCst), 2);
+    assert_eq!(active.load(Ordering::SeqCst), 0);
+    assert_eq!(completed.lock().unwrap()[0], 1);
+    assert_eq!(
+        results
+            .iter()
+            .map(|result| &result.name)
+            .collect::<Vec<_>>(),
+        names.iter().collect::<Vec<_>>()
+    );
+    for outcome in results {
+        assert_eq!(
+            outcome.result.unwrap().revision.as_deref(),
+            Some(revision.as_str())
+        );
+    }
+    assert_eq!(store.list().unwrap().len(), 4);
+    store.update("first").unwrap();
+}
+
+/// Setup validation happens before storage creation, including canonical duplicate detection.
+#[test]
+fn batch_refresh_validates_targets_before_mutation() {
+    let fixture = TempDir::new().unwrap();
+    let store = BucketStore::new(fixture.path().join("dokan"));
+    for names in [
+        vec!["main".into(), "MAIN".into()],
+        vec!["main".into(), "../escape".into()],
+    ] {
+        assert!(
+            store
+                .update_many_observed(
+                    &names,
+                    BucketUpdateOptions::default(),
+                    &CancellationToken::new(),
+                    None
+                )
+                .is_err()
+        );
+        assert!(!store.root().exists());
+    }
+    assert!(
+        store
+            .update_many_observed(
+                &[],
+                BucketUpdateOptions::default(),
+                &CancellationToken::new(),
+                None
+            )
+            .unwrap()
+            .is_empty()
+    );
+    let token = CancellationToken::new();
+    token.cancel();
+    let results = store
+        .update_many_observed(
+            &["MAIN".into(), "other".into()],
+            BucketUpdateOptions::default(),
+            &token,
+            None,
+        )
+        .unwrap();
+    assert_eq!(results[0].name, "main");
+    assert!(
+        results
+            .iter()
+            .all(|result| matches!(result.result, Err(BucketError::Cancelled)))
+    );
+    assert!(!store.root().exists());
+}
+
+/// Failures stay independent and one worker retains sequential start and completion order.
+#[test]
+fn sequential_batch_keeps_successes_alongside_unknown_local_and_dirty_targets() {
+    use std::sync::{Arc, Mutex};
+    let fixture = TempDir::new().unwrap();
+    let repo = upstream(&fixture.path().join("upstream"));
+    commit(&repo, "1");
+    let store = BucketStore::new(fixture.path().join("dokan"));
+    for name in ["good", "dirty"] {
+        store
+            .add(
+                name,
+                BucketSource::Git {
+                    repository: repo.workdir().unwrap().to_owned(),
+                },
+            )
+            .unwrap();
+    }
+    store
+        .add(
+            "local",
+            BucketSource::Local {
+                path: repo.workdir().unwrap().to_owned(),
+            },
+        )
+        .unwrap();
+    fs::write(store.root().join("buckets/dirty/bucket/app.json"), "dirty").unwrap();
+    let revision = commit(&repo, "2");
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let observer = {
+        let events = events.clone();
+        Arc::new(move |event: BucketBatchEvent<'_>| match event {
+            BucketBatchEvent::Started { index, .. } => events.lock().unwrap().push((index, false)),
+            BucketBatchEvent::Completed { index, .. } => events.lock().unwrap().push((index, true)),
+            _ => {}
+        })
+    };
+    let results = store
+        .update_many_observed(
+            &[
+                "missing".into(),
+                "local".into(),
+                "dirty".into(),
+                "good".into(),
+            ],
+            BucketUpdateOptions {
+                max_parallel_buckets: std::num::NonZeroUsize::MIN,
+            },
+            &CancellationToken::new(),
+            Some(observer),
+        )
+        .unwrap();
+    assert!(matches!(
+        &results[0].result,
+        Err(BucketError::Source(Error::UnknownBucket { .. }))
+    ));
+    assert!(matches!(
+        &results[1].result,
+        Err(BucketError::LocalUpdate { .. })
+    ));
+    assert!(matches!(&results[2].result, Err(BucketError::Dirty { .. })));
+    assert_eq!(
+        results[3].result.as_ref().unwrap().revision.as_deref(),
+        Some(revision.as_str())
+    );
+    assert_eq!(
+        *events.lock().unwrap(),
+        [
+            (0, false),
+            (0, true),
+            (1, false),
+            (1, true),
+            (2, false),
+            (2, true),
+            (3, false),
+            (3, true)
+        ]
+    );
+}
+
+/// Late cancellation retains a published result and never starts the queued bucket.
+#[test]
+fn batch_cancellation_joins_active_work_and_reports_unstarted_targets() {
+    use std::sync::{Arc, Mutex};
+    let fixture = TempDir::new().unwrap();
+    let repo = upstream(&fixture.path().join("upstream"));
+    commit(&repo, "1");
+    let store = BucketStore::new(fixture.path().join("dokan"));
+    let names = ["first", "second"].map(String::from);
+    for name in &names {
+        store
+            .add(
+                name,
+                BucketSource::Git {
+                    repository: repo.workdir().unwrap().to_owned(),
+                },
+            )
+            .unwrap();
+    }
+    let revision = commit(&repo, "2");
+    let cancel = CancellationToken::new();
+    let started = Arc::new(Mutex::new(Vec::new()));
+    let observer = {
+        let (cancel, started) = (cancel.clone(), started.clone());
+        Arc::new(move |event: BucketBatchEvent<'_>| match event {
+            BucketBatchEvent::Started { index, .. } => started.lock().unwrap().push(index),
+            BucketBatchEvent::Progress {
+                index: 0,
+                event: BucketEvent::Checkout { .. },
+                ..
+            } => cancel.cancel(),
+            _ => {}
+        })
+    };
+    let results = store
+        .update_many_observed(
+            &names,
+            BucketUpdateOptions {
+                max_parallel_buckets: std::num::NonZeroUsize::MIN,
+            },
+            &cancel,
+            Some(observer),
+        )
+        .unwrap();
+    assert!(cancel.is_cancelled());
+    assert_eq!(
+        results[0].result.as_ref().unwrap().revision.as_deref(),
+        Some(revision.as_str())
+    );
+    assert!(matches!(results[1].result, Err(BucketError::Cancelled)));
+    assert_eq!(*started.lock().unwrap(), [0]);
+    store.update("second").unwrap();
+}
+
+/// A worker panic is a contextual failure, and another bucket still publishes successfully.
+#[test]
+fn batch_worker_failure_does_not_discard_other_results() {
+    let fixture = TempDir::new().unwrap();
+    let repo = upstream(&fixture.path().join("upstream"));
+    commit(&repo, "1");
+    let store = BucketStore::new(fixture.path().join("dokan"));
+    for name in ["broken", "good"] {
+        store
+            .add(
+                name,
+                BucketSource::Git {
+                    repository: repo.workdir().unwrap().to_owned(),
+                },
+            )
+            .unwrap();
+    }
+    let observer = std::sync::Arc::new(|event: BucketBatchEvent<'_>| {
+        if matches!(event, BucketBatchEvent::Started { index: 0, .. }) {
+            panic!("synthetic worker failure");
+        }
+    });
+    let results = store
+        .update_many_observed(
+            &["broken".into(), "good".into()],
+            BucketUpdateOptions::default(),
+            &CancellationToken::new(),
+            Some(observer),
+        )
+        .unwrap();
+    assert!(
+        matches!(&results[0].result, Err(BucketError::WorkerPanicked { name }) if name == "broken")
+    );
+    assert!(results[1].result.is_ok());
+    store.update("broken").unwrap();
+}
+
+/// Cancelling both active fetches leaves their revisions intact and never dispatches queued work.
+#[test]
+fn batch_cancellation_before_checkout_preserves_all_registered_revisions() {
+    use std::sync::{Arc, Barrier, Mutex};
+    let fixture = TempDir::new().unwrap();
+    let repo = upstream(&fixture.path().join("upstream"));
+    let previous = commit(&repo, "1");
+    let store = BucketStore::new(fixture.path().join("dokan"));
+    let names = ["first", "second", "queued"].map(String::from);
+    for name in &names {
+        store
+            .add(
+                name,
+                BucketSource::Git {
+                    repository: repo.workdir().unwrap().to_owned(),
+                },
+            )
+            .unwrap();
+    }
+    commit(&repo, "2");
+    let cancel = CancellationToken::new();
+    let started = Arc::new(Mutex::new(Vec::new()));
+    let observer = {
+        let (cancel, started, barrier) = (cancel.clone(), started.clone(), Barrier::new(2));
+        Arc::new(move |event: BucketBatchEvent<'_>| match event {
+            BucketBatchEvent::Started { index, .. } => started.lock().unwrap().push(index),
+            BucketBatchEvent::Progress {
+                event: BucketEvent::Connecting,
+                ..
+            } => {
+                barrier.wait();
+                cancel.cancel();
+            }
+            _ => {}
+        })
+    };
+    let results = store
+        .update_many_observed(
+            &names,
+            BucketUpdateOptions {
+                max_parallel_buckets: std::num::NonZeroUsize::new(2).unwrap(),
+            },
+            &cancel,
+            Some(observer),
+        )
+        .unwrap();
+    assert!(
+        results
+            .iter()
+            .all(|result| matches!(result.result, Err(BucketError::Cancelled)))
+    );
+    assert_eq!(started.lock().unwrap().len(), 2);
+    assert!(
+        store
+            .list()
+            .unwrap()
+            .iter()
+            .all(|record| record.revision.as_deref() == Some(previous.as_str()))
+    );
+    store.update("queued").unwrap();
+}
+
+/// A later successful save must not accidentally publish metadata from an earlier failed save.
+#[test]
+fn batch_registry_save_failure_restores_the_entry_before_later_publication() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+    let fixture = TempDir::new().unwrap();
+    let repo = upstream(&fixture.path().join("upstream"));
+    let previous = commit(&repo, "1");
+    let store = BucketStore::new(fixture.path().join("dokan"));
+    let names = ["first", "second"].map(String::from);
+    for name in &names {
+        store
+            .add(
+                name,
+                BucketSource::Git {
+                    repository: repo.workdir().unwrap().to_owned(),
+                },
+            )
+            .unwrap();
+    }
+    let revision = commit(&repo, "2");
+    let observer = {
+        let root = store.root().to_owned();
+        let replaced = AtomicBool::new(false);
+        Arc::new(move |event: BucketBatchEvent<'_>| {
+            let registry = root.join("state/buckets.json");
+            let backup = root.join("state/registry-test-backup.json");
+            match event {
+                BucketBatchEvent::Progress {
+                    index: 0,
+                    event: BucketEvent::Checkout { .. },
+                    ..
+                } if !replaced.swap(true, Ordering::SeqCst) => {
+                    fs::rename(&registry, &backup).unwrap();
+                    fs::create_dir(&registry).unwrap();
+                }
+                BucketBatchEvent::Completed {
+                    index: 0, result, ..
+                } => {
+                    assert!(result.is_err());
+                    fs::remove_dir(&registry).unwrap();
+                    fs::rename(&backup, &registry).unwrap();
+                }
+                _ => {}
+            }
+        })
+    };
+    let results = store
+        .update_many_observed(
+            &names,
+            BucketUpdateOptions {
+                max_parallel_buckets: std::num::NonZeroUsize::MIN,
+            },
+            &CancellationToken::new(),
+            Some(observer),
+        )
+        .unwrap();
+    assert!(matches!(
+        results[0].result,
+        Err(BucketError::Io {
+            operation: "replace registry",
+            ..
+        })
+    ));
+    assert!(results[1].result.is_ok());
+    let saved = store.list().unwrap();
+    assert_eq!(saved[0].revision.as_deref(), Some(previous.as_str()));
+    assert_eq!(saved[1].revision.as_deref(), Some(revision.as_str()));
+    assert_eq!(
+        Repository::open(store.root().join("buckets/first"))
+            .unwrap()
+            .head()
+            .unwrap()
+            .target()
+            .unwrap()
+            .to_string(),
+        revision
+    );
+    store.update("first").unwrap();
+    assert_eq!(
+        store.list().unwrap()[0].revision.as_deref(),
+        Some(revision.as_str())
+    );
 }
 
 /// Bucket dates follow committer time, including unchanged refreshes and legacy records.

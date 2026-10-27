@@ -266,3 +266,75 @@ fn empty_all_selection_and_missing_named_roots_have_distinct_outcomes() {
             .is_empty()
     );
 }
+
+/// All bucket-refresh entry points retain ordered plain output and independent failure counts.
+#[test]
+fn bucket_refresh_batches_share_plain_quiet_and_selected_behavior() {
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path().join("root");
+    let source = fixture.path().join("upstream");
+    let repo = Repository::init(&source).unwrap();
+    repo.config()
+        .unwrap()
+        .set_bool("core.autocrlf", false)
+        .unwrap();
+    fs::create_dir(source.join("bucket")).unwrap();
+    fs::write(source.join("bucket/app.json"), br#"{"version":"1"}"#).unwrap();
+    commit(&repo);
+    let store = BucketStore::new(&root);
+    for name in ["first", "second", "third", "fourth", "fifth"] {
+        store
+            .add(
+                name,
+                BucketSource::Git {
+                    repository: source.clone(),
+                },
+            )
+            .unwrap();
+    }
+    store
+        .add(
+            "local",
+            BucketSource::Local {
+                path: source.clone(),
+            },
+        )
+        .unwrap();
+    fs::write(source.join("bucket/app.json"), br#"{"version":"2"}"#).unwrap();
+    commit(&repo);
+    for args in [vec!["update"], vec!["bucket", "update"]] {
+        let text = success(cli(&root, &args.iter().map(OsStr::new).collect::<Vec<_>>()));
+        let names = text
+            .lines()
+            .map(|line| line.split_whitespace().nth(1).unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(names, ["first", "second", "third", "fourth", "fifth"]);
+        assert!(!text.contains('\u{1b}'));
+    }
+    fs::write(root.join("buckets/second/dirty"), b"keep local edits").unwrap();
+    let output = cli(&root, &["update".as_ref(), "--quiet".as_ref()]);
+    assert!(!output.status.success());
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap(),
+        "Updated 4 buckets, 1 failed\n"
+    );
+    assert!(String::from_utf8_lossy(&output.stderr).contains("second"));
+    let text = success(cli(
+        &root,
+        &["bucket".as_ref(), "update".as_ref(), "third".as_ref()],
+    ));
+    assert!(text.starts_with("Refreshed third at "), "{text}");
+    assert_eq!(text.lines().count(), 1);
+    InstallStore::initialize(&root).unwrap();
+    let output = cli(&root, &["update".as_ref(), "--all".as_ref()]);
+    assert!(!output.status.success());
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap(),
+        "Failed to update 1 package\n"
+    );
+    assert!(String::from_utf8_lossy(&output.stderr).contains("second"));
+    assert_eq!(
+        fs::read(root.join("buckets/second/dirty")).unwrap(),
+        b"keep local edits"
+    );
+}

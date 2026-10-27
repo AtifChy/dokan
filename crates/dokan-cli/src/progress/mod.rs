@@ -7,8 +7,9 @@ mod writer;
 
 use console::Style;
 use dokan_core::{
-    BucketEvent, BucketObserver, DownloadEvent, DownloadObserver, DownloadState,
-    InstallPackageEvent, InstallPackageObserver, InstallPhase, InstallPhaseObserver,
+    BucketBatchEvent, BucketBatchObserver, BucketEvent, BucketObserver, DownloadEvent,
+    DownloadObserver, DownloadState, InstallPackageEvent, InstallPackageObserver, InstallPhase,
+    InstallPhaseObserver,
 };
 use indicatif::{MultiProgress, ProgressBar, ProgressDrawTarget, ProgressStyle};
 use layout::RowLayout;
@@ -450,7 +451,7 @@ impl Progress {
             .contains(path)
     }
 
-    /// Determine the shared label column before a sequential mutation batch starts.
+    /// Determine the shared label column before a mutation batch starts.
     pub(crate) fn register_labels<'a>(&self, names: impl IntoIterator<Item = &'a str>) {
         if !self.inner.enabled {
             return;
@@ -467,7 +468,7 @@ impl Progress {
         }
     }
 
-    /// Start one sequential package or bucket operation using the shared row layout.
+    /// Start one package or bucket operation using the shared row layout.
     pub(crate) fn operation(&self, name: &str, status: &str) {
         if self.inner.enabled {
             let mut rows = self
@@ -492,6 +493,41 @@ impl Progress {
         self.update_operation(&rows, &sanitize(name), status);
     }
 
+    /// Pause completed Git work without retaining a ticker while indexing waits.
+    fn pause_operation(&self, name: &str, status: &str) {
+        let rows = self
+            .inner
+            .rows
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let name = sanitize(name);
+        if let Some(bar) = rows.install.get(&name) {
+            bar.disable_steady_tick();
+            bar.set_style(self.inner.waiting_style.clone());
+            self.update_operation(&rows, &name, status);
+        }
+    }
+
+    /// Resume indexing, creating a result row for targets cancelled before dispatch.
+    pub(crate) fn resume_operation(&self, name: &str, status: &str) {
+        if !self.inner.enabled {
+            return;
+        }
+        let mut rows = self
+            .inner
+            .rows
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let name = sanitize(name);
+        if let Some(bar) = rows.install.get(&name) {
+            bar.set_style(self.inner.active_style.clone());
+            bar.enable_steady_tick(TICK_INTERVAL);
+            self.update_operation(&rows, &name, status);
+        } else {
+            self.start_operation(&mut rows, &name, "", status);
+        }
+    }
+
     /// Commit one mutation result without conflating a missing reason with success.
     pub(crate) fn finish_operation(&self, name: &str, ok: bool) {
         if !self.inner.enabled {
@@ -511,7 +547,9 @@ impl Progress {
 
     /// Keep prior completed records in history before starting the next active row.
     fn start_operation(&self, rows: &mut Rows, name: &str, version: &str, status: &str) {
-        self.preserve_finished(rows);
+        if rows.install.is_empty() {
+            self.preserve_finished(rows);
+        }
         rows.max_label = rows.max_label.max(label_width(name, version));
         rows.operation_versions
             .insert(name.to_owned(), version.to_owned());
@@ -711,30 +749,42 @@ impl Progress {
         })
     }
 
-    /// Keep refresh on its existing operation row while forwarding live Git and validation status.
-    pub(crate) fn refresh_observer(&self, name: &str) -> Option<BucketObserver> {
+    /// Coordinate parallel refresh rows while completed Git work waits for sequential indexing.
+    pub(crate) fn refresh_batch_observer(&self) -> Option<BucketBatchObserver> {
         self.inner.enabled.then(|| {
             let progress = self.clone();
-            let name = name.to_owned();
-            Arc::new(move |event: BucketEvent| {
-                let status = match event {
-                    BucketEvent::Connecting => "connecting".to_owned(),
-                    BucketEvent::Receiving {
-                        received, total, ..
-                    } => format!("receiving {received}/{total}"),
-                    BucketEvent::Indexing { indexed, total } => {
-                        format!("indexing {indexed}/{total}")
-                    }
-                    BucketEvent::Deltas { resolved, total } => format!("deltas {resolved}/{total}"),
-                    BucketEvent::Validating { entries, .. } => {
-                        format!("checking {entries} entries")
-                    }
-                    BucketEvent::Checkout { completed, total } => {
-                        format!("checkout {completed}/{total}")
-                    }
-                };
-                progress.operation_status(&name, &status);
-            }) as BucketObserver
+            Arc::new(move |event: BucketBatchEvent<'_>| match event {
+                BucketBatchEvent::Started { name, .. } => progress.operation(name, "updating"),
+                BucketBatchEvent::Progress { name, event, .. } => {
+                    let status = match event {
+                        BucketEvent::Connecting => "connecting".to_owned(),
+                        BucketEvent::Receiving {
+                            received, total, ..
+                        } => format!("receiving {received}/{total}"),
+                        BucketEvent::Indexing { indexed, total } => {
+                            format!("indexing {indexed}/{total}")
+                        }
+                        BucketEvent::Deltas { resolved, total } => {
+                            format!("deltas {resolved}/{total}")
+                        }
+                        BucketEvent::Validating { entries, .. } => {
+                            format!("checking {entries} entries")
+                        }
+                        BucketEvent::Checkout { completed, total } => {
+                            format!("checkout {completed}/{total}")
+                        }
+                    };
+                    progress.operation_status(name, &status);
+                }
+                BucketBatchEvent::Completed { name, result, .. } => progress.pause_operation(
+                    name,
+                    if result.is_ok() {
+                        "waiting for index"
+                    } else {
+                        "failed"
+                    },
+                ),
+            }) as BucketBatchObserver
         })
     }
 

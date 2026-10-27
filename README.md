@@ -77,6 +77,17 @@ both registry and checkout publication/removal remains pending. View the bundled
 `dokan bucket known`. Core callers explicitly refresh the derived search
 index after source mutations. The CLI performs that orchestration.
 
+Bucket refresh runs up to four independent Git workers for bare `update`, package
+updates and `bucket update`. Core callers select the limit with
+`BucketUpdateOptions::max_parallel_buckets`. One writer lease protects the batch,
+and a coordinator publishes each successful registry update serially. Results
+and package lookup retain registration order even when refreshes finish out of
+order. Failed sources remain unavailable to package updates. Cancellation stops
+queued work and waits for active workers, retaining completed publications.
+The CLI indexes successful sources sequentially after the Git batch. Existing
+per-bucket budgets still apply, so aggregate resource use grows with concurrency.
+Four is an initial bounded default, not a measured optimum. No CLI flag is added.
+
 New HTTPS clones request depth 1. Local-file clones retain full history because
 libgit2's local transport does not support shallow fetches. Refresh fetches use
 the existing shallow boundary and retain connecting commits so fast-forward

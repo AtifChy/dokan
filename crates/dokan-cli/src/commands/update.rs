@@ -92,16 +92,23 @@ pub(crate) fn update(
             let (repository, refreshes) = tokio::task::spawn_blocking(move || {
                 let mut repository = dokan_core::LocalRepository::new();
                 let mut results = Vec::new();
-                for bucket in store.list()? {
+                let buckets = store.list()?;
+                let names = buckets
+                    .iter()
+                    .filter(|bucket| matches!(bucket.source, BucketSource::Git { .. }))
+                    .map(|bucket| bucket.name.clone())
+                    .collect::<Vec<_>>();
+                let mut refreshes =
+                    super::refresh_buckets(&store, &names, &token, &worker_progress)?.into_iter();
+                for bucket in buckets {
                     let mut result = if matches!(bucket.source, BucketSource::Git { .. }) {
-                        worker_progress.operation(&bucket.name, "updating");
-                        let result = store.update_observed(
-                            &bucket.name,
-                            &token,
-                            worker_progress.refresh_observer(&bucket.name),
-                        );
-                        worker_progress.finish_operation(&bucket.name, result.is_ok());
-                        result.map(|_| ())
+                        refreshes
+                            .next()
+                            .ok_or_else(|| dokan_core::BucketError::WorkerPanicked {
+                                name: bucket.name.clone(),
+                            })?
+                            .result
+                            .map(|_| ())
                     } else {
                         Ok(())
                     };
@@ -113,9 +120,18 @@ pub(crate) fn update(
                     if result.is_err() {
                         repository.add_unavailable_bucket(&bucket.name)?;
                     }
-                    let notices = if result.is_ok() {
-                        super::refresh_catalog(&store, &bucket.name)
+                    let notices = if matches!(bucket.source, BucketSource::Git { .. }) {
+                        super::finish_refresh(&store, &bucket.name, &result, &worker_progress)
+                    } else if result.is_ok() {
+                        let notices = super::refresh_catalog(&store, &bucket.name);
+                        for notice in &notices {
+                            worker_progress.warning(notice);
+                        }
+                        notices
                     } else {
+                        if let Err(error) = &result {
+                            worker_progress.error(&format!("error: {}: {error}", bucket.name));
+                        }
                         Vec::new()
                     };
                     results.push((bucket.name, result, notices));
@@ -161,6 +177,9 @@ pub(crate) fn update(
         let mut stdout = io::stdout().lock();
         let mut stderr = io::stderr().lock();
         for (name, result, notices) in refreshes {
+            if progress.enabled() {
+                continue;
+            }
             if let Err(error) = result {
                 writeln!(stderr, "{name}: {error}")?;
             }
