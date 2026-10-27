@@ -5,6 +5,80 @@ use indicatif::{InMemoryTerm, ProgressDrawTarget, TermLike};
 use std::io::Write;
 use tracing_subscriber::{Layer, layer::SubscriberExt};
 
+/// Package updates group parallel bucket rows before the numbered package phases.
+#[cfg(windows)]
+#[test]
+fn package_updates_group_bucket_rows_under_the_syncing_phase() {
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path().join("root");
+    let source = fixture.path().join("upstream");
+    let repo = git2::Repository::init(&source).unwrap();
+    std::fs::create_dir(source.join("bucket")).unwrap();
+    std::fs::write(source.join("bucket/sample.json"), br#"{"version":"1","url":"http://127.0.0.1:9/data.txt","hash":"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"}"#).unwrap();
+    let mut index = repo.index().unwrap();
+    index.add_path(Path::new("bucket/sample.json")).unwrap();
+    index.write().unwrap();
+    let tree = repo.find_tree(index.write_tree().unwrap()).unwrap();
+    let signature = git2::Signature::now("Fixture", "fixture@example.invalid").unwrap();
+    repo.commit(Some("HEAD"), &signature, &signature, "fixture", &tree, &[])
+        .unwrap();
+    dokan_core::InstallStore::initialize(&root).unwrap();
+    let store = dokan_core::BucketStore::new(&root);
+    let names = ["main", "extras", "nerd-fonts", "php", "versions"];
+    for name in names {
+        store
+            .add(
+                name,
+                dokan_core::BucketSource::Git {
+                    repository: source.clone(),
+                },
+            )
+            .unwrap();
+    }
+    // Install from a verified owned cache so the unchanged update needs no HTTP requests.
+    let loaded = dokan_core::LoadedManifest::from_path(source.join("bucket/sample.json")).unwrap();
+    let plan = loaded.plan(dokan_core::Architecture::X64).unwrap();
+    let key = dokan_core::CacheKey::from_requirement(&plan.downloads[0].verification).unwrap();
+    let cache =
+        dokan_core::ArtifactCache::open(&root.join("cache"), dokan_core::CacheOptions::default())
+            .unwrap();
+    std::fs::write(root.join("cache/artifacts").join(key.to_string()), b"abc").unwrap();
+    drop(cache);
+    run_command(
+        &Progress::quiet().unwrap(),
+        &root,
+        &["install".as_ref(), "main/sample".as_ref()],
+    )
+    .unwrap();
+    let (progress, term) = progress_with_size(40, 120);
+    run_command(&progress, &root, &["update".as_ref(), "--all".as_ref()]).unwrap();
+    let text = term.contents();
+    let syncing = text
+        .find("[1/4] Syncing buckets")
+        .unwrap_or_else(|| panic!("{text}"));
+    let preparing = text
+        .find("[2/4] Preparing packages")
+        .unwrap_or_else(|| panic!("{text}"));
+    assert!(syncing < preparing, "{text}");
+    for name in names {
+        let row = format!("✔ {name} ");
+        assert_eq!(text.matches(&row).count(), 1, "{text}");
+        let position = text.find(&row).unwrap();
+        assert!(syncing < position && position < preparing, "{text}");
+    }
+    let mut previous = preparing;
+    for marker in [
+        "[3/4] Fetching packages",
+        "[4/4] Installing packages",
+        "Everything is up to date in ",
+    ] {
+        let position = text.find(marker).unwrap_or_else(|| panic!("{text}"));
+        assert!(previous < position, "{text}");
+        previous = position;
+    }
+    assert_eq!(text.matches("[1/4] Syncing buckets").count(), 1, "{text}");
+}
+
 /// Concurrent refresh rows pause independently and keep each final record and diagnostic once.
 #[test]
 fn parallel_refresh_rows_wait_for_indexing_and_retain_all_results() {

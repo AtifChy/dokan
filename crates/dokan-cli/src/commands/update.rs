@@ -87,6 +87,7 @@ pub(crate) fn update(
             }
         });
         let outcome = async {
+            progress.step(1, 4, "Syncing buckets");
             let worker_progress = progress.clone();
             let token = cancel.clone();
             let (repository, refreshes) = tokio::task::spawn_blocking(move || {
@@ -141,7 +142,7 @@ pub(crate) fn update(
             .await??;
             let mut installer = PortableInstaller::new(options)?;
             installer.set_download_observer(progress.observer());
-            installer.set_phase_observer(progress.phase_observer());
+            installer.set_phase_observer(progress.phase_observer_after(1));
             installer.set_package_observer(progress.package_observer());
             let report = installer
                 .update_requests(

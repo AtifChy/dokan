@@ -716,16 +716,36 @@ impl Progress {
         })
     }
 
-    /// Map installation boundaries to the same numbered steps used by install.
+    /// Number ordinary installation phases from the first step.
     pub(crate) fn phase_observer(&self) -> Option<InstallPhaseObserver> {
+        self.phase_observer_after(0)
+    }
+
+    /// Continue package phase numbering after earlier command work such as bucket sync.
+    pub(crate) fn phase_observer_after(
+        &self,
+        preceding_steps: usize,
+    ) -> Option<InstallPhaseObserver> {
         self.inner.enabled.then(|| {
             let progress = self.clone();
             Arc::new(move |phase| match phase {
-                InstallPhase::Preparing => progress.step(1, 3, "Preparing packages"),
-                InstallPhase::Fetching => progress.step(2, 3, "Fetching packages"),
+                InstallPhase::Preparing => progress.step(
+                    preceding_steps + 1,
+                    preceding_steps + 3,
+                    "Preparing packages",
+                ),
+                InstallPhase::Fetching => progress.step(
+                    preceding_steps + 2,
+                    preceding_steps + 3,
+                    "Fetching packages",
+                ),
                 InstallPhase::Installing => {
                     progress.commit_cached();
-                    progress.step(3, 3, "Installing packages");
+                    progress.step(
+                        preceding_steps + 3,
+                        preceding_steps + 3,
+                        "Installing packages",
+                    );
                 }
             }) as InstallPhaseObserver
         })
