@@ -77,8 +77,10 @@ duplicate names, malformed recipes, and missing/inaccessible sources.
 Explicit local dependency graphs and architecture-specific download/extraction
 previews are implemented. Dependency-aware installation now binds explicit
 requests to install/reuse/failed/blocked actions, checks execution capabilities,
-and reconciles installed source identities and architecture. Update/hold
-reconciliation and broader source policies remain pending.
+and reconciles installed source identities and architecture. Update reconciliation
+now checks complete closures, retains unchanged edges and allows disjoint
+architectures in update-all. Hold reconciliation and broader source policies
+remain pending.
 
 Tasks: resolve explicit dependencies, deduplicate shared packages, detect cycles
 and source conflicts, select architecture, pair URLs/hashes, and preserve
@@ -175,8 +177,13 @@ already owned installation namespaces. Incompatible development installation
 data can be cleared manually. Migration handling remains deferred until release.
 Portable CLI commands now call those APIs. Required unsupported behavior fails
 before transfer. Explicit dependency execution and uninstall protection are now
-implemented through the active CLI. Upgrade/reset and
-orphan cleanup remain pending. Use the real portable caller to refine artifact
+implemented through the active CLI. Named/all package updates now use fresh source
+availability, bounded native version ordering, complete closure downloads and a
+separate replacement journal. Old/new sessions use the update operation, with
+program-file rollback copies only for removal hooks, persistent-data preservation,
+one previous generation and separately retryable retirement. Reset, historical
+selection, holds, cleanup commands, self-update and orphan cleanup remain pending.
+Use the real portable caller to refine artifact
 ownership and avoid redundant preparation, without weakening independent API
 verification contracts.
 

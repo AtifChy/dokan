@@ -60,8 +60,9 @@ PowerShell owns helper prefixes, colors and stream behavior. Rust events supply
 diagnostic metadata alongside bounded raw console captures. Custom Rust rendering
 is deferred until the installation lifecycle has a caller.
 `dokan-cli` runs inspection, bucket management, cached search, local/bucket
-information and portable install/list/prefix/removal. Bare update refreshes
-managed buckets. Other declared operations fail explicitly. CLI handlers select
+information and portable install/list/prefix/removal/update. Named/all updates
+refresh managed buckets and maintain indexes before explicit core execution.
+Bare update refreshes managed buckets. Other declared operations fail explicitly. CLI handlers select
 roots and render output, while core APIs receive explicit roots and recipes.
 Future CLI feature work remains guide-based for the user to apply.
 
@@ -633,7 +634,60 @@ and bytes, and uninstall restores them only while the recorded value still match
 Persistence uses file hard links and directory junctions, retaining existing saved
 data and `.original` defaults. Explicit purge is journaled independently of ordinary
 removal. External script effects and power-loss durability are not transactional.
-Orphan preparations without committed intent and update/reset remain pending.
+Orphan preparations without committed intent and reset remain pending.
+
+`install/update/` owns update planning and replacement lifecycle execution.
+`update_requests` accepts typed named/all targets, explicit source availability,
+options and cancellation. It never discovers configuration or refreshes buckets.
+The CLI uses observable cancellable bucket refresh and ordered unavailable-source
+entries so failed refreshes cannot install stale recipes or fall back elsewhere.
+Local registrations remain local. New dependencies use registration priority,
+installed dependencies retain source identity and architecture, and unchanged
+packages keep their installed recipe/edges while their closure is checked.
+Disjoint update-all closures may use different architectures. Shared nodes are
+deduplicated across roots, including forced and nightly work. The operation caps
+graphs at 1,024 packages and 16,384 edges and shares artifact/transfer budgets.
+One common transfer/cache pipeline settles downloads before sequential staging
+and dependency-first activation. Completed dependency updates are preserved.
+
+`version.rs` provides bounded native comparison of the supported ASCII Scoop
+version forms. Pinned upstream differential fixtures cover its numeric, textual,
+separator, suffix and date behavior without assuming SemVer. Equivalent versions
+are unchanged unless the root is forced, older candidates never replace newer
+installations, and exact nightly versions always refresh uncached and unverified.
+Stable/nightly transitions remain unsupported.
+
+Replacement uses schema-1 `state/install/update.json`, independently of the legacy
+schema-3 install/removal journal. Under the operation lease it revalidates the
+entire installed snapshot, dependency generations, current link, commands and
+environment ownership before hooks. Separate old/new sessions use stable paths
+and `$cmd = update`, with old removal hooks/native deactivation/post-uninstall
+before new install hooks/native publication/post-install. When removal hooks
+exist, bounded `temp/install/update-<generation>/rollback` program copies exclude
+all verified persistence references. Native rollback restores captured old files
+before commit, while committed intent completes the new generation. Recovery
+never reruns scripts or discards unresolved data. Shared saved data is never
+rewound or purged. New environment undo records retain the initial baseline,
+restore removed values conditionally and reject foreign ownership conflicts.
+
+`retire-<package>.json` records deferred cleanup independently from active update
+intent. Normally only active and immediately previous generations remain. Older
+owned generations retire after commit with persistence-aware traversal. Locked
+obsolete files warn without reversing success or blocking installed-state reads.
+The same package cannot admit another replacement until its pending retirement
+clears. Current links and shim pairs use checked journaled removal/publication,
+without claiming uninterrupted atomic visibility or terminating running apps.
+This does not provide command-wide atomicity, power-loss guarantees or rollback
+of persistent data and arbitrary external script effects. Historical selection,
+reset, holds, global updates, cleanup commands and self-update remain deferred.
+
+Rollback publication has its own durable phase so recovery can resume after old
+commands/current have returned and candidate deletion is partial. Hook starts
+and completions are recorded individually. Successful replacements save a new
+UTC `updated_at` before commit, while rollback, recovery and unchanged reuse
+preserve the selected generation's timestamp. Subsequent child sessions receive
+committed dependency environment additions and removals, including conditional
+preservation of foreign edits.
 
 The install store's `shims/` directory holds lowercased native aliases and bounded
 JSON sidecars. One staged launcher per generation backs alias EXEs via hard links.

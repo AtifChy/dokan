@@ -1,6 +1,6 @@
 # Implementation checklist
 
-Progress reviewed 2026-10-26. initial scaffold: `51f44f8`. Status is based on this
+Progress reviewed 2026-10-27. initial scaffold: `51f44f8`. Status is based on this
 checkout, not earlier conversation claims, ignored `work/` projects, or other
 copies of Dokan.
 
@@ -82,14 +82,14 @@ work. it is not implied by the parsing checkboxes above.
 
 | Fields | Current representation | Runtime work remaining |
 | --- | --- | --- |
-| `version`, `description`, `homepage`, `license` | Typed metadata. normalized report | Version policy, source selection, homepage action |
+| `version`, `description`, `homepage`, `license` | Typed metadata and bounded update comparison. normalized report | Broader source selection, homepage action |
 | `$schema`, `##`, `_comment` | Typed source data | No execution expected. optional editing/validation tools |
 | `cookie` | String-valued source map | Request handling and exact supported value policy |
 | `url`, `hash` | Parsed sources, digests, bounded transfers and checked-only caching | Broader sources/names and CLI transfer execution |
 | `architecture` | Typed branches and inspection fallback | Host detection, explicit selection, emulation/fallback policy |
-| `depends`, `suggest` | Executed dependency graphs with installed source/architecture reuse and removal protection. suggestion groups | Update/hold reconciliation, implicit helpers, suggestion presentation |
+| `depends`, `suggest` | Install/update closure execution, installed source/architecture reuse and removal protection. suggestion groups | Hold reconciliation, implicit helpers, suggestion presentation |
 | `bin` | Binary paths, aliases, argument strings | Owned native EXE/COM aliases and fixed arguments implemented. Script/external targets pending |
-| `persist` | File hard links, directory junctions, saved-data precedence and uninstall/purge | Upgrades and reset |
+| `persist` | File hard links, directory junctions, saved-data precedence, updates and uninstall/purge | Reset |
 | `env_add_path`, `env_set` | User env_set expansion, registry ownership and conditional undo | PATH and global environment integration |
 | `extract_dir`, `extract_to`, `innosetup` | Effective inputs and bounded classic ZIP staging | ZIP64, broader backends and installation wiring |
 | `installer`, `uninstaller` | Script-only installation/removal with retained Scoop scope | Native files/arguments, substitutions and native exit handling |
@@ -141,7 +141,8 @@ work. it is not implied by the parsing checkboxes above.
 - [x] Bound package/edge counts and use iterative graph traversal.
 - [ ] Infer required extraction/helper dependencies where compatibility requires them.
 - [x] Reuse installed unversioned dependencies with matching source/architecture, retained dependency edges and generation revalidation. Keep explicit already-installed requests as errors.
-- [ ] Extend installed-state reconciliation to updates and holds.
+- [x] Reconcile full update closures from fresh changed recipes and retained unchanged edges, preserving sources/architectures and deduplicating shared dependencies.
+- [ ] Extend installed-state reconciliation to holds.
 - [ ] Support remote manifest URLs and version-pinned sources with explicit policies.
 - [x] Add core Git bucket add/update/remove and revision tracking for public HTTPS/local sources, with dirty/history checks and transfer/tree limits.
 - [x] Persist ordered core bucket registrations with atomic replacement and process writer leases. external local-directory removal preserves source files.
@@ -149,6 +150,7 @@ work. it is not implied by the parsing checkboxes above.
 - [x] Wire bucket lifecycle commands and explicit/environment/default root precedence.
 - [x] Stage new bucket clones and registry writes under root/temp/buckets.
 - [x] Cancel bucket add through explicit tokens and CLI Ctrl+C, awaiting the blocking worker before returning.
+- [x] Observe and cancel bucket refresh through fetch/tree validation, finishing bounded checkout/head/registry publication once started. Preserve failed registration availability explicitly.
 - [x] Recover abandoned unpublished clone/registry work under the writer lease with bounded containment checks.
 - [x] Publish installation metadata from temp/install and recover abandoned metadata files only under both installation leases.
 - [x] Test abrupt exits during transfer/checkout/validation, cancellation, reader/busy-writer behavior and temporary-path junctions.
@@ -207,7 +209,7 @@ work. it is not implied by the parsing checkboxes above.
 - [x] Bypass unverified artifacts rather than treating nightly/missing/skipped downloads as checked cache hits.
 - [x] Honor core portable-install cache bypass without constructing ArtifactCache.
 - [x] Map CLI no-cache to cache bypass.
-- [ ] Map future force/refresh flags to supported update/download operation policy.
+- [x] Apply update force, cache bypass and hash-skip policy across the selected dependency closure.
 - [ ] Define unverified-cache freshness/provenance if persistent reuse is added.
 - [ ] Add total cache quota/age eviction and cache CLI listing/statistics.
 - [ ] Recover orphan download/staging directories after abrupt process termination. cache recovery handles only cache partials.
@@ -243,8 +245,13 @@ work. it is not implied by the parsing checkboxes above.
 - [x] Identify installation state from its explicit validated layout without a root marker file.
 - [x] Share the selected root with apps/buckets/shims/persist, authoritative state, reusable cache and disposable temp namespaces.
 - [x] Test root-level apps/shims paths and preservation of occupied namespaces/sibling data.
-- [ ] Implement upgrade, downgrade, reset and old-version cleanup.
-- [ ] Preserve holds and persistent data across updates.
+- [x] Implement named/all portable updates with structured per-request and unique package outcomes, 1,024-package/16,384-edge graph limits and shared transfer budgets.
+- [x] Compare supported opaque version spellings against pinned Scoop fixtures. Skip equivalent/older sources, force equal-version roots without downgrades, and always refetch nightly packages.
+- [x] Journal old/new lifecycle boundaries and ownership-checked native replacement, with pre-commit rollback, post-commit completion and no script replay.
+- [x] Retain one previous generation, temporarily copy old non-persistent files only for removal hooks, and separate retryable retirement intent from active replacement intent.
+- [x] Preserve saved data, unknown active metadata, resolved dependency ownership and original environment undo values through successive updates.
+- [ ] Implement downgrade, historical version selection, reset and explicit cleanup commands.
+- [ ] Preserve holds across updates.
 - [ ] Define global installation/elevation boundaries without silently changing user roots.
 - [x] Retain unknown installed-record fields and reject unsupported schema versions.
 - [x] Persist validated direct dependency identities with default-empty compatibility for old dependency-free records. Protect both uninstall paths before scripts, deletion and purge.
@@ -343,13 +350,13 @@ Every unchecked runtime row needs implementation and command-level tests.
 | `status` | Defined | Pending |
 | `unhold` | Defined | Pending |
 | `uninstall` | Defined | Ordered removal hooks, journaled native cleanup and optional purge |
-| `update` | Defined | Bare invocation refreshes managed buckets. App/self-update pending |
+| `update` | Defined | Named/all/wildcard portable updates refresh managed buckets first. Bare invocation refreshes buckets. Self-update pending |
 | `virustotal` | Defined | Pending |
 | `which` | Defined | Pending |
 
 - [ ] Wire core operations into each pending row without adding business logic to the CLI.
 - [ ] Retain Scoop command/flag names without reproducing /?, --%, or case-insensitive command names.
-- [ ] Distinguish package update, bucket refresh, and Dokan self-update behavior.
+- [x] Distinguish package update, bucket refresh and deferred Dokan self-update. Reject conflicting targets and unsupported flags before mutation.
 - [ ] Implement import/export format compatibility, aliases, diagnostics, and optional remote integrations.
 
 ## Release discovery and maintainer functionality

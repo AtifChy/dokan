@@ -12,10 +12,14 @@ cargo run -p dokan-cli -- inspect --manifest .\app.json --json
 Omit `--json` for readable output. Inspection reads a local manifest and never
 executes scripts or downloads artifacts. The CLI also supports bucket management,
 cached search, local/bucket `info` and `cat`, and portable `install`, `list`,
-`prefix` and `uninstall`. Bare `update` refreshes managed buckets. Package updates,
-self-update and other declared commands return an explicit unsupported-operation
+`prefix`, `uninstall` and package `update`. Bare `update` refreshes managed buckets.
+Self-update and other declared commands return an explicit unsupported-operation
 error. There is no `plan` CLI command. Future CLI features remain guide-based so
 the user can apply them manually.
+
+The [read-only table guide](docs/read-only-tables.md) retains the implementation
+reference for the active `tabled` renderer used by `list`, `bucket list` and
+`bucket known`.
 
 Root selection uses `--root`, then `DOKAN_ROOT`, `%LOCALAPPDATA%\dokan`, and
 `%USERPROFILE%\.dokan`. Buckets and installation state share that selected root.
@@ -24,7 +28,7 @@ Package prefixes are `<root>/apps/<name>/current`. Native commands live in
 `<root>/cache` and disposable work in `<root>/temp`.
 
 The `Updated` column in `list` uses the UTC timestamp saved before installation
-commit intent, after any hooks have finished. Recovery and dependency reuse
+or update commit intent, after any hooks have finished. Recovery and dependency reuse
 preserve that timestamp. In `bucket list`, it uses the committer time of the
 recorded Git revision, so an unchanged refresh retains the same date. Local
 buckets and older records without a timestamp show `-`. The CLI displays dates
@@ -338,7 +342,7 @@ order. No force removal or automatic dependency cleanup is added.
 Hook workers receive the root's shim directory in their child PATH and committed
 dependency environment values. This does not change the parent shell or persistent
 PATH. CLI output distinguishes reused dependencies from new installations, and
-any failed requested root retains a nonzero exit status. `--independent`, upgrades
+any failed requested root retains a nonzero exit status. `--independent`
 and version constraints remain unsupported.
 
 Install failures identify the requested operand and list the actual unsupported
@@ -346,6 +350,68 @@ manifest fields, such as `app: unsupported features: shortcuts`.
 Each failure is reported once and the command exits unsuccessfully. The resolved
 manifest path is retained in CLI debug diagnostics. The three features used by
 `bat` now execute through the installation lifecycle.
+
+### Package updates
+
+`dokan update APP...`, `dokan update --all` and `dokan update '*'` refresh managed
+buckets once, explicitly maintain search indexes, and update complete dependency
+closures. Local-directory registrations remain local. Failed registrations stay
+unavailable for that command, preventing stale lookups or fallback to another
+bucket. Unaffected closures continue, and any refresh or requested-closure failure
+produces a nonzero exit status. Bare `update` keeps its bucket-refresh behavior.
+
+Core callers use `PortableInstaller::update_requests` with an explicit store,
+repository, `UpdateRequest` targets, `UpdateOptions`, execution settings and
+cancellation token. The core never refreshes sources or discovers configuration.
+Reports separate original requests from unique updated packages, newly installed
+dependencies, unchanged packages, failures and blocked work. Sources and installed
+architectures are preserved, including disjoint architectures in update-all.
+Unchanged packages use their retained recipe and edges while their dependencies
+are still checked. Graphs allow 1,024 packages and 16,384 edges, with operation-wide
+artifact/transfer budgets and sequential bounded staging and replacement.
+
+Normal updates accept newer versions. Comparison-equivalent versions are skipped,
+and an installed version newer than its source remains unchanged. `--force`
+reinstalls equal versions for explicitly requested roots and rejects downgrades.
+The bounded native comparator follows the pinned Scoop comparison fixtures for
+ASCII letters, digits, `.`, `-`, `_` and `+`, including numeric and date builds.
+It preserves original strings and rejects unsupported forms, excessive input and
+signed 64-bit numeric overflow. Exact case-insensitive `nightly` packages always
+refetch with unverified provenance and cache bypass. Stable/nightly transitions
+are unsupported. `--no-cache` and `--skip-hash-check` apply across the closure.
+
+All required downloads finish and verify before replacement starts. New payloads
+are prepared privately while the old generation remains active. Under one
+operation lease, replacement revalidates the installed snapshot, source,
+architecture, dependency generations and owned integrations. Separate old/new
+PowerShell sessions use `$cmd = update`. Old pre-uninstall/uninstaller scripts run
+before native deactivation and post-uninstall, followed by the new pre-install,
+installer, native publication and post-install phases with awaited teardown.
+
+When removal hooks exist, a bounded temporary copy protects old program files.
+It excludes every recorded persistence reference. Before commit, recovery restores
+owned native state and captured program files. After commit, it completes the new
+generation. Scripts are never replayed and unresolved recovery data is retained.
+Saved data is never copied, rewound or purged on update failure. Environment undo
+keeps the original pre-install values across successive updates, conditionally
+restores removed variables and rejects conflicting foreign ownership.
+Later hooks inherit committed dependency values and removals without changing
+the parent process environment.
+
+Normally only the active and immediately previous generations remain. Older
+generation cleanup has separate durable intent. Cleanup failure warns without
+reversing a committed update or blocking reads, and must clear before another
+replacement of that package. Sharing violations remain recoverable failures.
+Updates do not promise uninterrupted atomic visibility, terminate running apps,
+roll back a whole command or undo arbitrary external script effects. Completed
+dependency updates and downloaded cache entries survive a later failure or
+cancellation. Removed dependencies remain installed.
+
+Output shows old-to-new versions and distinguishes updates, new dependencies,
+unchanged packages and blocked work. Quiet mode retains recipe output, warnings,
+errors and the final counts while hiding progress and routine notices. Historical
+versions, reset, holds, global installation, `--independent`, cleanup commands and
+self-update remain deferred. No additional crates are needed for this slice.
 
 The root supplied to `InstallStore` contains:
 
@@ -423,7 +489,7 @@ undoes native effects while keeping saved data. Failed early removal scripts kee
 the installation. A failed post-uninstall leaves the package removed and saved
 data intact, even with --purge. Native commit and successful purge intents recover
 without script execution. Arbitrary external script effects cannot be rolled back.
-Native installers, upgrades, reset, PATH and other integrations remain pending.
+Native installers, reset, PATH and other integrations remain pending.
 
 Build both executables and keep `dokan.exe` and `dokan-shim.exe` together:
 
@@ -461,8 +527,8 @@ boundary, partial deletion, locked Windows files, corruption and junctions.
 Power-loss durability and orphan preparation/work cleanup remain pending.
 
 The portable executor reuses existing core dependencies. The CLI uses Tokio for its installation
-runtime and Ctrl-C cancellation. Bucket add also uses an awaited blocking worker
-with Ctrl-C cancellation. Other supported commands run synchronously.
+runtime and Ctrl-C cancellation. Bucket add and refresh also use awaited blocking
+workers with Ctrl-C cancellation.
 See [RUST_REVIEW.md](RUST_REVIEW.md) for review evidence.
 
 ## Subprocess foundation

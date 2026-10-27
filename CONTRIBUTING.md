@@ -8,7 +8,7 @@ in [AGENTS.md](AGENTS.md).
 
 The workspace declares Rust 1.90 or newer with edition 2024. All targets check
 on Rust 1.90.0, and locked workspace tests pass on Rust 1.99.1 for
-x86_64-pc-windows-msvc (2026-10-25). Windows is the
+x86_64-pc-windows-msvc (2026-10-27). Windows is the
 primary runtime target. automated minimum-compiler and additional-target CI
 remain pending.
 
@@ -26,7 +26,7 @@ cargo clippy -p dokan-core --all-targets --locked --offline -- -D warnings
 cargo clippy --workspace --all-targets --locked --offline -- -D warnings
 ```
 
-The current checkout has 435 passing tests on Windows (2026-10-26), including
+The current checkout has 473 passing tests on Windows (2026-10-27), including
 local sources, dependency graphs, digests, download filenames, verification
 policy, concurrent loopback downloads, checked caching, ZIP staging and the
 combined pipeline and core bucket lifecycle/storage. Layout tests assert the
@@ -43,6 +43,14 @@ failures, cycles/conflicts, package/edge limits, cache reuse and cancellation.
 Synthetic hooks execute owned dependency commands and consume committed
 environment values on every available PowerShell engine. Installation state tests
 exercise deliberate abrupt-process exit at each journal mutation boundary.
+Update regressions cover named/all targets, more than 64 packages and direct
+dependencies, mixed architectures, retained unchanged edges, source failures,
+new/removed dependencies, force/nightly policy and pinned Scoop comparison/phase
+fixtures. They exercise old/new hooks, rollback program copies, unchanged and
+committed timestamps, foreign registry edits, removed dependency environment
+values in later sessions, locked retirement, partial rollback deletion and
+abrupt-exit recovery without script replay. Binary regressions cover refresh
+failures, quiet recipe output, redirected counts and empty selections.
 Native shim tests cover raw argument forwarding, Unicode, environment, working
 directory, streams, exit codes, command ownership and partially published pairs.
 Root-layout regressions assert packages live directly under `apps/<name>` and
