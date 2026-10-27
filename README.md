@@ -215,10 +215,13 @@ separated by one blank line. Empty bucket updates print only
 
 Interactive endings name the action and actual result counts, such as
 `Installed 1 package in 2.4s` or
-`Installed 2 of 3 packages in 8.4s (1 failed)`. Bucket additions/removals name the
-bucket. Elapsed time always uses seconds to one decimal place. Singular/plural
-wording follows the counts. Failure summaries retain a nonzero exit status and
-do not repeat failed-package lists or print automatic retry commands.
+`Installed 2 of 3 packages in 8.4s (1 failed)`. Package updates report only work
+that happened, such as `Updated 1 package (2 new dependencies) in 5.1s` or
+`Everything is up to date in 0.4s`, so zero counts and unchanged packages never
+appear. Bucket additions/removals name the bucket. Elapsed time always uses
+seconds to one decimal place. Singular/plural wording follows the counts.
+Failure summaries retain a nonzero exit status and do not repeat failed-package
+lists or print automatic retry commands.
 
 Completion calls `finish_with_message` on the original ProgressBar. Finished
 handles remain owned while concurrent downloads or diagnostic redraws continue,
@@ -412,9 +415,11 @@ roll back a whole command or undo arbitrary external script effects. Completed
 dependency updates and downloaded cache entries survive a later failure or
 cancellation. Removed dependencies remain installed.
 
-Output shows old-to-new versions and distinguishes updates, new dependencies,
-unchanged packages and blocked work. Quiet mode retains recipe output, warnings,
-errors and the final counts while hiding progress and routine notices. Historical
+Output shows old-to-new versions for changed packages. Summaries count only
+updates, new dependencies and failures, including blocked work. An update with
+nothing to do prints `Everything is up to date`. Quiet mode retains recipe
+output, warnings, errors and the summary while hiding progress and routine
+notices. Historical
 versions, reset, holds, global installation, `--independent`, cleanup commands and
 self-update remain deferred. No additional crates are needed for this slice.
 

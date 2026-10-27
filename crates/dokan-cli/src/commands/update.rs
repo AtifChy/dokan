@@ -2,7 +2,7 @@
 use crate::{
     cli::UpdateArgs,
     error::CliError,
-    progress::{BatchAction, Outcome, Progress},
+    progress::{BatchAction, Outcome, Progress, update_wording},
 };
 use dokan_core::{
     Architecture, BucketSource, CacheMode, CancellationToken, InstallStore, PortableInstaller,
@@ -157,7 +157,6 @@ pub(crate) fn update(
         report.failed_requests() + refreshes.iter().filter(|(_, r, _)| r.is_err()).count();
     let updated = report.updated_count();
     let installed = report.installed_count();
-    let unchanged = report.unchanged_count();
     let output = (|| -> io::Result<()> {
         let mut stdout = io::stdout().lock();
         let mut stderr = io::stderr().lock();
@@ -181,16 +180,7 @@ pub(crate) fn update(
             let (installed, changed) = match package.outcome {
                 UpdatePackageOutcome::Updated(value) => (Some(value), true),
                 UpdatePackageOutcome::Installed(value) => (Some(value), false),
-                UpdatePackageOutcome::Unchanged { package, .. } => {
-                    if !args.quiet {
-                        writeln!(
-                            stdout,
-                            "{} {} is unchanged",
-                            package.record.name, package.record.version
-                        )?;
-                    }
-                    (None, false)
-                }
+                UpdatePackageOutcome::Unchanged { .. } => (None, false),
                 UpdatePackageOutcome::Failed(error) | UpdatePackageOutcome::Blocked(error) => {
                     if let Some(output) = error.output() {
                         stdout.write_all(&output.stdout.tail)?;
@@ -248,16 +238,7 @@ pub(crate) fn update(
             }
         }
         if !progress.enabled() {
-            let packages = if updated == 1 { "package" } else { "packages" };
-            let dependencies = if installed == 1 {
-                "dependency"
-            } else {
-                "dependencies"
-            };
-            writeln!(
-                stdout,
-                "Updated {updated} {packages}, installed {installed} {dependencies}, {unchanged} unchanged, {failures} failed"
-            )?;
+            writeln!(stdout, "{}", update_wording(updated, installed, failures))?;
         }
         Ok(())
     })();
@@ -265,7 +246,6 @@ pub(crate) fn update(
         Outcome::Update {
             updated,
             installed,
-            unchanged,
             failed: failures,
         }
     } else {

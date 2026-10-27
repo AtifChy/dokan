@@ -127,13 +127,17 @@ async fn active_cli_refreshes_then_updates_named_all_and_wildcard_with_truthful_
     assert_eq!(text.matches("Updated app 1 -> 2").count(), 1, "{text}");
     assert!(text.contains("Installed dependency new 1"), "{text}");
     assert!(
-        text.contains("Updated 2 packages, installed 1 dependency"),
+        text.contains("Updated 2 packages (1 new dependency)"),
         "{text}"
     );
     assert!(!text.contains('\u{1b}'));
     let before = count.load(Ordering::SeqCst);
     let text = success(cli(&root, &["update".as_ref(), "*".as_ref()]));
-    assert!(text.contains("4 unchanged"), "{text}");
+    assert_eq!(text, "Everything is up to date\n");
+    assert!(!text.contains("is unchanged"));
+    assert_eq!(count.load(Ordering::SeqCst), before);
+    let text = success(cli(&root, &["update".as_ref(), "app".as_ref()]));
+    assert_eq!(text, "Everything is up to date\n");
     assert_eq!(count.load(Ordering::SeqCst), before);
     let text = success(cli(
         &root,
@@ -145,11 +149,7 @@ async fn active_cli_refreshes_then_updates_named_all_and_wildcard_with_truthful_
             "--quiet".as_ref(),
         ],
     ));
-    assert_eq!(text.lines().count(), 1, "{text}");
-    assert!(
-        text.contains("Updated 4 packages, installed 0 dependencies, 0 unchanged"),
-        "{text}"
-    );
+    assert_eq!(text, "Updated 4 packages\n");
     assert_eq!(count.load(Ordering::SeqCst), before + 4);
     fs::write(root.join("buckets/main/dirty"), b"keep local edit").unwrap();
     recipe(&local, "good", "2", &url, json!(null));
@@ -157,6 +157,7 @@ async fn active_cli_refreshes_then_updates_named_all_and_wildcard_with_truthful_
     assert!(!output.status.success());
     let text = String::from_utf8(output.stdout).unwrap();
     assert!(text.contains("Updated good 1 -> 2"), "{text}");
+    assert!(text.contains("Updated 1 package (4 failed)"), "{text}");
     assert!(String::from_utf8_lossy(&output.stderr).contains("unavailable"));
     let installed = InstallStore::open(&root).unwrap();
     assert_eq!(installed.find("app").unwrap().unwrap().record.version, "2");
@@ -241,10 +242,7 @@ async fn quiet_updates_preserve_recipe_output_without_routine_hook_notices() {
     ));
     assert!(text.contains("old recipe output"));
     assert!(text.contains("new recipe output"));
-    assert!(
-        text.contains("Updated 1 package, installed 0 dependencies"),
-        "{text}"
-    );
+    assert!(text.contains("Updated 1 package"), "{text}");
     assert!(!text.contains("Updated app"));
     server.abort();
 }
@@ -256,10 +254,7 @@ fn empty_all_selection_and_missing_named_roots_have_distinct_outcomes() {
     let root = fixture.path().join("root");
     InstallStore::initialize(&root).unwrap();
     let text = success(cli(&root, &["update".as_ref(), "--all".as_ref()]));
-    assert_eq!(
-        text,
-        "Updated 0 packages, installed 0 dependencies, 0 unchanged, 0 failed\n"
-    );
+    assert_eq!(text, "Everything is up to date\n");
     let output = cli(&root, &["update".as_ref(), "missing".as_ref()]);
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("not installed"));

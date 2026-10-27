@@ -36,7 +36,6 @@ pub(crate) enum Outcome<'a> {
     Update {
         updated: usize,
         installed: usize,
-        unchanged: usize,
         failed: usize,
     },
     Install {
@@ -82,7 +81,6 @@ impl Outcome<'_> {
         if let Self::Update {
             updated,
             installed,
-            unchanged,
             failed,
         } = self
         {
@@ -91,16 +89,7 @@ impl Outcome<'_> {
             } else {
                 Style::new().green()
             };
-            let packages = if updated == 1 { "package" } else { "packages" };
-            let dependencies = if installed == 1 {
-                "dependency"
-            } else {
-                "dependencies"
-            };
-            let failures = if failed == 1 { "failure" } else { "failures" };
-            let wording = format!(
-                "Updated {updated} {packages} ({installed} new {dependencies}, {unchanged} unchanged, {failed} {failures})"
-            );
+            let wording = update_wording(updated, installed, failed);
             return format!(
                 "{} {}",
                 palette.wrap(style, &wording),
@@ -193,6 +182,45 @@ impl Outcome<'_> {
         }
         line
     }
+}
+
+/// Summarize only work that happened, omitting zero counts and unchanged packages.
+pub(crate) fn update_wording(updated: usize, installed: usize, failed: usize) -> String {
+    let plural = |count: usize, one: &'static str, many: &'static str| {
+        if count == 1 { one } else { many }
+    };
+    let mut wording = if updated > 0 {
+        format!(
+            "Updated {updated} {}",
+            plural(updated, "package", "packages")
+        )
+    } else if installed > 0 {
+        format!(
+            "Installed {installed} {}",
+            plural(installed, "dependency", "dependencies")
+        )
+    } else if failed > 0 {
+        return format!(
+            "Failed to update {failed} {}",
+            plural(failed, "package", "packages")
+        );
+    } else {
+        return "Everything is up to date".to_owned();
+    };
+    let mut notes = Vec::new();
+    if updated > 0 && installed > 0 {
+        notes.push(format!(
+            "{installed} new {}",
+            plural(installed, "dependency", "dependencies")
+        ));
+    }
+    if failed > 0 {
+        notes.push(format!("{failed} failed"));
+    }
+    if !notes.is_empty() {
+        wording = format!("{wording} ({})", notes.join(", "));
+    }
+    wording
 }
 
 #[cfg(test)]
@@ -323,6 +351,70 @@ mod tests {
                     succeeded: false,
                 },
                 "Failed to remove bucket 'extras' in 2.4s",
+            ),
+            (
+                Outcome::Update {
+                    updated: 2,
+                    installed: 0,
+                    failed: 0,
+                },
+                "Updated 2 packages in 2.4s",
+            ),
+            (
+                Outcome::Update {
+                    updated: 2,
+                    installed: 1,
+                    failed: 0,
+                },
+                "Updated 2 packages (1 new dependency) in 2.4s",
+            ),
+            (
+                Outcome::Update {
+                    updated: 2,
+                    installed: 1,
+                    failed: 1,
+                },
+                "Updated 2 packages (1 new dependency, 1 failed) in 2.4s",
+            ),
+            (
+                Outcome::Update {
+                    updated: 2,
+                    installed: 0,
+                    failed: 1,
+                },
+                "Updated 2 packages (1 failed) in 2.4s",
+            ),
+            (
+                Outcome::Update {
+                    updated: 0,
+                    installed: 1,
+                    failed: 0,
+                },
+                "Installed 1 dependency in 2.4s",
+            ),
+            (
+                Outcome::Update {
+                    updated: 0,
+                    installed: 0,
+                    failed: 1,
+                },
+                "Failed to update 1 package in 2.4s",
+            ),
+            (
+                Outcome::Update {
+                    updated: 0,
+                    installed: 0,
+                    failed: 2,
+                },
+                "Failed to update 2 packages in 2.4s",
+            ),
+            (
+                Outcome::Update {
+                    updated: 0,
+                    installed: 0,
+                    failed: 0,
+                },
+                "Everything is up to date in 2.4s",
             ),
             (
                 Outcome::Failed(BatchAction::Install),

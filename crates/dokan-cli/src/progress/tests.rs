@@ -5,7 +5,7 @@ use indicatif::{InMemoryTerm, ProgressDrawTarget, TermLike};
 use std::io::Write;
 use tracing_subscriber::{Layer, layer::SubscriberExt};
 
-/// Update rows retain version transitions and separate unchanged packages from replacement counts.
+/// Update rows retain version transitions while unchanged packages stay out of the summary.
 #[test]
 fn update_progress_distinguishes_replacement_unchanged_and_blocked_work() {
     let term = InMemoryTerm::new(45, 120);
@@ -46,17 +46,13 @@ fn update_progress_distinguishes_replacement_unchanged_and_blocked_work() {
     session.finish_with(Outcome::Update {
         updated: 1,
         installed: 0,
-        unchanged: 1,
         failed: 1,
     });
     let text = term.contents();
     assert!(text.contains("1 -> 2"), "{text}");
-    assert!(text.contains("same 1 is unchanged"), "{text}");
+    assert!(!text.contains("is unchanged"), "{text}");
     assert!(text.contains("blocked"), "{text}");
-    assert!(
-        text.contains("Updated 1 package (0 new dependencies, 1 unchanged, 1 failure)"),
-        "{text}"
-    );
+    assert!(text.contains("Updated 1 package (1 failed)"), "{text}");
     assert!(!text.contains("already installed"));
     assert!(Progress::quiet().unwrap().package_observer().is_none());
 }

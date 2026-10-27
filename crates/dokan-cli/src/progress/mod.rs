@@ -20,7 +20,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub(crate) use summary::{BatchAction, BucketChange, Outcome};
+pub(crate) use summary::{BatchAction, BucketChange, Outcome, update_wording};
 pub(crate) use writer::ProgressWriter;
 
 const REFRESH_HZ: u8 = 10;
@@ -1218,19 +1218,8 @@ impl Progress {
                 );
                 rows.active_package = Some(key);
             }
-            InstallPackageEvent::Unchanged {
-                name,
-                version,
-                manifest,
-            } => {
+            InstallPackageEvent::Unchanged { manifest, .. } => {
                 rows.reported.insert(manifest.to_owned());
-                self.preserve_finished(&mut rows);
-                drop(rows);
-                self.message(&format!(
-                    "{} {} is unchanged",
-                    sanitize(name),
-                    sanitize(version)
-                ));
             }
             InstallPackageEvent::Reused {
                 name,
