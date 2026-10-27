@@ -17,6 +17,18 @@ pub type InstallPhaseObserver = Arc<dyn Fn(InstallPhase) + Send + Sync>;
 /// Names and versions come from manifests. Failures may carry short report phrases.
 #[derive(Debug, Clone, Copy)]
 pub enum InstallPackageEvent<'a> {
+    /// An installed package is unchanged after checking its retained dependency closure.
+    Unchanged {
+        name: &'a str,
+        version: &'a str,
+        manifest: &'a Path,
+    },
+    /// A prepared replacement is entering dependency-first activation.
+    Updating {
+        name: &'a str,
+        previous: &'a str,
+        version: &'a str,
+    },
     /// An existing dependency generation was revalidated without installation work.
     Reused {
         name: &'a str,

@@ -93,7 +93,8 @@ pub(super) struct Metadata {
     pub bucket: Option<String>,
     pub path: PathBuf,
     pub dependencies: Vec<usize>,
-    reused: bool,
+    pub architecture: Architecture,
+    pub reused: bool,
 }
 
 pub(super) struct ExecutionGraph {
@@ -101,6 +102,7 @@ pub(super) struct ExecutionGraph {
     pub requests: Vec<Result<usize, InstallError>>,
     pub reused: Vec<Option<InstalledPackage>>,
     pub errors: Vec<Option<InstallError>>,
+    pub update: Option<super::update::UpdateMetadata>,
 }
 
 impl ExecutionGraph {
@@ -433,6 +435,49 @@ enum Edge {
     Retained(PackageId),
 }
 
+/// Order a bounded graph iteratively and return every cycle member for independent failure reporting.
+pub(super) fn dependency_order(
+    edges: &[Vec<usize>],
+    names: &[String],
+) -> (Vec<usize>, Vec<(usize, Vec<String>)>) {
+    let mut state = vec![0u8; edges.len()];
+    let mut order = Vec::new();
+    let mut cycles = Vec::new();
+    for start in 0..edges.len() {
+        if state[start] != 0 {
+            continue;
+        }
+        let mut stack = vec![(start, 0)];
+        state[start] = 1;
+        while let Some((node, next)) = stack.last_mut() {
+            if *next == edges[*node].len() {
+                state[*node] = 2;
+                order.push(*node);
+                stack.pop();
+                continue;
+            }
+            let child = edges[*node][*next];
+            *next += 1;
+            if state[child] == 0 {
+                state[child] = 1;
+                stack.push((child, 0));
+            } else if state[child] == 1 {
+                let offset = stack
+                    .iter()
+                    .position(|&(n, _)| n == child)
+                    .expect("visiting node belongs to the active stack");
+                let mut chain: Vec<_> = stack[offset..]
+                    .iter()
+                    .map(|&(n, _)| names[n].clone())
+                    .collect();
+                chain.push(names[child].clone());
+                cycles.extend(stack[offset..].iter().map(|&(n, _)| (n, chain.clone())));
+            }
+        }
+    }
+    (order, cycles)
+}
+
 /// Resolve once on the blocking worker and keep every recipe owned through execution.
 pub(super) fn resolve(
     store: &InstallStore,
@@ -579,6 +624,7 @@ pub(super) fn resolve(
         requests: roots.into_iter().map(|r| r.map(|i| remap[i])).collect(),
         reused: Vec::new(),
         errors: Vec::new(),
+        update: None,
     };
     for index in order {
         let node = nodes[index].take().expect("each graph node occurs once");
@@ -594,6 +640,7 @@ pub(super) fn resolve(
             path: node.path,
             dependencies: node.dependencies.into_iter().map(|i| remap[i]).collect(),
             reused: node.reused.is_some(),
+            architecture,
         });
         graph.reused.push(node.reused);
         graph.errors.push(node.error);

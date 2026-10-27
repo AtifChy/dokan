@@ -241,7 +241,7 @@ pub(super) fn clone(
             operation: "read cloned tree",
             source,
         })?;
-    check_tree(bucket, &repo, &tree, limits, cancel)?;
+    check_tree(bucket, &repo, &tree, limits, cancel, None)?;
     check_cancelled(cancel)?;
 
     tracing::info!("Checking out bucket");
@@ -394,11 +394,16 @@ pub(super) fn update(
     bucket: &str,
     checkout: &Path,
     limits: BucketLimits,
+    cancel: &CancellationToken,
+    notify: Option<&BucketObserver>,
 ) -> Result<(), BucketError> {
-    let cancel = CancellationToken::new();
     tracing::debug!("Checking local bucket changes");
     let repo = open(bucket, checkout)?;
     check_clean(bucket, &repo)?;
+    if let Some(notify) = notify {
+        notify(BucketEvent::Connecting);
+    }
+    check_cancelled(cancel)?;
 
     {
         let mut remote = repo
@@ -423,14 +428,10 @@ pub(super) fn update(
         remote
             .fetch(
                 &[] as &[&str],
-                Some(&mut fetch_options(limits, &cancel, None)),
+                Some(&mut fetch_options(limits, cancel, notify)),
                 None,
             )
-            .map_err(|source| BucketError::Git {
-                bucket: bucket.to_owned(),
-                operation: "fetch",
-                source,
-            })?;
+            .map_err(|source| clone_error(bucket, "fetch", source, cancel))?;
         tracing::info!("Bucket fetch complete");
     }
 
@@ -455,6 +456,7 @@ pub(super) fn update(
             source,
         })?;
     if analysis.is_up_to_date() {
+        check_cancelled(cancel)?;
         tracing::info!("Bucket is up to date");
         return Ok(());
     }
@@ -479,11 +481,14 @@ pub(super) fn update(
         source,
     })?;
 
-    check_tree(bucket, &repo, &tree, limits, &cancel)?;
+    check_tree(bucket, &repo, &tree, limits, cancel, notify)?;
+    check_cancelled(cancel)?;
 
     // Safe checkout refuses collisions/edits. Advance the branch only after success.
     tracing::info!("Checking out bucket");
-    repo.checkout_tree(&target, Some(&mut checkout_options(&cancel, None)))
+    // Publication is a bounded critical section. Cancellation must not leave a partial checkout.
+    let commit_cancel = CancellationToken::new();
+    repo.checkout_tree(&target, Some(&mut checkout_options(&commit_cancel, notify)))
         .map_err(|source| BucketError::Git {
             bucket: bucket.to_owned(),
             operation: "checkout fetched tree",
@@ -508,6 +513,7 @@ fn check_tree(
     tree: &Tree<'_>,
     limits: BucketLimits,
     cancel: &CancellationToken,
+    notify: Option<&BucketObserver>,
 ) -> Result<(), BucketError> {
     check_cancelled(cancel)?;
     tracing::debug!("Checking bucket tree");
@@ -520,6 +526,14 @@ fn check_tree(
     let mut entries = 0usize;
     let mut bytes = 0u64;
     let mut pending = vec![(tree.id(), 0usize)];
+    let mut progress = BucketProgress::default();
+    if let Some(notify) = notify {
+        notify(BucketEvent::Validating {
+            entries: 0,
+            bytes: 0,
+            complete: false,
+        });
+    }
 
     while let Some((id, depth)) = pending.pop() {
         let tree = repo.find_tree(id).map_err(|source| BucketError::Git {
@@ -566,10 +580,28 @@ fn check_tree(
                 }
                 _ => return Err(BucketError::UnsupportedTreeEntry),
             }
+            if let Some(notify) = notify {
+                let event = BucketEvent::Validating {
+                    entries,
+                    bytes,
+                    complete: false,
+                };
+                if progress.ready(Instant::now(), event) {
+                    notify(event);
+                }
+            }
         }
     }
 
     tracing::debug!(entries, bytes, "Bucket tree checked");
+    if let Some(notify) = notify {
+        notify(BucketEvent::Validating {
+            entries,
+            bytes,
+            complete: true,
+        });
+    }
+    check_cancelled(cancel)?;
     Ok(())
 }
 

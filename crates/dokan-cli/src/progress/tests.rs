@@ -5,6 +5,62 @@ use indicatif::{InMemoryTerm, ProgressDrawTarget, TermLike};
 use std::io::Write;
 use tracing_subscriber::{Layer, layer::SubscriberExt};
 
+/// Update rows retain version transitions and separate unchanged packages from replacement counts.
+#[test]
+fn update_progress_distinguishes_replacement_unchanged_and_blocked_work() {
+    let term = InMemoryTerm::new(45, 120);
+    let progress = Progress::with_flags(
+        {
+            let term = term.clone();
+            move || ProgressDrawTarget::term_like(Box::new(term.clone()))
+        },
+        true,
+        false,
+        || 120,
+    )
+    .unwrap();
+    progress.inner.output.lock().unwrap().writer = Some(Box::new(TerminalWriter(term.clone())));
+    let session = progress.session();
+    progress.on_package(InstallPackageEvent::Fetched {
+        name: "dependency",
+        version: "2",
+        cached: 1,
+        downloads: 0,
+    });
+    progress.on_package(InstallPackageEvent::Updating {
+        name: "dependency",
+        previous: "1",
+        version: "2",
+    });
+    progress.on_package(InstallPackageEvent::Installed { name: "dependency" });
+    progress.on_package(InstallPackageEvent::Unchanged {
+        name: "same",
+        version: "1",
+        manifest: Path::new("same.json"),
+    });
+    progress.on_package(InstallPackageEvent::Installing { name: "parent" });
+    progress.on_package(InstallPackageEvent::Failed {
+        name: "parent",
+        reason: Some("blocked"),
+    });
+    session.finish_with(Outcome::Update {
+        updated: 1,
+        installed: 0,
+        unchanged: 1,
+        failed: 1,
+    });
+    let text = term.contents();
+    assert!(text.contains("1 -> 2"), "{text}");
+    assert!(text.contains("same 1 is unchanged"), "{text}");
+    assert!(text.contains("blocked"), "{text}");
+    assert!(
+        text.contains("Updated 1 package (0 new dependencies, 1 unchanged, 1 failure)"),
+        "{text}"
+    );
+    assert!(!text.contains("already installed"));
+    assert!(Progress::quiet().unwrap().package_observer().is_none());
+}
+
 /// Script output and contextual diagnostics stop before time and fit narrow terminals.
 #[test]
 fn output_blocks_wrap_before_time_columns() {

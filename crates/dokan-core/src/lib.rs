@@ -17,6 +17,8 @@ mod resolve;
 mod staging;
 mod stream_verification;
 mod verification;
+mod version;
+pub use version::{VersionError, compare_versions};
 
 pub use reqwest::header as download_headers;
 pub use tokio_util::sync::CancellationToken;
@@ -45,7 +47,8 @@ pub use install::{
     InstallPhaseObserver, InstallRecipe, InstallRequest, InstallStore, InstalledPackage,
     InstalledRecord, InstalledShim, PackageInstallResult, PersistKind, PersistMapping,
     PortableInstaller, SHIM_CONFIG_LIMIT, SHIM_LAUNCHER_FILE, ShimConfig, StateError,
-    UserEnvironment,
+    UpdateBatchReport, UpdateOptions, UpdatePackageOutcome, UpdatePackageResult, UpdateRequest,
+    UpdateSkipReason, UserEnvironment,
 };
 pub use manifest::{
     Architecture, DownloadInfo, InstallationInfo, LoadedManifest, MAX_MANIFEST_BYTES, Manifest,

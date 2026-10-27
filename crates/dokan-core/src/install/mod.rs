@@ -9,6 +9,7 @@ mod persist;
 mod progress;
 mod shims;
 mod state;
+mod update;
 pub use engine::{
     InstallError, InstallOptions, InstallRecipe, PackageInstallResult, PortableInstaller,
 };
@@ -20,6 +21,10 @@ pub use progress::{
 };
 pub use shims::{InstalledShim, SHIM_CONFIG_LIMIT, SHIM_LAUNCHER_FILE, ShimConfig};
 pub use state::{InstallStore, InstalledPackage, InstalledRecord};
+pub use update::{
+    UpdateBatchReport, UpdateOptions, UpdatePackageOutcome, UpdatePackageResult, UpdateRequest,
+    UpdateSkipReason,
+};
 
 #[derive(Debug, thiserror::Error)]
 pub enum StateError {
@@ -53,7 +58,7 @@ pub enum StateError {
     Hooks { name: String },
     #[error("the installation root is busy")]
     Busy,
-    #[error("'{name}' is already installed. Upgrades are not supported yet")]
+    #[error("'{name}' is already installed")]
     AlreadyInstalled { name: String },
     #[error("'{name}' is not installed")]
     NotInstalled { name: String },

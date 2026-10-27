@@ -207,6 +207,29 @@ impl BucketStore {
         self.repository_from_records(&self.list()?)
     }
 
+    /// Retain failed registrations as unavailable entries rather than reading stale checkout data.
+    pub fn repository_with_unavailable(
+        &self,
+        unavailable: &[String],
+    ) -> Result<LocalRepository, BucketError> {
+        let mut repository = LocalRepository::new();
+        for record in self.list()? {
+            if unavailable
+                .iter()
+                .any(|name| name.eq_ignore_ascii_case(&record.name))
+            {
+                repository.add_unavailable_bucket(&record.name)?;
+            } else {
+                if matches!(record.source, BucketSource::Git { .. }) {
+                    storage::directory(&self.root.join(BUCKETS_DIR))?;
+                    storage::directory(&self.path(&record))?;
+                }
+                repository.add_bucket(&record.name, self.path(&record))?;
+            }
+        }
+        Ok(repository)
+    }
+
     pub(crate) fn repository_from_records(
         &self,
         records: &[BucketRecord],
@@ -373,6 +396,17 @@ impl BucketStore {
     }
 
     pub fn update(&self, name: &str) -> Result<BucketRecord, BucketError> {
+        self.update_observed(name, &CancellationToken::new(), None)
+    }
+
+    /// Refresh cooperatively through validation, then finish checkout and registry publication together.
+    pub fn update_observed(
+        &self,
+        name: &str,
+        cancel: &CancellationToken,
+        notify: Option<BucketObserver>,
+    ) -> Result<BucketRecord, BucketError> {
+        check_cancelled(cancel)?;
         let name = checked_name(name)?;
         let _span = tracing::info_span!("bucket_update", bucket = %name).entered();
         tracing::info!("Updating bucket");
@@ -386,7 +420,7 @@ impl BucketStore {
 
         let checkout = lease.root.join(BUCKETS_DIR).join(&name);
         storage::directory(&checkout)?;
-        git::update(&name, &checkout, self.limits)?;
+        git::update(&name, &checkout, self.limits, cancel, notify.as_ref())?;
 
         let (revision, updated_at) = git::head_metadata(&name, &checkout)?;
         registry.buckets[index].revision = Some(revision);

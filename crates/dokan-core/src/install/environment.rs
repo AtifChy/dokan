@@ -14,6 +14,56 @@ pub struct UserEnvironment {
     key: String,
 }
 impl UserEnvironment {
+    /// Recheck the original baseline of still-needed variables after conditional deactivation.
+    pub(super) fn check_baseline(
+        &self,
+        changes: &[EnvironmentChange],
+        values: &BTreeMap<String, String>,
+    ) -> Result<(), StateError> {
+        for change in changes {
+            if values
+                .keys()
+                .any(|key| key.eq_ignore_ascii_case(&change.name))
+                && self.read(&change.name)? != change.previous
+            {
+                return Err(invalid(
+                    Path::new("env_set"),
+                    "environment ownership changed during update",
+                ));
+            }
+        }
+        Ok(())
+    }
+    /// Capture only values still owned by the old generation, preserving foreign edits during replacement.
+    pub(super) fn owned_changes(
+        &self,
+        changes: &[EnvironmentChange],
+    ) -> Result<(Vec<EnvironmentChange>, Vec<String>), StateError> {
+        let mut owned = Vec::new();
+        let mut foreign = Vec::new();
+        for change in changes {
+            if self.read(&change.name)? == RawValue::desired(&change.value) {
+                owned.push(change.clone());
+            } else {
+                foreign.push(change.name.clone());
+            }
+        }
+        Ok((owned, foreign))
+    }
+
+    /// Restore old native ownership only while its captured baseline or desired value still matches.
+    pub(super) fn restore_owned(&self, changes: &[EnvironmentChange]) -> Result<(), StateError> {
+        for change in changes {
+            let current = self.read(&change.name)?;
+            if current == change.previous || current == RawValue::desired(&change.value) {
+                self.write(&change.name, RawValue::desired(&change.value).as_ref())?;
+            } else {
+                tracing::warn!(variable = %change.name, "Preserving an environment edit during recovery");
+            }
+        }
+        self.notify();
+        Ok(())
+    }
     /// Select the Windows user environment used by future processes.
     pub fn current_user() -> Self {
         Self {
@@ -271,7 +321,7 @@ impl RawValue {
 }
 
 /// Persisted comparison and undo data. Values are never emitted in diagnostics.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EnvironmentChange {
     pub name: String,
     pub value: String,

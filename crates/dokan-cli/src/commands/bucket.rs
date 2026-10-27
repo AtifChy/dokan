@@ -239,6 +239,16 @@ pub(crate) fn refresh(
     name: Option<String>,
     progress: &crate::progress::Progress,
 ) -> Result<(), CliError> {
+    refresh_with_output(root, name, progress, false)
+}
+
+/// Share bucket-only refresh and quiet update without changing the active command grammar.
+pub(super) fn refresh_with_output(
+    root: Option<PathBuf>,
+    name: Option<String>,
+    progress: &crate::progress::Progress,
+    quiet: bool,
+) -> Result<(), CliError> {
     let store = store(root)?;
     let names = match name {
         Some(name) => vec![name],
@@ -261,36 +271,57 @@ pub(crate) fn refresh(
 
     // Finish every authorized refresh before output can fail. Buckets are
     // independent and the batch is bounded by the registry's 256-entry limit.
-    let outcomes: Vec<_> = names
-        .into_iter()
-        .map(|name| {
-            progress.operation(&name, "updating");
-            let result = store.update(&name).map(|record| {
-                progress.operation_status(&name, "indexing");
-                let notices = refresh_catalog(&store, &record.name);
-                (record, notices)
-            });
-            progress.finish_operation(&name, result.is_ok());
-            if progress.enabled() {
-                match &result {
-                    Ok((_, notices)) => {
-                        for notice in notices {
-                            progress.warning(notice);
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    let worker_progress = progress.clone();
+    let outcomes = runtime.block_on(async move {
+        let cancel = CancellationToken::new();
+        let token = cancel.clone();
+        let signal = tokio::spawn(async move {
+            if tokio::signal::ctrl_c().await.is_ok() {
+                token.cancel();
+            }
+        });
+        let result = tokio::task::spawn_blocking(move || {
+            names
+                .into_iter()
+                .map(|name| {
+                    worker_progress.operation(&name, "updating");
+                    let result = store
+                        .update_observed(&name, &cancel, worker_progress.refresh_observer(&name))
+                        .map(|record| {
+                            worker_progress.operation_status(&name, "indexing");
+                            let notices = refresh_catalog(&store, &record.name);
+                            (record, notices)
+                        });
+                    worker_progress.finish_operation(&name, result.is_ok());
+                    if worker_progress.enabled() {
+                        match &result {
+                            Ok((_, notices)) => {
+                                for notice in notices {
+                                    worker_progress.warning(notice);
+                                }
+                            }
+                            Err(error) => worker_progress.error(&format!("error: {error}")),
                         }
                     }
-                    Err(error) => progress.error(&format!("error: {error}")),
-                }
-            }
-            result
+                    result
+                })
+                .collect::<Vec<_>>()
         })
-        .collect();
+        .await;
+        signal.abort();
+        let _ = signal.await;
+        result
+    })?;
 
     let failures = outcomes.iter().filter(|result| result.is_err()).count();
     let updated = outcomes.len() - failures;
     let mut out = io::stdout();
 
     let report = (|| -> Result<(), CliError> {
-        if outcomes.is_empty() {
+        if outcomes.is_empty() && !quiet {
             if progress.enabled() {
                 progress.message("No managed buckets to refresh");
             } else {
@@ -305,17 +336,23 @@ pub(crate) fn refresh(
             match outcome {
                 Ok((record, notices)) => {
                     warnings(notices)?;
-                    writeln!(
-                        out,
-                        "Refreshed {} at {}.",
-                        record.name,
-                        record.revision.as_deref().unwrap_or_default()
-                    )?;
+                    if !quiet {
+                        writeln!(
+                            out,
+                            "Refreshed {} at {}.",
+                            record.name,
+                            record.revision.as_deref().unwrap_or_default()
+                        )?;
+                    }
                 }
                 Err(error) => {
                     writeln!(io::stderr().lock(), "error: {error}")?;
                 }
             }
+        }
+
+        if quiet {
+            writeln!(out, "Updated {updated} buckets, {failures} failed")?;
         }
 
         Ok(())

@@ -176,6 +176,46 @@ pub(super) fn remove_tree(path: &Path) -> Result<(), StateError> {
     fs::remove_dir_all(path).map_err(|source| error("remove owned tree", path, source))
 }
 
+/// Bound retained payloads individually rather than adding their complete trees to one package budget.
+pub(super) fn generation_trees(
+    path: &Path,
+    sync: bool,
+    links: &[PathBuf],
+) -> Result<(), StateError> {
+    directory(path)?;
+    for (count, entry) in fs::read_dir(path)
+        .map_err(|e| error("inspect generations", path, e))?
+        .enumerate()
+    {
+        if count >= 4 {
+            return Err(invalid(path, "too many retained generations"));
+        }
+        let entry = entry.map_err(|e| error("inspect generation", path, e))?;
+        if !entry
+            .file_name()
+            .to_str()
+            .is_some_and(super::state::generation)
+        {
+            return Err(invalid(&entry.path(), "unrecognized generation"));
+        }
+        tree_with_links(&entry.path(), sync, links)?;
+    }
+    Ok(())
+}
+
+/// Delete a journal-owned package only after validating its sole generations child independently.
+pub(super) fn remove_package(path: &Path) -> Result<(), StateError> {
+    directory(path)?;
+    for entry in fs::read_dir(path).map_err(|e| error("inspect removed package", path, e))? {
+        let entry = entry.map_err(|e| error("inspect removed package", path, e))?;
+        if entry.file_name() != super::state::GENERATIONS_DIR {
+            return Err(invalid(&entry.path(), "unrecognized removed package entry"));
+        }
+        generation_trees(&entry.path(), false, &[])?;
+    }
+    fs::remove_dir_all(path).map_err(|e| error("delete removed generations", path, e))
+}
+
 /// Atomically replace owned JSON metadata from same-filesystem temporary storage.
 pub(super) fn replace_json(
     path: &Path,

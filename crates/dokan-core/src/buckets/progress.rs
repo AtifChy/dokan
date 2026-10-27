@@ -6,7 +6,7 @@ use std::{
 
 const UPDATE_INTERVAL: Duration = Duration::from_millis(100);
 
-/// Live clone observations for terminal rendering without core display text.
+/// Live clone and refresh observations for terminal rendering without core display text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BucketEvent {
     /// Clone transport is about to start, before the first transfer callback.
@@ -21,6 +21,12 @@ pub enum BucketEvent {
     Indexing { indexed: usize, total: usize },
     /// Resolving deltas between received objects.
     Deltas { resolved: usize, total: usize },
+    /// Validating fetched entries before checkout publication begins.
+    Validating {
+        entries: usize,
+        bytes: u64,
+        complete: bool,
+    },
     /// Writing working tree files from the cloned tree.
     Checkout { completed: usize, total: usize },
 }
@@ -48,9 +54,23 @@ impl BucketProgress {
             BucketEvent::Indexing { indexed, total } => (indexed, total),
             BucketEvent::Deltas { resolved, total } => (resolved, total),
             BucketEvent::Checkout { completed, total } => (completed, total),
+            BucketEvent::Validating {
+                entries, complete, ..
+            } => (
+                entries,
+                if complete {
+                    entries
+                } else {
+                    entries.saturating_add(1)
+                },
+            ),
         };
-        let complete =
-            worked == total && (total > 0 || matches!(event, BucketEvent::Checkout { .. }));
+        let complete = worked == total
+            && (total > 0
+                || matches!(
+                    event,
+                    BucketEvent::Checkout { .. } | BucketEvent::Validating { complete: true, .. }
+                ));
         if changed
             || (!self.complete
                 && (complete

@@ -574,20 +574,8 @@ impl Progress {
 
     /// Preserve available failure output before rendering the contextual error once.
     fn operation_error(&self, operand: Option<&str>, error: &dokan_core::InstallError) {
-        #[cfg(windows)]
-        if let dokan_core::InstallError::PowerShell(error) = error {
-            let output = error
-                .output
-                .as_deref()
-                .or_else(|| match error.worker_error.as_deref() {
-                    Some(dokan_core::PowerShellError::Process(error)) => {
-                        Some(error.output.as_ref())
-                    }
-                    _ => None,
-                });
-            if let Some(output) = output {
-                self.process_output(output, false);
-            }
+        if let Some(output) = error.output() {
+            self.process_output(output, false);
         }
         let redundant_operand = match error {
             dokan_core::InstallError::State(
@@ -642,6 +630,11 @@ impl Progress {
         Self::with_flags(target, enabled, colors, || {
             usize::from(console::Term::stderr().size().1)
         })
+    }
+
+    /// Keep quiet commands free of progress callbacks and routine notices.
+    pub(crate) fn quiet() -> Result<Self, indicatif::style::TemplateError> {
+        Self::with_flags(ProgressDrawTarget::hidden, false, false, || 80)
     }
 
     /// Test-friendly constructor with manual colors off and a fixed draw target.
@@ -718,6 +711,33 @@ impl Progress {
         })
     }
 
+    /// Keep refresh on its existing operation row while forwarding live Git and validation status.
+    pub(crate) fn refresh_observer(&self, name: &str) -> Option<BucketObserver> {
+        self.inner.enabled.then(|| {
+            let progress = self.clone();
+            let name = name.to_owned();
+            Arc::new(move |event: BucketEvent| {
+                let status = match event {
+                    BucketEvent::Connecting => "connecting".to_owned(),
+                    BucketEvent::Receiving {
+                        received, total, ..
+                    } => format!("receiving {received}/{total}"),
+                    BucketEvent::Indexing { indexed, total } => {
+                        format!("indexing {indexed}/{total}")
+                    }
+                    BucketEvent::Deltas { resolved, total } => format!("deltas {resolved}/{total}"),
+                    BucketEvent::Validating { entries, .. } => {
+                        format!("checking {entries} entries")
+                    }
+                    BucketEvent::Checkout { completed, total } => {
+                        format!("checkout {completed}/{total}")
+                    }
+                };
+                progress.operation_status(&name, &status);
+            }) as BucketObserver
+        })
+    }
+
     /// Commit a clone row after the caller learned clone success or failure.
     pub(crate) fn finish_bucket(&self, name: &str, ok: bool) {
         let mut rows = self
@@ -789,6 +809,13 @@ impl Progress {
                 total,
                 format!("deltas {resolved}/{total}"),
                 0,
+                BucketPhase::Deltas,
+            ),
+            BucketEvent::Validating { entries, bytes, .. } => (
+                entries,
+                0,
+                format!("checking {entries} entries"),
+                bytes,
                 BucketPhase::Deltas,
             ),
             BucketEvent::Checkout { completed, total } => (
@@ -1177,6 +1204,34 @@ impl Progress {
             .lock()
             .unwrap_or_else(|error| error.into_inner());
         match event {
+            InstallPackageEvent::Updating {
+                name,
+                previous,
+                version,
+            } => {
+                let key = sanitize(name);
+                self.start_operation(
+                    &mut rows,
+                    &key,
+                    &format!("{} -> {}", sanitize(previous), sanitize(version)),
+                    "updating",
+                );
+                rows.active_package = Some(key);
+            }
+            InstallPackageEvent::Unchanged {
+                name,
+                version,
+                manifest,
+            } => {
+                rows.reported.insert(manifest.to_owned());
+                self.preserve_finished(&mut rows);
+                drop(rows);
+                self.message(&format!(
+                    "{} {} is unchanged",
+                    sanitize(name),
+                    sanitize(version)
+                ));
+            }
             InstallPackageEvent::Reused {
                 name,
                 version,

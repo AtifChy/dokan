@@ -19,18 +19,19 @@ const INSTALL_WORK_DIR: &str = "install";
 const JOURNAL_FILE: &str = "journal.json";
 const LOCK_FILE: &str = "lock";
 pub(super) const PAYLOAD_DIR: &str = "payload";
-const GENERATIONS_DIR: &str = "generations";
+pub(super) const GENERATIONS_DIR: &str = "generations";
 pub(super) const CURRENT_DIR: &str = "current";
-const CURRENT_PREFIX: &str = ".current-";
+pub(super) const CURRENT_PREFIX: &str = ".current-";
 const STATE_SCHEMA: u32 = 3;
-const RECORD_FILE: &str = "install.json";
-const MANIFEST_FILE: &str = "manifest.json";
+pub(super) const RECORD_FILE: &str = "install.json";
+pub(super) const MANIFEST_FILE: &str = "manifest.json";
 const TRANSACTION_PREFIX: &str = "txn-";
 const OPERATION_LOCK: &str = "operation.lock";
-const RECORD_LIMIT: u64 = 64 * 1024;
-const MANIFEST_LIMIT: u64 = 2 * 1024 * 1024;
+pub(super) const RECORD_LIMIT: u64 = 64 * 1024;
+pub(super) const MANIFEST_LIMIT: u64 = 2 * 1024 * 1024;
+const MAX_RECORDED_DEPENDENCIES: usize = 1024;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InstalledRecord {
     pub schema_version: u32,
     pub name: String,
@@ -50,7 +51,7 @@ pub struct InstalledRecord {
     pub environment: Vec<super::EnvironmentChange>,
     #[serde(flatten)]
     pub extensions: BTreeMap<String, serde_json::Value>,
-    /// UTC time recorded before successful install intent. Recovery and reuse preserve it.
+    /// UTC time recorded before successful install/update commit intent. Recovery and reuse preserve it.
     /// Older records and unfinished preparations have no timestamp.
     pub updated_at: Option<jiff::Timestamp>,
 }
@@ -71,8 +72,8 @@ pub struct InstallStore {
 }
 
 pub(super) struct Prepared {
-    directory: TempDir,
-    record: InstalledRecord,
+    pub(super) directory: TempDir,
+    pub(super) record: InstalledRecord,
     dependencies: Vec<DependencySnapshot>,
 }
 
@@ -129,7 +130,7 @@ pub(super) enum Boundary {
     UninstallPurged,
 }
 
-fn name(value: &str) -> Result<String, StateError> {
+pub(super) fn name(value: &str) -> Result<String, StateError> {
     if !crate::package::valid_component(value) {
         return Err(StateError::Name {
             name: value.to_owned(),
@@ -137,7 +138,7 @@ fn name(value: &str) -> Result<String, StateError> {
     }
     Ok(value.to_ascii_lowercase())
 }
-fn generation(value: &str) -> bool {
+pub(super) fn generation(value: &str) -> bool {
     value
         .strip_prefix(TRANSACTION_PREFIX)
         .is_some_and(|tail| tail.len() == 16 && tail.bytes().all(|b| b.is_ascii_alphanumeric()))
@@ -165,7 +166,7 @@ fn unclaimed_directory(path: &Path) -> Result<(), StateError> {
 }
 
 /// Validate every recorded native ownership field without requiring the current manifest fingerprint.
-fn validate_record(
+pub(super) fn validate_record(
     record: &InstalledRecord,
     expected: &str,
     path: &Path,
@@ -178,7 +179,7 @@ fn validate_record(
             .bucket
             .as_ref()
             .is_some_and(|b| !crate::package::valid_component(b) || *b != b.to_ascii_lowercase())
-        || record.dependencies.len() > 64
+        || record.dependencies.len() > MAX_RECORDED_DEPENDENCIES
         || record.dependencies.iter().enumerate().any(|(i, id)| {
             !crate::package::valid_component(id.name())
                 || !crate::package::valid_component(id.bucket())
@@ -289,13 +290,13 @@ impl InstallStore {
         &self.path
     }
     /// Isolate installation journals and leases from other state owners.
-    fn state(&self) -> PathBuf {
+    pub(super) fn state(&self) -> PathBuf {
         self.path.join(STATE_DIR).join(INSTALL_STATE_DIR)
     }
-    fn apps(&self) -> PathBuf {
+    pub(super) fn apps(&self) -> PathBuf {
         self.path.join(APPS_DIR)
     }
-    fn transactions(&self) -> PathBuf {
+    pub(super) fn transactions(&self) -> PathBuf {
         self.state().join(TRANSACTIONS_DIR)
     }
     /// Return the owned command directory that callers can add to PATH.
@@ -318,7 +319,7 @@ impl InstallStore {
         self.state().join(JOURNAL_FILE)
     }
     /// Revalidate the owned namespace before operations that read or mutate it.
-    fn check_layout(&self) -> Result<(), StateError> {
+    pub(super) fn check_layout(&self) -> Result<(), StateError> {
         Self::open_base(&self.path)?;
         for path in [
             self.path.join(STATE_DIR),
@@ -337,7 +338,7 @@ impl InstallStore {
         }
         Ok(())
     }
-    fn lock(&self) -> Result<File, StateError> {
+    pub(super) fn lock(&self) -> Result<File, StateError> {
         directory(&self.state())?;
         let path = self.state().join(LOCK_FILE);
         if metadata(&path)?.is_some_and(|meta| !meta.is_file()) {
@@ -400,14 +401,18 @@ impl InstallStore {
         Ok(())
     }
     /// Derive stable storage from a validated package name and generated nonce.
-    fn generation_path(&self, package: &str, generation: &str) -> PathBuf {
+    pub(super) fn generation_path(&self, package: &str, generation: &str) -> PathBuf {
         self.apps()
             .join(package)
             .join(GENERATIONS_DIR)
             .join(generation)
     }
     /// Resolve current only after verifying it points at the recorded owned payload.
-    fn read_package(&self, base: &Path, expected: &str) -> Result<InstalledPackage, StateError> {
+    pub(super) fn read_package(
+        &self,
+        base: &Path,
+        expected: &str,
+    ) -> Result<InstalledPackage, StateError> {
         self.package_layout(base, None)?;
         let current = base.join(CURRENT_DIR);
         let target = super::current::target(&current)?;
@@ -427,7 +432,11 @@ impl InstallStore {
         Ok(package)
     }
     /// Load bounded metadata and verify the installed recipe and command ownership.
-    fn read_generation(&self, base: &Path, expected: &str) -> Result<InstalledPackage, StateError> {
+    pub(super) fn read_generation(
+        &self,
+        base: &Path,
+        expected: &str,
+    ) -> Result<InstalledPackage, StateError> {
         directory(base)?;
         directory(&base.join(PAYLOAD_DIR))?;
         let path = base.join(RECORD_FILE);
@@ -489,10 +498,11 @@ impl InstallStore {
         owned::recover_metadata(&self.work())?;
         self.recover_locked()
     }
-    fn recover_locked(&self) -> Result<bool, StateError> {
+    pub(super) fn recover_locked(&self) -> Result<bool, StateError> {
+        let updated = self.recover_update_locked()?;
         let path = self.journal();
         if metadata(&path)?.is_none() {
-            return Ok(false);
+            return Ok(updated);
         }
         let journal: Journal = owned::json(&path, RECORD_LIMIT)?;
         if journal.schema_version != STATE_SCHEMA
@@ -667,7 +677,7 @@ impl InstallStore {
                         &self.persist().join(&journal.name),
                         &package.record.persistence,
                     )?;
-                    owned::tree(&active.join(GENERATIONS_DIR), false)?;
+                    owned::generation_trees(&active.join(GENERATIONS_DIR), false, &[])?;
                     if let Some(target) = &package.record.environment_target {
                         target.remove(&package.record.environment)?;
                     }
@@ -717,7 +727,7 @@ impl InstallStore {
                     }
                     // A previous removal can have deleted the record already.
                     // The journal owns this reserved, nonce-named trash path.
-                    owned::remove_tree(&transaction)?;
+                    owned::remove_package(&transaction)?;
                 }
                 if journal.purge {
                     let persist = self.persist().join(&journal.name);
@@ -810,7 +820,7 @@ impl InstallStore {
     }
 
     /// Revalidate admission snapshots under the operation lease before dependent execution.
-    fn check_dependencies(
+    pub(super) fn check_dependencies(
         &self,
         dependencies: &[DependencySnapshot],
         architecture: Architecture,
@@ -841,7 +851,10 @@ impl InstallStore {
     }
 
     /// Recovery validates recorded prerequisites without consulting a live source repository.
-    fn check_record_dependencies(&self, record: &InstalledRecord) -> Result<(), StateError> {
+    pub(super) fn check_record_dependencies(
+        &self,
+        record: &InstalledRecord,
+    ) -> Result<(), StateError> {
         for id in &record.dependencies {
             let path = self.apps().join(id.name());
             if metadata(&path)?.is_none() {
@@ -887,7 +900,7 @@ impl InstallStore {
     }
 
     /// Prepare immutable generation metadata and native commands outside the writer lock.
-    fn prepare_inner(
+    pub(super) fn prepare_inner(
         &self,
         stage: StagedPackage,
         manifest: &LoadedManifest,
@@ -1103,7 +1116,7 @@ impl InstallStore {
         Ok(current)
     }
     /// Record reversible native integration ownership before exposing it to post-install hooks.
-    pub(super) fn integrate_lifecycle(
+    pub(super) fn prepare_integrations(
         &self,
         record: &mut InstalledRecord,
         base: &Path,
@@ -1193,6 +1206,22 @@ impl InstallStore {
             return Err(invalid(base, "installed record too large"));
         }
         owned::replace_bytes(&base.join(RECORD_FILE), &record_bytes, &self.work())?;
+        Ok(())
+    }
+
+    pub(super) fn integrate_lifecycle(
+        &self,
+        record: &mut InstalledRecord,
+        base: &Path,
+        manifest: &LoadedManifest,
+        launcher: Option<&Path>,
+        environment: Option<super::UserEnvironment>,
+        values: BTreeMap<String, String>,
+    ) -> Result<(), StateError> {
+        self.prepare_integrations(record, base, manifest, launcher, environment, values)?;
+        let payload = base.join(PAYLOAD_DIR);
+        let current = self.apps().join(&record.name).join(CURRENT_DIR);
+        let persist = self.persist().join(&record.name);
         let _writer = self.lock()?;
         owned::replace_json(
             &self.journal(),
@@ -1401,7 +1430,7 @@ impl InstallStore {
             &self.persist().join(&package),
             &installed.record.persistence,
         )?;
-        owned::tree_with_links(&active.join(GENERATIONS_DIR), false, &links)?;
+        owned::generation_trees(&active.join(GENERATIONS_DIR), false, &links)?;
         let journal = Journal {
             schema_version: STATE_SCHEMA,
             operation: Operation::UninstallScriptsStarted,
@@ -1495,7 +1524,7 @@ impl InstallStore {
             &self.persist().join(&package),
             &installed.record.persistence,
         )?;
-        owned::tree_with_links(&active.join(GENERATIONS_DIR), false, &links)?;
+        owned::generation_trees(&active.join(GENERATIONS_DIR), false, &links)?;
         let journal = Journal {
             schema_version: STATE_SCHEMA,
             operation: Operation::Uninstall,

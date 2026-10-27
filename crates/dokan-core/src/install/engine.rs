@@ -88,6 +88,24 @@ pub enum InstallError {
     Blocked { package: String },
     #[error("installed dependency '{name}' has a different source or architecture")]
     DependencyMismatch { name: String },
+    #[error("version comparison failed for '{name}': {source}")]
+    Version {
+        name: String,
+        #[source]
+        source: crate::VersionError,
+    },
+    #[error("cannot downgrade '{name}' from {installed} to {candidate}")]
+    Downgrade {
+        name: String,
+        installed: String,
+        candidate: String,
+    },
+    #[error("{source}")]
+    LifecycleOutput {
+        #[source]
+        source: Box<InstallError>,
+        output: Box<crate::ProcessOutput>,
+    },
 }
 
 #[derive(Debug)]
@@ -97,9 +115,27 @@ pub struct PackageInstallResult {
 }
 
 impl InstallError {
+    /// Preserve bounded recipe output alongside both script errors and later native failures.
+    pub fn output(&self) -> Option<&crate::ProcessOutput> {
+        match self {
+            Self::LifecycleOutput { output, .. } => Some(output),
+            #[cfg(windows)]
+            Self::PowerShell(error) => {
+                error
+                    .output
+                    .as_deref()
+                    .or_else(|| match error.worker_error.as_deref() {
+                        Some(crate::PowerShellError::Process(error)) => Some(error.output.as_ref()),
+                        _ => None,
+                    })
+            }
+            _ => None,
+        }
+    }
     /// Short failure phrases for progress rows without manifest paths or details.
     pub fn progress_reason(&self) -> Option<&'static str> {
         match self {
+            Self::LifecycleOutput { source, .. } => source.progress_reason(),
             Self::Cancelled => Some("cancelled"),
             Self::Download { source, .. } => Some(source.progress_reason()),
             Self::DownloadSetup(_) => Some("setup error"),
@@ -118,13 +154,14 @@ pub struct InstallRecipe {
 }
 
 pub struct PortableInstaller {
-    options: InstallOptions,
+    pub(super) options: InstallOptions,
     downloader: Downloader,
     phase_observer: Option<crate::InstallPhaseObserver>,
     package_observer: Option<crate::InstallPackageObserver>,
 }
 
 struct Pending {
+    architecture: Architecture,
     bucket: Option<String>,
     loaded: LoadedManifest,
     source: PathBuf,
@@ -467,7 +504,7 @@ impl PortableInstaller {
     }
 
     /// Share transfer, cache and staging ownership between legacy and dependency-aware callers.
-    async fn run_sources(
+    pub(super) async fn run_sources(
         &mut self,
         root: &InstallStore,
         manifests: Vec<Source>,
@@ -480,7 +517,12 @@ impl PortableInstaller {
         ),
         InstallError,
     > {
-        if manifests.len() > self.options.max_packages {
+        if manifests.len()
+            > graph
+                .as_ref()
+                .and_then(|g| g.update.as_ref())
+                .map_or(self.options.max_packages, |u| u.limit)
+        {
             return Err(InstallError::Options {
                 reason: "package count exceeds the batch limit",
             });
@@ -519,6 +561,13 @@ impl PortableInstaller {
                     }
                 }
                 let item = (|| {
+                    let architecture = graph
+                        .as_ref()
+                        .map_or(options.architecture, |g| g.metadata[index].architecture);
+                    let replacement = graph
+                        .as_ref()
+                        .and_then(|g| g.update.as_ref())
+                        .and_then(|u| u.replacements[index].as_ref());
                     if worker_cancel.is_cancelled() {
                         return Err(InstallError::Cancelled);
                     }
@@ -529,25 +578,47 @@ impl PortableInstaller {
                         tracing::debug_span!("package_preflight", package = %loaded.name())
                             .entered();
                     let plan = loaded
-                        .plan_with_policy(options.architecture, options.verification)
+                        .plan_with_policy(architecture, options.verification)
                         .map_err(|error| InstallError::Manifest(Box::new(error)))?;
                     supported(&loaded, &plan, graph.is_some())?;
                     super::persist::requested(&loaded)?;
                     let root_fields = &loaded.manifest().installation;
-                    let selected = loaded.manifest().architecture.get(&options.architecture);
-                    let has_pre =
-                        super::lifecycle::requires_install_session(&loaded, options.architecture);
+                    let selected = loaded.manifest().architecture.get(&architecture);
+                    let has_pre = super::lifecycle::requires_install_session(&loaded, architecture);
+                    let old_hooks = replacement
+                        .map(|p| {
+                            let retained = LoadedManifest::from_named_path(
+                                &p.record.name,
+                                &p.payload
+                                    .parent()
+                                    .ok_or(InstallError::InputState(
+                                        "installed payload has no generation",
+                                    ))?
+                                    .join(super::state::MANIFEST_FILE),
+                            )
+                            .map_err(|e| InstallError::Manifest(Box::new(e)))?;
+                            let old_plan = retained
+                                .plan_with_policy(architecture, options.verification)
+                                .map_err(|e| InstallError::Manifest(Box::new(e)))?;
+                            supported(&retained, &old_plan, true)?;
+                            Ok::<_, InstallError>(super::lifecycle::has_uninstall_hooks(
+                                &retained,
+                                architecture,
+                            ))
+                        })
+                        .transpose()?
+                        .unwrap_or(false);
                     let has_env = selected
                         .and_then(|v| v.env_set.as_ref())
                         .or(root_fields.env_set.as_ref())
                         .is_some();
                     #[cfg(not(windows))]
-                    if has_pre || has_env {
+                    if has_pre || has_env || old_hooks {
                         return Err(InstallError::Unsupported {
                             reason: "PowerShell integration requires Windows",
                         });
                     }
-                    if (has_pre || has_env) && options.powershell.is_none() {
+                    if (has_pre || has_env || old_hooks) && options.powershell.is_none() {
                         return Err(InstallError::Options {
                             reason: "a PowerShell executable is required for hooks and env_set",
                         });
@@ -567,12 +638,32 @@ impl PortableInstaller {
                             reason: "a native shim launcher is required for bin entries",
                         });
                     }
-                    super::shims::preflight_manifest(
-                        &worker_root.shims(),
-                        &loaded,
-                        options.architecture,
-                        options.shim_launcher.as_deref(),
-                    )?;
+                    if let Some(old) = replacement {
+                        super::shims::preflight_update(
+                            &worker_root.shims(),
+                            &loaded,
+                            architecture,
+                            options.shim_launcher.as_deref(),
+                            &old.record,
+                        )?;
+                        if old.record.environment_target.as_ref().is_some_and(|t| {
+                            options
+                                .user_environment
+                                .as_ref()
+                                .is_none_or(|v| !t.same_key(v))
+                        }) {
+                            return Err(InstallError::Options {
+                                reason: "updates must preserve the installed environment target",
+                            });
+                        }
+                    } else {
+                        super::shims::preflight_manifest(
+                            &worker_root.shims(),
+                            &loaded,
+                            architecture,
+                            options.shim_launcher.as_deref(),
+                        )?;
+                    }
                     if plan.downloads.len() > options.staging.max_artifacts {
                         return Err(InstallError::Options {
                             reason: "recipe has too many artifacts for staging",
@@ -582,7 +673,7 @@ impl PortableInstaller {
                     if !names.insert(name.clone()) {
                         return Err(InstallError::Duplicate { name });
                     }
-                    if worker_root.find(&name)?.is_some() {
+                    if worker_root.find(&name)?.is_some() && replacement.is_none() {
                         return Err(StateError::AlreadyInstalled { name }.into());
                     }
                     let source = path
@@ -591,6 +682,7 @@ impl PortableInstaller {
                     let count = plan.downloads.len();
                     tracing::debug!(artifacts = count, "Package ready for download");
                     Ok(Pending {
+                        architecture,
                         bucket,
                         loaded,
                         source,
@@ -632,7 +724,7 @@ impl PortableInstaller {
                 if let Some(cache) = &cache {
                     let plan = item
                         .loaded
-                        .plan_with_policy(options.architecture, options.verification)
+                        .plan_with_policy(item.architecture, options.verification)
                         .map_err(|error| InstallError::Manifest(Box::new(error)))?;
                     for (index, artifact) in plan.downloads.iter().enumerate() {
                         match cache.lookup(artifact, options.cache) {
@@ -668,7 +760,7 @@ impl PortableInstaller {
                 item.as_ref()
                     .map(|item| {
                         item.loaded
-                            .plan_with_policy(self.options.architecture, self.options.verification)
+                            .plan_with_policy(item.architecture, self.options.verification)
                     })
                     .transpose()
                     .map_err(|error| InstallError::Manifest(Box::new(error)))?,
@@ -676,6 +768,17 @@ impl PortableInstaller {
         }
         let mut requests = Vec::new();
         let mut positions = Vec::new();
+        if plans
+            .iter()
+            .flatten()
+            .map(|p| p.downloads.len())
+            .sum::<usize>()
+            > self.options.downloads.max_artifacts
+        {
+            return Err(InstallError::Options {
+                reason: "batch artifact count exceeds transfer limit",
+            });
+        }
         for (package, plan) in plans.iter().enumerate() {
             if let Some(plan) = plan {
                 for (artifact, value) in plan.downloads.iter().enumerate() {
@@ -765,7 +868,7 @@ impl PortableInstaller {
                 for item in pending.iter_mut().flatten() {
                     let plan = item
                         .loaded
-                        .plan_with_policy(options.architecture, options.verification)
+                        .plan_with_policy(item.architecture, options.verification)
                         .map_err(|error| InstallError::Manifest(Box::new(error)))?;
                     for (artifact, input) in plan.downloads.iter().zip(&item.inputs) {
                         if let Some(Input::Downloaded(download)) = input
@@ -808,7 +911,21 @@ impl PortableInstaller {
                 if let Some(name) = &name
                     && !is_reused
                 {
-                    notify(crate::InstallPackageEvent::Installing { name });
+                    if let Some(previous) = graph
+                        .as_ref()
+                        .and_then(|g| g.update.as_ref())
+                        .and_then(|u| u.previous[index].as_deref())
+                    {
+                        notify(crate::InstallPackageEvent::Updating {
+                            name,
+                            previous,
+                            version: item
+                                .as_ref()
+                                .map_or("", |p| p.loaded.manifest().version.as_str()),
+                        });
+                    } else {
+                        notify(crate::InstallPackageEvent::Installing { name });
+                    }
                 }
                 let result = (|| {
                     if let Some(error) = initial_error {
@@ -866,6 +983,18 @@ impl PortableInstaller {
                     }
                     let mut item =
                         item.ok_or(InstallError::InputState("missing preflight result"))?;
+                    options.architecture = item.architecture;
+                    let replacement = graph
+                        .as_mut()
+                        .and_then(|g| g.update.as_mut())
+                        .and_then(|u| u.replacements[index].take());
+                    #[cfg(windows)]
+                    let previous_environment = replacement.as_ref().and_then(|old| {
+                        old.record
+                            .environment_target
+                            .as_ref()
+                            .map(|target| (target.clone(), old.record.environment.clone()))
+                    });
                     let _package_span =
                         tracing::info_span!("package_install", package = %item.loaded.name())
                             .entered();
@@ -910,7 +1039,24 @@ impl PortableInstaller {
                             &item.loaded,
                             options.architecture,
                         );
-                    let mut installed = if needs_lifecycle {
+                    let mut installed = if let Some(old) = replacement {
+                        tokio::runtime::Handle::current().block_on(super::update::replace(
+                            &root,
+                            super::update::Replacement {
+                                stage,
+                                original: &item.loaded,
+                                source: item.source,
+                                bucket: item.bucket,
+                                old,
+                            },
+                            super::lifecycle::LifecycleOptions {
+                                options: &options,
+                                observer: package_observer.as_ref(),
+                                dependencies: &dependencies,
+                            },
+                            &cancel,
+                        ))?
+                    } else if needs_lifecycle {
                         tokio::runtime::Handle::current().block_on(super::lifecycle::install(
                             &root,
                             stage,
@@ -944,16 +1090,29 @@ impl PortableInstaller {
                         }
                         root.activate(prepared)?
                     };
+                    #[cfg(windows)]
+                    if let Some((target, changes)) = previous_environment {
+                        inherit_environment_patch(&mut options, &target.process_patch(&changes)?);
+                    }
                     inherit_environment(&mut options, &installed, false)?;
                     installed.notices.append(&mut item.notices);
                     Ok(installed)
                 })();
                 if is_reused && let Ok(package) = &result {
-                    notify(crate::InstallPackageEvent::Reused {
-                        name: &package.record.name,
-                        version: &package.record.version,
-                        manifest: &path,
-                    });
+                    let event = if graph.as_ref().is_some_and(|g| g.update.is_some()) {
+                        crate::InstallPackageEvent::Unchanged {
+                            name: &package.record.name,
+                            version: &package.record.version,
+                            manifest: &path,
+                        }
+                    } else {
+                        crate::InstallPackageEvent::Reused {
+                            name: &package.record.name,
+                            version: &package.record.version,
+                            manifest: &path,
+                        }
+                    };
+                    notify(event);
                 } else {
                     notify(crate::InstallPackageEvent::Report {
                         manifest: &path,
@@ -1050,6 +1209,22 @@ fn prune(
             if pending[index].as_ref().is_some_and(|p| p.failure.is_none()) {
                 pending[index] = None;
             }
+        }
+    }
+}
+
+/// Reflect committed registry values in later child sessions without mutating this process.
+#[cfg(windows)]
+pub(super) fn inherit_environment_patch(
+    options: &mut InstallOptions,
+    patch: &std::collections::BTreeMap<String, Option<String>>,
+) {
+    for (name, value) in patch {
+        options
+            .environment
+            .retain(|(key, _)| !key.to_string_lossy().eq_ignore_ascii_case(name));
+        if let Some(value) = value.as_ref().filter(|value| !value.is_empty()) {
+            options.environment.push((name.into(), value.into()));
         }
     }
 }

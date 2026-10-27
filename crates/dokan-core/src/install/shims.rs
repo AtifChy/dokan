@@ -16,7 +16,7 @@ const LAUNCHER_FILE: &str = "launcher.exe";
 const LAUNCHER_LIMIT: u64 = 8 * 1024 * 1024;
 pub use dokan_shim::{LAUNCHER_FILE as SHIM_LAUNCHER_FILE, SHIM_CONFIG_LIMIT, ShimConfig};
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct InstalledShim {
     pub name: String,
@@ -249,6 +249,59 @@ pub(super) fn preflight_manifest(
         }
         Ok(())
     }
+}
+
+/// Verify old command ownership and allow only that package's aliases to be replaced.
+pub(super) fn preflight_update(
+    root: &Path,
+    manifest: &LoadedManifest,
+    arch: Architecture,
+    launcher: Option<&Path>,
+    old: &super::InstalledRecord,
+) -> Result<(), StateError> {
+    verify_owned(root, &old.shims, old.shim_launcher_sha256.as_deref())?;
+    let requests = requested(manifest, arch)?;
+    if !requests.is_empty() {
+        let launcher = launcher
+            .filter(|p| p.is_absolute())
+            .ok_or_else(|| invalid(root, "an absolute native shim launcher path is required"))?;
+        if !owned::bytes(launcher, LAUNCHER_LIMIT)?.starts_with(b"MZ") {
+            return Err(invalid(
+                launcher,
+                "shim launcher is not a Windows executable",
+            ));
+        }
+    }
+    for request in requests {
+        if !old.shims.iter().any(|s| s.name == request.name) {
+            available(root, &request.name)?;
+        }
+    }
+    Ok(())
+}
+
+/// Check all command pairs without changing them, including partial-pair ownership rules.
+pub(super) fn verify_owned(
+    root: &Path,
+    records: &[InstalledShim],
+    launcher_hash: Option<&str>,
+) -> Result<(), StateError> {
+    directory(root)?;
+    for record in records {
+        let config = root.join(format!("{}.shim", record.name));
+        let executable = root.join(format!("{}.exe", record.name));
+        let config_exists = matches(&config, &record.config_sha256, SHIM_CONFIG_LIMIT)?;
+        let hash =
+            launcher_hash.ok_or_else(|| invalid(root, "shim launcher fingerprint is missing"))?;
+        let exe_exists = matches(&executable, hash, LAUNCHER_LIMIT)?;
+        if !exe_exists || !config_exists {
+            return Err(invalid(
+                &executable,
+                "installed command ownership is missing",
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Validate recorded names and fingerprints before deriving global shim paths.

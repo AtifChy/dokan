@@ -8,6 +8,7 @@ pub(crate) enum BatchAction {
     Install,
     Remove,
     UpdateBuckets,
+    UpdatePackages,
 }
 
 impl BatchAction {
@@ -17,6 +18,7 @@ impl BatchAction {
             Self::Install => ("Installed", "install", "package"),
             Self::Remove => ("Removed", "remove", "package"),
             Self::UpdateBuckets => ("Updated", "update", "bucket"),
+            Self::UpdatePackages => ("Updated", "update", "package"),
         }
     }
 }
@@ -31,6 +33,12 @@ pub(crate) enum BucketChange {
 /// Final outcomes borrow names and receive actual counts from completed command work.
 #[derive(Clone, Copy)]
 pub(crate) enum Outcome<'a> {
+    Update {
+        updated: usize,
+        installed: usize,
+        unchanged: usize,
+        failed: usize,
+    },
     Install {
         installed: usize,
         reused: usize,
@@ -54,6 +62,7 @@ impl Outcome<'_> {
     /// Reporting failures must not turn completed operations into a success footer.
     pub(super) fn reporting_failed(self) -> Self {
         match self {
+            Self::Update { failed: 0, .. } => Self::Failed(BatchAction::UpdatePackages),
             Self::Install { failed: 0, .. } => Self::Failed(BatchAction::Install),
             Self::Batch {
                 action, failed: 0, ..
@@ -70,6 +79,34 @@ impl Outcome<'_> {
 
     /// Render one compact outcome after all rows and diagnostics have settled.
     pub(super) fn line(self, palette: Palette, elapsed: Duration) -> String {
+        if let Self::Update {
+            updated,
+            installed,
+            unchanged,
+            failed,
+        } = self
+        {
+            let style = if failed > 0 {
+                Style::new().red()
+            } else {
+                Style::new().green()
+            };
+            let packages = if updated == 1 { "package" } else { "packages" };
+            let dependencies = if installed == 1 {
+                "dependency"
+            } else {
+                "dependencies"
+            };
+            let failures = if failed == 1 { "failure" } else { "failures" };
+            let wording = format!(
+                "Updated {updated} {packages} ({installed} new {dependencies}, {unchanged} unchanged, {failed} {failures})"
+            );
+            return format!(
+                "{} {}",
+                palette.wrap(style, &wording),
+                palette.dim(&format!("in {:.1}s", elapsed.as_secs_f64()))
+            );
+        }
         if let Self::Install {
             installed,
             reused,
@@ -90,7 +127,7 @@ impl Outcome<'_> {
         }
         let elapsed = format!("{:.1}s", elapsed.as_secs_f64());
         let (wording, failed, partial) = match self {
-            Self::Install { .. } => {
+            Self::Install { .. } | Self::Update { .. } => {
                 unreachable!("installation summaries delegate to batch wording")
             }
             Self::Batch {

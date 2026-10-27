@@ -20,3 +20,14 @@ stderr and failures. No user Scoop installation or remote service is used.
 
 This establishes parity for the tested subset. It does not test the full Scoop
 installer, native installer files, dependency execution or integration helpers.
+
+`versions.ps1` and `update.ps1` additionally retain unmodified Compare-Version /
+SplitVersion and package-update function extents from that same revision.
+`updates-provenance.json` records their normalized source and excerpt hashes.
+[versions.ps1](https://github.com/ScoopInstaller/Scoop/blob/e6aa3b366bdee8ed138c1e0f7b85192ebdd35d0f/lib/versions.ps1)
+and [scoop-update.ps1](https://github.com/ScoopInstaller/Scoop/blob/e6aa3b366bdee8ed138c1e0f7b85192ebdd35d0f/libexec/scoop-update.ps1)
+are the pinned sources. `update-driver.ps1` compares native Rust ordering with
+the upstream implementation and runs the upstream update function against inert
+fixture integrations to pin old/new phase order. These fixtures make no network
+calls or installed-package changes. Update lifecycle regressions separately
+exercise real Dokan hooks and native integrations in temporary roots.

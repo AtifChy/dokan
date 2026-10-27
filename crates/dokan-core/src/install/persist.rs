@@ -19,7 +19,7 @@ pub enum PersistKind {
     File,
     Directory,
 }
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PersistMapping {
     pub source: PathBuf,
     pub target: PathBuf,

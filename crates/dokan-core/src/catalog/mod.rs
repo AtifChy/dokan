@@ -105,6 +105,11 @@ fn scan(
     budget: &mut Budget,
     canonical_paths: bool,
 ) -> Result<Vec<Located>, Error> {
+    if !bucket.available {
+        return Err(Error::BucketUnavailable {
+            name: bucket.name.clone(),
+        });
+    }
     let mut pending = vec![(bucket.directory.clone(), 0)];
     let mut candidates: BTreeMap<String, Vec<(PathBuf, Stamp)>> = BTreeMap::new();
     while let Some((directory, depth)) = pending.pop() {

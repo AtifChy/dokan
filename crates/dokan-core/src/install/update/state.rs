@@ -1,0 +1,1130 @@
+//! Replacement intent is independent of installation and deferred retirement intent.
+use super::super::state::{
+    self, CURRENT_DIR, CURRENT_PREFIX, GENERATIONS_DIR, InstallContext, MANIFEST_FILE,
+    MANIFEST_LIMIT, PAYLOAD_DIR, RECORD_FILE, RECORD_LIMIT,
+};
+use super::super::{
+    InstallStore, InstalledPackage, InstalledRecord, StateError, current, fs as owned, persist,
+    shims,
+};
+use crate::{CancellationToken, LoadedManifest, StagedPackage, StagingLimits};
+use serde::{Deserialize, Serialize};
+use std::{
+    fs::{self, File},
+    io::{Read, Write},
+    path::{Path, PathBuf},
+};
+
+const UPDATE_FILE: &str = "update.json";
+const UPDATE_SCHEMA: u32 = 1;
+const UPDATE_LIMIT: u64 = 256 * 1024;
+const WORK_PREFIX: &str = "update-";
+const OWNER_FILE: &str = "owner.json";
+const BACKUP_DIR: &str = "rollback";
+const DISPLACED_DIR: &str = "displaced";
+const RETIRE_PREFIX: &str = "retire-";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum Phase {
+    Prepared,
+    OldScripts,
+    Deactivating,
+    NewHooks,
+    NewNative,
+    RestoringOld,
+    Committed,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Journal {
+    schema: u32,
+    old: InstalledRecord,
+    generation: String,
+    phase: Phase,
+    backup_ready: bool,
+    #[serde(default)]
+    scripts_started: bool,
+    #[serde(default)]
+    hook: Option<(crate::HookPhase, bool)>,
+    owned_environment: Vec<super::super::EnvironmentChange>,
+    foreign_environment: Vec<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Retirement {
+    schema: u32,
+    name: String,
+    generation: String,
+    remove: Vec<String>,
+}
+
+pub(super) struct Transaction {
+    pub root: InstallStore,
+    pub record: InstalledRecord,
+    pub base: PathBuf,
+    journal: Journal,
+    _operation: File,
+}
+
+impl InstallStore {
+    /// Recover replacement intent without rerunning scripts, before the legacy journal is inspected.
+    pub(in crate::install) fn recover_update_locked(&self) -> Result<bool, StateError> {
+        let path = self.state().join(UPDATE_FILE);
+        if owned::metadata(&path)?.is_none() {
+            return Ok(false);
+        }
+        let journal: Journal = owned::json(&path, UPDATE_LIMIT)?;
+        validate_journal(&journal, &path)?;
+        tracing::warn!(package = %journal.old.name, phase = ?journal.phase, "Recovering package update");
+        settle(self, &journal)?;
+        Ok(true)
+    }
+
+    /// Retry only a selected package's bounded deferred cleanup before admitting another replacement.
+    fn retry_retirement(&self, name: &str) -> Result<(), StateError> {
+        let intent = retirement_path(self, name);
+        if owned::metadata(&intent)?.is_none() {
+            return Ok(());
+        }
+        let value: Retirement = owned::json(&intent, RECORD_LIMIT)?;
+        if value.schema != UPDATE_SCHEMA
+            || value.name != name
+            || !state::generation(&value.generation)
+            || value.remove.len() > 2
+            || value
+                .remove
+                .iter()
+                .any(|g| !state::generation(g) || *g == value.generation)
+        {
+            return Err(owned::invalid(
+                &intent,
+                "invalid deferred retirement intent",
+            ));
+        }
+        let current = self.apps().join(name).join(CURRENT_DIR);
+        for generation in &value.remove {
+            let base = self.generation_path(name, generation);
+            if owned::metadata(&base)?.is_none() {
+                continue;
+            }
+            if current::check(&current, &base.join(PAYLOAD_DIR)).is_ok() {
+                return Err(owned::invalid(
+                    &base,
+                    "cannot retire the current generation",
+                ));
+            }
+            validate_remaining(&base, name, generation)?;
+            owned::remove_tree(&base)?;
+        }
+        let work = workspace(self, &value.generation);
+        if owned::metadata(&work)?.is_some() {
+            if owned::metadata(&work.join(OWNER_FILE))?.is_some() {
+                let owner: Journal = owned::json(&work.join(OWNER_FILE), UPDATE_LIMIT)?;
+                validate_journal(&owner, &work)?;
+                if owner.old.name != name || owner.generation != value.generation {
+                    return Err(owned::invalid(&work, "update workspace ownership mismatch"));
+                }
+            } else if fs::read_dir(&work)
+                .map_err(|e| owned::error("inspect retirement workspace", &work, e))?
+                .next()
+                .is_some()
+            {
+                return Err(owned::invalid(
+                    &work,
+                    "update workspace ownership metadata is missing",
+                ));
+            }
+            remove_workspace(&work)?;
+        }
+        fs::remove_file(&intent).map_err(|e| owned::error("finish retirement", &intent, e))
+    }
+}
+
+impl Transaction {
+    /// Acquire the lifecycle lease, revalidate the active snapshot and reserve a stable private generation.
+    pub fn begin(
+        root: &InstallStore,
+        stage: StagedPackage,
+        manifest: &LoadedManifest,
+        source: PathBuf,
+        old: &InstalledPackage,
+        context: InstallContext<'_>,
+    ) -> Result<Self, StateError> {
+        let operation = root.operation_lock()?;
+        let _writer = root.lock()?;
+        root.recover_locked()?;
+        root.retry_retirement(&old.record.name)?;
+        let active = root.read_package(&root.apps().join(&old.record.name), &old.record.name)?;
+        if active.record != old.record
+            || (old.record.bucket.is_none() && source != old.record.source_manifest)
+            || old
+                .record
+                .bucket
+                .as_deref()
+                .is_some_and(|bucket| context.bucket != Some(bucket))
+        {
+            return Err(StateError::DependencyChanged {
+                name: old.record.name.clone(),
+            });
+        }
+        root.check_dependencies(context.dependencies, old.record.architecture)?;
+        shims::verify_owned(
+            &root.shims(),
+            &old.record.shims,
+            old.record.shim_launcher_sha256.as_deref(),
+        )?;
+        persist::links(
+            &old.payload,
+            &root.persist().join(&old.record.name),
+            &old.record.persistence,
+        )?;
+        let mut prepared =
+            root.prepare_inner(stage, manifest, source, old.record.architecture, None, true)?;
+        prepared.record.extensions = old.record.extensions.clone();
+        root.contextualize(&mut prepared, context)?;
+        let (owned_environment, foreign_environment) = old
+            .record
+            .environment_target
+            .as_ref()
+            .map(|target| target.owned_changes(&old.record.environment))
+            .transpose()?
+            .unwrap_or_default();
+        let required_environment = manifest
+            .manifest()
+            .architecture
+            .get(&old.record.architecture)
+            .and_then(|v| v.env_set.as_ref())
+            .or(manifest.manifest().installation.env_set.as_ref());
+        if required_environment.is_some_and(|values| {
+            values.keys().any(|key| {
+                foreign_environment
+                    .iter()
+                    .any(|n| n.eq_ignore_ascii_case(key))
+            })
+        }) {
+            return Err(owned::invalid(
+                Path::new("env_set"),
+                "environment value is no longer owned by this package",
+            ));
+        }
+        let journal = Journal {
+            schema: UPDATE_SCHEMA,
+            old: old.record.clone(),
+            generation: prepared.record.generation.clone(),
+            phase: Phase::Prepared,
+            backup_ready: false,
+            scripts_started: false,
+            hook: None,
+            owned_environment,
+            foreign_environment,
+        };
+        let base = root.generation_path(&old.record.name, &journal.generation);
+        owned::publish_json(&root.state().join(UPDATE_FILE), &journal, &root.work())?;
+        let transaction = prepared.directory.keep();
+        fs::rename(&transaction, &base)
+            .map_err(|e| owned::error("reserve update generation", &base, e))?;
+        let work = workspace(root, &journal.generation);
+        owned::ensure_directory(&work)?;
+        owned::write_new(
+            &work.join(OWNER_FILE),
+            &serde_json::to_vec(&journal).map_err(|source| StateError::Json {
+                path: work.clone(),
+                source,
+            })?,
+        )?;
+        Ok(Self {
+            root: root.clone(),
+            record: prepared.record,
+            base,
+            journal,
+            _operation: operation,
+        })
+    }
+
+    /// Preserve only old program files when removal scripts may destroy them, excluding all persist links.
+    pub fn backup(
+        &mut self,
+        limits: StagingLimits,
+        cancel: &CancellationToken,
+    ) -> Result<(), StateError> {
+        let old = &self.journal.old;
+        let base = self.root.generation_path(&old.name, &old.generation);
+        let links = persist::links(
+            &base.join(PAYLOAD_DIR),
+            &self.root.persist().join(&old.name),
+            &old.persistence,
+        )?;
+        copy_program(
+            &base,
+            &workspace(&self.root, &self.journal.generation).join(BACKUP_DIR),
+            &links,
+            limits,
+            cancel,
+        )?;
+        self.journal.backup_ready = true;
+        self.save()
+    }
+
+    /// Persist each script/native boundary before starting its effects.
+    pub fn phase(&mut self, phase: Phase) -> Result<(), StateError> {
+        if phase == Phase::OldScripts {
+            self.journal.scripts_started = true;
+        }
+        self.journal.phase = phase;
+        self.journal.hook = None;
+        self.save()
+    }
+
+    /// Record individual hook boundaries without authorizing script replay during recovery.
+    #[cfg(windows)]
+    pub fn hook(&mut self, phase: crate::HookPhase, running: bool) -> Result<(), StateError> {
+        self.journal.hook = Some((phase, running));
+        self.save()
+    }
+
+    /// Retain old persistence references for post-uninstall, removing only its published native ownership.
+    pub fn deactivate(&mut self) -> Result<(), StateError> {
+        self.phase(Phase::Deactivating)?;
+        let _writer = self.root.lock()?;
+        let old = &self.journal.old;
+        shims::remove(
+            &self.root.shims(),
+            &old.shims,
+            old.shim_launcher_sha256.as_deref(),
+        )?;
+        unlink_current(&self.root, old)?;
+        if let Some(target) = &old.environment_target {
+            target.remove(&self.journal.owned_environment)?;
+        }
+        Ok(())
+    }
+
+    /// Publish the new path and command ownership after durable rollback admission.
+    pub fn expose(&mut self) -> Result<PathBuf, StateError> {
+        self.phase(Phase::NewNative)?;
+        let _writer = self.root.lock()?;
+        publish_current(&self.root, &self.record)?;
+        shims::publish(
+            &self.root.shims(),
+            &self.base,
+            &self.record.shims,
+            self.record.shim_launcher_sha256.as_deref(),
+        )?;
+        Ok(self.root.apps().join(&self.record.name).join(CURRENT_DIR))
+    }
+
+    /// Reject required variables whose ownership was changed outside Dokan before this update.
+    pub fn check_environment(
+        &self,
+        values: &std::collections::BTreeMap<String, String>,
+    ) -> Result<(), StateError> {
+        if values.keys().any(|key| {
+            self.journal
+                .foreign_environment
+                .iter()
+                .any(|n| n.eq_ignore_ascii_case(key))
+        }) {
+            return Err(owned::invalid(
+                Path::new("env_set"),
+                "environment value is no longer owned by this package",
+            ));
+        }
+        if let Some(target) = &self.journal.old.environment_target {
+            target.check_baseline(&self.journal.owned_environment, values)?;
+        }
+        Ok(())
+    }
+
+    /// Restore coherent native state on failure while keeping unresolved intent available for recovery.
+    pub fn rollback(&self) -> Result<(), StateError> {
+        let _writer = self.root.lock()?;
+        self.root.recover_update_locked().map(|_| ())
+    }
+
+    /// Commit metadata and new native ownership, then retire older generations independently.
+    pub fn commit(&mut self, manifest: &LoadedManifest) -> Result<InstalledPackage, StateError> {
+        let _writer = self.root.lock()?;
+        let links = persist::links(
+            &self.base.join(PAYLOAD_DIR),
+            &self.root.persist().join(&self.record.name),
+            &self.record.persistence,
+        )?;
+        owned::tree_with_links(&self.base, true, &links)?;
+        let bytes = serde_json::to_vec(manifest.document()).map_err(|source| StateError::Json {
+            path: self.base.clone(),
+            source,
+        })?;
+        if bytes.len() as u64 > MANIFEST_LIMIT {
+            return Err(owned::invalid(&self.base, "installed manifest too large"));
+        }
+        self.record.manifest_sha256 = owned::digest(&bytes);
+        self.record.updated_at = Some(jiff::Timestamp::now());
+        owned::replace_bytes(&self.base.join(MANIFEST_FILE), &bytes, &self.root.work())?;
+        write_record(&self.root, &self.base, &self.record)?;
+        restore_program(&self.root, &self.journal)?;
+        let old_base = self
+            .root
+            .generation_path(&self.record.name, &self.journal.old.generation);
+        persist::unlink(
+            &old_base.join(PAYLOAD_DIR),
+            &self.root.persist().join(&self.record.name),
+            &self.journal.old.persistence,
+        )?;
+        prepare_retirement(&self.root, &self.journal)?;
+        self.phase(Phase::Committed)?;
+        settle(&self.root, &self.journal)?;
+        let mut package = self
+            .root
+            .read_package(&self.root.apps().join(&self.record.name), &self.record.name)?;
+        if owned::metadata(&retirement_path(&self.root, &self.record.name))?.is_some() {
+            package.notices.push("update committed with deferred cleanup. Close running programs before the next update".to_owned());
+        }
+        Ok(package)
+    }
+
+    /// Replace the small intent document using same-filesystem metadata publication.
+    fn save(&self) -> Result<(), StateError> {
+        owned::replace_json(
+            &self.root.state().join(UPDATE_FILE),
+            &self.journal,
+            &self.root.work(),
+        )
+    }
+}
+
+/// Validate every identity before deriving update-owned paths or accepting recovery data.
+fn validate_journal(j: &Journal, path: &Path) -> Result<(), StateError> {
+    state::validate_record(&j.old, &j.old.name, path)?;
+    if j.schema != UPDATE_SCHEMA
+        || !state::generation(&j.generation)
+        || j.generation == j.old.generation
+        || !super::super::environment::valid(&j.owned_environment)
+        || j.owned_environment
+            .iter()
+            .any(|c| !j.old.environment.contains(c))
+        || j.foreign_environment.len() > 64
+        || j.foreign_environment
+            .iter()
+            .any(|n| !j.old.environment.iter().any(|c| c.name == *n))
+    {
+        return Err(owned::invalid(path, "invalid update journal"));
+    }
+    Ok(())
+}
+
+/// Derive disposable work strictly from the validated generation nonce.
+fn workspace(root: &InstallStore, generation: &str) -> PathBuf {
+    root.work().join(format!("{WORK_PREFIX}{generation}"))
+}
+/// Keep cleanup intent separate so a locked obsolete executable cannot block installed-state reads.
+fn retirement_path(root: &InstallStore, name: &str) -> PathBuf {
+    root.state().join(format!("{RETIRE_PREFIX}{name}.json"))
+}
+
+/// Save a bounded installed record before any corresponding native effects.
+fn write_record(
+    root: &InstallStore,
+    base: &Path,
+    record: &InstalledRecord,
+) -> Result<(), StateError> {
+    state::validate_record(record, &record.name, base)?;
+    let bytes = serde_json::to_vec(record).map_err(|source| StateError::Json {
+        path: base.to_owned(),
+        source,
+    })?;
+    if bytes.len() as u64 > RECORD_LIMIT {
+        return Err(owned::invalid(base, "installed record too large"));
+    }
+    owned::replace_bytes(&base.join(RECORD_FILE), &bytes, &root.work())
+}
+
+/// Remove only the journal-selected current link and its interrupted temporary link.
+fn unlink_current(root: &InstallStore, record: &InstalledRecord) -> Result<(), StateError> {
+    let active = root.apps().join(&record.name);
+    current::unpublish(
+        &active.join(CURRENT_DIR),
+        &active.join(format!("{CURRENT_PREFIX}{}", record.generation)),
+        &root
+            .generation_path(&record.name, &record.generation)
+            .join(PAYLOAD_DIR),
+    )
+}
+/// Publish the selected recorded generation without adopting an unrelated current link.
+fn publish_current(root: &InstallStore, record: &InstalledRecord) -> Result<(), StateError> {
+    let active = root.apps().join(&record.name);
+    current::publish(
+        &active.join(CURRENT_DIR),
+        &active.join(format!("{CURRENT_PREFIX}{}", record.generation)),
+        &root
+            .generation_path(&record.name, &record.generation)
+            .join(PAYLOAD_DIR),
+    )
+}
+
+/// Admit partially retired directories only from durable cleanup intent, rejecting substituted metadata.
+fn validate_remaining(base: &Path, name: &str, generation: &str) -> Result<(), StateError> {
+    let path = base.join(RECORD_FILE);
+    if owned::metadata(&path)?.is_some() {
+        let record: InstalledRecord = owned::json(&path, RECORD_LIMIT)?;
+        state::validate_record(&record, name, &path)?;
+        if record.generation != generation {
+            return Err(owned::invalid(
+                base,
+                "retired generation ownership mismatch",
+            ));
+        }
+    }
+    owned::tree(base, false)
+}
+
+/// Capture the fixed set to retire only after both retained generations are validated.
+fn prepare_retirement(root: &InstallStore, j: &Journal) -> Result<(), StateError> {
+    let generations = root.apps().join(&j.old.name).join(GENERATIONS_DIR);
+    let mut remove = Vec::new();
+    for (count, entry) in fs::read_dir(&generations)
+        .map_err(|e| owned::error("inspect retained generations", &generations, e))?
+        .enumerate()
+    {
+        if count >= 4 {
+            return Err(owned::invalid(
+                &generations,
+                "too many retained generations",
+            ));
+        }
+        let entry =
+            entry.map_err(|e| owned::error("inspect retained generation", &generations, e))?;
+        let generation = entry
+            .file_name()
+            .into_string()
+            .map_err(|_| owned::invalid(&entry.path(), "invalid generation name"))?;
+        if !state::generation(&generation) {
+            return Err(owned::invalid(&entry.path(), "unrecognized generation"));
+        }
+        if generation != j.generation && generation != j.old.generation {
+            root.read_generation(&entry.path(), &j.old.name)?;
+            owned::tree(&entry.path(), false)?;
+            remove.push(generation);
+        }
+    }
+    let intent = Retirement {
+        schema: UPDATE_SCHEMA,
+        name: j.old.name.clone(),
+        generation: j.generation.clone(),
+        remove,
+    };
+    owned::replace_json(&retirement_path(root, &j.old.name), &intent, &root.work())
+}
+
+/// Restore program files with resumable renames, never copying or rewinding shared saved data.
+fn restore_program(root: &InstallStore, j: &Journal) -> Result<(), StateError> {
+    if !j.backup_ready || !j.scripts_started {
+        return Ok(());
+    }
+    let work = workspace(root, &j.generation);
+    let backup = work.join(BACKUP_DIR);
+    let displaced = work.join(DISPLACED_DIR);
+    let old = root.generation_path(&j.old.name, &j.old.generation);
+    if owned::metadata(&backup)?.is_some() {
+        let captured = root.read_generation(&backup, &j.old.name)?;
+        if captured.record.generation != j.old.generation
+            || captured.record.manifest_sha256 != j.old.manifest_sha256
+        {
+            return Err(owned::invalid(&backup, "rollback copy ownership mismatch"));
+        }
+        owned::tree(&backup, false)?;
+        if owned::metadata(&old)?.is_some() {
+            persist::rollback(
+                &old.join(PAYLOAD_DIR),
+                &root.persist().join(&j.old.name),
+                &j.old.persistence,
+            )?;
+            owned::tree(&old, false)?;
+            if owned::metadata(&displaced)?.is_some() {
+                return Err(owned::invalid(&displaced, "rollback displacement conflict"));
+            }
+            fs::rename(&old, &displaced)
+                .map_err(|e| owned::error("retain changed old program files", &old, e))?;
+        }
+        fs::rename(&backup, &old)
+            .map_err(|e| owned::error("restore old program files", &old, e))?;
+    } else {
+        let restored = root.read_generation(&old, &j.old.name)?;
+        if restored.record.manifest_sha256 != j.old.manifest_sha256 {
+            return Err(owned::invalid(
+                &old,
+                "restored generation ownership mismatch",
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Recover native publication or rollback without executing arbitrary recipe scripts.
+fn settle(root: &InstallStore, j: &Journal) -> Result<(), StateError> {
+    let mut journal = j.clone();
+    let j = &mut journal;
+    let new = root.generation_path(&j.old.name, &j.generation);
+    if j.phase == Phase::Committed {
+        let package = root.read_generation(&new, &j.old.name)?;
+        root.check_record_dependencies(&package.record)?;
+        publish_current(root, &package.record)?;
+        shims::publish(
+            &root.shims(),
+            &new,
+            &package.record.shims,
+            package.record.shim_launcher_sha256.as_deref(),
+        )?;
+        if let Some(target) = &package.record.environment_target {
+            target.apply(&package.record.environment)?;
+        }
+        persist::apply(
+            &new.join(PAYLOAD_DIR),
+            &root.persist().join(&j.old.name),
+            &package.record.persistence,
+        )?;
+    } else {
+        if j.phase == Phase::NewNative && owned::metadata(&new)?.is_some() {
+            let record: InstalledRecord = owned::json(&new.join(RECORD_FILE), RECORD_LIMIT)?;
+            state::validate_record(&record, &j.old.name, &new)?;
+            if record.generation != j.generation {
+                return Err(owned::invalid(&new, "new generation ownership mismatch"));
+            }
+            persist::rollback(
+                &new.join(PAYLOAD_DIR),
+                &root.persist().join(&j.old.name),
+                &record.persistence,
+            )?;
+            if let Some(target) = &record.environment_target {
+                target.remove(&record.environment)?;
+            }
+            shims::remove(
+                &root.shims(),
+                &record.shims,
+                record.shim_launcher_sha256.as_deref(),
+            )?;
+            unlink_current(root, &record)?;
+        }
+        if j.phase != Phase::RestoringOld {
+            j.scripts_started |= j.phase != Phase::Prepared;
+            j.phase = Phase::RestoringOld;
+            owned::replace_json(&root.state().join(UPDATE_FILE), j, &root.work())?;
+        }
+        restore_program(root, j)?;
+        publish_current(root, &j.old)?;
+        let old = root.generation_path(&j.old.name, &j.old.generation);
+        shims::publish(
+            &root.shims(),
+            &old,
+            &j.old.shims,
+            j.old.shim_launcher_sha256.as_deref(),
+        )?;
+        if let Some(target) = &j.old.environment_target {
+            target.restore_owned(&j.owned_environment)?;
+        }
+        persist::apply(
+            &old.join(PAYLOAD_DIR),
+            &root.persist().join(&j.old.name),
+            &j.old.persistence,
+        )?;
+        // Rollback deletion differs from committed retention. Reconcile it before clearing active intent.
+        if owned::metadata(&new)?.is_some() {
+            owned::remove_tree(&new)?;
+        }
+        let transaction = root.transactions().join(&j.generation);
+        if owned::metadata(&transaction)?.is_some() {
+            owned::remove_tree(&transaction)?;
+        }
+        let work = workspace(root, &j.generation);
+        if owned::metadata(&work)?.is_some() {
+            remove_workspace(&work)?;
+        }
+        let retirement = retirement_path(root, &j.old.name);
+        if owned::metadata(&retirement)?.is_some() {
+            fs::remove_file(&retirement)
+                .map_err(|e| owned::error("discard uncommitted retirement", &retirement, e))?;
+        }
+    }
+    let journal = root.state().join(UPDATE_FILE);
+    fs::remove_file(&journal).map_err(|e| owned::error("finish update journal", &journal, e))?;
+    if j.phase == Phase::Committed
+        && let Err(error) = root.retry_retirement(&j.old.name)
+    {
+        tracing::warn!(%error, package = %j.old.name,"Update committed with deferred cleanup");
+    }
+    Ok(())
+}
+
+/// Validate each bounded program copy independently before removing a journal-owned workspace.
+fn remove_workspace(work: &Path) -> Result<(), StateError> {
+    owned::directory(work)?;
+    for entry in
+        fs::read_dir(work).map_err(|e| owned::error("inspect update workspace", work, e))?
+    {
+        let entry = entry.map_err(|e| owned::error("inspect update workspace", work, e))?;
+        if entry.file_name() == OWNER_FILE {
+            owned::bytes(&entry.path(), UPDATE_LIMIT)?;
+        } else if entry.file_name() == BACKUP_DIR || entry.file_name() == DISPLACED_DIR {
+            owned::remove_tree(&entry.path())?;
+        } else {
+            return Err(owned::invalid(
+                &entry.path(),
+                "unrecognized update workspace entry",
+            ));
+        }
+    }
+    // Keep ownership metadata until all possibly locked payload trees are gone.
+    let owner = work.join(OWNER_FILE);
+    if owned::metadata(&owner)?.is_some() {
+        fs::remove_file(&owner).map_err(|e| owned::error("remove update owner", &owner, e))?;
+    }
+    fs::remove_dir(work).map_err(|e| owned::error("remove update workspace", work, e))
+}
+
+/// Stream a bounded private rollback copy, skipping exact validated persist references.
+fn copy_program(
+    source: &Path,
+    destination: &Path,
+    links: &[PathBuf],
+    limits: StagingLimits,
+    cancel: &CancellationToken,
+) -> Result<(), StateError> {
+    owned::tree_with_links(source, false, links)?;
+    owned::ensure_directory(destination)?;
+    let mut stack = vec![PathBuf::new()];
+    let mut count = 0;
+    let mut bytes = 0_u64;
+    let mut buffer = [0_u8; 64 * 1024];
+    while let Some(relative) = stack.pop() {
+        if cancel.is_cancelled() {
+            return Err(owned::invalid(
+                destination,
+                "rollback preparation cancelled",
+            ));
+        }
+        count += 1;
+        if count > limits.max_output_nodes.saturating_add(256) {
+            return Err(owned::invalid(
+                destination,
+                "rollback copy node limit exceeded",
+            ));
+        }
+        let from = source.join(&relative);
+        if links.contains(&from) {
+            continue;
+        }
+        let to = destination.join(&relative);
+        let meta = owned::metadata(&from)?
+            .ok_or_else(|| owned::invalid(&from, "rollback source disappeared"))?;
+        if meta.is_dir() {
+            if !relative.as_os_str().is_empty() {
+                fs::create_dir(&to)
+                    .map_err(|e| owned::error("create rollback directory", &to, e))?;
+            }
+            for entry in
+                fs::read_dir(&from).map_err(|e| owned::error("scan rollback source", &from, e))?
+            {
+                let entry = entry.map_err(|e| owned::error("scan rollback source", &from, e))?;
+                stack.push(relative.join(entry.file_name()));
+            }
+        } else {
+            let mut input = owned::file(&from)?;
+            let mut output =
+                File::create_new(&to).map_err(|e| owned::error("create rollback file", &to, e))?;
+            let mut file_bytes = 0;
+            loop {
+                if cancel.is_cancelled() {
+                    return Err(owned::invalid(
+                        destination,
+                        "rollback preparation cancelled",
+                    ));
+                }
+                let read = input
+                    .read(&mut buffer)
+                    .map_err(|e| owned::error("read rollback source", &from, e))?;
+                if read == 0 {
+                    break;
+                }
+                bytes = bytes.saturating_add(read as u64);
+                file_bytes += read as u64;
+                if bytes > limits.max_total_bytes || file_bytes > limits.max_file_bytes {
+                    return Err(owned::invalid(
+                        destination,
+                        "rollback copy byte limit exceeded",
+                    ));
+                }
+                output
+                    .write_all(&buffer[..read])
+                    .map_err(|e| owned::error("write rollback copy", &to, e))?;
+            }
+            output
+                .sync_all()
+                .map_err(|e| owned::error("sync rollback copy", &to, e))?;
+        }
+    }
+    owned::tree(destination, true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Architecture, stage_package};
+
+    /// Construct a checked private payload without using network or process discovery.
+    fn candidate(root: &InstallStore, version: &str) -> (LoadedManifest, StagedPackage) {
+        let loaded = LoadedManifest::from_slice(
+            "app",
+            &serde_json::to_vec(
+                &serde_json::json!({"version":version,"url":"https://example.test/app.txt"}),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let path = root.work().join("input.txt");
+        fs::write(&path, version.as_bytes()).unwrap();
+        let stage = stage_package(
+            &loaded.plan(Architecture::X64).unwrap(),
+            vec![File::open(path).unwrap()],
+            &root.work(),
+            StagingLimits::default(),
+            &CancellationToken::new(),
+        )
+        .unwrap();
+        (loaded, stage)
+    }
+
+    /// Stage inert native command files so recovery can validate actual shim ownership pairs.
+    #[cfg(windows)]
+    fn command_candidate(root: &InstallStore, version: &str) -> (LoadedManifest, StagedPackage) {
+        let loaded=LoadedManifest::from_slice("app",&serde_json::to_vec(&serde_json::json!({"version":version,"url":"https://example.test/app.exe","bin":"app.exe"})).unwrap()).unwrap();
+        let path = root.work().join("command-input.exe");
+        fs::write(&path, version.as_bytes()).unwrap();
+        let stage = stage_package(
+            &loaded.plan(Architecture::X64).unwrap(),
+            vec![File::open(path).unwrap()],
+            &root.work(),
+            StagingLimits::default(),
+            &CancellationToken::new(),
+        )
+        .unwrap();
+        (loaded, stage)
+    }
+
+    /// Prove rollback and roll-forward use durable intent even when no Rust destructor executes.
+    #[test]
+    fn abrupt_replacement_boundaries_recover_without_scripts() {
+        const ROOT: &str = "DOKAN_UPDATE_CRASH_ROOT";
+        const AT: &str = "DOKAN_UPDATE_CRASH_AT";
+        if let Some(path) = std::env::var_os(ROOT) {
+            let root = InstallStore::open(Path::new(&path)).unwrap();
+            let old = root.find("app").unwrap().unwrap();
+            let (manifest, stage) = candidate(&root, "2");
+            let mut tx = Transaction::begin(
+                &root,
+                stage,
+                &manifest,
+                old.record.source_manifest.clone(),
+                &old,
+                InstallContext::default(),
+            )
+            .unwrap();
+            let at = std::env::var(AT).unwrap();
+            if at == "prepared" {
+                std::process::exit(87);
+            }
+            tx.backup(StagingLimits::default(), &CancellationToken::new())
+                .unwrap();
+            tx.phase(Phase::OldScripts).unwrap();
+            fs::write(old.payload.join("app.txt"), b"destroyed by old script").unwrap();
+            if at == "old_scripts" {
+                std::process::exit(87);
+            }
+            tx.phase(Phase::Deactivating).unwrap();
+            unlink_current(&root, &old.record).unwrap();
+            if at == "deactivated" {
+                std::process::exit(87);
+            }
+            tx.phase(Phase::NewHooks).unwrap();
+            if at == "new_hooks" {
+                std::process::exit(87);
+            }
+            root.lifecycle_commands(&mut tx.record, &tx.base, &manifest, None)
+                .unwrap();
+            root.prepare_integrations(
+                &mut tx.record,
+                &tx.base,
+                &manifest,
+                None,
+                None,
+                Default::default(),
+            )
+            .unwrap();
+            tx.expose().unwrap();
+            if at == "new_native" {
+                std::process::exit(87);
+            }
+            restore_program(&root, &tx.journal).unwrap();
+            prepare_retirement(&root, &tx.journal).unwrap();
+            tx.phase(Phase::Committed).unwrap();
+            std::process::exit(87);
+        }
+        let module = module_path!().split_once("::").unwrap().1;
+        for at in [
+            "prepared",
+            "old_scripts",
+            "deactivated",
+            "new_hooks",
+            "new_native",
+            "committed",
+        ] {
+            let directory = tempfile::tempdir().unwrap();
+            let root = InstallStore::initialize(directory.path()).unwrap();
+            let (manifest, stage) = candidate(&root, "1");
+            let prepared = root
+                .prepare(
+                    stage,
+                    &manifest,
+                    root.path().join("source.json"),
+                    Architecture::X64,
+                    None,
+                )
+                .unwrap();
+            let old = root.activate(prepared).unwrap();
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    &format!("{module}::abrupt_replacement_boundaries_recover_without_scripts"),
+                    "--nocapture",
+                ])
+                .env(ROOT, root.path())
+                .env(AT, at)
+                .output()
+                .unwrap();
+            assert_eq!(
+                output.status.code(),
+                Some(87),
+                "{at}: {}",
+                String::from_utf8_lossy(&output.stdout)
+            );
+            assert!(root.recover().unwrap(), "{at}");
+            assert!(!root.recover().unwrap());
+            let active = root.find("app").unwrap().unwrap();
+            assert_eq!(
+                active.record.version,
+                if at == "committed" { "2" } else { "1" },
+                "{at}"
+            );
+            assert_eq!(fs::read(old.payload.join("app.txt")).unwrap(), b"1", "{at}");
+            assert!(!root.state().join(UPDATE_FILE).exists());
+            root.uninstall("app").unwrap();
+        }
+    }
+
+    /// Foreign current links and commands keep recovery data intact instead of being adopted or deleted.
+    #[cfg(windows)]
+    #[test]
+    fn redirected_current_blocks_update_before_old_program_files_change() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = InstallStore::initialize(directory.path()).unwrap();
+        let (manifest, stage) = candidate(&root, "1");
+        let old = root
+            .activate(
+                root.prepare(
+                    stage,
+                    &manifest,
+                    root.path().join("source.json"),
+                    Architecture::X64,
+                    None,
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        let (manifest, stage) = candidate(&root, "2");
+        current::unpublish(&old.prefix, &root.apps().join("app/unused"), &old.payload).unwrap();
+        let foreign = tempfile::tempdir().unwrap();
+        fs::write(foreign.path().join("keep"), b"foreign").unwrap();
+        junction::create(foreign.path(), &old.prefix).unwrap();
+        assert!(
+            Transaction::begin(
+                &root,
+                stage,
+                &manifest,
+                old.record.source_manifest.clone(),
+                &old,
+                InstallContext::default()
+            )
+            .is_err()
+        );
+        assert_eq!(fs::read(foreign.path().join("keep")).unwrap(), b"foreign");
+        assert!(!root.state().join(UPDATE_FILE).exists());
+        junction::delete(&old.prefix).unwrap();
+        fs::remove_dir(&old.prefix).unwrap();
+    }
+
+    /// A second recovery resumes rollback after old publication and partial candidate deletion.
+    #[cfg(windows)]
+    #[test]
+    fn rollback_interrupted_by_a_locked_candidate_can_resume_after_old_publication() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let directory = tempfile::tempdir().unwrap();
+        let root = InstallStore::initialize(directory.path()).unwrap();
+        let launcher = root.work().join("test-launcher.exe");
+        fs::write(&launcher, b"MZtest-launcher").unwrap();
+        let (manifest, stage) = command_candidate(&root, "1");
+        let old = root
+            .activate(
+                root.prepare(
+                    stage,
+                    &manifest,
+                    root.path().join("source.json"),
+                    Architecture::X64,
+                    Some(&launcher),
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        let (manifest, stage) = command_candidate(&root, "2");
+        let mut tx = Transaction::begin(
+            &root,
+            stage,
+            &manifest,
+            old.record.source_manifest.clone(),
+            &old,
+            InstallContext::default(),
+        )
+        .unwrap();
+        tx.deactivate().unwrap();
+        root.lifecycle_commands(&mut tx.record, &tx.base, &manifest, Some(&launcher))
+            .unwrap();
+        root.prepare_integrations(
+            &mut tx.record,
+            &tx.base,
+            &manifest,
+            Some(&launcher),
+            None,
+            Default::default(),
+        )
+        .unwrap();
+        tx.expose().unwrap();
+        let blocker = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(1)
+            .open(tx.base.join("payload/app.exe"))
+            .unwrap();
+        assert!(tx.rollback().is_err());
+        drop(tx);
+        drop(blocker);
+        assert!(root.recover().unwrap());
+        assert_eq!(
+            root.find("app").unwrap().unwrap().record.generation,
+            old.record.generation
+        );
+        assert!(!root.recover().unwrap());
+        shims::verify_owned(
+            &root.shims(),
+            &old.record.shims,
+            old.record.shim_launcher_sha256.as_deref(),
+        )
+        .unwrap();
+        assert_eq!(
+            owned::digest(&fs::read(root.shims().join("app.shim")).unwrap()),
+            old.record.shims[0].config_sha256
+        );
+    }
+
+    /// Cancellation before the first old script discards the copy without rewinding active program files.
+    #[test]
+    fn prepared_backup_is_discarded_until_old_scripts_start() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = InstallStore::initialize(directory.path()).unwrap();
+        let (manifest, stage) = candidate(&root, "1");
+        let old = root
+            .activate(
+                root.prepare(
+                    stage,
+                    &manifest,
+                    root.path().join("source.json"),
+                    Architecture::X64,
+                    None,
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        let (manifest, stage) = candidate(&root, "2");
+        let mut tx = Transaction::begin(
+            &root,
+            stage,
+            &manifest,
+            old.record.source_manifest.clone(),
+            &old,
+            InstallContext::default(),
+        )
+        .unwrap();
+        tx.backup(StagingLimits::default(), &CancellationToken::new())
+            .unwrap();
+        fs::write(old.payload.join("app.txt"), b"later edit").unwrap();
+        tx.rollback().unwrap();
+        drop(tx);
+        assert_eq!(
+            fs::read(old.payload.join("app.txt")).unwrap(),
+            b"later edit"
+        );
+        assert_eq!(
+            root.find("app").unwrap().unwrap().record.generation,
+            old.record.generation
+        );
+    }
+
+    /// A stale admission snapshot cannot replace a newly installed generation with the same identity.
+    #[test]
+    fn changed_installed_generation_rejects_update_before_intent() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = InstallStore::initialize(directory.path()).unwrap();
+        let (manifest, stage) = candidate(&root, "1");
+        let old = root
+            .activate(
+                root.prepare(
+                    stage,
+                    &manifest,
+                    root.path().join("source.json"),
+                    Architecture::X64,
+                    None,
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        root.uninstall("app").unwrap();
+        let (manifest, stage) = candidate(&root, "1");
+        let active = root
+            .activate(
+                root.prepare(
+                    stage,
+                    &manifest,
+                    old.record.source_manifest.clone(),
+                    Architecture::X64,
+                    None,
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        let (manifest, stage) = candidate(&root, "2");
+        assert!(matches!(
+            Transaction::begin(
+                &root,
+                stage,
+                &manifest,
+                old.record.source_manifest.clone(),
+                &old,
+                InstallContext::default()
+            ),
+            Err(StateError::DependencyChanged { .. })
+        ));
+        assert_eq!(
+            root.find("app").unwrap().unwrap().record.generation,
+            active.record.generation
+        );
+        assert!(!root.state().join(UPDATE_FILE).exists());
+    }
+}

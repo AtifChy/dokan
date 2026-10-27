@@ -62,7 +62,9 @@ fn ordinary_root(path: &Path, create: bool) -> Result<(), CliError> {
 }
 
 /// Select the CLI engine and process snapshot without moving global policy into the core.
-fn lifecycle_options(architecture: dokan_core::Architecture) -> Result<InstallOptions, CliError> {
+pub(super) fn lifecycle_options(
+    architecture: dokan_core::Architecture,
+) -> Result<InstallOptions, CliError> {
     let mut options = InstallOptions::new(architecture);
     options.shim_launcher = std::env::current_exe()?
         .parent()

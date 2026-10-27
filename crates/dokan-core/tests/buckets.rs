@@ -140,6 +140,69 @@ fn read_only_empty_store_does_not_initialize_storage() {
     assert!(!root.exists());
 }
 
+/// Cancellation interrupts fetched-tree validation, while checkout publication completes its registry commit.
+#[test]
+fn observable_refresh_cancels_before_publication_and_finishes_after_checkout_begins() {
+    use dokan_core::{BucketEvent, CancellationToken};
+    use std::sync::{Arc, Mutex};
+    let fixture = TempDir::new().unwrap();
+    let source = upstream(&fixture.path().join("source"));
+    let initial = commit(&source, "1");
+    let store = BucketStore::new(fixture.path().join("root"));
+    store
+        .add(
+            "main",
+            BucketSource::Git {
+                repository: source.workdir().unwrap().to_owned(),
+            },
+        )
+        .unwrap();
+    let next = commit(&source, "2");
+    let cancel = CancellationToken::new();
+    let token = cancel.clone();
+    assert!(matches!(
+        store.update_observed(
+            "main",
+            &cancel,
+            Some(Arc::new(move |event| {
+                if matches!(event, BucketEvent::Validating { .. }) {
+                    token.cancel();
+                }
+            }))
+        ),
+        Err(BucketError::Cancelled)
+    ));
+    assert_eq!(
+        store.list().unwrap()[0].revision.as_deref(),
+        Some(initial.as_str())
+    );
+    let cancel = CancellationToken::new();
+    let token = cancel.clone();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let events = seen.clone();
+    let result = store
+        .update_observed(
+            "main",
+            &cancel,
+            Some(Arc::new(move |event| {
+                events.lock().unwrap().push(event);
+                if matches!(event, BucketEvent::Checkout { .. }) {
+                    token.cancel();
+                }
+            })),
+        )
+        .unwrap();
+    assert!(cancel.is_cancelled());
+    assert_eq!(result.revision.as_deref(), Some(next.as_str()));
+    assert_eq!(store.list().unwrap()[0].revision, result.revision);
+    assert!(
+        seen.lock()
+            .unwrap()
+            .iter()
+            .any(|e| matches!(e, BucketEvent::Validating { complete: true, .. }))
+    );
+}
+
 #[cfg(windows)]
 #[test]
 fn bucket_layout_junction_is_rejected_before_mutation() {

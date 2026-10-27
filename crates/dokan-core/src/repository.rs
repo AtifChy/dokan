@@ -12,6 +12,7 @@ const BUCKET_DIR: &str = "bucket";
 pub struct LocalBucket {
     pub(crate) name: String,
     pub(crate) directory: PathBuf,
+    pub(crate) available: bool,
 }
 
 impl LocalBucket {
@@ -81,7 +82,30 @@ impl LocalRepository {
             }
         };
 
-        self.buckets.push(LocalBucket { name, directory });
+        self.buckets.push(LocalBucket {
+            name,
+            directory,
+            available: true,
+        });
+        Ok(())
+    }
+
+    /// Preserve a failed source's lookup priority so bare requests cannot fall through to another bucket.
+    pub fn add_unavailable_bucket(&mut self, name: &str) -> Result<(), Error> {
+        if !valid_component(name) {
+            return Err(Error::InvalidBucketName {
+                name: name.to_owned(),
+            });
+        }
+        let name = name.to_ascii_lowercase();
+        if self.buckets.iter().any(|b| b.name == name) {
+            return Err(Error::DuplicateBucket { name });
+        }
+        self.buckets.push(LocalBucket {
+            name,
+            directory: PathBuf::new(),
+            available: false,
+        });
         Ok(())
     }
 
@@ -109,6 +133,11 @@ impl LocalRepository {
         for bucket in &self.buckets {
             if package.bucket().is_some_and(|name| name != bucket.name()) {
                 continue;
+            }
+            if !bucket.available {
+                return Err(Error::BucketUnavailable {
+                    name: bucket.name.clone(),
+                });
             }
 
             let path = bucket.directory.join(format!("{}.json", package.name()));

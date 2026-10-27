@@ -23,7 +23,7 @@ pub(super) struct LifecycleOptions<'a> {
 
 /// Forward actual PowerShell hook boundaries through the caller's package observer.
 #[cfg(windows)]
-fn observe_hooks(
+pub(super) fn observe_hooks(
     session: &mut crate::PowerShellSession,
     name: &str,
     observer: Option<&crate::InstallPackageObserver>,
@@ -92,7 +92,7 @@ pub(super) fn requires_install_session(
 
 /// Reject changes to already staged inputs before any later execution or publication.
 #[cfg(windows)]
-fn validate_effective(
+pub(super) fn validate_effective(
     original: &LoadedManifest,
     effective: &LoadedManifest,
     options: &InstallOptions,
@@ -133,7 +133,7 @@ fn integration_field<'a>(
 
 /// Once native effects exist, manifest edits may not redefine their ownership or removal inputs.
 #[cfg(windows)]
-fn validate_integrated(
+pub(super) fn validate_integrated(
     before: &LoadedManifest,
     after: &LoadedManifest,
     options: &InstallOptions,
@@ -193,7 +193,7 @@ fn context(
 
 /// Start the caller-selected engine, keeping removal working directories outside the deleted payload.
 #[cfg(windows)]
-async fn start_session(
+pub(super) async fn start_session(
     root: &InstallStore,
     manifest: &LoadedManifest,
     record: &InstalledRecord,

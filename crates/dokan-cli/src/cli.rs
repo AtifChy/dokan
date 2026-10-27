@@ -121,7 +121,7 @@ pub(crate) enum Command {
     Uninstall(UninstallArgs),
     /// Update apps or buckets.
     #[command(
-        after_help = "Currently updates buckets only. App and Dokan updates are not supported yet."
+        after_help = "Without apps, refreshes buckets. Use --all or '*' for all installed apps. Self-update is not supported."
     )]
     Update(UpdateArgs),
     /// Check package hashes or URLs with VirusTotal (pending).
@@ -351,10 +351,12 @@ pub(crate) struct UninstallArgs {
 
 #[derive(Debug, Args)]
 pub(crate) struct UpdateArgs {
+    /// Apps to update, or '*' for all installed apps.
     #[arg(value_name = "APP")]
     pub apps: Vec<OsString>,
     #[arg(short, long)]
     pub global: bool,
+    /// Reinstall equal versions. Downgrades are not supported.
     #[arg(short, long)]
     pub force: bool,
     #[arg(short, long)]
@@ -363,9 +365,11 @@ pub(crate) struct UpdateArgs {
     pub no_cache: bool,
     #[arg(short, long)]
     pub skip_hash_check: bool,
+    /// Hide progress and routine messages.
     #[arg(short, long)]
     pub quiet: bool,
-    #[arg(short, long)]
+    /// Update all installed apps and their dependencies.
+    #[arg(short, long, conflicts_with = "apps")]
     pub all: bool,
 }
 

@@ -508,7 +508,7 @@ fn root_fallbacks_are_cli_policy_and_local_reads_need_no_root() {
 }
 
 #[test]
-fn clap_errors_and_pending_update_options_have_no_side_effects() {
+fn clap_errors_and_update_admission_have_no_side_effects() {
     let fixture = TempDir::new().unwrap();
     let root = fixture.path().join("absent");
     for args in [
@@ -529,14 +529,18 @@ fn clap_errors_and_pending_update_options_have_no_side_effects() {
         "--independent",
         "--no-cache",
         "--skip-hash-check",
-        "--quiet",
         "--all",
     ] {
         let output = cli(&root, &["update", operand]);
         assert_eq!(output.status.code(), Some(1), "{operand}");
-        assert!(String::from_utf8_lossy(&output.stderr).contains("not implemented"));
+        assert!(!output.stderr.is_empty(), "{operand}");
         assert!(!root.exists());
     }
+    assert_eq!(
+        success(cli(&root, &["update", "--quiet"])),
+        "Updated 0 buckets, 0 failed\n"
+    );
+    assert!(!root.exists());
 }
 
 #[test]

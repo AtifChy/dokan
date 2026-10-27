@@ -1,10 +1,12 @@
 mod bucket;
 mod discover;
 mod install;
+mod update;
 
-pub(crate) use bucket::{bucket, refresh};
+pub(crate) use bucket::bucket;
 pub(crate) use discover::{cat, info, search};
 pub(crate) use install::{install, list, prefix, uninstall};
+pub(crate) use update::update;
 
 use crate::error::CliError;
 use dokan_core::{BucketStore, CatalogLimits};

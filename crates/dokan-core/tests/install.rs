@@ -1116,6 +1116,9 @@ async fn all_hook_phases_observe_scoop_order_and_share_operation_sessions() {
                     }
                     Event::Removed { .. } => "removed".to_owned(),
                     Event::Failed { .. } => panic!("fixture must succeed"),
+                    Event::Unchanged { .. } | Event::Updating { .. } => {
+                        panic!("install must not emit update events")
+                    }
                 };
                 observed.lock().unwrap().push(marker);
             })

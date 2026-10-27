@@ -1,0 +1,18 @@
+{
+  "repository": "https://github.com/ScoopInstaller/Scoop",
+  "revision": "e6aa3b366bdee8ed138c1e0f7b85192ebdd35d0f",
+  "files": [
+    {
+      "source": "lib/versions.ps1",
+      "source_lf_sha256": "062261ae41f24699991fc6fd8f1b941ce78a81764bcae921e058b68637e5e454",
+      "excerpt": "versions.ps1",
+      "excerpt_sha256": "b77db4e629b865ae66bea6869017bb4dbed22248d241562aa2ac7e3fb32ae022"
+    },
+    {
+      "source": "libexec/scoop-update.ps1",
+      "source_lf_sha256": "4437623277ae3165cffc9402747ec16c21fe6be76b6734b45ed814094b55031f",
+      "excerpt": "update.ps1",
+      "excerpt_sha256": "db4b5e45a39559dca9937419c11b0a2901ecbbbc2353ca5f2d95d133c6e498e6"
+    }
+  ]
+}

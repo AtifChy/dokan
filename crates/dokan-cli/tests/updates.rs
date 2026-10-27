@@ -1,0 +1,273 @@
+use dokan_core::{BucketSource, BucketStore, InstallStore};
+use git2::{Repository, Signature};
+use serde_json::json;
+use sha2::{Digest, Sha256};
+use std::{
+    ffi::OsStr,
+    fs,
+    path::{Path, PathBuf},
+    process::{Command, Output},
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+};
+
+/// Run the active binary with isolated root and child-only networking inputs.
+fn cli(root: &Path, args: &[&OsStr]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_dokan"))
+        .arg("--root")
+        .arg(root)
+        .args(args)
+        .env("NO_PROXY", "*")
+        .env_remove("HTTP_PROXY")
+        .env_remove("HTTPS_PROXY")
+        .env_remove("ALL_PROXY")
+        .env_remove("RUST_LOG")
+        .output()
+        .unwrap()
+}
+/// Keep error details visible when an expected command succeeds.
+fn success(output: Output) -> String {
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).unwrap()
+}
+/// Commit only local fixture recipes, without a Git executable or live remote.
+fn commit(repo: &Repository) {
+    let mut index = repo.index().unwrap();
+    index
+        .add_all(["*"], git2::IndexAddOption::DEFAULT, None)
+        .unwrap();
+    index.write().unwrap();
+    let tree = repo.find_tree(index.write_tree().unwrap()).unwrap();
+    let parent = repo.head().ok().map(|h| h.peel_to_commit().unwrap());
+    let signature = Signature::now("Fixture", "fixture@example.invalid").unwrap();
+    repo.commit(
+        Some("HEAD"),
+        &signature,
+        &signature,
+        "fixture",
+        &tree,
+        &parent.iter().collect::<Vec<_>>(),
+    )
+    .unwrap();
+}
+/// Write an HTTP recipe while retaining the selected source and literal dependency declarations.
+fn recipe(
+    directory: &Path,
+    name: &str,
+    version: &str,
+    url: &str,
+    depends: serde_json::Value,
+) -> PathBuf {
+    let path = directory.join(format!("{name}.json"));
+    fs::write(&path,serde_json::to_vec(&json!({"version":version,"url":format!("{url}/{name}.txt"),"hash":hex::encode(Sha256::digest(b"abc")),"depends":depends})).unwrap()).unwrap();
+    path
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn active_cli_refreshes_then_updates_named_all_and_wildcard_with_truthful_quiet_counts() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let count = Arc::new(AtomicUsize::new(0));
+    let requests = count.clone();
+    let app = axum::Router::new().fallback(move || {
+        requests.fetch_add(1, Ordering::SeqCst);
+        async { b"abc".as_slice() }
+    });
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path().join("root");
+    let managed = fixture.path().join("managed");
+    let local = fixture.path().join("local");
+    fs::create_dir(&local).unwrap();
+    let repo = Repository::init(&managed).unwrap();
+    repo.config()
+        .unwrap()
+        .set_bool("core.autocrlf", false)
+        .unwrap();
+    recipe(&managed, "dep", "1", &url, json!(null));
+    recipe(&managed, "app", "1", &url, json!("dep"));
+    commit(&repo);
+    recipe(&local, "good", "1", &url, json!(null));
+    let store = BucketStore::new(&root);
+    store
+        .add(
+            "main",
+            BucketSource::Git {
+                repository: managed.clone(),
+            },
+        )
+        .unwrap();
+    store
+        .add(
+            "local",
+            BucketSource::Local {
+                path: local.clone(),
+            },
+        )
+        .unwrap();
+    success(cli(
+        &root,
+        &["install".as_ref(), "app".as_ref(), "local/good".as_ref()],
+    ));
+    recipe(&managed, "dep", "2", &url, json!(null));
+    recipe(&managed, "new", "1", &url, json!(null));
+    recipe(&managed, "app", "2", &url, json!(["dep", "new"]));
+    commit(&repo);
+    let text = success(cli(
+        &root,
+        &["update".as_ref(), "app".as_ref(), "app".as_ref()],
+    ));
+    assert_eq!(text.matches("Updated dep 1 -> 2").count(), 1, "{text}");
+    assert_eq!(text.matches("Updated app 1 -> 2").count(), 1, "{text}");
+    assert!(text.contains("Installed dependency new 1"), "{text}");
+    assert!(
+        text.contains("Updated 2 packages, installed 1 dependency"),
+        "{text}"
+    );
+    assert!(!text.contains('\u{1b}'));
+    let before = count.load(Ordering::SeqCst);
+    let text = success(cli(&root, &["update".as_ref(), "*".as_ref()]));
+    assert!(text.contains("4 unchanged"), "{text}");
+    assert_eq!(count.load(Ordering::SeqCst), before);
+    let text = success(cli(
+        &root,
+        &[
+            "update".as_ref(),
+            "--all".as_ref(),
+            "--force".as_ref(),
+            "--no-cache".as_ref(),
+            "--quiet".as_ref(),
+        ],
+    ));
+    assert_eq!(text.lines().count(), 1, "{text}");
+    assert!(
+        text.contains("Updated 4 packages, installed 0 dependencies, 0 unchanged"),
+        "{text}"
+    );
+    assert_eq!(count.load(Ordering::SeqCst), before + 4);
+    fs::write(root.join("buckets/main/dirty"), b"keep local edit").unwrap();
+    recipe(&local, "good", "2", &url, json!(null));
+    let output = cli(&root, &["update".as_ref(), "--all".as_ref()]);
+    assert!(!output.status.success());
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(text.contains("Updated good 1 -> 2"), "{text}");
+    assert!(String::from_utf8_lossy(&output.stderr).contains("unavailable"));
+    let installed = InstallStore::open(&root).unwrap();
+    assert_eq!(installed.find("app").unwrap().unwrap().record.version, "2");
+    for args in [
+        vec!["update", "--all", "app"],
+        vec!["update", "*", "app"],
+        vec!["update", "--independent", "app"],
+        vec!["update", "--global", "app"],
+        vec!["update", "--force"],
+        vec!["update", ""],
+    ] {
+        let output = cli(&root, &args.iter().map(OsStr::new).collect::<Vec<_>>());
+        assert!(!output.status.success(), "{args:?}");
+    }
+    server.abort();
+}
+
+/// Quiet update preserves both sessions' recipe output on failure and on success.
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn quiet_updates_preserve_recipe_output_without_routine_hook_notices() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        axum::serve(
+            listener,
+            axum::Router::new().fallback(|| async { b"abc".as_slice() }),
+        )
+        .await
+        .unwrap()
+    });
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path().join("root");
+    let local = fixture.path().join("recipes");
+    fs::create_dir(&local).unwrap();
+    let path = recipe(&local, "app", "1", &url, json!(null));
+    let mut document: serde_json::Value =
+        serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    document["pre_uninstall"] = json!("if ($cmd -eq 'update') {Write-Output 'old recipe output'}");
+    fs::write(&path, serde_json::to_vec(&document).unwrap()).unwrap();
+    BucketStore::new(&root)
+        .add("main", BucketSource::Local { path: local })
+        .unwrap();
+    success(cli(&root, &["install".as_ref(), "app".as_ref()]));
+    let before = InstallStore::open(&root)
+        .unwrap()
+        .find("app")
+        .unwrap()
+        .unwrap();
+    document["version"] = json!("2");
+    document["pre_install"] = json!("Write-Output 'new recipe output'");
+    document["post_install"] =
+        json!("Write-Output 'failed recipe output'\nthrow 'intentional update failure'");
+    fs::write(&path, serde_json::to_vec(&document).unwrap()).unwrap();
+    let output = cli(
+        &root,
+        &["update".as_ref(), "app".as_ref(), "--quiet".as_ref()],
+    );
+    assert!(!output.status.success());
+    let text = String::from_utf8(output.stdout).unwrap();
+    for line in [
+        "old recipe output",
+        "new recipe output",
+        "failed recipe output",
+    ] {
+        assert!(text.contains(line), "{text}");
+    }
+    assert!(!text.contains("Running pre_install"));
+    assert!(!text.contains("Updated app"));
+    let after = InstallStore::open(&root)
+        .unwrap()
+        .find("app")
+        .unwrap()
+        .unwrap();
+    assert_eq!(after.record.generation, before.record.generation);
+    assert_eq!(after.record.updated_at, before.record.updated_at);
+    document["post_install"] = serde_json::Value::Null;
+    fs::write(&path, serde_json::to_vec(&document).unwrap()).unwrap();
+    let text = success(cli(
+        &root,
+        &["update".as_ref(), "app".as_ref(), "--quiet".as_ref()],
+    ));
+    assert!(text.contains("old recipe output"));
+    assert!(text.contains("new recipe output"));
+    assert!(
+        text.contains("Updated 1 package, installed 0 dependencies"),
+        "{text}"
+    );
+    assert!(!text.contains("Updated app"));
+    server.abort();
+}
+
+/// Empty all selections remain successful, while explicitly missing roots remain update errors.
+#[test]
+fn empty_all_selection_and_missing_named_roots_have_distinct_outcomes() {
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path().join("root");
+    InstallStore::initialize(&root).unwrap();
+    let text = success(cli(&root, &["update".as_ref(), "--all".as_ref()]));
+    assert_eq!(
+        text,
+        "Updated 0 packages, installed 0 dependencies, 0 unchanged, 0 failed\n"
+    );
+    let output = cli(&root, &["update".as_ref(), "missing".as_ref()]);
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("not installed"));
+    assert!(
+        InstallStore::open(&root)
+            .unwrap()
+            .list()
+            .unwrap()
+            .is_empty()
+    );
+}
