@@ -57,6 +57,7 @@ pub(in crate::install) async fn replace(
             dependencies,
         },
     )?;
+    transaction.record.integration_targets = options.integrations.clone();
     #[cfg(windows)]
     let mut captured = None;
     let result = async {
@@ -88,13 +89,7 @@ pub(in crate::install) async fn replace(
             lifecycle::observe_hooks(&mut session, &old.record.name, observer);
             let phases = async {
                 let mut effective = None;
-                let mut environment = old
-                    .record
-                    .environment_target
-                    .as_ref()
-                    .map(|t| t.process_patch(&old.record.environment))
-                    .transpose()?
-                    .unwrap_or_default();
+                let mut environment = lifecycle::removal_environment(root, &old.record, options)?;
                 for phase in [HookPhase::PreUninstall, HookPhase::Uninstaller] {
                     if lifecycle::has_phase(
                         effective.as_ref().unwrap_or(&retained),
@@ -125,13 +120,7 @@ pub(in crate::install) async fn replace(
                 let manifest = effective.as_ref().unwrap_or(&retained);
                 if lifecycle::has_phase(manifest, options.architecture, HookPhase::PostUninstall) {
                     transaction.hook(HookPhase::PostUninstall, true)?;
-                    let environment = old
-                        .record
-                        .environment_target
-                        .as_ref()
-                        .map(|t| t.process_patch(&old.record.environment))
-                        .transpose()?
-                        .unwrap_or_default();
+                    let environment = lifecycle::removal_environment(root, &old.record, options)?;
                     let snapshot = session
                         .run(
                             HookPhase::PostUninstall,
@@ -188,8 +177,9 @@ pub(in crate::install) async fn replace(
             // Reflect removed old values in the new child without changing this process.
             if let Some(target) = &old.record.environment_target {
                 super::super::engine::inherit_environment_patch(
-                    &mut child_options,
+                    &mut child_options.environment,
                     &target.process_patch(&old.record.environment)?,
+                    &old.record.environment,
                 );
             }
             let mut session = lifecycle::start_session(
@@ -255,6 +245,7 @@ pub(in crate::install) async fn replace(
                 if let Some(target) = &transaction.record.environment_target {
                     target.apply(&transaction.record.environment)?;
                 }
+                super::super::integrations::publish(&transaction.record, &transaction.base)?;
                 super::super::persist::apply(
                     &payload,
                     &root.persist().join(&old.record.name),
@@ -267,7 +258,10 @@ pub(in crate::install) async fn replace(
                             HookPhase::PostInstall,
                             crate::PhaseContext {
                                 dir: current,
-                                environment: BTreeMap::new(),
+                                environment: lifecycle::module_environment(
+                                    &transaction.record,
+                                    options,
+                                ),
                             },
                         )
                         .await
@@ -299,6 +293,19 @@ pub(in crate::install) async fn replace(
                     return Err(error);
                 }
             };
+            session
+                .notes(crate::PhaseContext {
+                    dir: dunce::simplified(
+                        &root
+                            .apps()
+                            .join(&transaction.record.name)
+                            .join(super::super::state::CURRENT_DIR),
+                    )
+                    .to_owned(),
+                    environment: lifecycle::module_environment(&transaction.record, options),
+                })
+                .await
+                .map_err(|e| InstallError::PowerShell(Box::new(e)))?;
             let output = session
                 .shutdown()
                 .await
@@ -328,6 +335,10 @@ pub(in crate::install) async fn replace(
             BTreeMap::new(),
         )?;
         transaction.expose()?;
+        if let Some(target) = &transaction.record.environment_target {
+            target.apply(&transaction.record.environment)?;
+        }
+        super::super::integrations::publish(&transaction.record, &transaction.base)?;
         super::super::persist::apply(
             &transaction.base.join(super::super::state::PAYLOAD_DIR),
             &root.persist().join(&old.record.name),

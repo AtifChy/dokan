@@ -85,6 +85,11 @@ pub(super) fn requires_install_session(
         || manifest.manifest().installation.env_set.is_some()
         || manifest
             .manifest()
+            .notes
+            .as_ref()
+            .is_some_and(|notes| !notes.as_slice().is_empty())
+        || manifest
+            .manifest()
             .architecture
             .get(&architecture)
             .is_some_and(|fields| fields.env_set.is_some())
@@ -108,6 +113,7 @@ pub(super) fn validate_effective(
         || before.downloads != after.downloads
         || before.extraction != after.extraction
         || before.dependencies != after.dependencies
+        || original.manifest().cookie != effective.manifest().cookie
     {
         return Err(InstallError::InputState(
             "hook changed planned dependencies, downloads, extraction or version",
@@ -139,7 +145,14 @@ pub(super) fn validate_integrated(
     options: &InstallOptions,
 ) -> Result<(), InstallError> {
     validate_effective(before, after, options)?;
-    for field in ["bin", "env_set", "persist"] {
+    for field in [
+        "bin",
+        "env_set",
+        "env_add_path",
+        "shortcuts",
+        "psmodule",
+        "persist",
+    ] {
         if integration_field(before, options.architecture, field)
             != integration_field(after, options.architecture, field)
         {
@@ -203,7 +216,7 @@ pub(super) async fn start_session(
     cancel: &CancellationToken,
 ) -> Result<crate::PowerShellSession, InstallError> {
     let engine = options.powershell.as_ref().ok_or(InstallError::Options {
-        reason: "a PowerShell executable is required for hooks and env_set",
+        reason: "a PowerShell executable is required for hooks, env_set and notes",
     })?;
     let directory = if matches!(cmd, crate::HookOperation::Uninstall) {
         root.work()
@@ -249,6 +262,71 @@ fn hook_environment(
     Ok(result)
 }
 
+/// Keep module discovery available to post-install hooks and notes without changing the parent process.
+#[cfg(windows)]
+pub(super) fn module_environment(
+    record: &InstalledRecord,
+    options: &InstallOptions,
+) -> BTreeMap<String, Option<String>> {
+    let mut result = BTreeMap::new();
+    if let Some(module) = &record.module {
+        let name = "PSModulePath";
+        let original = options
+            .environment
+            .iter()
+            .find(|(key, _)| key.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        if let Some(parent) = module.path.parent() {
+            let mut value = dunce::simplified(parent).to_string_lossy().into_owned();
+            if !original.is_empty() {
+                value.push(';');
+                value.push_str(&original);
+            }
+            result.insert(name.to_owned(), Some(value));
+        }
+    }
+    result
+}
+
+/// Merge live owned path entries with caller search paths before and after native removal.
+#[cfg(windows)]
+pub(super) fn removal_environment(
+    root: &InstallStore,
+    record: &InstalledRecord,
+    options: &InstallOptions,
+) -> Result<BTreeMap<String, Option<String>>, InstallError> {
+    let mut patch = record
+        .environment_target
+        .as_ref()
+        .map(|target| target.process_patch(&record.environment))
+        .transpose()?
+        .unwrap_or_default();
+    if record
+        .environment
+        .iter()
+        .any(|change| !change.added.is_empty())
+    {
+        let mut environment = options.environment.clone();
+        super::engine::inherit_environment_patch(&mut environment, &patch, &record.environment);
+        let environment = hook_environment(root, &environment)?;
+        for change in record
+            .environment
+            .iter()
+            .filter(|change| !change.added.is_empty())
+        {
+            patch.insert(
+                change.name.clone(),
+                environment
+                    .iter()
+                    .find(|(name, _)| name.eq_ignore_ascii_case(&change.name))
+                    .map(|(_, value)| value.to_string_lossy().into_owned()),
+            );
+        }
+    }
+    Ok(patch)
+}
+
 /// Run pre-install and installer before native effects, then post-install before final commit.
 pub(super) async fn install(
     root: &InstallStore,
@@ -277,6 +355,7 @@ pub(super) async fn install(
         },
     )?;
     record.bucket = bucket;
+    record.integration_targets = options.integrations.clone();
     let result = async {
         #[cfg(windows)]
         if requires_install_session(original, options.architecture) {
@@ -353,7 +432,7 @@ pub(super) async fn install(
                             HookPhase::PostInstall,
                             crate::PhaseContext {
                                 dir: current,
-                                environment: BTreeMap::new(),
+                                environment: module_environment(&record, options),
                             },
                         )
                         .await
@@ -375,6 +454,20 @@ pub(super) async fn install(
                     return Err(error);
                 }
             };
+            session
+                .notes(crate::PhaseContext {
+                    dir: dunce::simplified(
+                        &root
+                            .path()
+                            .join(APPS_DIR)
+                            .join(&record.name)
+                            .join(super::state::CURRENT_DIR),
+                    )
+                    .to_owned(),
+                    environment: module_environment(&record, options),
+                })
+                .await
+                .map_err(|e| InstallError::PowerShell(Box::new(e)))?;
             let output = session
                 .shutdown()
                 .await
@@ -439,10 +532,7 @@ pub(super) async fn uninstall(
             observe_hooks(&mut session, package, observer);
             let phases = async {
                 let mut effective = None;
-                let mut environment = match &installed.record.environment_target {
-                    Some(target) => target.process_patch(&installed.record.environment)?,
-                    None => BTreeMap::new(),
-                };
+                let mut environment = removal_environment(root, &installed.record, options)?;
                 for phase in [HookPhase::PreUninstall, HookPhase::Uninstaller] {
                     if has_phase(
                         effective.as_ref().unwrap_or(&original),
@@ -470,10 +560,7 @@ pub(super) async fn uninstall(
                 root.remove_for_hooks(&installed.record)?;
                 let manifest = effective.as_ref().unwrap_or(&original);
                 if has_phase(manifest, options.architecture, HookPhase::PostUninstall) {
-                    let environment = match &installed.record.environment_target {
-                        Some(target) => target.process_patch(&installed.record.environment)?,
-                        None => BTreeMap::new(),
-                    };
+                    let environment = removal_environment(root, &installed.record, options)?;
                     let snapshot = session
                         .run(
                             HookPhase::PostUninstall,

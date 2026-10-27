@@ -1,9 +1,11 @@
 //! Portable installation with explicit dependency graphs and owned native commands.
+mod cookies;
 mod current;
 mod engine;
 mod environment;
 mod fs;
 mod graph;
+mod integrations;
 mod lifecycle;
 mod persist;
 mod progress;
@@ -15,6 +17,7 @@ pub use engine::{
 };
 pub use environment::{EnvironmentChange, UserEnvironment};
 pub use graph::{InstallBatchReport, InstallPackageOutcome, InstallPackageResult, InstallRequest};
+pub use integrations::{InstalledModule, InstalledShortcut, IntegrationTargets};
 pub use persist::{PersistKind, PersistMapping};
 pub use progress::{
     InstallPackageEvent, InstallPackageObserver, InstallPhase, InstallPhaseObserver,
@@ -28,6 +31,12 @@ pub use update::{
 
 #[derive(Debug, thiserror::Error)]
 pub enum StateError {
+    #[cfg(windows)]
+    #[error("cannot create shortcut: {source}")]
+    ShellLink {
+        #[source]
+        source: windows::core::Error,
+    },
     #[error("cannot {operation} '{}': {source}", dunce::simplified(path).display())]
     Io {
         operation: &'static str,

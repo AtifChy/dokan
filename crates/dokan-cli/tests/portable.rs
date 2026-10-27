@@ -36,6 +36,69 @@ fn success(output: Output) -> String {
     String::from_utf8(output.stdout).unwrap()
 }
 
+/// Redirect CLI profile destinations into an owned fixture and exercise supported recipe fields end to end.
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cli_installs_cookie_notes_and_shortcut_recipes_and_removes_owned_shortcuts() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/tool.exe", listener.local_addr().unwrap());
+    let requests = Arc::new(AtomicUsize::new(0));
+    let seen = requests.clone();
+    let app = axum::Router::new().fallback(move |request: axum::extract::Request| {
+        seen.fetch_add(1, Ordering::SeqCst);
+        assert_eq!(
+            request.headers().get("cookie").unwrap(),
+            "token=fixture-token"
+        );
+        async { b"inert shortcut target" }
+    });
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path().join("root");
+    let roaming = fixture.path().join("roaming");
+    let local = fixture.path().join("local");
+    let manifest = source(
+        fixture.path(),
+        "common",
+        json!({"version":"1", "url":url, "hash":hex::encode(sha2::Sha256::digest(b"inert shortcut target")), "cookie":{"token":"fixture-token"}, "shortcuts":[["tool.exe","Group/CLI Tool","--example"]], "notes":["installed=$app", "prefix=$dir", "", "last"]}),
+    );
+    let run = |action: &str, operand: &std::ffi::OsStr| {
+        Command::new(env!("CARGO_BIN_EXE_dokan"))
+            .args([
+                "--root".as_ref(),
+                root.as_os_str(),
+                action.as_ref(),
+                operand,
+            ])
+            .env("APPDATA", &roaming)
+            .env("LOCALAPPDATA", &local)
+            .env("NO_PROXY", "*")
+            .env_remove("HTTP_PROXY")
+            .env_remove("HTTPS_PROXY")
+            .env_remove("ALL_PROXY")
+            .env_remove("RUST_LOG")
+            .output()
+            .unwrap()
+    };
+    let output = success(run("install", manifest.as_os_str()));
+    assert!(output.contains("installed=common"), "{output}");
+    assert!(
+        output.contains("prefix=") && output.contains("\r\n\r\nlast"),
+        "{output}"
+    );
+    let shortcut =
+        roaming.join(r"Microsoft\Windows\Start Menu\Programs\Dokan Apps\Group\CLI Tool.lnk");
+    assert!(shortcut.is_file());
+    assert!(
+        !local.join("dokan/modules").exists(),
+        "a shortcut-only recipe must not initialize module storage"
+    );
+    success(run("uninstall", "common".as_ref()));
+    assert!(!shortcut.exists());
+    assert_eq!(requests.load(Ordering::SeqCst), 1);
+    server.abort();
+}
+
 /// Read fixture table cells without depending on column padding or border lengths.
 fn table_rows(output: &str) -> Vec<Vec<&str>> {
     assert!(output.starts_with('+') && !output.contains('\x1b') && !output.contains('\t'));
@@ -391,7 +454,7 @@ async fn cli_reports_recipe_blockers_by_operand_and_keeps_manifest_paths_in_debu
         &recipes,
         "bat",
         json!({
-            "version":"1", "url":url, "bin":"bat.exe",
+            "version":"1", "url":url, "bin":"bat.exe", "innosetup":true,
             "post_install":"throw 'private-hook'", "shortcuts":[["tool.exe", "Tool"]], "persist":["config", "themes"],
             "env_set":{"BAT_CONFIG_DIR":"$dir"}
         }),
@@ -416,7 +479,7 @@ async fn cli_reports_recipe_blockers_by_operand_and_keeps_manifest_paths_in_debu
         assert!(output.stdout.is_empty());
         assert_eq!(
             String::from_utf8(output.stderr).unwrap().trim(),
-            format!("{label}: unsupported features: shortcuts")
+            format!("{label}: unsupported features: innosetup")
         );
     }
     let output = cli(&[
@@ -433,8 +496,8 @@ async fn cli_reports_recipe_blockers_by_operand_and_keeps_manifest_paths_in_debu
             .lines()
             .collect::<Vec<_>>(),
         [
-            "bat: unsupported features: shortcuts",
-            "main/bat: unsupported features: shortcuts",
+            "bat: unsupported features: innosetup",
+            "main/bat: unsupported features: innosetup",
         ]
     );
     let output = Command::new(env!("CARGO_BIN_EXE_dokan"))

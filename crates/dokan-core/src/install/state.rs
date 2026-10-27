@@ -49,6 +49,12 @@ pub struct InstalledRecord {
     pub persistence: Vec<super::PersistMapping>,
     pub environment_target: Option<super::UserEnvironment>,
     pub environment: Vec<super::EnvironmentChange>,
+    #[serde(default)]
+    pub integration_targets: super::IntegrationTargets,
+    #[serde(default)]
+    pub shortcuts: Vec<super::InstalledShortcut>,
+    #[serde(default)]
+    pub module: Option<super::InstalledModule>,
     #[serde(flatten)]
     pub extensions: BTreeMap<String, serde_json::Value>,
     /// UTC time recorded before successful install/update commit intent. Recovery and reuse preserve it.
@@ -194,6 +200,7 @@ pub(super) fn validate_record(
         || !super::shims::validate(&record.shims)
         || !super::persist::valid(&record.persistence)
         || !super::environment::valid(&record.environment)
+        || !super::integrations::valid(record)
         || record
             .environment_target
             .as_ref()
@@ -442,6 +449,17 @@ impl InstallStore {
         let path = base.join(RECORD_FILE);
         let record: InstalledRecord = owned::json(&path, RECORD_LIMIT)?;
         validate_record(&record, expected, &path)?;
+        if record.module.as_ref().is_some_and(|module| {
+            module.target
+                != self
+                    .generation_path(expected, &record.generation)
+                    .join(PAYLOAD_DIR)
+        }) {
+            return Err(invalid(
+                &path,
+                "module target differs from its owning generation",
+            ));
+        }
         let manifest = owned::bytes(&base.join(MANIFEST_FILE), MANIFEST_LIMIT)?;
         if owned::digest(&manifest) != record.manifest_sha256 {
             return Err(invalid(&path, "installed manifest fingerprint mismatch"));
@@ -563,6 +581,7 @@ impl InstallStore {
                             if let Some(target) = &record.environment_target {
                                 target.remove(&record.environment)?;
                             }
+                            super::integrations::remove(&record)?;
                         }
                         super::shims::remove(
                             &self.shims(),
@@ -640,6 +659,7 @@ impl InstallStore {
                 if let Some(target) = &package.record.environment_target {
                     target.apply(&package.record.environment)?;
                 }
+                super::integrations::publish(&package.record, &selected)?;
                 checkpoint(Boundary::InstallEnvironmentApplied)?;
                 super::persist::apply(
                     &selected.join(PAYLOAD_DIR),
@@ -681,6 +701,7 @@ impl InstallStore {
                     if let Some(target) = &package.record.environment_target {
                         target.remove(&package.record.environment)?;
                     }
+                    super::integrations::remove(&package.record)?;
                     super::shims::remove(
                         &self.shims(),
                         &package.record.shims,
@@ -948,6 +969,9 @@ impl InstallStore {
             persistence: Vec::new(),
             environment_target: None,
             environment: Vec::new(),
+            integration_targets: super::IntegrationTargets::default(),
+            shortcuts: Vec::new(),
+            module: None,
             extensions: BTreeMap::new(),
             updated_at: None,
         };
@@ -1133,15 +1157,33 @@ impl InstallStore {
             owned::ensure_directory(&persist)?;
         }
         record.persistence = super::persist::prepare(manifest, &payload, &persist)?;
-        if !values.is_empty() && environment.is_none() {
+        let path_values = super::integrations::prepare(record, base, manifest, &current, &persist)?;
+        if (!values.is_empty() || path_values.values().any(|v| !v.is_empty()))
+            && environment.is_none()
+        {
             return Err(invalid(
                 Path::new("env_set"),
                 "environment target was not supplied",
             ));
         }
         if let Some(target) = environment
-            && !values.is_empty()
+            && (!values.is_empty() || path_values.values().any(|v| !v.is_empty()))
         {
+            let mut changes = target.prepare(values)?;
+            for (name, paths) in path_values {
+                if changes.iter().any(|c| c.name.eq_ignore_ascii_case(&name)) && !paths.is_empty() {
+                    return Err(invalid(
+                        Path::new(&name),
+                        "env_set conflicts with a path-list integration",
+                    ));
+                }
+                if let Some(change) = target.prepare_paths(&name, paths)? {
+                    changes.push(change);
+                }
+            }
+            if !super::environment::valid(&changes) {
+                return Err(invalid(base, "environment integration limits exceeded"));
+            }
             // Refuse overlapping installed owners rather than restoring a stale package value.
             for (count, entry) in fs::read_dir(self.apps())
                 .map_err(|e| error("inspect environment owners", &self.apps(), e))?
@@ -1168,11 +1210,12 @@ impl InstallStore {
                     .environment_target
                     .as_ref()
                     .is_some_and(|v| v.same_key(&target))
-                    && installed
-                        .record
-                        .environment
-                        .iter()
-                        .any(|c| values.keys().any(|k| k.eq_ignore_ascii_case(&c.name)))
+                    && installed.record.environment.iter().any(|c| {
+                        changes.iter().any(|change| {
+                            change.name.eq_ignore_ascii_case(&c.name)
+                                && (change.added.is_empty() || c.added.is_empty())
+                        })
+                    })
                 {
                     return Err(invalid(
                         Path::new("env_set"),
@@ -1180,7 +1223,7 @@ impl InstallStore {
                     ));
                 }
             }
-            record.environment = target.prepare(values)?;
+            record.environment = changes;
             record.environment_target = Some(target);
         }
         if record.shim_launcher_sha256.is_none() {
@@ -1259,6 +1302,7 @@ impl InstallStore {
         if let Some(target) = &record.environment_target {
             target.apply(&record.environment)?;
         }
+        super::integrations::publish(record, base)?;
         super::persist::apply(&payload, &persist, &record.persistence)?;
         Ok(())
     }

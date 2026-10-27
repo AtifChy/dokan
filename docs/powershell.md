@@ -2,8 +2,8 @@
 
 Status: managed subprocess supervision, explicit file invocation and a persistent
 hook session with a private control pipe and typed diagnostics are implemented.
-All six script phases, persistence and user env_set are connected to installation
-and removal. Native helper dispatch, live raw output events and native installer
+All six script phases, persistence, user env_set, recipe PATH additions, shortcuts,
+modules and expanded notes are connected to installation and removal. Native helper dispatch, live raw output events and native installer
 files/arguments remain pending.
 [TODO.md](../TODO.md) owns completion status and [PLAN.md](../PLAN.md) owns order.
 

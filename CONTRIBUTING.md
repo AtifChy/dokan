@@ -26,7 +26,7 @@ cargo clippy -p dokan-core --all-targets --locked --offline -- -D warnings
 cargo clippy --workspace --all-targets --locked --offline -- -D warnings
 ```
 
-The current checkout has 473 passing tests on Windows (2026-10-27), including
+The current checkout has 482 passing tests on Windows (2026-10-27), including
 local sources, dependency graphs, digests, download filenames, verification
 policy, concurrent loopback downloads, checked caching, ZIP staging and the
 combined pipeline and core bucket lifecycle/storage. Layout tests assert the
@@ -64,6 +64,10 @@ and directories, conditional registry undo, failed hooks, late cancellation and 
 Abrupt-exit fixtures cover reversible post-install and both removal boundaries,
 without replaying scripts or purging data after a failed post-uninstall.
 Registry tests use private HKCU test keys and never HKCU/Environment.
+Common-integration regressions cover cookie redirects, notes on both PowerShell
+engines, shortcut properties, module imports, individual PATH ownership, foreign
+edits, update rollback and field removal, and real abrupt-exit native cleanup.
+The binary shortcut test redirects APPDATA/LOCALAPPDATA into owned temporary paths.
 Installation reporting tests check exact unsupported fields, architecture fallback,
 original operand labels, debug-only source paths and zero requests for rejected recipes.
 The CLI native workflow builds a ZIP fixture and runs it through both installed

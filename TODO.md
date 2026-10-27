@@ -84,18 +84,18 @@ work. it is not implied by the parsing checkboxes above.
 | --- | --- | --- |
 | `version`, `description`, `homepage`, `license` | Typed metadata and bounded update comparison. normalized report | Broader source selection, homepage action |
 | `$schema`, `##`, `_comment` | Typed source data | No execution expected. optional editing/validation tools |
-| `cookie` | String-valued source map | Request handling and exact supported value policy |
+| `cookie` | String-valued source map and validated cookie-pair request headers | Broader value forms beyond unquoted ASCII cookie-octets |
 | `url`, `hash` | Parsed sources, digests, bounded transfers and checked-only caching | Broader sources/names and CLI transfer execution |
 | `architecture` | Typed branches and inspection fallback | Host detection, explicit selection, emulation/fallback policy |
 | `depends`, `suggest` | Install/update closure execution, installed source/architecture reuse and removal protection. suggestion groups | Hold reconciliation, implicit helpers, suggestion presentation |
 | `bin` | Binary paths, aliases, argument strings | Owned native EXE/COM aliases and fixed arguments implemented. Script/external targets pending |
 | `persist` | File hard links, directory junctions, saved-data precedence, updates and uninstall/purge | Reset |
-| `env_add_path`, `env_set` | User env_set expansion, registry ownership and conditional undo | PATH and global environment integration |
+| `env_add_path`, `env_set` | User env_set expansion, individually owned PATH entries and conditional registry undo | Global environment integration |
 | `extract_dir`, `extract_to`, `innosetup` | Effective inputs and bounded classic ZIP staging | ZIP64, broader backends and installation wiring |
 | `installer`, `uninstaller` | Script-only installation/removal with retained Scoop scope | Native files/arguments, substitutions and native exit handling |
 | `pre_install`, `post_install`, `pre_uninstall`, `post_uninstall` | Ordered execution with native integrations, stored context and interruption recovery | Native helper dispatch and broader compatibility coverage |
-| `shortcuts`, `psmodule` | Typed definitions | Shortcut and module integration/removal |
-| `notes` | Ordered literal text | Installation-time expansion/display |
+| `shortcuts`, `psmodule` | CLI user destinations, owned shell-link files and module junctions, per-package PSModulePath entries | Global integration policy |
+| `notes` | Ordered literal text and installation-time PowerShell expansion through captured output | Broader compatibility fixtures |
 | `checkver`, `autoupdate` | Typed rules/templates | Release discovery, extraction, evaluation, recipe generation |
 
 ### Remaining schema/conformance decisions
@@ -189,7 +189,8 @@ work. it is not implied by the parsing checkboxes above.
 - [x] Stream response bytes with bounded file/request/hostname concurrency and body-byte budgets.
 - [x] Use one global limit for single-request downloads, with independent per-host limits.
 - [x] Handle manual redirects, explicit request headers, system/disabled proxies, and token cancellation.
-- [ ] Map manifest cookies and CLI/config inputs into request headers and transfer options.
+- [x] Map validated manifest cookies into explicit request headers, retain same-origin redirects and drop them across origins without a cookie jar.
+- [ ] Map remaining CLI/config inputs into request headers and transfer options.
 - [x] Validate selected HTTP(S) URLs and ASCII download names during planning.
 - [x] Validate redirect schemes/credentials/downgrades and keep the original planned filename.
 - [x] Write only unique temporary files in an existing caller-owned directory. reject unsolicited ranges/encodings.
@@ -284,8 +285,12 @@ work. it is not implied by the parsing checkboxes above.
 - [ ] Add shim command listing/resolution, conflict backup/restore and script wrapper support.
 - [x] Implement persistent file/directory mappings, saved-data precedence, backups and uninstall/purge.
 - [x] Expand user env_set in PowerShell scope and apply/remove registry values with conditional ownership undo.
-- [ ] Apply/remove PATH and global environment integration.
-- [ ] Create/remove Start Menu shortcuts and PowerShell module integration.
+- [x] Apply/remove user recipe PATH entries with individual ownership, preserving preexisting paths, other packages and later edits.
+- [ ] Add global environment integration.
+- [x] Create/remove owned shortcut files in an explicit Start Menu directory and module junctions in an explicit module directory, with per-package PSModulePath ownership.
+- [x] Capture expanded notes after post-install in the retained PowerShell scope for both installation and update.
+- [x] Test common integrations through replacement, late-hook rollback, field removal, foreign edits, pre-download conflicts and abrupt-exit install recovery.
+- [x] Apply CLI user shortcut/module destination selection, lazy directory creation and updated help. See [common recipe integrations](docs/common-recipe-integrations.md).
 - [x] Implement and test the documented Scoop variable, scope and basic helper subset against pinned upstream functions.
 - [ ] Dispatch mutating Scoop helpers through journaled native integration operations.
 - [x] Execute pre_install after extraction and validate effective changes before native integrations.
@@ -391,7 +396,7 @@ implemented, while release-discovery execution is not an installation prerequisi
 - [x] Streaming vectors, chunk boundaries, mismatch, read failure, bypass, and size-limit regressions.
 - [x] Workspace strict Clippy and formatting passed on 2026-10-26.
 - [x] Concurrent transfer limits, fairness, redirects, local failures, retention, and temporary ownership regressions.
-- [x] Most recent active workspace test run: 435 passing tests on Windows, including explicit dependency execution/reuse, reverse-dependency protection, child hook commands/environment, graph failure isolation, precise installation rejections, readable paths, shared-root ownership, native shims/current-link recovery, CLI workflows, structured diagnostics and PowerShell compatibility, 2026-10-26.
+- [x] Most recent active workspace test run: 482 passing tests on Windows, including dependency execution/reuse, package updates, graph failure isolation, native shims/current-link recovery, common recipe integrations, individual PATH ownership, foreign edits, rollback and abrupt-exit cleanup, CLI workflows, structured diagnostics and both PowerShell engines, 2026-10-27. Workspace strict Clippy, formatting and minimum Rust 1.90.0 all-target checks also pass.
 - [x] Apply CLI discovery/portable workflows and keep future CLI additions guide-based.
 - [x] Apply dependency-aware installation to the active CLI with unique dependency rows, reuse reporting, accurate new-install counts and per-request failure status.
 - [x] Test chains/diamonds, source conflicts, cycles, limits, retained dependency reuse, cancellation, offline caches, child PATH/environment, hook mutation rejection, removal protection and generation/crash recovery.

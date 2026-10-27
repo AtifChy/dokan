@@ -486,6 +486,48 @@ impl PowerShellSession {
         }
     }
 
+    /// Expand notes in the retained recipe scope and capture their authored line breaks in stdout.
+    pub async fn notes(&mut self, context: PhaseContext) -> Result<(), PowerShellSessionError> {
+        if self.closed {
+            return Err(self.error(SessionFailure::Closed));
+        }
+        self.closed = true;
+        let mut cancellation = CancelOnDrop(Some(self.cancel.clone()));
+        let deadline = Instant::now() + self.phase_timeout;
+        let result = async {
+            if !context.dir.is_absolute()
+                || context.environment.iter().any(|(key, value)| {
+                    key.is_empty()
+                        || key.contains(['=', '\0'])
+                        || value.as_ref().is_some_and(|v| v.contains('\0'))
+                })
+            {
+                return Err(SessionFailure::Options(
+                    "notes paths and environment entries are invalid",
+                ));
+            }
+            write_json(self.workspace.path().join(PHASE_FILE), &context).await?;
+            self.id += 1;
+            match self
+                .exchange(&protocol::Request::Notes { id: self.id }, deadline, None)
+                .await?
+            {
+                protocol::Response::Complete { id } if id == self.id => Ok(()),
+                protocol::Response::Failed { error, .. } => Err(SessionFailure::Script(error)),
+                _ => Err(SessionFailure::Protocol("unexpected notes response")),
+            }
+        }
+        .await;
+        cancellation.0 = None;
+        match result {
+            Ok(()) => {
+                self.closed = false;
+                Ok(())
+            }
+            Err(error) => Err(self.fail(error).await),
+        }
+    }
+
     /// Send shutdown and require both acknowledgment and a successful worker exit.
     pub async fn shutdown(mut self) -> Result<ProcessOutput, PowerShellSessionError> {
         if self.closed {

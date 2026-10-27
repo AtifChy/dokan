@@ -116,7 +116,7 @@ function Invoke-DokanOperation($DokanContext, $DokanSource) {
                 id = $DokanRequest.id }
             return
         }
-        if ($DokanRequest.type -notin @('run', 'environment')) { throw 'Unexpected control request' }
+        if ($DokanRequest.type -notin @('run', 'environment', 'notes')) { throw 'Unexpected control request' }
         $DokanPhase = [IO.File]::ReadAllText((Join-Path $script:DokanRoot 'phase.json'), $script:DokanUtf8) | ConvertFrom-Json -ErrorAction Stop
         $dir = $DokanPhase.dir
         foreach ($DokanProperty in $DokanPhase.environment.PSObject.Properties) {
@@ -124,7 +124,19 @@ function Invoke-DokanOperation($DokanContext, $DokanSource) {
         }
         $script:DokanActiveId = $DokanRequest.id
         try {
+            if ($DokanRequest.type -eq 'notes') {
+                if ($manifest.notes) {
+                    Write-Output $ExecutionContext.InvokeCommand.ExpandString(($manifest.notes -join "`r`n"))
+                }
+                Write-DokanFrame @{ type = 'complete'
+                    id = $DokanRequest.id }
+                continue
+            }
             if ($DokanRequest.type -eq 'environment') {
+                $DokanPaths = @(arch_specific 'env_add_path' $manifest $architecture)
+                foreach ($DokanPath in @($DokanPaths | Where-Object { $null -ne $_ })) {
+                    $env:PATH = [IO.Path]::Combine($dir, [string] $DokanPath) + ';' + $env:PATH
+                }
                 $DokanEnvironment = @{}
                 $DokanValues = arch_specific 'env_set' $manifest $architecture
                 if ($null -ne $DokanValues) {

@@ -219,8 +219,9 @@ Terminal failures retain that metadata even if display events are dropped.
 PowerShell owns helper console formatting and stream behavior. Typed events
 supply Rust diagnostic metadata. Custom Rust rendering is deferred until an
 installation lifecycle caller exists.
-All six script phases, persistence and user env_set are connected to installation
-and removal. Live raw events, native helper dispatch and native installer files
+All six script phases, persistence, user env_set, owned recipe PATH entries,
+shortcuts, modules and expanded notes are connected to installation and removal.
+The CLI supplies per-user destinations. Live raw events, native helper dispatch and native installer files
 remain pending.
 
 Implement in reviewable slices:
@@ -230,8 +231,9 @@ Implement in reviewable slices:
 3. Stable generations, current links, the operation lease and pre-install phase
    recovery are implemented. All script phases now use explicit recovery boundaries.
 4. Native EXE/COM shims and owned aliases/arguments are implemented in a separate
-   launcher crate. Persistence and user env_set are implemented. Continue with PATH, shortcuts and
-   modules, followed by helper dispatch and retained bucket execution assets.
+   launcher crate. Persistence, user env_set, PATH entries, shortcuts and modules
+   are implemented with ownership-aware removal. Continue with helper dispatch
+   and retained bucket execution assets.
 5. Script-only installer/uninstaller and post-install/removal hooks are connected.
    Continue with native installer files, helper dispatch and broader integration fixtures.
 

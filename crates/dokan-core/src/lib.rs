@@ -44,11 +44,11 @@ pub use error::Error;
 pub use install::{
     EnvironmentChange, InstallBatchReport, InstallError, InstallOptions, InstallPackageEvent,
     InstallPackageObserver, InstallPackageOutcome, InstallPackageResult, InstallPhase,
-    InstallPhaseObserver, InstallRecipe, InstallRequest, InstallStore, InstalledPackage,
-    InstalledRecord, InstalledShim, PackageInstallResult, PersistKind, PersistMapping,
-    PortableInstaller, SHIM_CONFIG_LIMIT, SHIM_LAUNCHER_FILE, ShimConfig, StateError,
-    UpdateBatchReport, UpdateOptions, UpdatePackageOutcome, UpdatePackageResult, UpdateRequest,
-    UpdateSkipReason, UserEnvironment,
+    InstallPhaseObserver, InstallRecipe, InstallRequest, InstallStore, InstalledModule,
+    InstalledPackage, InstalledRecord, InstalledShim, InstalledShortcut, IntegrationTargets,
+    PackageInstallResult, PersistKind, PersistMapping, PortableInstaller, SHIM_CONFIG_LIMIT,
+    SHIM_LAUNCHER_FILE, ShimConfig, StateError, UpdateBatchReport, UpdateOptions,
+    UpdatePackageOutcome, UpdatePackageResult, UpdateRequest, UpdateSkipReason, UserEnvironment,
 };
 pub use manifest::{
     Architecture, DownloadInfo, InstallationInfo, LoadedManifest, MAX_MANIFEST_BYTES, Manifest,

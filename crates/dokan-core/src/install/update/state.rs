@@ -171,6 +171,7 @@ impl Transaction {
             });
         }
         root.check_dependencies(context.dependencies, old.record.architecture)?;
+        super::super::integrations::verify_owned(&old.record)?;
         shims::verify_owned(
             &root.shims(),
             &old.record.shims,
@@ -290,6 +291,7 @@ impl Transaction {
         self.phase(Phase::Deactivating)?;
         let _writer = self.root.lock()?;
         let old = &self.journal.old;
+        super::super::integrations::remove(old)?;
         shims::remove(
             &self.root.shims(),
             &old.shims,
@@ -402,9 +404,12 @@ fn validate_journal(j: &Journal, path: &Path) -> Result<(), StateError> {
         || !state::generation(&j.generation)
         || j.generation == j.old.generation
         || !super::super::environment::valid(&j.owned_environment)
-        || j.owned_environment
-            .iter()
-            .any(|c| !j.old.environment.contains(c))
+        || j.owned_environment.iter().any(|c| {
+            !j.old
+                .environment
+                .iter()
+                .any(|original| c.retained_from(original))
+        })
         || j.foreign_environment.len() > 64
         || j.foreign_environment
             .iter()
@@ -580,6 +585,7 @@ fn settle(root: &InstallStore, j: &Journal) -> Result<(), StateError> {
         if let Some(target) = &package.record.environment_target {
             target.apply(&package.record.environment)?;
         }
+        super::super::integrations::publish(&package.record, &new)?;
         persist::apply(
             &new.join(PAYLOAD_DIR),
             &root.persist().join(&j.old.name),
@@ -600,6 +606,7 @@ fn settle(root: &InstallStore, j: &Journal) -> Result<(), StateError> {
             if let Some(target) = &record.environment_target {
                 target.remove(&record.environment)?;
             }
+            super::super::integrations::remove(&record)?;
             shims::remove(
                 &root.shims(),
                 &record.shims,
@@ -615,6 +622,7 @@ fn settle(root: &InstallStore, j: &Journal) -> Result<(), StateError> {
         restore_program(root, j)?;
         publish_current(root, &j.old)?;
         let old = root.generation_path(&j.old.name, &j.old.generation);
+        super::super::integrations::publish(&j.old, &old)?;
         shims::publish(
             &root.shims(),
             &old,

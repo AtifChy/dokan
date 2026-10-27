@@ -82,6 +82,431 @@ fn zip() -> Vec<u8> {
     writer.finish().unwrap().into_inner()
 }
 
+/// Send cookies only to the original origin and reject malformed values without contacting a server.
+#[tokio::test]
+async fn recipe_cookies_follow_same_origin_redirects_and_drop_across_origins() {
+    use axum::{
+        http::{StatusCode, header},
+        response::IntoResponse,
+    };
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let other = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let other_url = format!("http://{}/end.txt", other.local_addr().unwrap());
+    let observed = seen.clone();
+    let router = axum::Router::new().fallback(move |request: axum::extract::Request| {
+        observed
+            .lock()
+            .unwrap()
+            .push(("other", request.headers().get(header::COOKIE).cloned()));
+        async { "abc" }
+    });
+    let other_server = tokio::spawn(async move { axum::serve(other, router).await.unwrap() });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let observed = seen.clone();
+    let router = axum::Router::new().fallback(move |request: axum::extract::Request| {
+        observed
+            .lock()
+            .unwrap()
+            .push(("original", request.headers().get(header::COOKIE).cloned()));
+        let location = if request.uri().path() == "/start.txt" {
+            "/same.txt".to_owned()
+        } else {
+            other_url.clone()
+        };
+        async { (StatusCode::FOUND, [(header::LOCATION, location)]).into_response() }
+    });
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let fixture = tempfile::tempdir().unwrap();
+    let root = InstallStore::initialize(&fixture.path().join("root")).unwrap();
+    let source = manifest(
+        fixture.path(),
+        "cookies",
+        json!({"version":"1", "url":format!("{url}/start.txt"), "hash":hash(b"abc"), "cookie":{"token":"private-token", "empty":""}}),
+    );
+    let installed = installer(CacheMode::Bypass)
+        .install(&root, vec![source], &CancellationToken::new())
+        .await
+        .unwrap()
+        .pop()
+        .unwrap()
+        .result
+        .unwrap();
+    assert_eq!(
+        fs::read(installed.prefix.join("start.txt")).unwrap(),
+        b"abc"
+    );
+    let requests = seen.lock().unwrap().clone();
+    assert_eq!(requests.len(), 3);
+    assert_eq!(
+        requests[0].1.as_ref().unwrap(),
+        "empty=; token=private-token"
+    );
+    assert_eq!(requests[0].1, requests[1].1);
+    assert!(requests[2].1.is_none());
+    for cookie in [
+        json!({"token":"bad;injected=yes"}),
+        json!({"bad name":"secret"}),
+        json!({"token":"secret\r\nX-Test: yes"}),
+    ] {
+        let source = manifest(
+            fixture.path(),
+            "invalidcookies",
+            json!({"version":"1", "url":format!("{url}/start.txt"), "cookie":cookie}),
+        );
+        let error = installer(CacheMode::Bypass)
+            .install(&root, vec![source], &CancellationToken::new())
+            .await
+            .unwrap()
+            .pop()
+            .unwrap()
+            .result
+            .unwrap_err();
+        assert!(matches!(error, InstallError::Options { .. }));
+        assert!(!error.to_string().contains("secret"));
+    }
+    assert_eq!(seen.lock().unwrap().len(), 3);
+    server.abort();
+    other_server.abort();
+}
+
+/// Supported path additions remain independent of another package and later registry edits.
+#[cfg(windows)]
+#[tokio::test]
+async fn path_entries_have_individual_owners_and_preserve_foreign_edits() {
+    let archive = zip();
+    let server = Server::start(archive.clone()).await;
+    let fixture = tempfile::tempdir().unwrap();
+    let registry = RegistryFixture::new(fixture.path());
+    let key = registry.open();
+    key.set_value("PATH", &"C:\\Original").unwrap();
+    let root = InstallStore::initialize(&fixture.path().join("root")).unwrap();
+    let mut options = InstallOptions::new(Architecture::X64);
+    options.downloads.proxy = ProxyPolicy::Disabled;
+    options.user_environment = Some(registry.target());
+    let mut runner = PortableInstaller::new(options).unwrap();
+    let sources = ["first", "second"].map(|name| manifest(fixture.path(), name, json!({"version":"1", "url":server.url("/app.zip"), "hash":hash(&archive), "extract_dir":"release", "env_add_path":".", "architecture":{"64bit":{"env_add_path":["."]}, "32bit":{"env_add_path":"missing"}}}))).to_vec();
+    let installed = runner
+        .install(&root, sources, &CancellationToken::new())
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|r| r.result.unwrap())
+        .collect::<Vec<_>>();
+    let first = dunce::simplified(&installed[0].prefix)
+        .to_string_lossy()
+        .into_owned();
+    let second = dunce::simplified(&installed[1].prefix)
+        .to_string_lossy()
+        .into_owned();
+    let path: String = key.get_value("PATH").unwrap();
+    assert!(path.contains(&first) && path.contains(&second));
+    key.set_value("PATH", &format!("{path};C:\\Foreign"))
+        .unwrap();
+    root.uninstall("first").unwrap();
+    let path: String = key.get_value("PATH").unwrap();
+    assert!(!path.contains(&first));
+    assert!(path.contains(&second) && path.contains("C:\\Foreign"));
+    root.uninstall("second").unwrap();
+    assert_eq!(
+        key.get_value::<String, _>("PATH").unwrap(),
+        "C:\\Original;C:\\Foreign"
+    );
+}
+
+/// Install common native integrations before post-install and expand notes in the same retained scope.
+#[cfg(windows)]
+#[tokio::test]
+async fn notes_shortcuts_and_modules_install_and_remove_with_owned_state() {
+    let archive = zip();
+    let server = Server::start(archive.clone()).await;
+    for engine in powershell_engines() {
+        let fixture = tempfile::tempdir().unwrap();
+        let registry = RegistryFixture::new(fixture.path());
+        let root = InstallStore::initialize(&fixture.path().join("root")).unwrap();
+        let shortcuts = fixture.path().join("shortcuts");
+        let modules = fixture.path().join("modules");
+        fs::create_dir(&shortcuts).unwrap();
+        let source = manifest(
+            fixture.path(),
+            "common",
+            json!({"version":"1", "url":server.url("/app.zip"), "hash":hash(&archive), "extract_dir":"release",
+            "shortcuts":[["missing.exe", "Unselected root"]],
+            "architecture":{"64bit":{"shortcuts":[["tool.exe", "Group/Tool", "--root \"$dir\" --saved \"$persist_dir\"", "tool.exe"]]}},
+            "psmodule":{"name":"DokanFixture"}, "env_add_path":".",
+            "pre_install":"Set-Content -LiteralPath \"$dir/DokanFixture.psm1\" -Value \"function Get-DokanFixture { 'fixture-ok' }\"",
+            "post_install":["Import-Module DokanFixture -Force -ErrorAction Stop", "if ((Get-DokanFixture) -ne 'fixture-ok') { throw 'module unavailable' }", "$shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut($env:DOKAN_TEST_SHORTCUT)", "if ($shortcut.TargetPath -ne \"$dir\\tool.exe\" -or $shortcut.WorkingDirectory -ne $dir) { throw 'shortcut paths differ' }", "if ($shortcut.Arguments -ne ('--root \"' + $dir + '\" --saved \"' + $persist_dir + '\"')) { throw 'shortcut arguments differ' }", "if ($shortcut.IconLocation -ne \"$dir\\tool.exe,0\") { throw 'shortcut icon differs' }", "$script:note_value = 'retained'"],
+            "notes":["package=$app value=$note_value", "prefix=$dir", "literal blank follows", "", "last"],
+            "post_uninstall":["if (($env:PATH -split ';') -notcontains 'C:\\DokanFixtureCaller') { throw 'caller PATH lost' }", "if (($env:PSModulePath -split ';') -notcontains 'C:\\DokanFixtureModules') { throw 'caller PSModulePath lost' }", "if (($env:PATH -split ';') -contains $env:DOKAN_TEST_INSTALLED_PREFIX) { throw 'removed PATH retained' }"]}),
+        );
+        let mut options = hook_options(&engine, &registry);
+        for (name, value) in &mut options.environment {
+            if name.eq_ignore_ascii_case("PATH") {
+                value.push(";C:\\DokanFixtureCaller");
+            }
+        }
+        options
+            .environment
+            .retain(|(name, _)| !name.eq_ignore_ascii_case("PSModulePath"));
+        options
+            .environment
+            .push(("PSModulePath".into(), "C:\\DokanFixtureModules".into()));
+        options.environment.push((
+            "DOKAN_TEST_INSTALLED_PREFIX".into(),
+            dunce::simplified(&root.path().join("apps/common/current"))
+                .as_os_str()
+                .to_owned(),
+        ));
+        options.environment.push((
+            "DOKAN_TEST_SHORTCUT".into(),
+            shortcuts.join("Group/Tool.lnk").into_os_string(),
+        ));
+        options.integrations = dokan_core::IntegrationTargets {
+            shortcuts: Some(shortcuts.clone()),
+            modules: Some(modules.clone()),
+        };
+        let mut runner = PortableInstaller::new(options).unwrap();
+        let installed = runner
+            .install(&root, vec![source], &CancellationToken::new())
+            .await
+            .unwrap()
+            .pop()
+            .unwrap()
+            .result
+            .unwrap();
+        let output =
+            String::from_utf8_lossy(&installed.script_output.as_ref().unwrap().stdout.tail);
+        assert!(output.contains("package=common value=retained"), "{output}");
+        assert!(output.contains(&format!(
+            "prefix={}",
+            dunce::simplified(&installed.prefix).display()
+        )));
+        assert!(output.contains("literal blank follows\r\n\r\nlast"));
+        let shortcut = shortcuts.join("Group/Tool.lnk");
+        assert!(fs::metadata(&shortcut).unwrap().len() > 0);
+        assert_eq!(
+            fs::read(modules.join("common/DokanFixture/tool.exe")).unwrap(),
+            b"inert portable payload"
+        );
+        assert_eq!(installed.record.shortcuts.len(), 1);
+        assert!(installed.record.module.is_some());
+        runner
+            .uninstall(&root, "common", false, &CancellationToken::new())
+            .await
+            .unwrap();
+        assert!(!shortcut.exists());
+        assert!(fs::symlink_metadata(modules.join("common/DokanFixture")).is_err());
+        assert!(registry.open().get_value::<String, _>("PATH").is_err());
+        assert!(
+            registry
+                .open()
+                .get_value::<String, _>("PSModulePath")
+                .is_err()
+        );
+    }
+}
+
+/// Preserve user-replaced shortcut contents and module directories while removing recorded PATH entries.
+#[cfg(windows)]
+#[tokio::test]
+async fn uninstall_preserves_replaced_shortcuts_and_modules() {
+    let archive = zip();
+    let server = Server::start(archive.clone()).await;
+    let fixture = tempfile::tempdir().unwrap();
+    let registry = RegistryFixture::new(fixture.path());
+    let root = InstallStore::initialize(&fixture.path().join("root")).unwrap();
+    let shortcuts = fixture.path().join("shortcuts");
+    let modules = fixture.path().join("modules");
+    fs::create_dir(&shortcuts).unwrap();
+    fs::create_dir(&modules).unwrap();
+    let source = manifest(
+        fixture.path(),
+        "owned",
+        json!({"version":"1", "url":server.url("/app.zip"), "hash":hash(&archive), "extract_dir":"release", "shortcuts":[["tool.exe", "Tool"]], "psmodule":{"name":"Fixture"}}),
+    );
+    let mut options = InstallOptions::new(Architecture::X64);
+    options.downloads.proxy = ProxyPolicy::Disabled;
+    options.user_environment = Some(registry.target());
+    options.integrations = dokan_core::IntegrationTargets {
+        shortcuts: Some(shortcuts.clone()),
+        modules: Some(modules.clone()),
+    };
+    PortableInstaller::new(options)
+        .unwrap()
+        .install(&root, vec![source], &CancellationToken::new())
+        .await
+        .unwrap()
+        .pop()
+        .unwrap()
+        .result
+        .unwrap();
+    let shortcut = shortcuts.join("Tool.lnk");
+    fs::write(&shortcut, b"foreign shortcut").unwrap();
+    let module = modules.join("owned/Fixture");
+    junction::delete(&module).unwrap();
+    fs::remove_dir(&module).unwrap();
+    fs::create_dir(&module).unwrap();
+    fs::write(module.join("foreign.txt"), b"keep").unwrap();
+    root.uninstall("owned").unwrap();
+    assert_eq!(fs::read(&shortcut).unwrap(), b"foreign shortcut");
+    assert_eq!(fs::read(module.join("foreign.txt")).unwrap(), b"keep");
+    assert!(root.list().unwrap().is_empty());
+}
+
+/// Replacement either commits the new integrations or restores all owned old effects after a late failure.
+#[cfg(windows)]
+#[tokio::test]
+async fn common_integrations_update_rollback_and_removed_fields_restore_ownership() {
+    let archive = zip();
+    let server = Server::start(archive.clone()).await;
+    let engine = powershell_engines().remove(0);
+    for fail in [true, false] {
+        let fixture = tempfile::tempdir().unwrap();
+        let registry = RegistryFixture::new(fixture.path());
+        let root = InstallStore::initialize(&fixture.path().join("root")).unwrap();
+        let shortcuts = fixture.path().join("shortcuts");
+        let modules = fixture.path().join("modules");
+        fs::create_dir(&shortcuts).unwrap();
+        fs::create_dir(&modules).unwrap();
+        let source = manifest(
+            fixture.path(),
+            "updated",
+            json!({"version":"1", "url":server.url("/app.zip"), "hash":hash(&archive), "extract_dir":"release", "shortcuts":[["tool.exe", "OldTool"]], "psmodule":{"name":"OldFixture"}, "env_add_path":"."}),
+        );
+        let mut options = hook_options(&engine, &registry);
+        options.integrations = dokan_core::IntegrationTargets {
+            shortcuts: Some(shortcuts.clone()),
+            modules: Some(modules.clone()),
+        };
+        let mut runner = PortableInstaller::new(options).unwrap();
+        let old = runner
+            .install(&root, vec![source.clone()], &CancellationToken::new())
+            .await
+            .unwrap()
+            .pop()
+            .unwrap()
+            .result
+            .unwrap();
+        let old_shortcut = fs::read(shortcuts.join("OldTool.lnk")).unwrap();
+        manifest(
+            fixture.path(),
+            "updated",
+            json!({"version":"2", "url":server.url("/app.zip"), "hash":hash(&archive), "extract_dir":"release", "shortcuts":[["tool.exe", "NewTool"]], "psmodule":{"name":"NewFixture"}, "env_add_path":"next", "pre_install":"New-Item -ItemType Directory -Path \"$dir/next\" | Out-Null", "post_install":if fail { "throw 'late failure'" } else { "Write-Output 'new generation'" }, "notes":"updated=$app"}),
+        );
+        let report = runner
+            .update_requests(
+                &root,
+                dokan_core::LocalRepository::new(),
+                vec![dokan_core::UpdateRequest::All],
+                dokan_core::UpdateOptions::default(),
+                &CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(report.failed_requests(), usize::from(fail), "{report:?}");
+        let active = root.find("updated").unwrap().unwrap();
+        assert_eq!(active.record.version, if fail { "1" } else { "2" });
+        assert_eq!(shortcuts.join("OldTool.lnk").exists(), fail);
+        assert_eq!(shortcuts.join("NewTool.lnk").exists(), !fail);
+        assert_eq!(modules.join("updated/OldFixture").exists(), fail);
+        assert_eq!(modules.join("updated/NewFixture").exists(), !fail);
+        if fail {
+            assert_eq!(active.record, old.record);
+            assert_eq!(
+                fs::read(shortcuts.join("OldTool.lnk")).unwrap(),
+                old_shortcut
+            );
+        }
+        let path: String = registry.open().get_value("PATH").unwrap();
+        assert_eq!(path.ends_with("next"), !fail);
+        manifest(
+            fixture.path(),
+            "updated",
+            json!({"version":"3", "url":server.url("/app.zip"), "hash":hash(&archive), "extract_dir":"release"}),
+        );
+        let report = runner
+            .update_requests(
+                &root,
+                dokan_core::LocalRepository::new(),
+                vec![dokan_core::UpdateRequest::All],
+                dokan_core::UpdateOptions::default(),
+                &CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(report.updated_count(), 1, "{report:?}");
+        assert!(!shortcuts.join("OldTool.lnk").exists() && !shortcuts.join("NewTool.lnk").exists());
+        assert!(
+            !modules.join("updated/OldFixture").exists()
+                && !modules.join("updated/NewFixture").exists()
+        );
+        assert!(registry.open().get_value::<String, _>("PATH").is_err());
+        assert!(
+            registry
+                .open()
+                .get_value::<String, _>("PSModulePath")
+                .is_err()
+        );
+    }
+}
+
+/// Malformed native integrations and destination conflicts must fail before downloading.
+#[cfg(windows)]
+#[tokio::test]
+async fn common_integration_validation_and_conflicts_precede_downloads() {
+    let server = Server::start(Vec::new()).await;
+    let fixture = tempfile::tempdir().unwrap();
+    let registry = RegistryFixture::new(fixture.path());
+    let root = InstallStore::initialize(&fixture.path().join("root")).unwrap();
+    let shortcuts = fixture.path().join("shortcuts");
+    let modules = fixture.path().join("modules");
+    fs::create_dir(&shortcuts).unwrap();
+    fs::create_dir(&modules).unwrap();
+    fs::write(shortcuts.join("Existing.lnk"), b"foreign").unwrap();
+    let mut options = InstallOptions::new(Architecture::X64);
+    options.downloads.proxy = ProxyPolicy::Disabled;
+    options.user_environment = Some(registry.target());
+    options.integrations = dokan_core::IntegrationTargets {
+        shortcuts: Some(shortcuts.clone()),
+        modules: Some(modules),
+    };
+    let mut runner = PortableInstaller::new(options).unwrap();
+    for fields in [
+        json!({"env_add_path":"../outside"}),
+        json!({"env_add_path":".", "env_set":{"path":"conflict"}}),
+        json!({"shortcuts":[["../outside.exe","Tool"]]}),
+        json!({"shortcuts":[["tool.exe","../Outside"]]}),
+        json!({"shortcuts":[["tool.exe","Tool"],["tool.exe","tool"]]}),
+        json!({"shortcuts":[["tool.exe","Existing"]]}),
+        json!({"psmodule":{}}),
+        json!({"psmodule":{"name":"Fixture"}, "env_set":{"PSModulePath":"conflict"}}),
+        json!({"psmodule":{"name":"../Outside"}}),
+    ] {
+        let mut document = json!({"version":"1", "url":server.url("/tool.exe")});
+        document
+            .as_object_mut()
+            .unwrap()
+            .extend(fields.as_object().unwrap().clone());
+        let source = manifest(fixture.path(), "invalid", document);
+        assert!(
+            runner
+                .install(&root, vec![source], &CancellationToken::new())
+                .await
+                .unwrap()
+                .pop()
+                .unwrap()
+                .result
+                .is_err()
+        );
+    }
+    assert_eq!(server.requests.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        fs::read(shortcuts.join("Existing.lnk")).unwrap(),
+        b"foreign"
+    );
+    assert!(root.list().unwrap().is_empty());
+}
+
 #[tokio::test]
 async fn already_loaded_manifest_is_moved_without_rereading_changed_recipe() {
     let server = Server::start(Vec::new()).await;
@@ -278,9 +703,6 @@ async fn unsupported_required_behavior_and_extensions_fail_before_requests() {
             json!({"uninstaller":{"args":["/S"],"script":"throw 'must never execute'"}}),
             Some("uninstaller"),
         ),
-        (json!({"env_add_path":"bin"}), Some("env_add_path")),
-        (json!({"cookie":{"secret":"value"}}), Some("cookie")),
-        (json!({"notes":"$dir"}), Some("notes")),
         (
             json!({"custom_required_action":true}),
             Some("custom_required_action"),
@@ -762,6 +1184,7 @@ async fn failed_or_invalid_pre_install_never_publishes_native_integration() {
         for script in [
             "throw 'fixture failure'",
             "$manifest.version = 'changed'",
+            "$manifest | Add-Member cookie ([pscustomobject]@{token='changed'})",
             "$manifest | Add-Member installer ([pscustomobject]@{file='setup.exe'})",
             "$manifest.persist = '..\\escape'",
         ] {
@@ -786,7 +1209,7 @@ async fn failed_or_invalid_pre_install_never_publishes_native_integration() {
                 s if s.starts_with("throw") => assert!(
                     matches!(&result, Err(InstallError::PowerShell(e)) if matches!(e.failure, dokan_core::SessionFailure::Script(_)))
                 ),
-                s if s.contains("version") => {
+                s if s.contains("version") || s.contains("cookie") => {
                     assert!(matches!(result, Err(InstallError::InputState(_))))
                 }
                 s if s.contains("installer") => assert!(matches!(

@@ -1157,6 +1157,7 @@ fn metadata_work_is_recovered_only_when_the_installation_operation_is_idle() {
 }
 
 /// Process termination at script boundaries must never replay hooks or accidentally honor deferred purge.
+#[cfg(windows)]
 #[test]
 fn lifecycle_script_boundaries_recover_after_abrupt_process_exit() {
     const ROOT: &str = "DOKAN_LIFECYCLE_CRASH_ROOT";
@@ -1169,7 +1170,7 @@ fn lifecycle_script_boundaries_recover_after_abrupt_process_exit() {
         if phase == "integrations" {
             let manifest = LoadedManifest::from_slice(
                 "hook",
-                br#"{"version":"1","url":"https://example.test/tool.txt","persist":"tool.txt"}"#,
+                br#"{"version":"1","url":"https://example.test/tool.txt","persist":"tool.txt","env_add_path":".","shortcuts":[["tool.txt","Tool"]],"psmodule":{"name":"Fixture"}}"#,
             )
             .unwrap();
             let (_lease, mut record, base) = root
@@ -1180,8 +1181,28 @@ fn lifecycle_script_boundaries_recover_after_abrupt_process_exit() {
                     Architecture::X64,
                 )
                 .unwrap();
-            root.integrate_lifecycle(&mut record, &base, &manifest, None, None, BTreeMap::new())
-                .unwrap();
+            let shortcuts = root.work().join("shortcuts");
+            let modules = root.work().join("modules");
+            fs::create_dir(&shortcuts).unwrap();
+            fs::create_dir(&modules).unwrap();
+            record.integration_targets = super::super::IntegrationTargets {
+                shortcuts: Some(shortcuts),
+                modules: Some(modules),
+            };
+            let target = super::super::UserEnvironment::at_key(format!(
+                r"Software\Dokan\Tests\{}-integrations",
+                root.path().file_name().unwrap().to_string_lossy()
+            ))
+            .unwrap();
+            root.integrate_lifecycle(
+                &mut record,
+                &base,
+                &manifest,
+                None,
+                Some(target),
+                BTreeMap::new(),
+            )
+            .unwrap();
             std::process::exit(86);
         }
         root.activate(prepared(&root, "hook")).unwrap();
@@ -1233,6 +1254,20 @@ fn lifecycle_script_boundaries_recover_after_abrupt_process_exit() {
             b"once"
         );
         if phase == "integrations" {
+            assert!(!root.work().join("shortcuts/Tool.lnk").exists());
+            assert!(fs::symlink_metadata(root.work().join("modules/hook/Fixture")).is_err());
+            let key = format!(
+                r"Software\Dokan\Tests\{}-integrations",
+                root.path().file_name().unwrap().to_string_lossy()
+            );
+            let registry = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER)
+                .open_subkey(&key)
+                .unwrap();
+            assert!(registry.get_value::<String, _>("PATH").is_err());
+            assert!(registry.get_value::<String, _>("PSModulePath").is_err());
+            winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER)
+                .delete_subkey_all(key)
+                .unwrap();
             assert_eq!(
                 fs::read(root.persist().join("hook/tool.txt")).unwrap(),
                 b"defaults"

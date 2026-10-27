@@ -1,0 +1,605 @@
+//! Owned shortcut files and module junctions with durable per-generation preparation.
+#[cfg(windows)]
+mod windows;
+
+use super::{InstallOptions, InstalledRecord, StateError, current, fs as owned};
+use crate::{Architecture, LoadedManifest};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::BTreeMap,
+    fs,
+    io::Write,
+    path::{Component, Path, PathBuf},
+};
+
+const SHORTCUT_PREFIX: &str = "shortcut-";
+const SHORTCUT_LIMIT: u64 = 1024 * 1024;
+const MODULE_TEMP_PREFIX: &str = ".dokan-module-";
+
+/// Explicit destinations selected by the caller, never inferred from the host profile.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct IntegrationTargets {
+    pub shortcuts: Option<PathBuf>,
+    /// Each package gets a separate module search directory below this directory.
+    pub modules: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InstalledShortcut {
+    pub path: PathBuf,
+    pub sha256: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InstalledModule {
+    pub path: PathBuf,
+    pub target: PathBuf,
+}
+
+/// Reject traversal, Windows device names and ambiguous spellings before joining an owned path.
+pub(super) fn relative(value: &str) -> Result<PathBuf, StateError> {
+    let path = PathBuf::from(value.replace('\\', "/"));
+    if value.is_empty()
+        || value.len() > 1024
+        || value.contains([':', '\0', '"', '<', '>', '|', '*', '?', ';'])
+        || path.components().count() > 32
+        || path
+            .components()
+            .any(|c| !matches!(c, Component::Normal(_) | Component::CurDir))
+    {
+        return Err(owned::invalid(
+            &path,
+            "integration path must stay inside its owning directory",
+        ));
+    }
+    for part in value.split(['/', '\\']).filter(|part| *part != ".") {
+        let stem = part
+            .split('.')
+            .next()
+            .unwrap_or_default()
+            .to_ascii_uppercase();
+        if part.is_empty()
+            || part.ends_with(['.', ' '])
+            || part.chars().any(char::is_control)
+            || matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+            || (stem.len() == 4
+                && (stem.starts_with("COM") || stem.starts_with("LPT"))
+                && matches!(stem.as_bytes()[3], b'1'..=b'9'))
+        {
+            return Err(owned::invalid(&path, "invalid Windows integration path"));
+        }
+    }
+    Ok(path
+        .components()
+        .filter(|c| !matches!(c, Component::CurDir))
+        .collect())
+}
+
+/// Validate existing ancestors of an explicit destination without following reparse points.
+fn destination(path: &Path) -> Result<(), StateError> {
+    if !path.is_absolute()
+        || path.as_os_str().len() > 2048
+        || path.components().count() > 64
+        || path.components().any(|c| matches!(c, Component::ParentDir))
+    {
+        return Err(owned::invalid(
+            path,
+            "integration destination must be absolute",
+        ));
+    }
+    for parent in path.ancestors() {
+        if owned::metadata(parent)?.is_some() {
+            owned::directory(parent)?;
+        }
+    }
+    Ok(())
+}
+
+/// Create missing ordinary destination directories from the nearest existing ancestor.
+fn ensure_destination(path: &Path) -> Result<(), StateError> {
+    destination(path)?;
+    let parents: Vec<_> = path.ancestors().collect();
+    for parent in parents.into_iter().rev() {
+        if owned::metadata(parent)?.is_none() {
+            owned::ensure_directory(parent)?;
+        }
+    }
+    Ok(())
+}
+
+/// Treat removed destination directories as already cleaned, while rejecting redirected ancestors.
+fn destination_exists(path: &Path) -> Result<bool, StateError> {
+    for parent in path.ancestors() {
+        if owned::metadata(parent)?.is_none() {
+            return Ok(false);
+        }
+        owned::directory(parent)?;
+    }
+    Ok(true)
+}
+
+/// Admit replacement only while the old native effects can be restored from retained ownership.
+pub(super) fn verify_owned(record: &InstalledRecord) -> Result<(), StateError> {
+    for shortcut in &record.shortcuts {
+        if let Some(parent) = shortcut.path.parent() {
+            destination(parent)?;
+        }
+        if !matches_file(&shortcut.path, &shortcut.sha256)? {
+            return Err(owned::invalid(
+                &shortcut.path,
+                "installed shortcut ownership changed",
+            ));
+        }
+    }
+    if let Some(module) = &record.module {
+        if let Some(parent) = module.path.parent() {
+            destination(parent)?;
+        }
+        current::check(&module.path, &module.target)?;
+    }
+    Ok(())
+}
+
+/// Select the architecture property as a whole, preserving per-property root fallback.
+fn fields(
+    manifest: &LoadedManifest,
+    arch: Architecture,
+) -> (
+    &crate::manifest::InstallFields,
+    Option<&crate::manifest::InstallFields>,
+) {
+    (
+        &manifest.manifest().installation,
+        manifest.manifest().architecture.get(&arch),
+    )
+}
+
+/// Validate recipe paths and destination conflicts before any download begins.
+pub(super) fn preflight(
+    manifest: &LoadedManifest,
+    architecture: Architecture,
+    options: &InstallOptions,
+    old: Option<&InstalledRecord>,
+) -> Result<(), StateError> {
+    if let Some(old) = old {
+        verify_owned(old)?;
+    }
+    let (root, branch) = fields(manifest, architecture);
+    let env_set = branch
+        .and_then(|v| v.env_set.as_ref())
+        .or(root.env_set.as_ref());
+    if manifest.manifest().psmodule.is_some()
+        && env_set.is_some_and(|values| {
+            values
+                .keys()
+                .any(|name| name.eq_ignore_ascii_case("PSModulePath"))
+        })
+    {
+        return Err(owned::invalid(
+            Path::new("PSModulePath"),
+            "env_set conflicts with a path-list integration",
+        ));
+    }
+    let shortcuts = branch
+        .and_then(|v| v.shortcuts.as_ref())
+        .or(root.shortcuts.as_ref());
+    if let Some(shortcuts) = shortcuts {
+        let parent = options.integrations.shortcuts.as_deref().ok_or_else(|| {
+            owned::invalid(
+                Path::new("shortcuts"),
+                "an explicit shortcut directory is required",
+            )
+        })?;
+        destination(parent)?;
+        if shortcuts.0.len() > 64 {
+            return Err(owned::invalid(parent, "at most 64 shortcuts are supported"));
+        }
+        let mut names = std::collections::HashSet::new();
+        for entry in &shortcuts.0 {
+            if !(2..=4).contains(&entry.len()) {
+                return Err(owned::invalid(parent, "invalid shortcut shape"));
+            }
+            relative(&entry[0])?;
+            let name = relative(&entry[1])?;
+            if name.as_os_str().is_empty() {
+                return Err(owned::invalid(parent, "shortcut name is empty"));
+            }
+            if !names.insert(entry[1].replace('\\', "/").to_lowercase()) {
+                return Err(owned::invalid(parent, "duplicate shortcut name"));
+            }
+            let path = parent.join(format!("{}.lnk", name.display()));
+            for ancestor in path
+                .parent()
+                .into_iter()
+                .flat_map(Path::ancestors)
+                .take_while(|p| p.starts_with(parent))
+            {
+                if owned::metadata(ancestor)?.is_some() {
+                    owned::directory(ancestor)?;
+                }
+            }
+            if let Some(icon) = entry.get(3).filter(|v| !v.is_empty()) {
+                relative(icon)?;
+            }
+            if entry
+                .iter()
+                .any(|v| v.contains('\0') || v.encode_utf16().count() > 8192)
+            {
+                return Err(owned::invalid(
+                    parent,
+                    "shortcut text is too long or invalid",
+                ));
+            }
+            if fs::symlink_metadata(&path).is_ok() {
+                let owner = old.and_then(|r| r.shortcuts.iter().find(|s| s.path == path));
+                if !owner
+                    .map(|s| matches_file(&path, &s.sha256))
+                    .transpose()?
+                    .unwrap_or(false)
+                {
+                    return Err(owned::invalid(
+                        &path,
+                        "shortcut already exists or ownership changed",
+                    ));
+                }
+            }
+        }
+    }
+    if let Some(module) = &manifest.manifest().psmodule {
+        let parent = options.integrations.modules.as_deref().ok_or_else(|| {
+            owned::invalid(
+                Path::new("psmodule"),
+                "an explicit module directory is required",
+            )
+        })?;
+        destination(parent)?;
+        let name = module
+            .name
+            .as_deref()
+            .ok_or_else(|| owned::invalid(parent, "psmodule.name is required"))?;
+        if relative(name)?.components().count() != 1 || name == "." || name.contains(['/', '\\']) {
+            return Err(owned::invalid(
+                parent,
+                "module name must be a single directory name",
+            ));
+        }
+        let path = parent.join(manifest.name().to_ascii_lowercase()).join(name);
+        if let Some(parent) = path.parent()
+            && owned::metadata(parent)?.is_some()
+        {
+            destination(parent)?;
+        }
+        if fs::symlink_metadata(&path).is_ok()
+            && !old
+                .and_then(|r| r.module.as_ref())
+                .is_some_and(|m| m.path == path && current::check(&m.path, &m.target).is_ok())
+        {
+            return Err(owned::invalid(
+                &path,
+                "module already exists or ownership changed",
+            ));
+        }
+        if options.user_environment.is_none() {
+            return Err(owned::invalid(
+                parent,
+                "an explicit user environment target is required for psmodule",
+            ));
+        }
+    }
+    if let Some(paths) = branch
+        .and_then(|v| v.env_add_path.as_ref())
+        .or(root.env_add_path.as_ref())
+    {
+        if !paths.as_slice().is_empty()
+            && env_set
+                .is_some_and(|values| values.keys().any(|name| name.eq_ignore_ascii_case("PATH")))
+        {
+            return Err(owned::invalid(
+                Path::new("PATH"),
+                "env_set conflicts with a path-list integration",
+            ));
+        }
+        if paths.as_slice().len() > 64 {
+            return Err(owned::invalid(
+                Path::new("env_add_path"),
+                "at most 64 PATH entries are supported",
+            ));
+        }
+        for path in paths.as_slice() {
+            relative(path)?;
+        }
+    }
+    Ok(())
+}
+
+/// Prepare shortcut bytes and module ownership before journaling their publication.
+pub(super) fn prepare(
+    record: &mut InstalledRecord,
+    base: &Path,
+    manifest: &LoadedManifest,
+    current: &Path,
+    persist: &Path,
+) -> Result<BTreeMap<String, Vec<String>>, StateError> {
+    let (root, branch) = fields(manifest, record.architecture);
+    record.module = None;
+    let mut paths = BTreeMap::new();
+    if let Some(entries) = branch
+        .and_then(|v| v.env_add_path.as_ref())
+        .or(root.env_add_path.as_ref())
+    {
+        let mut values = Vec::new();
+        for entry in entries.as_slice() {
+            let relative = relative(entry)?;
+            owned::directory(&base.join(super::state::PAYLOAD_DIR).join(&relative))?;
+            values.push(
+                dunce::simplified(&current.join(relative))
+                    .to_string_lossy()
+                    .into_owned(),
+            );
+        }
+        paths.insert("PATH".to_owned(), values);
+    }
+    if let Some(module) = &manifest.manifest().psmodule {
+        let parent = record
+            .integration_targets
+            .modules
+            .as_deref()
+            .ok_or_else(|| owned::invalid(base, "module destination missing"))?
+            .join(&record.name);
+        destination(
+            parent
+                .parent()
+                .ok_or_else(|| owned::invalid(base, "module parent missing"))?,
+        )?;
+        ensure_destination(&parent)?;
+        let name = module
+            .name
+            .as_deref()
+            .ok_or_else(|| owned::invalid(base, "psmodule.name is required"))?;
+        if relative(name)?.components().count() != 1 || name == "." || name.contains(['/', '\\']) {
+            return Err(owned::invalid(base, "invalid module name"));
+        }
+        let path = parent.join(name);
+        if fs::symlink_metadata(&path).is_ok() {
+            return Err(owned::invalid(&path, "module destination already exists"));
+        }
+        record.module = Some(InstalledModule {
+            path,
+            target: base.join(super::state::PAYLOAD_DIR),
+        });
+        paths.insert(
+            "PSModulePath".to_owned(),
+            vec![dunce::simplified(&parent).to_string_lossy().into_owned()],
+        );
+    }
+    record.shortcuts.clear();
+    if let Some(shortcuts) = branch
+        .and_then(|v| v.shortcuts.as_ref())
+        .or(root.shortcuts.as_ref())
+    {
+        let parent = record
+            .integration_targets
+            .shortcuts
+            .as_deref()
+            .ok_or_else(|| owned::invalid(base, "shortcut destination missing"))?;
+        destination(parent)?;
+        for (i, entry) in shortcuts.0.iter().enumerate() {
+            if i >= 64 || !(2..=4).contains(&entry.len()) {
+                return Err(owned::invalid(parent, "invalid shortcut shape or count"));
+            }
+            let target = relative(&entry[0])?;
+            let name = relative(&entry[1])?;
+            if name.as_os_str().is_empty() {
+                return Err(owned::invalid(parent, "shortcut name is empty"));
+            }
+            let path = parent.join(format!("{}.lnk", name.display()));
+            let payload = base.join(super::state::PAYLOAD_DIR);
+            let mut checked = payload.clone();
+            for part in target.components() {
+                checked.push(part);
+                owned::metadata(&checked)?
+                    .ok_or_else(|| owned::invalid(&checked, "shortcut target missing"))?;
+            }
+            let icon = entry
+                .get(3)
+                .filter(|v| !v.is_empty())
+                .map(|v| relative(v))
+                .transpose()?;
+            if let Some(icon) = &icon {
+                owned::file(&payload.join(icon))?;
+            }
+            let arguments = entry
+                .get(2)
+                .cloned()
+                .unwrap_or_default()
+                .replace(
+                    "$original_dir",
+                    &dunce::simplified(&payload).to_string_lossy(),
+                )
+                .replace(
+                    "$persist_dir",
+                    &dunce::simplified(persist).to_string_lossy(),
+                )
+                .replace("$dir", &dunce::simplified(current).to_string_lossy());
+            let staged = base.join(format!("{SHORTCUT_PREFIX}{i}.lnk"));
+            #[cfg(windows)]
+            windows::create(
+                &staged,
+                &current.join(&target),
+                &arguments,
+                icon.as_ref().map(|p| current.join(p)).as_deref(),
+            )?;
+            #[cfg(not(windows))]
+            {
+                let _ = (&staged, &arguments);
+                return Err(owned::invalid(base, "shortcuts require Windows"));
+            }
+            record.shortcuts.push(InstalledShortcut {
+                path,
+                sha256: owned::digest(&owned::bytes(&staged, SHORTCUT_LIMIT)?),
+            });
+        }
+    }
+    Ok(paths)
+}
+
+/// Check bounded bytes before conditionally removing or accepting an owned shortcut.
+fn matches_file(path: &Path, digest: &str) -> Result<bool, StateError> {
+    let metadata = match owned::metadata(path) {
+        Ok(metadata) => metadata,
+        Err(StateError::Invalid { .. }) => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    Ok(
+        metadata.is_some_and(|m| m.is_file() && m.len() <= SHORTCUT_LIMIT)
+            && owned::digest(&owned::bytes(path, SHORTCUT_LIMIT)?) == digest,
+    )
+}
+
+/// Publish prepared files without replacing any existing shortcut and reconcile module link intent.
+pub(super) fn publish(record: &InstalledRecord, base: &Path) -> Result<(), StateError> {
+    if !valid(record)
+        || record
+            .module
+            .as_ref()
+            .is_some_and(|m| m.target != base.join(super::state::PAYLOAD_DIR))
+    {
+        return Err(owned::invalid(base, "invalid integration ownership"));
+    }
+    for (i, shortcut) in record.shortcuts.iter().enumerate() {
+        let parent = shortcut
+            .path
+            .parent()
+            .ok_or_else(|| owned::invalid(&shortcut.path, "shortcut has no parent"))?;
+        let root = record
+            .integration_targets
+            .shortcuts
+            .as_deref()
+            .ok_or_else(|| owned::invalid(parent, "shortcut destination missing"))?;
+        ensure_destination(root)?;
+        let relative = parent
+            .strip_prefix(root)
+            .map_err(|_| owned::invalid(parent, "shortcut escaped destination"))?;
+        let mut directory = root.to_owned();
+        for part in relative.components() {
+            directory.push(part);
+            owned::ensure_directory(&directory)?;
+        }
+        if fs::symlink_metadata(&shortcut.path).is_ok() {
+            if matches_file(&shortcut.path, &shortcut.sha256)? {
+                continue;
+            }
+            return Err(owned::invalid(&shortcut.path, "shortcut ownership changed"));
+        }
+        let bytes = owned::bytes(
+            &base.join(format!("{SHORTCUT_PREFIX}{i}.lnk")),
+            SHORTCUT_LIMIT,
+        )?;
+        if owned::digest(&bytes) != shortcut.sha256 {
+            return Err(owned::invalid(base, "prepared shortcut changed"));
+        }
+        let mut temporary = tempfile::NamedTempFile::new_in(parent)
+            .map_err(|e| owned::error("stage shortcut", parent, e))?;
+        temporary
+            .write_all(&bytes)
+            .and_then(|()| temporary.as_file().sync_all())
+            .map_err(|e| owned::error("write shortcut", parent, e))?;
+        temporary
+            .persist_noclobber(&shortcut.path)
+            .map_err(|e| owned::error("publish shortcut", &shortcut.path, e.error))?;
+    }
+    if let Some(module) = &record.module {
+        destination(
+            module
+                .path
+                .parent()
+                .ok_or_else(|| owned::invalid(&module.path, "module parent missing"))?,
+        )?;
+        current::publish(
+            &module.path,
+            &module_temporary(record, module),
+            &module.target,
+        )?;
+    }
+    Ok(())
+}
+
+/// Derive a stable temporary junction name so interrupted publication can be recovered.
+fn module_temporary(record: &InstalledRecord, module: &InstalledModule) -> PathBuf {
+    module
+        .path
+        .with_file_name(format!("{MODULE_TEMP_PREFIX}{}", record.generation))
+}
+
+/// Remove only matching shortcut bytes and module junction targets, preserving foreign replacements.
+pub(super) fn remove(record: &InstalledRecord) -> Result<(), StateError> {
+    for shortcut in &record.shortcuts {
+        if let Some(parent) = shortcut.path.parent()
+            && !destination_exists(parent)?
+        {
+            continue;
+        }
+        if matches_file(&shortcut.path, &shortcut.sha256)? {
+            fs::remove_file(&shortcut.path)
+                .map_err(|e| owned::error("remove shortcut", &shortcut.path, e))?;
+        }
+    }
+    if let Some(module) = &record.module {
+        if !destination_exists(
+            module
+                .path
+                .parent()
+                .ok_or_else(|| owned::invalid(&module.path, "module parent missing"))?,
+        )? {
+            return Ok(());
+        }
+        let temp = module_temporary(record, module);
+        if current::check(&module.path, &module.target).is_ok() {
+            current::unpublish(&temp, &temp, &module.target)?;
+            fs::rename(&module.path, &temp)
+                .map_err(|e| owned::error("retire module link", &module.path, e))?;
+        }
+        current::unpublish(&temp, &temp, &module.target)?;
+    }
+    Ok(())
+}
+
+/// Validate persisted destinations and names before allowing recovery to touch external directories.
+pub(super) fn valid(record: &InstalledRecord) -> bool {
+    let targets = &record.integration_targets;
+    let absolute =
+        |p: &PathBuf| p.is_absolute() && !p.components().any(|c| matches!(c, Component::ParentDir));
+    targets.shortcuts.as_ref().is_none_or(absolute)
+        && targets.modules.as_ref().is_none_or(absolute)
+        && record.shortcuts.len() <= 64
+        && record.shortcuts.iter().all(|s| {
+            s.sha256.len() == 64
+                && s.sha256.bytes().all(|b| b.is_ascii_hexdigit())
+                && s.path
+                    .extension()
+                    .is_some_and(|e| e.eq_ignore_ascii_case("lnk"))
+                && targets.shortcuts.as_ref().is_some_and(|p| {
+                    s.path.strip_prefix(p).is_ok_and(|r| {
+                        !r.as_os_str().is_empty() && relative(&r.to_string_lossy()).is_ok()
+                    })
+                })
+        })
+        && record.module.as_ref().is_none_or(|m| {
+            targets.modules.as_ref().is_some_and(|p| {
+                m.path.parent() == Some(p.join(&record.name).as_path())
+                    && m.path
+                        .file_name()
+                        .is_some_and(|n| relative(&n.to_string_lossy()).is_ok())
+                    && m.target.is_absolute()
+                    && m.target.ends_with(
+                        Path::new(&record.name)
+                            .join(super::state::GENERATIONS_DIR)
+                            .join(&record.generation)
+                            .join(super::state::PAYLOAD_DIR),
+                    )
+            })
+        })
+}

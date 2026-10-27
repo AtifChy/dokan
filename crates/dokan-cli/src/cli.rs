@@ -92,7 +92,7 @@ pub(crate) enum Command {
     Info(InfoArgs),
     /// Install apps.
     #[command(
-        after_help = "Accepts local JSON files or registered bucket packages. Installs explicit dependencies before their dependents and reuses matching installed dependencies. Supports portable installs, PowerShell hooks, native EXE/COM shims, persistence and user environment values. Required unsupported features are rejected before download."
+        after_help = "Accepts local JSON files or registered bucket packages. Installs explicit dependencies before their dependents and reuses matching installed dependencies. Supports portable installs, PowerShell hooks, native EXE/COM shims, persistence, user environment values and PATH entries, Start Menu shortcuts, PowerShell modules, cookies and notes. Required unsupported features are rejected before download."
     )]
     Install(InstallArgs),
     /// List installed apps.

@@ -38,8 +38,11 @@ a Tokio runtime. the core does not initialize one implicitly. Explicit blocking
 APIs also provide checked artifact caching and private ZIP/plain-file staging.
 The search database is rebuildable metadata. Portable installed records and
 activation journals are authoritative state. Owned native EXE/COM command
-integration, all six script phases, persistence and user env_set are implemented.
-Native installer files and other integrations remain pending. `dokan-shim` contains a shared JSON sidecar type and
+integration, all six script phases, persistence, user env_set, owned recipe PATH entries,
+shortcuts and module junctions are implemented in the core. Cookie mapping and expanded
+notes also run through the executor. Shortcut/module destinations are explicit caller
+inputs. The CLI selects per-user destinations without creating unused folders. Native installer files and mutating
+helpers remain pending. `dokan-shim` contains a shared JSON sidecar type and
 an independent launcher binary. The core depends on its library. The launcher
 does not link the core, Clap, Tokio or Git. `dokan-cli` locates the built launcher
 beside itself, so release builds and distribution include both executables.
@@ -136,6 +139,9 @@ successes and keeps output failures distinct.
 | `crates/dokan-core/src/install/lifecycle.rs` | Ordered install/removal script phases, effective validation, saved context and awaited teardown |
 | `crates/dokan-core/src/install/persist.rs` | Owned persistence mappings, link validation and unlinking |
 | `crates/dokan-core/src/install/environment.rs` | Explicit user registry values and conditional ownership undo |
+| `crates/dokan-core/src/install/integrations/mod.rs` | Explicit shortcut/module destinations, prepared bytes and junction ownership, PATH-list inputs and conditional cleanup |
+| `crates/dokan-core/src/install/integrations/windows.rs` | Thread-local COM boundary for native Unicode shell links |
+| `crates/dokan-core/src/install/cookies.rs` | Validated sensitive cookie headers without a persistent cookie jar |
 | `crates/dokan-core/src/powershell/mod.rs` | Explicit PowerShell .ps1 invocation and hook session exports |
 | `crates/dokan-core/src/powershell/session.rs` | Persistent operation context, phase requests, snapshots and awaited cleanup |
 | `crates/dokan-core/src/powershell/events.rs` | Typed hook phases, helper levels, ErrorRecord projections and event counters |
@@ -592,7 +598,8 @@ paths scan bounded installed records under that lease and reject installed
 dependents before scripts or native mutation. Corrupt ownership records fail
 closed. Recovery never reruns scripts. Hooks may not change the resolved dependency
 list. Workers prepend the owned shim directory to child PATH and inherit committed
-dependency environment values without changing process-global or persistent PATH.
+dependency environment values without changing process-global PATH. Recipe PATH additions
+are persisted explicitly and merged with the caller's child-process PATH.
 
 The core `InstallStore` accepts a caller-owned root. CLI root selection uses
 `--root`, `DOKAN_ROOT`, `%LOCALAPPDATA%\dokan`, then `%USERPROFILE%\.dokan`.
@@ -706,8 +713,37 @@ crate is now also a Windows runtime dependency of the core.
 
 The supported native subset uses only EXE/COM targets inside owned payloads,
 aliases and literal `$dir`/`$original_dir` argument substitution. Script wrappers,
-external targets, conflict backup/restore, persistent PATH changes and shim
+external targets, conflict backup/restore, automatic persistence of the shim directory and shim
 management commands remain pending. The CLI prints the shim directory PATH hint.
+Recipe `env_add_path` is implemented independently of that shim-directory hint.
+
+`IntegrationTargets` supplies absolute shortcut and module directories. Missing
+ordinary directories are created only when the corresponding integration is prepared
+or published. CLI selection uses APPDATA for a Dokan Apps Start Menu folder and
+LOCALAPPDATA for `dokan/modules`, independently of core configuration selection.
+Shortcut preparation uses Windows `IShellLinkW` and `IPersistFile` to save bounded
+private `.lnk` files. Journaled publication never overwrites a destination and
+removal compares the saved SHA-256. Module junctions point at their owning generation.
+Each module package gets its own search directory and owned PSModulePath entry,
+so removing one package never restores another package's stale path value.
+Module unlinking retires the junction through a generation-specific temporary name
+before deletion. Ordinary tree deletion never follows these external links.
+Uninstall preserves foreign replacements. Update admission rejects changed ownership.
+The existing install and replacement journals cover publication, rollback and recovery.
+
+User PATH/PSModulePath changes track only entries Dokan inserted. They retain raw
+predecessor registry values, restore exact bytes when the whole baseline still
+matches, and otherwise remove only matching owned entries. Existing entries are
+not adopted. Whole-value env_set ownership conflicts remain errors. The Windows
+dependency now enables COM, structured storage and Shell bindings, with no new
+dependency packages or standalone shell process for shortcut creation.
+
+Cookies are validated as bounded unquoted ASCII cookie-pairs before transfers,
+marked sensitive, and passed through the downloader's origin-aware header policy.
+There is no response cookie jar. Notes use an explicit PowerShell session request
+after successful post-install and return through bounded captured stdout. Inspection
+still preserves literal text and performs no expansion. Global integrations and
+full Scoop compatibility remain deferred. See [common recipe integrations](docs/common-recipe-integrations.md).
 The private JSON sidecar format differs from Scoop's on-disk format. Incompatible development
 installation data can be cleared manually. Migration and legacy-layout handling
 are deferred until release. No installation data is deleted automatically.

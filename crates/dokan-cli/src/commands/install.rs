@@ -80,6 +80,7 @@ pub(super) fn lifecycle_options(
         });
         options.environment = std::env::vars_os().collect();
         options.user_environment = Some(dokan_core::UserEnvironment::current_user());
+        options.integrations = super::integrations::user_targets();
         options.execution_policy = dokan_core::PowerShellExecutionPolicy::Bypass;
     }
     Ok(options)

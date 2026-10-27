@@ -1,6 +1,7 @@
 mod bucket;
 mod discover;
 mod install;
+mod integrations;
 mod update;
 
 pub(crate) use bucket::bucket;

@@ -21,6 +21,9 @@ impl UserEnvironment {
         values: &BTreeMap<String, String>,
     ) -> Result<(), StateError> {
         for change in changes {
+            if !change.added.is_empty() {
+                continue;
+            }
             if values
                 .keys()
                 .any(|key| key.eq_ignore_ascii_case(&change.name))
@@ -42,6 +45,18 @@ impl UserEnvironment {
         let mut owned = Vec::new();
         let mut foreign = Vec::new();
         for change in changes {
+            if !change.added.is_empty() {
+                let mut change = change.clone();
+                let current = self.read(&change.name)?;
+                let text = raw_text(current.as_ref())?;
+                change
+                    .added
+                    .retain(|entry| text.split(';').any(|part| same_path(part, entry)));
+                if !change.added.is_empty() {
+                    owned.push(change);
+                }
+                continue;
+            }
             if self.read(&change.name)? == RawValue::desired(&change.value) {
                 owned.push(change.clone());
             } else {
@@ -54,6 +69,10 @@ impl UserEnvironment {
     /// Restore old native ownership only while its captured baseline or desired value still matches.
     pub(super) fn restore_owned(&self, changes: &[EnvironmentChange]) -> Result<(), StateError> {
         for change in changes {
+            if !change.added.is_empty() {
+                self.apply(std::slice::from_ref(change))?;
+                continue;
+            }
             let current = self.read(&change.name)?;
             if current == change.previous || current == RawValue::desired(&change.value) {
                 self.write(&change.name, RawValue::desired(&change.value).as_ref())?;
@@ -127,6 +146,7 @@ impl UserEnvironment {
                     previous: self.read(&name)?,
                     name,
                     value,
+                    added: Vec::new(),
                 })
             })
             .collect()
@@ -135,6 +155,9 @@ impl UserEnvironment {
     pub(super) fn apply(&self, changes: &[EnvironmentChange]) -> Result<(), StateError> {
         tracing::debug!(variables = changes.len(), "Applying user environment");
         for change in changes {
+            if !change.added.is_empty() {
+                continue;
+            }
             let current = self.read(&change.name)?;
             if current != RawValue::desired(&change.value) && current != change.previous {
                 return Err(invalid(
@@ -144,6 +167,33 @@ impl UserEnvironment {
             }
         }
         for change in changes {
+            if !change.added.is_empty() {
+                let current = self.read(&change.name)?;
+                let text = raw_text(current.as_ref())?;
+                let mut entries: Vec<_> = change
+                    .added
+                    .iter()
+                    .filter(|entry| !text.split(';').any(|part| same_path(part, entry)))
+                    .cloned()
+                    .collect();
+                if !entries.is_empty() {
+                    if !text.is_empty() {
+                        entries.push(text);
+                    }
+                    let value = entries.join(";");
+                    if value.encode_utf16().count() > 32767 {
+                        return Err(invalid(Path::new(&change.name), "path-list is too long"));
+                    }
+                    self.write(
+                        &change.name,
+                        Some(&RawValue::with_kind(
+                            &value,
+                            current.as_ref().map_or(2, |v| v.kind),
+                        )),
+                    )?;
+                }
+                continue;
+            }
             let desired = RawValue::desired(&change.value);
             if self.read(&change.name)? != desired {
                 self.write(&change.name, desired.as_ref())?;
@@ -155,6 +205,29 @@ impl UserEnvironment {
     /// Preserve edits made after install and restore only values still owned by this package.
     pub(super) fn remove(&self, changes: &[EnvironmentChange]) -> Result<(), StateError> {
         for change in changes {
+            if !change.added.is_empty() {
+                let current = self.read(&change.name)?;
+                let text = raw_text(current.as_ref())?;
+                if text == change.value
+                    && current.as_ref().map(|v| v.kind)
+                        == Some(change.previous.as_ref().map_or(2, |v| v.kind))
+                {
+                    self.write(&change.name, change.previous.as_ref())?;
+                } else {
+                    let entries: Vec<_> = text
+                        .split(';')
+                        .filter(|part| !change.added.iter().any(|entry| same_path(part, entry)))
+                        .collect();
+                    let value = entries.join(";");
+                    if value != text {
+                        let raw = (!value.is_empty()).then(|| {
+                            RawValue::with_kind(&value, current.as_ref().map_or(2, |v| v.kind))
+                        });
+                        self.write(&change.name, raw.as_ref())?;
+                    }
+                }
+                continue;
+            }
             if self.read(&change.name)? == RawValue::desired(&change.value) {
                 self.write(&change.name, change.previous.as_ref())?;
             }
@@ -281,6 +354,44 @@ impl UserEnvironment {
             }
         }
     }
+    /// Track only newly inserted path-list entries so other packages and later edits survive removal.
+    pub(super) fn prepare_paths(
+        &self,
+        name: &str,
+        paths: Vec<String>,
+    ) -> Result<Option<EnvironmentChange>, StateError> {
+        let previous = self.read(name)?;
+        let text = raw_text(previous.as_ref())?;
+        let mut added = Vec::new();
+        for path in paths {
+            if path.is_empty() || path.contains([';', '\0']) || path.encode_utf16().count() > 32767
+            {
+                return Err(invalid(Path::new(name), "invalid path-list entry"));
+            }
+            if !text.split(';').any(|part| same_path(part, &path))
+                && !added.iter().any(|part: &String| same_path(part, &path))
+            {
+                added.push(path);
+            }
+        }
+        if added.is_empty() {
+            return Ok(None);
+        }
+        let mut entries = added.clone();
+        if !text.is_empty() {
+            entries.push(text);
+        }
+        let value = entries.join(";");
+        if value.encode_utf16().count() > 32767 {
+            return Err(invalid(Path::new(name), "path-list is too long"));
+        }
+        Ok(Some(EnvironmentChange {
+            name: name.to_owned(),
+            value,
+            previous,
+            added,
+        }))
+    }
     #[cfg(not(windows))]
     fn read(&self, _: &str) -> Result<Option<RawValue>, StateError> {
         Err(invalid(
@@ -309,8 +420,12 @@ impl RawValue {
     }
     /// Encode REG_SZ without expanding percent variables or losing UTF-16 content.
     fn text(value: &str) -> Self {
+        Self::with_kind(value, 1)
+    }
+    /// Preserve a path-list's existing registry type when changing individual entries.
+    fn with_kind(value: &str, kind: u32) -> Self {
         Self {
-            kind: 1,
+            kind,
             bytes: value
                 .encode_utf16()
                 .chain([0])
@@ -326,6 +441,57 @@ pub struct EnvironmentChange {
     pub name: String,
     pub value: String,
     previous: Option<RawValue>,
+    #[serde(default)]
+    pub(crate) added: Vec<String>,
+}
+
+impl EnvironmentChange {
+    /// Permit recovery to retain a subset of path entries that still existed at update admission.
+    pub(super) fn retained_from(&self, original: &Self) -> bool {
+        self.name == original.name
+            && self.value == original.value
+            && self.previous == original.previous
+            && self
+                .added
+                .iter()
+                .all(|entry| original.added.contains(entry))
+            && (self.added.is_empty() == original.added.is_empty())
+    }
+}
+
+/// Compare Windows path-list entries without changing their stored spelling.
+pub(super) fn same_path(left: &str, right: &str) -> bool {
+    left.trim_matches('"')
+        .replace('/', "\\")
+        .trim_end_matches('\\')
+        .eq_ignore_ascii_case(
+            right
+                .trim_matches('"')
+                .replace('/', "\\")
+                .trim_end_matches('\\'),
+        )
+}
+
+/// Decode a bounded string registry value while preserving its raw form for conditional undo.
+fn raw_text(raw: Option<&RawValue>) -> Result<String, StateError> {
+    let Some(raw) = raw else {
+        return Ok(String::new());
+    };
+    let (pairs, remainder) = raw.bytes.as_chunks::<2>();
+    if !remainder.is_empty() {
+        return Err(invalid(
+            Path::new("environment"),
+            "invalid environment UTF-16",
+        ));
+    }
+    String::from_utf16(
+        &pairs
+            .iter()
+            .map(|b| u16::from_le_bytes(*b))
+            .take_while(|u| *u != 0)
+            .collect::<Vec<_>>(),
+    )
+    .map_err(|_| invalid(Path::new("environment"), "invalid environment UTF-16"))
 }
 
 /// Bound deserialized ownership data before touching registry values.
@@ -337,6 +503,14 @@ pub(super) fn valid(changes: &[EnvironmentChange]) -> bool {
                 && !v.name.contains(['=', '\0'])
                 && !v.value.contains('\0')
                 && v.value.encode_utf16().count() <= 32767
+                && v.added.len() <= 64
+                && (v.added.is_empty()
+                    || ["PATH", "PSModulePath"]
+                        .iter()
+                        .any(|name| v.name.eq_ignore_ascii_case(name)))
+                && v.added.iter().all(|entry| {
+                    !entry.is_empty() && !entry.contains([';', '\0']) && entry.len() <= 4096
+                })
                 && v.previous
                     .as_ref()
                     .is_none_or(|p| matches!(p.kind, 1 | 2) && p.bytes.len() <= VALUE_LIMIT)
@@ -350,6 +524,76 @@ mod tests {
         RegKey, RegValue,
         enums::{HKEY_CURRENT_USER, REG_EXPAND_SZ},
     };
+
+    /// Do not adopt preexisting paths, and restore only entries still present when an update starts.
+    #[test]
+    fn path_ownership_retains_registry_type_preexisting_entries_and_user_removals() {
+        let fixture = tempfile::tempdir().unwrap();
+        let path = format!(
+            r"Software\Dokan\Tests\{}",
+            fixture.path().file_name().unwrap().to_string_lossy()
+        );
+        let target = UserEnvironment::at_key(path.clone()).unwrap();
+        let key = RegKey::predef(HKEY_CURRENT_USER)
+            .create_subkey(&path)
+            .unwrap()
+            .0;
+        let baseline = RawValue::with_kind(r"%USERPROFILE%\bin;C:\Existing", 2);
+        target.write("PATH", Some(&baseline)).unwrap();
+        assert!(
+            target
+                .prepare_paths("PATH", vec![r"c:/existing/".to_owned()])
+                .unwrap()
+                .is_none()
+        );
+        let changes = vec![
+            target
+                .prepare_paths(
+                    "PATH",
+                    vec![
+                        r"C:\One".to_owned(),
+                        r"C:\Two".to_owned(),
+                        r"C:\Existing".to_owned(),
+                    ],
+                )
+                .unwrap()
+                .unwrap(),
+        ];
+        target.apply(&changes).unwrap();
+        target.apply(&changes).unwrap();
+        assert_eq!(
+            key.get_value::<String, _>("PATH").unwrap(),
+            r"C:\One;C:\Two;%USERPROFILE%\bin;C:\Existing"
+        );
+        assert_eq!(key.get_raw_value("PATH").unwrap().vtype, REG_EXPAND_SZ);
+        target.remove(&changes).unwrap();
+        assert_eq!(target.read("PATH").unwrap(), Some(baseline.clone()));
+        target.apply(&changes).unwrap();
+        target
+            .write(
+                "PATH",
+                Some(&RawValue::with_kind(
+                    r"C:\Two;%USERPROFILE%\bin;C:\Existing;C:\Foreign",
+                    2,
+                )),
+            )
+            .unwrap();
+        let (owned, _) = target.owned_changes(&changes).unwrap();
+        target.remove(&owned).unwrap();
+        target.restore_owned(&owned).unwrap();
+        assert_eq!(
+            key.get_value::<String, _>("PATH").unwrap(),
+            r"C:\Two;%USERPROFILE%\bin;C:\Existing;C:\Foreign"
+        );
+        target.remove(&changes).unwrap();
+        assert_eq!(
+            key.get_value::<String, _>("PATH").unwrap(),
+            r"%USERPROFILE%\bin;C:\Existing;C:\Foreign"
+        );
+        RegKey::predef(HKEY_CURRENT_USER)
+            .delete_subkey_all(&path)
+            .unwrap();
+    }
 
     /// Apply idempotently, restore the exact original registry type and preserve external edits.
     #[test]

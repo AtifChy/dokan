@@ -22,6 +22,7 @@ pub struct InstallOptions {
     pub shim_launcher: Option<PathBuf>,
     pub powershell: Option<PathBuf>,
     pub user_environment: Option<super::UserEnvironment>,
+    pub integrations: super::IntegrationTargets,
     pub environment: Vec<(std::ffi::OsString, std::ffi::OsString)>,
     pub execution_policy: crate::PowerShellExecutionPolicy,
     pub process_limits: crate::ProcessLimits,
@@ -42,6 +43,7 @@ impl InstallOptions {
             shim_launcher: None,
             powershell: None,
             user_environment: None,
+            integrations: super::IntegrationTargets::default(),
             environment: Vec::new(),
             execution_policy: crate::PowerShellExecutionPolicy::Inherit,
             process_limits: crate::ProcessLimits::default(),
@@ -207,9 +209,6 @@ fn unsupported_fields(
     let manifest = loaded.manifest();
     let root = &manifest.installation;
     let overrides = manifest.architecture.get(&plan.architecture);
-    let present = |select: fn(&crate::manifest::InstallFields) -> bool| {
-        overrides.is_some_and(select) || select(root)
-    };
     let mut fields: Vec<_> = [
         ("depends", !dependencies && !plan.dependencies.is_empty()),
         (
@@ -226,27 +225,7 @@ fn unsupported_fields(
                 .or(root.uninstaller.as_ref())
                 .is_some_and(|installer| installer.file.is_some() || installer.args.is_some()),
         ),
-        (
-            "env_add_path",
-            present(|fields| fields.env_add_path.is_some()),
-        ),
-        ("shortcuts", present(|fields| fields.shortcuts.is_some())),
-        ("psmodule", manifest.psmodule.is_some()),
         ("innosetup", plan.extraction.innosetup),
-        (
-            "cookie",
-            manifest
-                .cookie
-                .as_ref()
-                .is_some_and(|value| !value.is_empty()),
-        ),
-        (
-            "notes",
-            manifest
-                .notes
-                .as_ref()
-                .is_some_and(|value| !value.as_slice().is_empty()),
-        ),
     ]
     .into_iter()
     .filter(|(_, required)| *required)
@@ -278,6 +257,8 @@ pub(super) fn supported(
             RequiredCapability::Shims
                 | RequiredCapability::Persistence
                 | RequiredCapability::Environment
+                | RequiredCapability::Shortcuts
+                | RequiredCapability::PowerShellModule
                 | RequiredCapability::InstallHooks
                 | RequiredCapability::UninstallHooks
                 | RequiredCapability::Installer
@@ -584,7 +565,6 @@ impl PortableInstaller {
                     super::persist::requested(&loaded)?;
                     let root_fields = &loaded.manifest().installation;
                     let selected = loaded.manifest().architecture.get(&architecture);
-                    let has_pre = super::lifecycle::requires_install_session(&loaded, architecture);
                     let old_hooks = replacement
                         .map(|p| {
                             let retained = LoadedManifest::from_named_path(
@@ -608,24 +588,57 @@ impl PortableInstaller {
                         })
                         .transpose()?
                         .unwrap_or(false);
+                    super::cookies::headers(&loaded)?;
+                    let mut unavailable = Vec::new();
+                    if plan
+                        .required_capabilities
+                        .contains(&RequiredCapability::Shortcuts)
+                        && options.integrations.shortcuts.is_none()
+                    {
+                        unavailable.push("shortcuts".to_owned());
+                    }
+                    if plan
+                        .required_capabilities
+                        .contains(&RequiredCapability::PowerShellModule)
+                        && options.integrations.modules.is_none()
+                    {
+                        unavailable.push("psmodule".to_owned());
+                    }
+                    if !unavailable.is_empty() {
+                        return Err(InstallError::UnsupportedFeatures {
+                            fields: unavailable,
+                        });
+                    }
+                    super::integrations::preflight(
+                        &loaded,
+                        architecture,
+                        &options,
+                        replacement.map(|p| &p.record),
+                    )?;
                     let has_env = selected
                         .and_then(|v| v.env_set.as_ref())
                         .or(root_fields.env_set.as_ref())
-                        .is_some();
+                        .is_some()
+                        || selected
+                            .and_then(|v| v.env_add_path.as_ref())
+                            .or(root_fields.env_add_path.as_ref())
+                            .is_some();
+                    let needs_session =
+                        super::lifecycle::requires_install_session(&loaded, architecture);
                     #[cfg(not(windows))]
-                    if has_pre || has_env || old_hooks {
+                    if needs_session || has_env || old_hooks || plan.required_capabilities.iter().any(|c| matches!(c, RequiredCapability::Shortcuts | RequiredCapability::PowerShellModule)) {
                         return Err(InstallError::Unsupported {
                             reason: "PowerShell integration requires Windows",
                         });
                     }
-                    if (has_pre || has_env || old_hooks) && options.powershell.is_none() {
+                    if (needs_session || old_hooks) && options.powershell.is_none() {
                         return Err(InstallError::Options {
-                            reason: "a PowerShell executable is required for hooks and env_set",
+                            reason: "a PowerShell executable is required for hooks, env_set and notes",
                         });
                     }
                     if has_env && options.user_environment.is_none() {
                         return Err(InstallError::Options {
-                            reason: "an explicit user environment target is required for env_set",
+                            reason: "an explicit user environment target is required for env_set and env_add_path",
                         });
                     }
 
@@ -787,6 +800,12 @@ impl PortableInstaller {
                         .is_some_and(|item| item.inputs[artifact].is_none())
                     {
                         let mut request = DownloadRequest::new(value);
+                        request.headers = super::cookies::headers(
+                            &pending[package]
+                                .as_ref()
+                                .ok_or(InstallError::InputState("planned package missing"))?
+                                .loaded,
+                        )?;
                         request.package = Some(plan.name);
                         requests.push(request);
                         positions.push((package, artifact));
@@ -1031,6 +1050,14 @@ impl PortableInstaller {
                         .map_err(|error| InstallError::Stage(Box::new(error)))?;
                     // Empty hook arrays still need Scoop's runtime truthiness fallback.
                     let needs_lifecycle = item.loaded.manifest().persist.is_some()
+                        || plan.required_capabilities.iter().any(|c| {
+                            matches!(
+                                c,
+                                RequiredCapability::Environment
+                                    | RequiredCapability::Shortcuts
+                                    | RequiredCapability::PowerShellModule
+                            )
+                        })
                         || super::lifecycle::requires_install_session(
                             &item.loaded,
                             options.architecture,
@@ -1092,7 +1119,11 @@ impl PortableInstaller {
                     };
                     #[cfg(windows)]
                     if let Some((target, changes)) = previous_environment {
-                        inherit_environment_patch(&mut options, &target.process_patch(&changes)?);
+                        inherit_environment_patch(
+                            &mut options.environment,
+                            &target.process_patch(&changes)?,
+                            &changes,
+                        );
                     }
                     inherit_environment(&mut options, &installed, false)?;
                     installed.notices.append(&mut item.notices);
@@ -1216,15 +1247,44 @@ fn prune(
 /// Reflect committed registry values in later child sessions without mutating this process.
 #[cfg(windows)]
 pub(super) fn inherit_environment_patch(
-    options: &mut InstallOptions,
+    environment: &mut Vec<(std::ffi::OsString, std::ffi::OsString)>,
     patch: &std::collections::BTreeMap<String, Option<String>>,
+    changes: &[super::EnvironmentChange],
 ) {
     for (name, value) in patch {
-        options
-            .environment
-            .retain(|(key, _)| !key.to_string_lossy().eq_ignore_ascii_case(name));
-        if let Some(value) = value.as_ref().filter(|value| !value.is_empty()) {
-            options.environment.push((name.into(), value.into()));
+        let change = changes
+            .iter()
+            .find(|c| c.name.eq_ignore_ascii_case(name) && !c.added.is_empty());
+        let merged = change.map(|change| {
+            let previous = environment
+                .iter()
+                .find(|(n, _)| n.eq_ignore_ascii_case(name))
+                .map(|(_, v)| v.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let mut parts: Vec<String> = value
+                .as_deref()
+                .unwrap_or_default()
+                .split(';')
+                .filter(|p| !p.is_empty())
+                .map(str::to_owned)
+                .collect();
+            for part in previous.split(';').filter(|p| {
+                !p.is_empty()
+                    && !change
+                        .added
+                        .iter()
+                        .any(|added| super::environment::same_path(p, added))
+            }) {
+                if !parts.iter().any(|p| super::environment::same_path(p, part)) {
+                    parts.push(part.to_owned());
+                }
+            }
+            parts.join(";")
+        });
+        let value = merged.as_ref().or(value.as_ref());
+        environment.retain(|(key, _)| !key.to_string_lossy().eq_ignore_ascii_case(name));
+        if let Some(value) = value.filter(|value| !value.is_empty()) {
+            environment.push((name.into(), value.into()));
         }
     }
 }
@@ -1244,6 +1304,27 @@ fn inherit_environment(
         .map(|target| target.process_patch(&package.record.environment))
         .transpose()?;
     for change in &package.record.environment {
+        if !change.added.is_empty() {
+            #[cfg(windows)]
+            let values = package
+                .record
+                .environment_target
+                .as_ref()
+                .map(|target| target.process_patch(std::slice::from_ref(change)))
+                .transpose()?
+                .unwrap_or_default();
+            #[cfg(not(windows))]
+            let values = std::collections::BTreeMap::from([(
+                change.name.clone(),
+                Some(change.value.clone()),
+            )]);
+            inherit_environment_patch(
+                &mut options.environment,
+                &values,
+                std::slice::from_ref(change),
+            );
+            continue;
+        }
         options
             .environment
             .retain(|(name, _)| !name.to_string_lossy().eq_ignore_ascii_case(&change.name));

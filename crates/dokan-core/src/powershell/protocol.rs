@@ -14,6 +14,7 @@ pub(super) enum Request<'a> {
     Run { id: u64, phase: &'a str },
     Shutdown { id: u64 },
     Environment { id: u64 },
+    Notes { id: u64 },
 }
 
 #[derive(Debug, Deserialize)]

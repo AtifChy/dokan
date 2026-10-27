@@ -61,7 +61,10 @@ source-conflict, and resource-limit checks. Architecture-specific previews pair
 URLs and optional hashes, preserve extraction settings, and report required
 integration capabilities. The portable executor installs explicit dependency
 graphs with owned native EXE/COM commands, all six script phases, persistence
-and user environment values. Broader native integrations remain pending.
+and user environment values. Core callers can also apply owned recipe PATH entries,
+shortcuts and PowerShell modules, send validated cookies and capture expanded notes.
+Shortcut and module destinations are explicit core caller options. The CLI selects
+user destinations as described in [common recipe integrations](docs/common-recipe-integrations.md).
 
 `BucketStore` now persists ordered registrations in `state/buckets.json` under an
 explicit caller-supplied root. It registers external local directories by reference, or clones public
@@ -305,10 +308,12 @@ cancellation token. No core API chooses a global configuration or prints output.
 
 Recipes with explicit dependencies can use all six script phases: `pre_install`,
 `installer.script`, `post_install`, `pre_uninstall`, `uninstaller.script` and
-`post_uninstall`, alongside native commands, persistence and user env_set.
-Native installer files/arguments, PATH edits, shortcuts and modules remain unsupported. Native EXE/COM `bin` entries support aliases and fixed
-arguments. Required unsupported behavior,
-cookies, installation notes and unknown execution extensions fail before transfer.
+`post_uninstall`, alongside native commands, persistence, user env_set and recipe
+PATH entries, Start Menu shortcuts and PowerShell modules. Native EXE/COM `bin`
+entries support aliases and fixed arguments. Validated cookies reach artifact
+requests and expanded notes return through captured output after post-install.
+Native installer files/arguments and unknown execution extensions remain unsupported
+and fail before transfer.
 `install_loaded` consumes captured manifests without rereading changed recipe files.
 
 `PortableInstaller::install_requests` accepts `InstallRequest::Package`,
@@ -340,13 +345,13 @@ remains held through the package lifecycle. Removal checks installed dependents
 before scripts, deletion or purge. Remove dependents first, in command operand
 order. No force removal or automatic dependency cleanup is added.
 Hook workers receive the root's shim directory in their child PATH and committed
-dependency environment values. This does not change the parent shell or persistent
-PATH. CLI output distinguishes reused dependencies from new installations, and
+dependency environment values. Recipe `env_add_path` entries persist in the selected
+user environment. The parent shell is unchanged. CLI output distinguishes reused dependencies from new installations, and
 any failed requested root retains a nonzero exit status. `--independent`
 and version constraints remain unsupported.
 
 Install failures identify the requested operand and list the actual unsupported
-manifest fields, such as `app: unsupported features: shortcuts`.
+manifest fields, such as `app: unsupported features: innosetup`.
 Each failure is reported once and the command exits unsuccessfully. The resolved
 manifest path is retained in CLI debug diagnostics. The three features used by
 `bat` now execute through the installation lifecycle.
@@ -489,7 +494,7 @@ undoes native effects while keeping saved data. Failed early removal scripts kee
 the installation. A failed post-uninstall leaves the package removed and saved
 data intact, even with --purge. Native commit and successful purge intents recover
 without script execution. Arbitrary external script effects cannot be rolled back.
-Native installers, reset, PATH and other integrations remain pending.
+Native installers, reset, global environment changes and mutating helper dispatch remain pending.
 
 Build both executables and keep `dokan.exe` and `dokan-shim.exe` together:
 
