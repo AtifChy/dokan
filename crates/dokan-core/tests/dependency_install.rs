@@ -166,6 +166,13 @@ async fn installed_dependency_uses_its_retained_version_and_edges() {
         .await
         .unwrap();
     assert_eq!(first.installed_count(), 1);
+    let installed_at = first.packages[0]
+        .outcome
+        .package()
+        .unwrap()
+        .record
+        .updated_at;
+    assert!(installed_at.is_some());
     fixture.write("main", "dependency", json!("missing-new-dependency"));
     fixture.edit(
         "main",
@@ -186,6 +193,15 @@ async fn installed_dependency_uses_its_retained_version_and_edges() {
     assert_eq!(report.failed_requests(), 0);
     assert_eq!(report.installed_count(), 1);
     assert_eq!(report.reused_count(), 1);
+    assert_eq!(
+        report.packages[0]
+            .outcome
+            .package()
+            .unwrap()
+            .record
+            .updated_at,
+        installed_at
+    );
     assert_eq!(
         report.packages[0].outcome.package().unwrap().record.version,
         "upstream-build"

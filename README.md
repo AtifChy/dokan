@@ -23,6 +23,27 @@ Package prefixes are `<root>/apps/<name>/current`. Native commands live in
 `<root>/shims`. Journals and locks live in `<root>/state`, reusable data in
 `<root>/cache` and disposable work in `<root>/temp`.
 
+The `Updated` column in `list` uses the UTC timestamp saved before installation
+commit intent, after any hooks have finished. Recovery and dependency reuse
+preserve that timestamp. In `bucket list`, it uses the committer time of the
+recorded Git revision, so an unchanged refresh retains the same date. Local
+buckets and older records without a timestamp show `-`. The CLI displays dates
+in the system time zone as `YYYY-MM-DD HH:MM`. Installed rows contain name,
+version, source and updated date. Bucket
+rows contain name, source, revision and updated date.
+
+`list`, `bucket list` and `bucket known` render rounded tables with colored
+headers on terminal stdout. Redirected stdout uses uncolored ASCII borders and
+headers at natural content width, preserving Unicode cell text and authored
+line breaks. Only terminal output wraps to the detected width. Empty package
+selections emit nothing, and an empty bucket list keeps its explanatory message.
+
+Jiff is shared by core and CLI. Core enables Serde and standard-library support
+for UTC metadata. CLI enables system-zone detection, filesystem zoneinfo and the
+platform timezone bundle, which supplies IANA timezone data on Windows. The
+lockfile includes `jiff-tzdb` and `jiff-tzdb-platform`. This adds timezone data
+and Windows API bindings without requiring network access for date formatting.
+
 Canonical filesystem paths in text output and errors use `dunce` to display
 ordinary Windows drive paths without the `\\?\` prefix. Original command operands
 use native `.display()` without path simplification. Internal and machine-readable

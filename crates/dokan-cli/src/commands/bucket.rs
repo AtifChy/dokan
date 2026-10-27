@@ -11,6 +11,7 @@ use crate::{
     error::CliError,
     progress::{BatchAction, BucketChange, Outcome},
     root::store,
+    table,
 };
 
 /// Manage bucket sources and render their paths for the terminal.
@@ -21,10 +22,16 @@ pub(crate) fn bucket(
 ) -> Result<(), CliError> {
     // Known names, like help/version, do not need a root or initalize storage.
     if matches!(args.action, BucketAction::Known) {
+        let output = table::stdout_output();
         let mut out = io::stdout().lock();
-        for (name, url) in KNOWN_BUCKETS {
-            writeln!(out, "{name}\t{url}")?;
-        }
+
+        let headers = ["Name", "Source"];
+        let rows = KNOWN_BUCKETS
+            .iter()
+            .map(|(name, url)| [name.to_string(), url.to_string()]);
+
+        table::write_rows(&mut out, headers, rows, output)?;
+
         return Ok(());
     }
 
@@ -111,20 +118,22 @@ pub(crate) fn bucket(
                     "No buckets registered. Add one with 'dokan bucket add main'."
                 )?;
             } else {
-                writeln!(out, "Name\tSource\tRevision")?;
-                for record in records {
+                let output = table::stdout_output();
+                let headers = ["Name", "Source", "Revision", "Updated"];
+                let rows = records.into_iter().map(|record| {
                     let source = match record.source {
                         BucketSource::Git { repository } => repository,
                         BucketSource::Local { path } => path,
                     };
-                    writeln!(
-                        out,
-                        "{}\t{}\t{}",
+                    [
                         record.name,
-                        dunce::simplified(&source).display(),
-                        record.revision.as_deref().unwrap_or("local")
-                    )?;
-                }
+                        dunce::simplified(&source).display().to_string(),
+                        record.revision.as_deref().unwrap_or("local").to_string(),
+                        table::updated_stamp(record.updated_at),
+                    ]
+                });
+
+                table::write_rows(&mut out, headers, rows, output)?;
             }
         }
         BucketAction::Rm { name } => {

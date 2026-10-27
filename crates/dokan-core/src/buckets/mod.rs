@@ -85,6 +85,8 @@ pub struct BucketRecord {
     pub source: BucketSource,
     /// Last successful recorded Git revision. Local buckets have no revision.
     pub revision: Option<String>,
+    /// UTC committer time of `revision`, not the refresh time. Unknown for local or older records.
+    pub updated_at: Option<jiff::Timestamp>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -145,6 +147,13 @@ pub enum BucketError {
         operation: &'static str,
         #[source]
         source: git2::Error,
+    },
+
+    #[error("invalid commit timestamp for bucket '{bucket}': {source}")]
+    CommitTime {
+        bucket: String,
+        #[source]
+        source: jiff::Error,
     },
 
     #[error(
@@ -292,14 +301,14 @@ impl BucketStore {
             return Err(BucketError::Limit);
         }
 
-        let (source, revision, staged) = match source {
+        let (source, revision, updated_at, staged) = match source {
             BucketSource::Local { path } => {
                 let path = path
                     .canonicalize()
                     .map_err(|e| io_error("resolve local bucket", &path, e))?;
                 let mut repo = LocalRepository::new();
                 repo.add_bucket(&name, &path)?;
-                (BucketSource::Local { path }, None, None)
+                (BucketSource::Local { path }, None, None, None)
             }
             BucketSource::Git { repository } => {
                 let repository = git::source(repository)?;
@@ -321,7 +330,7 @@ impl BucketStore {
                     notify.as_ref(),
                 )?;
 
-                let revision = git::revision(&name, &checkout)?;
+                let (revision, updated_at) = git::head_metadata(&name, &checkout)?;
                 let mut reader = LocalRepository::new();
                 reader.add_bucket(&name, &checkout)?;
 
@@ -332,6 +341,7 @@ impl BucketStore {
                 (
                     BucketSource::Git { repository },
                     Some(revision),
+                    Some(updated_at),
                     Some((temp, checkout, destination)),
                 )
             }
@@ -346,6 +356,7 @@ impl BucketStore {
             name,
             source,
             revision,
+            updated_at,
         };
         registry.buckets.push(record.clone());
 
@@ -377,7 +388,9 @@ impl BucketStore {
         storage::directory(&checkout)?;
         git::update(&name, &checkout, self.limits)?;
 
-        registry.buckets[index].revision = Some(git::revision(&name, &checkout)?);
+        let (revision, updated_at) = git::head_metadata(&name, &checkout)?;
+        registry.buckets[index].revision = Some(revision);
+        registry.buckets[index].updated_at = Some(updated_at);
         storage::save(&lease, &registry)?;
 
         tracing::info!("Bucket updated");

@@ -46,6 +46,7 @@ installation behavior. Keep this file as the single completion checklist.
 - [x] Standardize interactive installation errors with `error:` and necessary source context, and place compact bucket warnings beneath completed rows without changing successful mutation outcomes.
 - [x] Commit finished rows as immutable aligned lines in batch order with green check marks, red ✘ cross marks, reasons, sizes and per-row timing. Keep orphan-free cache-only rows and detach finished handles before later headings.
 - [x] Share numbered command flows and structured outcome-first endings across implemented mutations, with actual counts, singular/plural wording and one-decimal elapsed seconds. Separate the footer with one blank line, omit legacy Done/retry text, and show only one line for empty bucket updates.
+- [x] Render list, bucket list and known buckets with rounded terminal tables and uncolored ASCII tables with headers when redirected. Preserve natural redirected widths, Unicode values and empty-result behavior.
 - [x] Ignore build output and scratch/staging files.
 - [x] Initial Conventional Commit.
 - [x] Remove unused CLI error variants and pass workspace-wide strict Clippy.
@@ -144,6 +145,7 @@ work. it is not implied by the parsing checkboxes above.
 - [ ] Support remote manifest URLs and version-pinned sources with explicit policies.
 - [x] Add core Git bucket add/update/remove and revision tracking for public HTTPS/local sources, with dirty/history checks and transfer/tree limits.
 - [x] Persist ordered core bucket registrations with atomic replacement and process writer leases. external local-directory removal preserves source files.
+- [x] Persist Git committer timestamps alongside bucket revisions and display Updated dates, retaining unknown dates for local and older records.
 - [x] Wire bucket lifecycle commands and explicit/environment/default root precedence.
 - [x] Stage new bucket clones and registry writes under root/temp/buckets.
 - [x] Cancel bucket add through explicit tokens and CLI Ctrl+C, awaiting the blocking worker before returning.
@@ -230,6 +232,7 @@ work. it is not implied by the parsing checkboxes above.
 
 - [x] Install a first supported portable package into an isolated Dokan root.
 - [x] Write installed manifest/source/version/architecture records atomically.
+- [x] Record installation completion timestamps before commit intent, preserve them through recovery/reuse and display Updated dates from stored metadata.
 - [x] Keep one installed manifest with validated hook changes and a single record fingerprint.
 - [x] Create and verify Windows current junctions over stable nonce-named generations.
 - [x] Journal activation and destructive operations before mutation.

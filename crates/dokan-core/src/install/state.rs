@@ -50,6 +50,9 @@ pub struct InstalledRecord {
     pub environment: Vec<super::EnvironmentChange>,
     #[serde(flatten)]
     pub extensions: BTreeMap<String, serde_json::Value>,
+    /// UTC time recorded before successful install intent. Recovery and reuse preserve it.
+    /// Older records and unfinished preparations have no timestamp.
+    pub updated_at: Option<jiff::Timestamp>,
 }
 
 #[derive(Debug, Clone)]
@@ -933,6 +936,7 @@ impl InstallStore {
             environment_target: None,
             environment: Vec::new(),
             extensions: BTreeMap::new(),
+            updated_at: None,
         };
         let mut record = record;
         let original = self
@@ -1250,6 +1254,8 @@ impl InstallStore {
             return Err(invalid(base, "installed manifest too large"));
         }
         record.manifest_sha256 = owned::digest(&bytes);
+        // Persist the completion time before intent so recovery never substitutes its own clock.
+        record.updated_at = Some(jiff::Timestamp::now());
         let record_bytes = serde_json::to_vec(&record).map_err(|source| StateError::Json {
             path: base.to_owned(),
             source,
@@ -1322,12 +1328,23 @@ impl InstallStore {
                 "prepared transaction belongs to another root",
             ));
         }
-        let record = prepared.record;
+        let mut record = prepared.record;
         let target = self.apps().join(&record.name);
         if metadata(&target)?.is_some() {
             return Err(StateError::AlreadyInstalled { name: record.name });
         }
         super::shims::preflight(&self.shims(), &record.shims)?;
+        // Preparation may precede activation by a long time. Stamp only after preflight succeeds.
+        record.updated_at = Some(jiff::Timestamp::now());
+        let path = prepared.directory.path().join(RECORD_FILE);
+        let bytes = serde_json::to_vec(&record).map_err(|source| StateError::Json {
+            path: path.clone(),
+            source,
+        })?;
+        if bytes.len() as u64 > RECORD_LIMIT {
+            return Err(invalid(&path, "installed record too large"));
+        }
+        owned::replace_bytes(&path, &bytes, &self.work())?;
         let journal = Journal {
             schema_version: STATE_SCHEMA,
             operation: Operation::Install,

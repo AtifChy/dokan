@@ -17,6 +17,7 @@ fn run(root: &Path, args: &[&OsStr]) -> Output {
         // Native bucket operations must work without Git installed/on PATH.
         .env("PATH", "")
         .env_remove("RUST_LOG")
+        .env("TZ", "UTC")
         .output()
         .unwrap()
 }
@@ -47,6 +48,16 @@ fn success(output: Output) -> String {
         String::from_utf8_lossy(&output.stderr)
     );
     String::from_utf8(output.stdout).unwrap()
+}
+
+/// Read fixture table cells without depending on column padding or border lengths.
+fn table_rows(output: &str) -> Vec<Vec<&str>> {
+    assert!(output.starts_with('+') && !output.contains('\x1b') && !output.contains('\t'));
+    output
+        .lines()
+        .filter(|line| line.starts_with('|'))
+        .map(|line| line.trim_matches('|').split('|').map(str::trim).collect())
+        .collect()
 }
 
 /// Keep Windows paths readable in text/errors without rewriting stored or recipe data.
@@ -154,7 +165,34 @@ fn native_bucket_to_search_info_cat_refresh_and_remove_workflow() {
             source.as_os_str(),
         ],
     ));
-    assert!(success(cli(&root, &["bucket", "list"])).contains("main"));
+    let listing = success(cli(&root, &["bucket", "list"]));
+    let stamp = jiff::Timestamp::from_second(
+        repo.head()
+            .unwrap()
+            .peel_to_commit()
+            .unwrap()
+            .time()
+            .seconds(),
+    )
+    .unwrap()
+    .to_zoned(jiff::tz::TimeZone::UTC)
+    .strftime("%Y-%m-%d %H:%M")
+    .to_string();
+    let rows = table_rows(&listing);
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0], ["Name", "Source", "Revision", "Updated"]);
+    assert_eq!(rows[1].len(), 4);
+    assert_eq!(rows[1][0], "main");
+    assert_eq!(rows[1][3], stamp);
+    assert_eq!(
+        rows[1][2],
+        repo.head()
+            .unwrap()
+            .peel_to_commit()
+            .unwrap()
+            .id()
+            .to_string()
+    );
     assert!(root.join("cache/search/main.redb").is_file());
     let result: Value =
         serde_json::from_str(&success(cli(&root, &["search", "^rg$", "--json"]))).unwrap();
@@ -212,6 +250,13 @@ fn help_empty_reads_local_recipes_and_known_names_do_not_create_storage() {
         success(cli(&root, args));
         assert!(!root.exists());
     }
+    let known = success(cli(&root, &["bucket", "known"]));
+    let rows = table_rows(&known);
+    assert_eq!(rows.len(), dokan_core::KNOWN_BUCKETS.len() + 1);
+    assert_eq!(rows[0], ["Name", "Source"]);
+    assert_eq!(rows[1], ["main", "https://github.com/ScoopInstaller/Main"]);
+    success(closed_stdout(&root, &["bucket", "known"]));
+    assert!(!root.exists());
     assert!(
         !cli(&root, &["bucket", "add", "example", "--local"])
             .status
@@ -319,6 +364,11 @@ fn external_local_buckets_errors_and_root_precedence_are_observable() {
             OsStr::new("--local"),
         ],
     ));
+    let listing = success(cli(&root, &["bucket", "list"]));
+    let rows = table_rows(&listing);
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[1].len(), 4);
+    assert_eq!(&rows[1][2..], ["local", "-"]);
     let env_output = Command::new(env!("CARGO_BIN_EXE_dokan"))
         .env("DOKAN_ROOT", &root)
         .args(["info", "local/good"])

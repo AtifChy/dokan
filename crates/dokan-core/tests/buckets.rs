@@ -42,6 +42,94 @@ fn upstream(path: &Path) -> Repository {
     repo
 }
 
+/// Bucket dates follow committer time, including unchanged refreshes and legacy records.
+#[test]
+fn updated_at_tracks_the_recorded_commit_instead_of_refresh_time() {
+    let fixture = TempDir::new().unwrap();
+    let repo = upstream(&fixture.path().join("upstream"));
+    commit(&repo, "1");
+    let root = fixture.path().join("dokan");
+    let store = BucketStore::new(&root);
+    let mut expected = None;
+    for (index, seconds) in [1_600_000_000, 1_500_000_000].into_iter().enumerate() {
+        let head = repo.head().unwrap().peel_to_commit().unwrap();
+        let author = Signature::new(
+            "Author",
+            "author@example.invalid",
+            &git2::Time::new(1_000_000_000, -300),
+        )
+        .unwrap();
+        let committer = Signature::new(
+            "Committer",
+            "committer@example.invalid",
+            &git2::Time::new(seconds, 360),
+        )
+        .unwrap();
+        let oid = head
+            .amend(
+                Some("HEAD"),
+                Some(&author),
+                Some(&committer),
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+        let record = if index == 0 {
+            store
+                .add(
+                    "main",
+                    BucketSource::Git {
+                        repository: repo.workdir().unwrap().to_owned(),
+                    },
+                )
+                .unwrap()
+        } else {
+            store.update("main").unwrap()
+        };
+        expected = Some(jiff::Timestamp::from_second(seconds).unwrap());
+        assert_eq!(record.updated_at, expected);
+        assert_eq!(record.revision, Some(oid.to_string()));
+        assert_eq!(store.list().unwrap()[0].updated_at, expected);
+        assert_eq!(store.update("main").unwrap().updated_at, expected);
+        if index == 0 {
+            commit(&repo, "2");
+        }
+    }
+    let path = root.join("state/buckets.json");
+    let mut legacy: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    legacy["buckets"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("updated_at");
+    fs::write(&path, serde_json::to_vec(&legacy).unwrap()).unwrap();
+    assert_eq!(store.list().unwrap()[0].updated_at, None);
+    assert_eq!(store.update("main").unwrap().updated_at, expected);
+    let recorded = store.list().unwrap().remove(0);
+    fs::write(store.path(&recorded).join("bucket/app.json"), b"local edit").unwrap();
+    assert!(matches!(
+        store.update("main"),
+        Err(BucketError::Dirty { .. })
+    ));
+    let unchanged = store.list().unwrap().remove(0);
+    assert_eq!(unchanged.revision, recorded.revision);
+    assert_eq!(unchanged.updated_at, recorded.updated_at);
+}
+
+/// Local directory registrations have no commit timestamp.
+#[test]
+fn local_bucket_updated_at_is_unknown() {
+    let fixture = TempDir::new().unwrap();
+    let local = fixture.path().join("local");
+    fs::create_dir(&local).unwrap();
+    let store = BucketStore::new(fixture.path().join("dokan"));
+    let record = store
+        .add("local", BucketSource::Local { path: local })
+        .unwrap();
+    assert_eq!(record.updated_at, None);
+    assert_eq!(store.list().unwrap()[0].updated_at, None);
+}
+
 #[test]
 fn read_only_empty_store_does_not_initialize_storage() {
     let fixture = TempDir::new().unwrap();

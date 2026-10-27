@@ -14,6 +14,7 @@ mod inspect;
 mod logging;
 mod progress;
 mod root;
+mod table;
 
 /// Render unreported errors and preserve failure status after per-package reporting.
 fn main() -> ExitCode {

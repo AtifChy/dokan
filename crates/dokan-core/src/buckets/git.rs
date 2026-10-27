@@ -294,16 +294,28 @@ fn open(bucket: &str, path: &Path) -> Result<Repository, BucketError> {
     Ok(repo)
 }
 
-pub(super) fn revision(bucket: &str, checkout: &Path) -> Result<String, BucketError> {
+/// Read revision and committer time from the same HEAD commit before registry publication.
+pub(super) fn head_metadata(
+    bucket: &str,
+    checkout: &Path,
+) -> Result<(String, jiff::Timestamp), BucketError> {
     let repo = open(bucket, checkout)?;
-    repo.head()
+    let commit = repo
+        .head()
         .and_then(|h| h.peel_to_commit())
-        .map(|c| c.id().to_string())
         .map_err(|source| BucketError::Git {
             bucket: bucket.to_owned(),
             operation: "read revision",
             source,
-        })
+        })?;
+    // Git seconds already identify a UTC instant. The stored offset is only presentation metadata.
+    let updated_at = jiff::Timestamp::from_second(commit.time().seconds()).map_err(|source| {
+        BucketError::CommitTime {
+            bucket: bucket.to_owned(),
+            source,
+        }
+    })?;
+    Ok((commit.id().to_string(), updated_at))
 }
 
 fn upstream(repo: &Repository) -> Result<git2::Reference<'_>, git2::Error> {

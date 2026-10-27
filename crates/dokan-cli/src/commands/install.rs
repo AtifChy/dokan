@@ -15,6 +15,7 @@ use crate::{
     cli::{AppArgs, InstallArgs, UninstallArgs},
     error::CliError,
     progress::{BatchAction, Outcome},
+    table::{self, updated_stamp},
 };
 
 /// Open installation state at the same selected root used for bucket storage.
@@ -465,24 +466,34 @@ pub(crate) fn uninstall(
     )
 }
 
+/// Render installed packages as a table for terminal and redirected output.
 pub(crate) fn list(path: Option<PathBuf>, query: Option<String>) -> Result<(), CliError> {
     let installed = root(path)?.list()?;
     let query = query
         .map(|query| query.to_ascii_lowercase())
         .unwrap_or_default();
+    let output = table::stdout_output();
     let mut stdout = io::stdout().lock();
 
-    for package in installed {
-        if package.record.name.contains(&query) {
-            writeln!(
-                stdout,
-                "{}\t{}\t{}",
+    let headers = ["Name", "Version", "Source", "Updated"];
+    let rows = installed
+        .into_iter()
+        .filter(|package| package.record.name.contains(&query))
+        .map(|package| {
+            [
                 package.record.name,
                 package.record.version,
-                package.record.architecture.as_str()
-            )?;
-        }
-    }
+                package
+                    .record
+                    .bucket
+                    .as_deref()
+                    .unwrap_or("local")
+                    .to_owned(),
+                updated_stamp(package.record.updated_at),
+            ]
+        });
+
+    table::write_rows(&mut stdout, headers, rows, output)?;
 
     Ok(())
 }

@@ -14,7 +14,9 @@ console.workspace = true
 dokan-core = { path = "../dokan-core" }
 dunce.workspace = true
 indicatif = { workspace = true, features = ["unicode-width"] }
+jiff = { workspace = true, features = ["tz-system", "tzdb-bundle-platform", "tzdb-zoneinfo"] }
 serde_json.workspace = true
+tabled = { workspace = true, features = ["ansi", "std"] }
 thiserror.workspace = true
 tokio = { workspace = true, features = ["rt", "signal"] }
 tracing = { workspace = true, features = ["std"] }

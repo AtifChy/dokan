@@ -38,6 +38,80 @@ fn interrupt() -> StateError {
     )
 }
 
+/// Preparation has no completion date, and activation persists its time across reads.
+#[test]
+fn updated_at_is_recorded_only_at_activation_and_survives_recovery() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = InstallStore::initialize(directory.path()).unwrap();
+    let staged = prepared(&root, "tool");
+    assert_eq!(staged.record.updated_at, None);
+    let before = jiff::Timestamp::now();
+    root.activate_with(staged, |point| {
+        if point == Boundary::InstallIntent {
+            Err(interrupt())
+        } else {
+            Ok(())
+        }
+    })
+    .unwrap_err();
+    let after = jiff::Timestamp::now();
+    let journal: Journal = owned::json(&root.journal(), RECORD_LIMIT).unwrap();
+    let path = root
+        .transactions()
+        .join(&journal.generation)
+        .join(RECORD_FILE);
+    let record: InstalledRecord = owned::json(&path, RECORD_LIMIT).unwrap();
+    let stamp = record.updated_at.unwrap();
+    assert!(before <= stamp && stamp <= after);
+    assert!(root.recover().unwrap());
+    assert_eq!(
+        root.find("tool").unwrap().unwrap().record.updated_at,
+        Some(stamp)
+    );
+    assert_eq!(root.list().unwrap()[0].record.updated_at, Some(stamp));
+    assert!(!root.recover().unwrap());
+
+    let installed = root.find("tool").unwrap().unwrap();
+    let path = installed.payload.parent().unwrap().join(RECORD_FILE);
+    let mut legacy = serde_json::to_value(&installed.record).unwrap();
+    legacy.as_object_mut().unwrap().remove("updated_at");
+    fs::write(path, serde_json::to_vec(&legacy).unwrap()).unwrap();
+    assert_eq!(root.find("tool").unwrap().unwrap().record.updated_at, None);
+}
+
+/// Script lifecycle timestamps are assigned after preparation and survive final commit.
+#[test]
+fn lifecycle_updated_at_is_recorded_at_final_commit() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = InstallStore::initialize(directory.path()).unwrap();
+    let manifest = LoadedManifest::from_slice(
+        "hook",
+        br#"{"version":"1","url":"https://example.test/data.txt"}"#,
+    )
+    .unwrap();
+    let (lease, mut record, base) = root
+        .begin_lifecycle(
+            lifecycle_stage(&root, &manifest),
+            &manifest,
+            PathBuf::from("source.json"),
+            Architecture::X64,
+        )
+        .unwrap();
+    assert_eq!(record.updated_at, None);
+    root.integrate_lifecycle(&mut record, &base, &manifest, None, None, BTreeMap::new())
+        .unwrap();
+    assert_eq!(record.updated_at, None);
+    let before = jiff::Timestamp::now();
+    let installed = root.finish_lifecycle(record, &base, &manifest).unwrap();
+    let stamp = installed.record.updated_at.unwrap();
+    assert!(before <= stamp && stamp <= jiff::Timestamp::now());
+    drop(lease);
+    assert_eq!(
+        root.find("hook").unwrap().unwrap().record.updated_at,
+        Some(stamp)
+    );
+}
+
 /// Prepare a dependent with a captured prerequisite generation and a retained source identity.
 fn prepared_dependent(root: &InstallStore, dependency: &InstalledPackage) -> Prepared {
     let manifest = LoadedManifest::from_slice("dependent", br#"{"version":"opaque","url":"https://example.test/data.txt","depends":"main/dependency"}"#).unwrap();

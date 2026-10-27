@@ -23,6 +23,7 @@ fn cli(args: &[&std::ffi::OsStr]) -> Output {
         .env_remove("LOCALAPPDATA")
         .env_remove("USERPROFILE")
         .env_remove("RUST_LOG")
+        .env("TZ", "UTC")
         .output()
         .unwrap()
 }
@@ -33,6 +34,16 @@ fn success(output: Output) -> String {
         String::from_utf8_lossy(&output.stderr)
     );
     String::from_utf8(output.stdout).unwrap()
+}
+
+/// Read fixture table cells without depending on column padding or border lengths.
+fn table_rows(output: &str) -> Vec<Vec<&str>> {
+    assert!(output.starts_with('+') && !output.contains('\x1b') && !output.contains('\t'));
+    output
+        .lines()
+        .filter(|line| line.starts_with('|'))
+        .map(|line| line.trim_matches('|').split('|').map(str::trim).collect())
+        .collect()
 }
 fn source(parent: &Path, name: &str, doc: serde_json::Value) -> PathBuf {
     let path = parent.join(format!("{name}.json"));
@@ -221,8 +232,32 @@ async fn cli_install_list_prefix_uninstall_and_offline_reinstall_complete_the_po
         "64bit".as_ref(),
     ]));
     assert!(installed.contains("Installed portable 1"));
+    let store = dokan_core::InstallStore::open(&root).unwrap();
+    let package = store.find("portable").unwrap().unwrap();
+    assert!(package.record.updated_at.is_some());
+    let record_path = package.payload.parent().unwrap().join("install.json");
+    let mut record = serde_json::to_value(&package.record).unwrap();
+    // A known recorded date must win over payload filesystem timestamps.
+    record["updated_at"] = json!("2000-01-02T03:04:05Z");
+    fs::write(&record_path, serde_json::to_vec(&record).unwrap()).unwrap();
     let listing = success(cli(&["list".as_ref(), "--root".as_ref(), root.as_os_str()]));
-    assert_eq!(listing, "portable\t1\t64bit\n");
+    assert_eq!(
+        table_rows(&listing),
+        [
+            vec!["Name", "Version", "Source", "Updated"],
+            vec!["portable", "1", "local", "2000-01-02 03:04"],
+        ]
+    );
+    record.as_object_mut().unwrap().remove("updated_at");
+    fs::write(&record_path, serde_json::to_vec(&record).unwrap()).unwrap();
+    let listing = success(cli(&["list".as_ref(), "--root".as_ref(), root.as_os_str()]));
+    assert_eq!(
+        table_rows(&listing),
+        [
+            vec!["Name", "Version", "Source", "Updated"],
+            vec!["portable", "1", "local", "-"],
+        ]
+    );
     assert!(
         success(cli(&[
             "--root".as_ref(),
@@ -306,10 +341,14 @@ async fn cli_reports_partial_failure_and_preserves_independent_installations() {
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stdout).contains("Installed good"));
     assert!(String::from_utf8_lossy(&output.stderr).contains("unverified"));
-    assert_eq!(
-        success(cli(&["--root".as_ref(), root.as_os_str(), "list".as_ref()])),
-        "good\t1\t64bit\n"
-    );
+    let listing = success(cli(&["--root".as_ref(), root.as_os_str(), "list".as_ref()]));
+    let rows = table_rows(&listing);
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0], ["Name", "Version", "Source", "Updated"]);
+    let cells = &rows[1];
+    assert_eq!(cells.len(), 4);
+    assert_eq!(&cells[..3], ["good", "1", "local"]);
+    assert!(jiff::civil::DateTime::strptime("%Y-%m-%d %H:%M", cells[3]).is_ok());
     let output = cli(&[
         "--root".as_ref(),
         root.as_os_str(),
