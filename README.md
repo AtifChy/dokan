@@ -180,6 +180,9 @@ Package updates show `[1/?] Syncing buckets` above the bucket results, then
 `[2/?] Checking for updates`. Unchanged updates go directly to the up-to-date
 summary. When packages need work, Preparing, Fetching and Installing continue
 as steps three through five with the total now known.
+The discovery headings remain editable with their bucket rows until checking
+finishes, then both earlier totals change to `/2` or `/5`. Final terminal history
+contains each heading, result and diagnostic once, with no remaining `?` totals.
 
 Downloads use one aligned indicatif row per package, with a gauge for known
 totals and accepted byte counts for unknown totals. Package announcements collect

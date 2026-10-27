@@ -157,6 +157,7 @@ pub(crate) fn update(
                     &cancel,
                 )
                 .await?;
+            progress.resolve_discovery_total(2);
             Ok::<_, CliError>((report, refreshes))
         }
         .await;

@@ -1,3 +1,4 @@
+mod discovery;
 mod layout;
 mod output;
 mod summary;
@@ -62,6 +63,8 @@ struct Inner {
 
 #[derive(Default)]
 struct Rows {
+    /// Discovery stays editable until the update's total is known.
+    discovery: Option<discovery::Discovery>,
     /// Resolved package labels in batch order, reused for install rows.
     labels: Vec<(String, String)>,
     /// Batch-wide label column so committed rows share aligned columns.
@@ -408,6 +411,9 @@ impl Progress {
             dim_text: true,
         };
         let columns = self.block_columns();
+        if self.discovery_detail(text, style, columns) {
+            return;
+        }
         self.inner
             .output
             .lock()
@@ -729,11 +735,14 @@ impl Progress {
         self.inner.enabled.then(|| {
             let progress = self.clone();
             Arc::new(move |phase| match phase {
-                InstallPhase::Preparing => progress.step(
-                    preceding_steps + 1,
-                    preceding_steps + 3,
-                    "Preparing packages",
-                ),
+                InstallPhase::Preparing => {
+                    progress.resolve_discovery_total(preceding_steps + 3);
+                    progress.step(
+                        preceding_steps + 1,
+                        preceding_steps + 3,
+                        "Preparing packages",
+                    );
+                }
                 InstallPhase::Fetching => progress.step(
                     preceding_steps + 2,
                     preceding_steps + 3,
@@ -1027,24 +1036,29 @@ impl Progress {
 
     /// Keep discovery numbered before the remaining work and total are known.
     pub(crate) fn step_unknown_total(&self, index: usize, label: &str) {
-        self.step_with_total(index, "?", label);
+        self.discovery_step(index, label);
     }
 
     /// Share heading styling for known totals and update discovery's unknown total.
     fn step_with_total(&self, index: usize, total: &str, label: &str) {
         if self.inner.enabled {
-            let palette = self.inner.palette;
-            let heading = format!(
-                "{bracket}{index}{slash}{total}{close} {label}",
-                bracket = palette.bold("["),
-                index = palette.wrap(Style::new().cyan(), &index.to_string()),
-                slash = palette.bold("/"),
-                total = palette.bold(total),
-                close = palette.bold("]"),
-                label = palette.bold(label),
-            );
+            let heading = self.step_text(index, total, label);
             self.write_heading(&heading);
         }
+    }
+
+    /// Keep editable and committed headings identical apart from their total.
+    fn step_text(&self, index: usize, total: &str, label: &str) -> String {
+        let palette = self.inner.palette;
+        format!(
+            "{bracket}{index}{slash}{total}{close} {label}",
+            bracket = palette.bold("["),
+            index = palette.wrap(Style::new().cyan(), &index.to_string()),
+            slash = palette.bold("/"),
+            total = palette.bold(total),
+            close = palette.bold("]"),
+            label = palette.bold(label),
+        )
     }
 
     /// Commit completed rows before the next heading enters terminal history.
@@ -1455,15 +1469,19 @@ impl Progress {
             };
             bar.disable_steady_tick();
             bar.set_style(self.inner.committed_style.clone());
-            bar.finish_with_message(line);
-            rows.finished.push(bar);
+            if let Some(discovery) = &mut rows.discovery {
+                discovery.result(bar, line);
+            } else {
+                bar.finish_with_message(line);
+                rows.finished.push(bar);
+            }
         }
     }
 
     /// Leave indicatif's finished drawing in history before later headings or raw output.
     /// Detach the native draw target before releasing handles, avoiding zombie redraws.
     fn preserve_finished(&self, rows: &mut Rows) {
-        if rows.finished.is_empty() {
+        if rows.finished.is_empty() || rows.discovery.is_some() {
             return;
         }
         self.inner
@@ -1477,6 +1495,7 @@ impl Progress {
 
     /// Clear unfinished rows while retaining committed records already in history.
     fn clear(&self) {
+        self.finish_discovery();
         let mut rows = self
             .inner
             .rows

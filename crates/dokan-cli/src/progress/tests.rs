@@ -54,10 +54,10 @@ fn package_updates_group_bucket_rows_under_the_syncing_phase() {
     run_command(&progress, &root, &["update".as_ref(), "--all".as_ref()]).unwrap();
     let text = term.contents();
     let syncing = text
-        .find("[1/?] Syncing buckets")
+        .find("[1/2] Syncing buckets")
         .unwrap_or_else(|| panic!("{text}"));
     let checking = text
-        .find("[2/?] Checking for updates")
+        .find("[2/2] Checking for updates")
         .unwrap_or_else(|| panic!("{text}"));
     assert!(syncing < checking, "{text}");
     for name in names {
@@ -79,6 +79,7 @@ fn package_updates_group_bucket_rows_under_the_syncing_phase() {
     }
     assert_eq!(text.matches("Syncing buckets").count(), 1, "{text}");
     assert_eq!(text.matches("Checking for updates").count(), 1, "{text}");
+    assert!(!text.contains("/?]"), "{text}");
 
     let (progress, term) = progress_with_size(40, 120);
     run_command(
@@ -90,8 +91,8 @@ fn package_updates_group_bucket_rows_under_the_syncing_phase() {
     let text = term.contents();
     let mut previous = 0;
     for marker in [
-        "[1/?] Syncing buckets",
-        "[2/?] Checking for updates",
+        "[1/5] Syncing buckets",
+        "[2/5] Checking for updates",
         "[3/5] Preparing packages",
         "[4/5] Fetching packages",
         "[5/5] Installing packages",
@@ -102,12 +103,16 @@ fn package_updates_group_bucket_rows_under_the_syncing_phase() {
             .unwrap_or_else(|| panic!("{text}"));
         previous += position + marker.len();
     }
+    assert!(!text.contains("/?]"), "{text}");
 
     std::fs::write(root.join("buckets/main/dirty"), b"keep local edits").unwrap();
     let (progress, term) = progress_with_size(40, 120);
     assert!(run_command(&progress, &root, &["update".as_ref(), "--all".as_ref()]).is_err());
     let text = term.contents();
     assert!(text.contains("Checking for updates"), "{text}");
+    assert!(text.contains("[1/2] Syncing buckets"), "{text}");
+    assert!(text.contains("[2/2] Checking for updates"), "{text}");
+    assert!(!text.contains("/?]"), "{text}");
     assert!(text.contains("unavailable"), "{text}");
     assert!(!text.contains("Everything is up to date"), "{text}");
     for label in [
@@ -117,6 +122,154 @@ fn package_updates_group_bucket_rows_under_the_syncing_phase() {
     ] {
         assert!(!text.contains(label), "{text}");
     }
+}
+
+/// Discovering the total replaces both live question marks without replaying rows or warnings.
+#[test]
+fn discovery_headings_acquire_totals_in_place_with_ordered_results_and_logs() {
+    for total in [2, 5] {
+        let (progress, term) = progress_with_size(40, 100);
+        let session = progress.session();
+        progress.step_unknown_total(1, "Syncing buckets");
+        assert!(term.contents().contains("[1/?] Syncing buckets"));
+        for name in ["main", "extras", "versions"] {
+            progress.operation(name, "updating");
+        }
+        progress.finish_operation("main", true);
+        progress.warning("main cache warning");
+        progress.finish_operation("extras", false);
+        progress.error("error: extras: local changes");
+        progress.finish_operation("versions", true);
+        progress.step_unknown_total(2, "Checking for updates");
+        assert!(term.contents().contains("[2/?] Checking for updates"));
+        let mut writer = LogWriter::new(progress.inner.multi.clone(), TerminalWriter(term.clone()));
+        writeln!(writer, "log during discovery").unwrap();
+        writer.flush().unwrap();
+        progress.resolve_discovery_total(total);
+        progress.resolve_discovery_total(2);
+        session.finish_with(Outcome::Update {
+            updated: usize::from(total == 5),
+            installed: 0,
+            failed: 0,
+        });
+        let text = term.contents();
+        assert!(!text.contains("/?]"), "{text}");
+        assert_eq!(text.matches("log during discovery").count(), 1, "{text}");
+        let mut previous = 0;
+        for marker in [
+            format!("[1/{total}] Syncing buckets"),
+            "✔ main".into(),
+            "warning: main cache warning".into(),
+            "✘ extras".into(),
+            "error: extras: local changes".into(),
+            "✔ versions".into(),
+            format!("[2/{total}] Checking for updates"),
+        ] {
+            assert_eq!(text.matches(&marker).count(), 1, "{text}");
+            let position = text[previous..]
+                .find(&marker)
+                .unwrap_or_else(|| panic!("missing {marker}: {text}"));
+            previous += position + marker.len();
+        }
+    }
+}
+
+/// Dropping interrupted discovery resolves only reached steps and removes unfinished spinners.
+#[test]
+fn interrupted_discovery_leaves_no_question_marks_or_unfinished_rows() {
+    let (progress, term) = progress();
+    let session = progress.session();
+    progress.step_unknown_total(1, "Syncing buckets");
+    progress.operation("done", "updating");
+    progress.finish_operation("done", true);
+    progress.operation("abandoned", "updating");
+    drop(session);
+    let text = term.contents();
+    assert!(text.contains("[1/1] Syncing buckets"), "{text}");
+    assert_eq!(text.matches("✔ done").count(), 1, "{text}");
+    assert!(!text.contains("abandoned"), "{text}");
+    assert!(!text.contains("/?]"), "{text}");
+}
+
+/// A clipped live display still commits every finalized heading and result to terminal history.
+#[test]
+fn discovery_taller_than_the_viewport_preserves_all_final_rows() {
+    let term = InMemoryTerm::new(40, 100);
+    let progress = Progress::with_flags(
+        {
+            let term = term.clone();
+            move || ProgressDrawTarget::term_like(Box::new(ShortViewport(term.clone())))
+        },
+        true,
+        false,
+        || 100,
+    )
+    .unwrap();
+    let session = progress.session();
+    progress.step_unknown_total(1, "Syncing buckets");
+    for index in 0..10 {
+        let name = format!("bucket-{index}");
+        progress.operation(&name, "updating");
+        progress.finish_operation(&name, true);
+    }
+    progress.step_unknown_total(2, "Checking for updates");
+    progress.resolve_discovery_total(2);
+    session.finish_with(Outcome::Update {
+        updated: 0,
+        installed: 0,
+        failed: 0,
+    });
+    let text = term.contents();
+    assert_eq!(text.matches("[1/2] Syncing buckets").count(), 1, "{text}");
+    assert_eq!(
+        text.matches("[2/2] Checking for updates").count(),
+        1,
+        "{text}"
+    );
+    for index in 0..10 {
+        assert_eq!(
+            text.matches(&format!("✔ bucket-{index} ")).count(),
+            1,
+            "{text}"
+        );
+    }
+    assert!(!text.contains("/?]"), "{text}");
+}
+
+/// Deferred diagnostic failures remain observable and never allow an up-to-date success summary.
+#[test]
+fn discovery_commit_retains_reporting_errors() {
+    struct Broken;
+    impl Write for Broken {
+        /// Reject real output while letting the live diagnostic preview finish.
+        fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+            Err(io::ErrorKind::BrokenPipe.into())
+        }
+        /// No buffered data remains after the rejected write.
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    let (progress, term) = progress();
+    progress.inner.output.lock().unwrap().writer = Some(Box::new(Broken));
+    let session = progress.session();
+    progress.step_unknown_total(1, "Syncing buckets");
+    progress.operation("main", "updating");
+    progress.finish_operation("main", true);
+    progress.warning("cache unavailable");
+    assert!(progress.take_output_error().is_none());
+    progress.step_unknown_total(2, "Checking for updates");
+    progress.resolve_discovery_total(2);
+    session.finish_with(Outcome::Update {
+        updated: 0,
+        installed: 0,
+        failed: 0,
+    });
+    assert_eq!(
+        progress.take_output_error().unwrap().kind(),
+        io::ErrorKind::BrokenPipe
+    );
+    assert!(!term.contents().contains("Everything is up to date"));
 }
 
 /// Concurrent refresh rows pause independently and keep each final record and diagnostic once.
@@ -550,6 +703,52 @@ fn bucket_success_prints_action_outcome() {
 /// Send complete tracing lines to the same virtual terminal used by indicatif.
 #[derive(Clone)]
 struct TerminalWriter(InMemoryTerm);
+
+/// Limit indicatif's live viewport while retaining a larger virtual history for assertions.
+#[derive(Debug)]
+struct ShortViewport(InMemoryTerm);
+impl TermLike for ShortViewport {
+    /// Keep the backing terminal's width.
+    fn width(&self) -> u16 {
+        self.0.width()
+    }
+    /// Force the pending discovery group to exceed the visible region.
+    fn height(&self) -> u16 {
+        3
+    }
+    /// Delegate cursor movement to the virtual terminal.
+    fn move_cursor_up(&self, n: usize) -> io::Result<()> {
+        self.0.move_cursor_up(n)
+    }
+    /// Delegate cursor movement to the virtual terminal.
+    fn move_cursor_down(&self, n: usize) -> io::Result<()> {
+        self.0.move_cursor_down(n)
+    }
+    /// Delegate cursor movement to the virtual terminal.
+    fn move_cursor_right(&self, n: usize) -> io::Result<()> {
+        self.0.move_cursor_right(n)
+    }
+    /// Delegate cursor movement to the virtual terminal.
+    fn move_cursor_left(&self, n: usize) -> io::Result<()> {
+        self.0.move_cursor_left(n)
+    }
+    /// Record persistent lines in the backing history.
+    fn write_line(&self, text: &str) -> io::Result<()> {
+        self.0.write_line(text)
+    }
+    /// Record native terminal drawing in the backing history.
+    fn write_str(&self, text: &str) -> io::Result<()> {
+        self.0.write_str(text)
+    }
+    /// Clear transient drawing without deleting older terminal history.
+    fn clear_line(&self) -> io::Result<()> {
+        self.0.clear_line()
+    }
+    /// Flush the virtual terminal.
+    fn flush(&self) -> io::Result<()> {
+        self.0.flush()
+    }
+}
 impl Write for TerminalWriter {
     /// Match the newline translation provided by an interactive terminal.
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {

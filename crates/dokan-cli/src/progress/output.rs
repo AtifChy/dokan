@@ -22,6 +22,10 @@ pub(super) struct Output {
 }
 
 impl Output {
+    /// Retain redraw errors while removing the editable group before its final transcript is written.
+    pub(super) fn clear_live(&mut self, multi: &MultiProgress) {
+        self.record(multi.clear());
+    }
     /// Keep persistent messages inside the same display owner as progress rows.
     pub fn line(&mut self, multi: &MultiProgress, message: &str) {
         if self.error.is_none() {
@@ -85,6 +89,24 @@ impl Output {
     pub fn take_error(&mut self) -> Option<io::Error> {
         self.error.take()
     }
+}
+
+/// Render an editable diagnostic with the same wrapping and styles as its final output.
+pub(super) fn render_detail(text: &str, style: BlockStyle, columns: usize) -> String {
+    let wrapped = wrap_block(text.as_bytes(), columns);
+    let mut bytes = Vec::new();
+    // Vec's Write implementation is infallible.
+    let _ = write_block(&mut bytes, &wrapped, style);
+    let mut text = String::from_utf8_lossy(&bytes).into_owned();
+    if text.ends_with('\n') {
+        text.pop();
+        if text.ends_with('\r') {
+            text.pop();
+        }
+    } else if let Some(body) = text.strip_suffix("\n\x1b[0m") {
+        text = format!("{}\x1b[0m", body.strip_suffix('\r').unwrap_or(body));
+    }
+    text
 }
 
 /// Separate authored line endings without normalizing their bytes.

@@ -269,6 +269,12 @@ progress visibility. Tracing records are buffered and written within the same
 MultiProgress suspend lock so redraws do not overwrite diagnostics, including
 when progress is hidden. Committed rows keep their handles until a heading or
 stop detaches the native draw target before release, avoiding zombie redraws.
+Update discovery holds its headings, settled rows and diagnostic previews in one
+editable group until the total is known. Resolution clears that live group and
+commits it once in logical order with the final totals. This preserves complete
+history even when the live group exceeds terminal height. Package work resolves
+the total to five, discovery-only completion to two, and interruption to the
+last reached step. Reporting errors remain retained until authorized work finishes.
 The guard clears only unfinished rows. Failure outcomes never print a success
 message. Structured CLI outcomes format action/count summaries and named
 bucket results with compact elapsed seconds, without repeated package lists or

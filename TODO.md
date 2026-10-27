@@ -47,6 +47,7 @@ installation behavior. Keep this file as the single completion checklist.
 - [x] Commit finished rows as immutable aligned lines in batch order with green check marks, red ✘ cross marks, reasons, sizes and per-row timing. Keep orphan-free cache-only rows and detach finished handles before later headings.
 - [x] Share numbered command flows and structured outcome-first endings across implemented mutations, with actual counts, singular/plural wording and one-decimal elapsed seconds. Separate the footer with one blank line, omit legacy Done/retry text, and show only one line for empty bucket updates.
 - [x] Number update discovery as [1/?] Syncing buckets and [2/?] Checking for updates, then continue with steps three through five when work is found. Omit idle package phases for unchanged/rejected updates while preserving checks and failure reporting.
+- [x] Keep discovery headings editable and resolve earlier question marks to the final total, preserving ordered bucket rows, diagnostics, clipped viewports and interruption cleanup.
 - [x] Render list, bucket list and known buckets with rounded terminal tables and uncolored ASCII tables with headers when redirected. Preserve natural redirected widths, Unicode values and empty-result behavior.
 - [x] Ignore build output and scratch/staging files.
 - [x] Initial Conventional Commit.
