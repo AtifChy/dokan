@@ -28,7 +28,8 @@ pub use cache::{
     CachePublication, CacheRecovery, CachedArtifact,
 };
 pub use catalog::{
-    CachedSearch, CatalogCacheStats, CatalogLimits, SearchCacheError, SearchMatch, SearchReport,
+    CachedSearch, CatalogCacheStats, CatalogLimits, SearchCacheError, SearchCacheEvent,
+    SearchCacheObserver, SearchMatch, SearchReport,
 };
 pub use digest::{DigestAlgorithm, DigestParseError, ExpectedDigest};
 pub use download::{

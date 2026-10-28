@@ -5,8 +5,8 @@ use std::{
 };
 
 use dokan_core::{
-    Architecture, BucketSource, CacheMode, CancellationToken, InstallStore, PortableInstaller,
-    UpdateOptions, UpdatePackageOutcome, UpdateRequest, VerificationPolicy,
+    Architecture, CacheMode, CancellationToken, InstallStore, PortableInstaller, UpdateOptions,
+    UpdatePackageOutcome, UpdateRequest, VerificationPolicy,
 };
 
 use crate::{
@@ -89,64 +89,20 @@ pub(crate) fn update(
             }
         });
         let outcome = async {
-            progress.step_unknown_total(1, "Syncing buckets");
             let worker_progress = progress.clone();
             let token = cancel.clone();
-            let (repository, refreshes) = tokio::task::spawn_blocking(move || {
-                let mut repository = dokan_core::LocalRepository::new();
-                let mut results = Vec::new();
-                let buckets = store.list()?;
-                let names = buckets
-                    .iter()
-                    .filter(|bucket| matches!(bucket.source, BucketSource::Git { .. }))
-                    .map(|bucket| bucket.name.clone())
-                    .collect::<Vec<_>>();
-                let mut refreshes =
-                    super::refresh_buckets(&store, &names, &token, &worker_progress)?.into_iter();
-                for bucket in buckets {
-                    let mut result = if matches!(bucket.source, BucketSource::Git { .. }) {
-                        refreshes
-                            .next()
-                            .ok_or_else(|| dokan_core::BucketError::WorkerPanicked {
-                                name: bucket.name.clone(),
-                            })?
-                            .result
-                            .map(|_| ())
-                    } else {
-                        Ok(())
-                    };
-                    if result.is_ok() {
-                        result = repository
-                            .add_bucket(&bucket.name, store.path(&bucket))
-                            .map_err(dokan_core::BucketError::from);
-                    }
-                    if result.is_err() {
-                        repository.add_unavailable_bucket(&bucket.name)?;
-                    }
-                    let notices = if matches!(bucket.source, BucketSource::Git { .. }) {
-                        super::finish_refresh(&store, &bucket.name, &result, &worker_progress)
-                    } else if result.is_ok() {
-                        let notices = super::refresh_catalog(&store, &bucket.name);
-                        for notice in &notices {
-                            worker_progress.warning(notice);
-                        }
-                        notices
-                    } else {
-                        if let Err(error) = &result {
-                            worker_progress.error(&format!("error: {}: {error}", bucket.name));
-                        }
-                        Vec::new()
-                    };
-                    results.push((bucket.name, result, notices));
-                }
-                Ok::<_, CliError>((repository, results))
+            let refreshed = tokio::task::spawn_blocking(move || {
+                super::sources::refresh(&store, None, &token, &worker_progress)
             })
             .await??;
+            let discovery_steps = refreshed.steps + 1;
+            let repository = refreshed.repository;
+            let refreshes = refreshed.results;
             let mut installer = PortableInstaller::new(options)?;
             installer.set_download_observer(progress.observer());
-            installer.set_phase_observer(progress.phase_observer_after(2));
+            installer.set_phase_observer(progress.phase_observer_after(discovery_steps));
             installer.set_package_observer(progress.package_observer());
-            progress.step_unknown_total(2, "Checking for updates");
+            progress.step_unknown_total(discovery_steps, "Checking for updates");
             let report = installer
                 .update_requests(
                     &root,
@@ -159,7 +115,7 @@ pub(crate) fn update(
                     &cancel,
                 )
                 .await?;
-            progress.resolve_discovery_total(2);
+            progress.resolve_discovery_total(discovery_steps);
             Ok::<_, CliError>((report, refreshes))
         }
         .await;
@@ -174,21 +130,24 @@ pub(crate) fn update(
             return Err(error);
         }
     };
-    let failures =
-        report.failed_requests() + refreshes.iter().filter(|(_, r, _)| r.is_err()).count();
+    let failures = report.failed_requests()
+        + refreshes
+            .iter()
+            .filter(|outcome| outcome.result.is_err())
+            .count();
     let updated = report.updated_count();
     let installed = report.installed_count();
     let output = (|| -> io::Result<()> {
         let mut stdout = io::stdout().lock();
         let mut stderr = io::stderr().lock();
-        for (name, result, notices) in refreshes {
+        for outcome in refreshes {
             if progress.enabled() {
                 continue;
             }
-            if let Err(error) = result {
-                writeln!(stderr, "{name}: {error}")?;
+            if let Err(error) = &outcome.result {
+                writeln!(stderr, "{}: {error}", outcome.name)?;
             }
-            for notice in notices {
+            for notice in outcome.warnings() {
                 writeln!(stderr, "warning: {notice}")?;
             }
         }

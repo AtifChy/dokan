@@ -46,7 +46,7 @@ installation behavior. Keep this file as the single completion checklist.
 - [x] Standardize interactive installation errors with `error:` and necessary source context, and place compact bucket warnings beneath completed rows without changing successful mutation outcomes.
 - [x] Commit finished rows as immutable aligned lines in batch order with green check marks, red ✘ cross marks, reasons, sizes and per-row timing. Keep orphan-free cache-only rows and detach finished handles before later headings.
 - [x] Share numbered command flows and structured outcome-first endings across implemented mutations, with actual counts, singular/plural wording and one-decimal elapsed seconds. Separate the footer with one blank line, omit legacy Done/retry text, and show only one line for empty bucket updates.
-- [x] Number update discovery as [1/?] Syncing buckets and [2/?] Checking for updates, then continue with steps three through five when work is found. Omit idle package phases for unchanged/rejected updates while preserving checks and failure reporting.
+- [x] Number update discovery and conditional search indexing from phases actually reached, then continue package work only when needed. Omit idle package phases while preserving checks and failure reporting.
 - [x] Keep discovery headings editable and resolve earlier question marks to the final total, preserving ordered bucket rows, diagnostics, clipped viewports and interruption cleanup.
 - [x] Render list, bucket list and known buckets with rounded terminal tables and uncolored ASCII tables with headers when redirected. Preserve natural redirected widths, Unicode values and empty-result behavior.
 - [x] Ignore build output and scratch/staging files.
@@ -168,6 +168,7 @@ work. it is not implied by the parsing checkboxes above.
 - [x] Bound source reads across indexing/fallback. keep database, row and aggregate byte limits distinct.
 - [x] Test cold/warm parity, locked-source hits, outdated-schema rebuilds, changed/deleted/renamed paths, corruption, limits and junctions.
 - [x] Wire cached CLI search and refresh/cleanup of derived metadata after bucket changes.
+- [x] Share source sync and index maintenance across all update forms, including local indexes. Observe actual cache work, expose a conditional indexing phase and verify immediate warm caches after changed-source publication.
 - [ ] Add cache disk quota/age policy and corrupt-database quarantine cleanup.
 
 ## Internal operation planning

@@ -551,6 +551,22 @@ impl Progress {
         );
     }
 
+    /// Remove a transient index status without adding a second persistent bucket result.
+    pub(crate) fn discard_operation(&self, name: &str) {
+        let mut rows = self
+            .inner
+            .rows
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let name = sanitize(name);
+        rows.operation_versions.remove(&name);
+        if let Some(bar) = rows.install.remove(&name) {
+            bar.disable_steady_tick();
+            bar.finish_and_clear();
+            self.inner.multi.remove(&bar);
+        }
+    }
+
     /// Keep prior completed records in history before starting the next active row.
     fn start_operation(&self, rows: &mut Rows, name: &str, version: &str, status: &str) {
         if rows.install.is_empty() {
@@ -805,14 +821,8 @@ impl Progress {
                     };
                     progress.operation_status(name, &status);
                 }
-                BucketBatchEvent::Completed { name, result, .. } => progress.pause_operation(
-                    name,
-                    if result.is_ok() {
-                        "waiting for index"
-                    } else {
-                        "failed"
-                    },
-                ),
+                BucketBatchEvent::Completed { name, result, .. } => progress
+                    .pause_operation(name, if result.is_ok() { "updated" } else { "failed" }),
             }) as BucketBatchObserver
         })
     }

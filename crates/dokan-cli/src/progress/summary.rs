@@ -57,6 +57,7 @@ pub(crate) enum Outcome<'a> {
     },
     Failed(BatchAction),
     NoBuckets,
+    Sources,
 }
 
 impl Outcome<'_> {
@@ -74,6 +75,7 @@ impl Outcome<'_> {
                 succeeded: false,
             },
             Self::NoBuckets => Self::Failed(BatchAction::UpdateBuckets),
+            Self::Sources => Self::Failed(BatchAction::UpdateBuckets),
             _ => self,
         }
     }
@@ -168,6 +170,7 @@ impl Outcome<'_> {
                     palette.dim(&format!("({elapsed})"))
                 );
             }
+            Self::Sources => ("Source refresh finished".to_owned(), false, None),
         };
         let style = if failed {
             Style::new().red()

@@ -135,6 +135,11 @@ stamps select changed rows to parse. rows and indexed revision commit together.
 registrations, and `remove_search_cache` removes only its owned database file.
 Core bucket add/update do not implicitly index. The CLI calls those cache APIs
 explicitly after source changes.
+Bare update, package updates and bucket update share one CLI source-refresh
+routine. After bounded Git synchronization it reconciles available indexes in
+registration order, including local registrations on all-source updates. The
+optional core `SearchCacheObserver` reports actual reconciliation and its result,
+while warm cache hits emit no events. Cache failures remain qualified warnings.
 
 Corrupt caches rebuild. unavailable/busy caches warn through returned notices and
 fall back to fresh metadata scans. Source I/O failures abort publication, and a
@@ -188,12 +193,13 @@ Search indexing follows checkout before the final bucket-add summary. Local
 registration skips clone phases. Refresh and removal show their actual cache work.
 Install reports real Preparing, Fetching and Installing boundaries plus the
 outcome-first summary with elapsed time.
-Package updates show `[1/?] Syncing buckets` above the bucket results, then
-`[2/?] Checking for updates`. Unchanged updates go directly to the up-to-date
-summary. When packages need work, Preparing, Fetching and Installing continue
-as steps three through five with the total now known.
-The discovery headings remain editable with their bucket rows until checking
-finishes, then both earlier totals change to `/2` or `/5`. Final terminal history
+Source refresh shows Syncing buckets when managed Git buckets are selected and
+adds Updating search index only when a cache needs reconciliation. A transient
+row identifies the bucket being indexed. Package updates then show Checking for
+updates, followed by Preparing, Fetching and Installing only when packages need
+work. Step numbers and totals count the phases actually reached, including the
+optional indexing phase. Local-only index maintenance ends with Source refresh
+finished. Discovery headings remain editable until the total is known. Final terminal history
 contains each heading, result and diagnostic once, with no remaining `?` totals.
 
 Downloads use one aligned indicatif row per package, with a gauge for known

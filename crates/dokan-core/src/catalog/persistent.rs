@@ -6,6 +6,7 @@ use std::{
     fs::{self, File, TryLockError},
     io,
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 use redb::{Database, ReadTransaction, ReadableDatabase, ReadableTable, TableDefinition};
@@ -62,6 +63,21 @@ pub struct CachedSearch {
     /// Recoverable cache problems; source search still reports its own errors.
     pub notices: Vec<String>,
 }
+
+/// Cache reconciliation boundaries. Warm hits emit no events.
+#[derive(Debug)]
+pub enum SearchCacheEvent<'a> {
+    Started {
+        bucket: &'a str,
+    },
+    Completed {
+        bucket: &'a str,
+        result: Result<&'a CatalogCacheStats, &'a SearchCacheError>,
+    },
+}
+
+/// Return promptly without panicking. Events borrow metadata, never recipe contents.
+pub type SearchCacheObserver = Arc<dyn Fn(SearchCacheEvent<'_>) + Send + Sync>;
 
 #[derive(Debug, thiserror::Error)]
 pub enum SearchCacheError {
@@ -574,11 +590,13 @@ fn rebuild(
     Ok((report, stats))
 }
 
+/// Return warm rows silently, or bracket the bounded writer attempt with cache observations.
 fn cached(
     store: &BucketStore,
     snapshot: &Snapshot<'_>,
     regex: &Regex,
     reader: &mut Reader,
+    notify: Option<&SearchCacheObserver>,
 ) -> Result<(SearchReport, CatalogCacheStats), SearchCacheError> {
     let directory = directory(store, true)?;
     let path = directory.join(format!("{}.{DATABASE_EXTENSION}", snapshot.bucket.name));
@@ -614,14 +632,28 @@ fn cached(
         Err(error) => return Err(error),
     };
     drop(shared);
-    let _exclusive = lease(&lease_path, true)?;
-    database_file(&path)?;
-    match rebuild(&path, snapshot, regex, reader, quarantine) {
-        Err(error) if !quarantine && recoverable(&error) => {
-            rebuild(&path, snapshot, regex, reader, true)
-        }
-        result => result,
+    if let Some(notify) = notify {
+        notify(SearchCacheEvent::Started {
+            bucket: &snapshot.bucket.name,
+        });
     }
+    let result = (|| {
+        let _exclusive = lease(&lease_path, true)?;
+        database_file(&path)?;
+        match rebuild(&path, snapshot, regex, reader, quarantine) {
+            Err(error) if !quarantine && recoverable(&error) => {
+                rebuild(&path, snapshot, regex, reader, true)
+            }
+            result => result,
+        }
+    })();
+    if let Some(notify) = notify {
+        notify(SearchCacheEvent::Completed {
+            bucket: &snapshot.bucket.name,
+            result: result.as_ref().map(|(_, stats)| stats),
+        });
+    }
+    result
 }
 
 fn run(
@@ -629,6 +661,7 @@ fn run(
     selected: Option<&str>,
     query: Option<&str>,
     limits: CatalogLimits,
+    notify: Option<&SearchCacheObserver>,
 ) -> Result<CachedSearch, BucketError> {
     let _span = tracing::info_span!("catalog_search", refresh = selected.is_some()).entered();
     tracing::info!("Searching buckets");
@@ -658,7 +691,7 @@ fn run(
         let _bucket_span = tracing::debug_span!("catalog_bucket", bucket = %bucket.name).entered();
         let files = scan(bucket, limits, &mut budget, false)?;
         let cached = Snapshot::new(bucket, &files, record, store)
-            .and_then(|snapshot| cached(store, &snapshot, &regex, &mut reader));
+            .and_then(|snapshot| cached(store, &snapshot, &regex, &mut reader, notify));
         match cached {
             Ok((mut report, stats)) => {
                 tracing::debug!(
@@ -714,14 +747,25 @@ impl BucketStore {
         query: Option<&str>,
         limits: CatalogLimits,
     ) -> Result<CachedSearch, BucketError> {
-        run(self, None, query, limits)
+        run(self, None, query, limits, None)
     }
+    /// Reconcile one registered index through the ordinary warm-cache and repair paths.
     pub fn refresh_search_cache(
         &self,
         name: &str,
         limits: CatalogLimits,
     ) -> Result<CachedSearch, BucketError> {
-        run(self, Some(name), None, limits)
+        self.refresh_search_cache_observed(name, limits, None)
+    }
+
+    /// Observe actual reconciliation before its writer work. Warm checks remain silent.
+    pub fn refresh_search_cache_observed(
+        &self,
+        name: &str,
+        limits: CatalogLimits,
+        notify: Option<SearchCacheObserver>,
+    ) -> Result<CachedSearch, BucketError> {
+        run(self, Some(name), None, limits, notify.as_ref())
     }
     /// Unregistering a bucket excludes it immediately. Cleanup only touches its
     /// validated owned cache filename, never the recipe source or quarantine.
@@ -792,6 +836,7 @@ mod tests {
             &snapshot,
             &compile_query(None).unwrap(),
             &mut Reader::new(1024),
+            None,
         );
         assert!(matches!(
             result,

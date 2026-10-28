@@ -4,6 +4,52 @@ use dokan_core::{BucketEvent, InstallPackageEvent, InstallPhase};
 use indicatif::{InMemoryTerm, ProgressDrawTarget, TermLike};
 use tracing_subscriber::{Layer, layer::SubscriberExt};
 
+/// Local-only maintenance gets a conditional indexing phase and a neutral source footer.
+#[test]
+fn bare_update_indexes_local_sources_only_when_needed() {
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path().join("root");
+    let source = fixture.path().join("local");
+    std::fs::create_dir(&source).unwrap();
+    std::fs::write(source.join("app.json"), br#"{"version":"1"}"#).unwrap();
+    let store = dokan_core::BucketStore::new(&root);
+    store
+        .add(
+            "local",
+            dokan_core::BucketSource::Local {
+                path: source.clone(),
+            },
+        )
+        .unwrap();
+    for changed in [true, false, true] {
+        if changed {
+            store.remove_search_cache("local").unwrap();
+        }
+        let (progress, term) = progress_with_size(20, 100);
+        run_command(&progress, &root, &["update".as_ref()]).unwrap();
+        let text = term.contents();
+        assert_eq!(
+            text.contains("[1/1] Updating search index"),
+            changed,
+            "{text}"
+        );
+        assert!(!text.contains("Syncing buckets"), "{text}");
+        assert!(!text.contains("/?]"), "{text}");
+        if changed {
+            assert!(text.contains("Source refresh finished in "), "{text}");
+        }
+        let probe = store
+            .search_cached(None, dokan_core::CatalogLimits::default())
+            .unwrap();
+        assert_eq!(probe.stats.parsed, 0);
+        assert_eq!(probe.stats.hits, 1);
+        assert_eq!(
+            std::fs::read(source.join("app.json")).unwrap(),
+            br#"{"version":"1"}"#
+        );
+    }
+}
+
 use super::{writer::LogWriter, *};
 
 /// Unchanged updates stop after discovery, while forced work retains its numbered phases.
@@ -55,12 +101,14 @@ fn package_updates_group_bucket_rows_under_the_syncing_phase() {
     run_command(&progress, &root, &["update".as_ref(), "--all".as_ref()]).unwrap();
     let text = term.contents();
     let syncing = text
-        .find("[1/2] Syncing buckets")
+        .find("[1/3] Syncing buckets")
         .unwrap_or_else(|| panic!("{text}"));
     let checking = text
-        .find("[2/2] Checking for updates")
+        .find("[3/3] Checking for updates")
         .unwrap_or_else(|| panic!("{text}"));
     assert!(syncing < checking, "{text}");
+    let indexing = text.find("[2/3] Updating search index").unwrap();
+    assert!(syncing < indexing && indexing < checking, "{text}");
     for name in names {
         let row = format!("✔ {name} ");
         assert_eq!(text.matches(&row).count(), 1, "{text}");
@@ -91,6 +139,7 @@ fn package_updates_group_bucket_rows_under_the_syncing_phase() {
     .unwrap();
     let text = term.contents();
     let mut previous = 0;
+    assert!(!text.contains("Updating search index"), "{text}");
     for marker in [
         "[1/5] Syncing buckets",
         "[2/5] Checking for updates",
@@ -105,6 +154,49 @@ fn package_updates_group_bucket_rows_under_the_syncing_phase() {
         previous += position + marker.len();
     }
     assert!(!text.contains("/?]"), "{text}");
+
+    let path = source.join("bucket/sample.json");
+    let mut manifest: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    manifest["version"] = "2".into();
+    std::fs::write(&path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+    index.add_path(Path::new("bucket/sample.json")).unwrap();
+    index.write().unwrap();
+    let changed_tree = repo.find_tree(index.write_tree().unwrap()).unwrap();
+    let parent = repo.head().unwrap().peel_to_commit().unwrap();
+    repo.commit(
+        Some("HEAD"),
+        &signature,
+        &signature,
+        "updated fixture",
+        &changed_tree,
+        &[&parent],
+    )
+    .unwrap();
+    let (progress, term) = progress_with_size(40, 120);
+    run_command(&progress, &root, &["update".as_ref(), "--all".as_ref()]).unwrap();
+    let text = term.contents();
+    let mut previous = 0;
+    for marker in [
+        "[1/6] Syncing buckets",
+        "[2/6] Updating search index",
+        "[3/6] Checking for updates",
+        "[4/6] Preparing packages",
+        "[5/6] Fetching packages",
+        "[6/6] Installing packages",
+        "Updated 1 package in ",
+    ] {
+        let position = text[previous..]
+            .find(marker)
+            .unwrap_or_else(|| panic!("missing {marker}: {text}"));
+        previous += position + marker.len();
+    }
+    assert!(!text.contains("/?]"), "{text}");
+    let probe = store
+        .search_cached(None, dokan_core::CatalogLimits::default())
+        .unwrap();
+    assert_eq!(probe.stats.parsed, 0);
+    assert_eq!(probe.stats.hits, names.len());
 
     std::fs::write(root.join("buckets/main/dirty"), b"keep local edits").unwrap();
     let (progress, term) = progress_with_size(40, 120);
@@ -310,11 +402,7 @@ fn parallel_refresh_rows_wait_for_indexing_and_retain_all_results() {
     });
     {
         let rows = progress.inner.rows.lock().unwrap();
-        assert!(
-            rows.install["first"]
-                .message()
-                .contains("waiting for index")
-        );
+        assert!(rows.install["first"].message().contains("updated"));
         assert!(rows.install["second"].message().contains("failed"));
         assert!(rows.install["third"].message().contains("connecting"));
         assert!(rows.finished.is_empty());

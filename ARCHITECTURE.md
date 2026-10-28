@@ -96,8 +96,11 @@ and completion follows registry publication. Single-bucket APIs use the same pat
 with one worker. Thread startup failures precede dispatch, and worker panics become
 contextual per-bucket failures. Cancellation stops dispatch and joins active workers,
 finishing publication that has already crossed the checkout commit boundary.
-The CLI uses four workers for bare/package update and bucket update, then indexes
-successful sources sequentially. Failed Git sources retain their ordered unavailable
+One CLI source-refresh routine uses four workers for bare/package update and bucket
+update, then reconciles available indexes sequentially, including local indexes in
+all-source selections. Optional typed cache observations bracket actual reconciliation
+and distinguish its publication result from fallback scans. Warm checks are silent,
+so the separate indexing phase appears only for real work. Failed Git sources retain their ordered unavailable
 entries for package resolution. Waiting index rows do not tick. Core concurrency
 is caller-selected and independent of per-bucket budgets, with no performance
 claim. Refresh staging copies and hashes Git metadata and payload bytes, using
@@ -285,8 +288,9 @@ Update discovery holds its headings, settled rows and diagnostic previews in one
 editable group until the total is known. Resolution clears that live group and
 commits it once in logical order with the final totals. This preserves complete
 history even when the live group exceeds terminal height. Package work resolves
-the total to five, discovery-only completion to two, and interruption to the
-last reached step. Reporting errors remain retained until authorized work finishes.
+the total from preceding source phases plus its three work phases. Discovery-only
+completion and interruption resolve to the phases actually reached, including
+conditional indexing. Reporting errors remain retained until authorized work finishes.
 The guard clears only unfinished rows. Failure outcomes never print a success
 message. Structured CLI outcomes format action/count summaries and named
 bucket results with compact elapsed seconds, without repeated package lists or

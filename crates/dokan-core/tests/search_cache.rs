@@ -10,6 +10,108 @@ use redb::{ReadableDatabase, TableDefinition};
 
 const STATE: TableDefinition<&str, &[u8]> = TableDefinition::new("state");
 const ROWS: TableDefinition<&str, &[u8]> = TableDefinition::new("metadata_v1");
+
+/// Reconciliation starts before publication, settles once and stays silent on warm hits.
+#[test]
+fn observed_refresh_reports_only_actual_index_work() {
+    use dokan_core::{SearchCacheEvent, SearchCacheObserver};
+    use std::sync::{Arc, Mutex};
+    let fixture = tempfile::tempdir().unwrap();
+    let (store, source) = local(fixture.path());
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let observer: SearchCacheObserver = {
+        let events = events.clone();
+        let path = cache(&store);
+        Arc::new(move |event: SearchCacheEvent<'_>| match event {
+            SearchCacheEvent::Started { bucket } => {
+                assert_eq!(bucket, "main");
+                if events.lock().unwrap().is_empty() {
+                    assert!(!path.exists());
+                }
+                events.lock().unwrap().push("started");
+            }
+            SearchCacheEvent::Completed { result, .. } => {
+                assert!(result.is_ok());
+                assert!(path.is_file());
+                events.lock().unwrap().push("completed");
+            }
+        })
+    };
+    store
+        .refresh_search_cache_observed("main", CatalogLimits::default(), Some(observer.clone()))
+        .unwrap();
+    let warm = store
+        .refresh_search_cache_observed("main", CatalogLimits::default(), Some(observer.clone()))
+        .unwrap();
+    assert_eq!(warm.stats.hits, 1);
+    assert_eq!(*events.lock().unwrap(), ["started", "completed"]);
+    write(
+        &source.join("a.json"),
+        r#"{"version":"new","description":"changed"}"#,
+    );
+    fs::remove_file(source.join("b.json")).unwrap();
+    let changed = store
+        .refresh_search_cache_observed("main", CatalogLimits::default(), Some(observer.clone()))
+        .unwrap();
+    assert_eq!(changed.stats.parsed, 1);
+    assert_eq!(changed.stats.removed, 1);
+    assert_eq!(
+        *events.lock().unwrap(),
+        ["started", "completed", "started", "completed"]
+    );
+    fs::write(cache(&store), b"corrupt cache").unwrap();
+    let repaired = store
+        .refresh_search_cache_observed("main", CatalogLimits::default(), Some(observer))
+        .unwrap();
+    assert_eq!(repaired.stats.rebuilds, 1);
+    assert_eq!(events.lock().unwrap().len(), 6);
+}
+
+/// A blocked writer settles its observation and leaves the old index intact during fallback.
+#[test]
+fn observed_refresh_reports_writer_failure_without_publishing_stale_rows() {
+    use dokan_core::{SearchCacheError, SearchCacheEvent};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    let fixture = tempfile::tempdir().unwrap();
+    let (store, source) = local(fixture.path());
+    store
+        .refresh_search_cache("main", CatalogLimits::default())
+        .unwrap();
+    let before = indexed_state(&store);
+    write(&source.join("a.json"), r#"{"version":"changed"}"#);
+    let guard = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(store.root().join("cache/search/main.lock"))
+        .unwrap();
+    guard.try_lock_shared().unwrap();
+    let events = Arc::new(AtomicUsize::new(0));
+    let observer = {
+        let events = events.clone();
+        Arc::new(move |event: SearchCacheEvent<'_>| {
+            if let SearchCacheEvent::Completed { result, .. } = event {
+                assert!(matches!(result, Err(SearchCacheError::Busy)));
+            }
+            events.fetch_add(1, Ordering::SeqCst);
+        })
+    };
+    let report = store
+        .refresh_search_cache_observed("main", CatalogLimits::default(), Some(observer))
+        .unwrap();
+    assert_eq!(events.load(Ordering::SeqCst), 2);
+    assert_eq!(report.notices.len(), 1);
+    assert_eq!(indexed_state(&store), before);
+    assert!(
+        report
+            .report
+            .matches
+            .iter()
+            .any(|item| item.version == "changed")
+    );
+}
 fn write(path: &Path, text: &str) {
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(path, text).unwrap();

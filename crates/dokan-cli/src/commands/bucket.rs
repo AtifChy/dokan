@@ -250,24 +250,7 @@ pub(super) fn refresh_with_output(
     quiet: bool,
 ) -> Result<(), CliError> {
     let store = store(root)?;
-    let names = match name {
-        Some(name) => vec![name],
-        None => store
-            .list()?
-            .into_iter()
-            .filter(|b| matches!(b.source, BucketSource::Git { .. }))
-            .map(|b| b.name)
-            .collect(),
-    };
     let session = progress.session();
-    if names.is_empty() && progress.enabled() {
-        session.finish_with(Outcome::NoBuckets);
-        return progress
-            .take_output_error()
-            .map_or(Ok(()), |error| Err(error.into()));
-    }
-    progress.register_labels(names.iter().map(String::as_str));
-    progress.step(1, 1, "Updating buckets");
 
     // Finish every authorized refresh before output can fail. Buckets are
     // independent and the batch is bounded by the registry's 256-entry limit.
@@ -284,21 +267,7 @@ pub(super) fn refresh_with_output(
             }
         });
         let result = tokio::task::spawn_blocking(move || {
-            let results = super::refresh_buckets(&store, &names, &cancel, &worker_progress)?;
-            Ok::<_, dokan_core::BucketError>(
-                results
-                    .into_iter()
-                    .map(|outcome| {
-                        let notices = super::finish_refresh(
-                            &store,
-                            &outcome.name,
-                            &outcome.result,
-                            &worker_progress,
-                        );
-                        outcome.result.map(|record| (record, notices))
-                    })
-                    .collect::<Vec<_>>(),
-            )
+            super::sources::refresh(&store, name.as_deref(), &cancel, &worker_progress)
         })
         .await;
         signal.abort();
@@ -306,26 +275,39 @@ pub(super) fn refresh_with_output(
         result
     })??;
 
-    let failures = outcomes.iter().filter(|result| result.is_err()).count();
-    let updated = outcomes.len() - failures;
+    progress.resolve_discovery_total(outcomes.steps);
+    let failures = outcomes
+        .results
+        .iter()
+        .filter(|outcome| outcome.managed && outcome.result.is_err())
+        .count();
+    let updated = outcomes
+        .results
+        .iter()
+        .filter(|outcome| outcome.managed && outcome.result.is_ok())
+        .count();
+    let local_only = updated + failures == 0 && outcomes.steps > 0;
+    let empty = updated + failures == 0 && !local_only;
     let mut out = io::stdout();
 
     let report = (|| -> Result<(), CliError> {
-        if outcomes.is_empty() && !quiet {
-            if progress.enabled() {
-                progress.message("No managed buckets to refresh");
-            } else {
-                writeln!(out, "No managed buckets to refresh")?;
-            }
+        if empty && !quiet && !progress.enabled() {
+            writeln!(out, "No managed buckets to refresh")?;
         }
 
-        for outcome in outcomes {
+        for outcome in outcomes.results {
             if progress.enabled() {
                 continue;
             }
-            match outcome {
-                Ok((record, notices)) => {
-                    warnings(notices)?;
+            warnings(outcome.warnings())?;
+            if !outcome.managed {
+                if let Err(error) = outcome.result {
+                    writeln!(io::stderr().lock(), "warning: {}: {error}", outcome.name)?;
+                }
+                continue;
+            }
+            match outcome.result {
+                Ok(record) => {
                     if !quiet {
                         writeln!(
                             out,
@@ -341,14 +323,20 @@ pub(super) fn refresh_with_output(
             }
         }
 
-        if quiet {
+        if local_only && !progress.enabled() {
+            writeln!(out, "Source refresh finished")?;
+        } else if quiet {
             writeln!(out, "Updated {updated} buckets, {failures} failed")?;
         }
 
         Ok(())
     })();
 
-    session.finish_with(if report.is_ok() {
+    session.finish_with(if report.is_ok() && local_only {
+        Outcome::Sources
+    } else if report.is_ok() && empty {
+        Outcome::NoBuckets
+    } else if report.is_ok() {
         Outcome::Batch {
             action: BatchAction::UpdateBuckets,
             succeeded: updated,

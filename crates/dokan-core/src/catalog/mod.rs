@@ -3,7 +3,9 @@ mod persistent;
 
 use std::{collections::BTreeMap, fs, path::PathBuf};
 
-pub use persistent::{CachedSearch, CatalogCacheStats, SearchCacheError};
+pub use persistent::{
+    CachedSearch, CatalogCacheStats, SearchCacheError, SearchCacheEvent, SearchCacheObserver,
+};
 use regex::{Regex, RegexBuilder};
 use serde::{Deserialize, Serialize};
 
