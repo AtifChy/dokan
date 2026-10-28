@@ -46,7 +46,7 @@ pub enum StateError {
         #[source]
         source: std::io::Error,
     },
-    #[error("invalid Dokan state at '{}': {reason}", dunce::simplified(path).display())]
+    #[error("invalid dokan state at '{}': {reason}", dunce::simplified(path).display())]
     Invalid {
         path: std::path::PathBuf,
         reason: &'static str,
