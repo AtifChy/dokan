@@ -15,7 +15,10 @@ use crate::{Architecture, LoadedManifest};
 
 const LAUNCHER_FILE: &str = "launcher.exe";
 const LAUNCHER_LIMIT: u64 = 8 * 1024 * 1024;
+
 pub use dokan_shim::{LAUNCHER_FILE as SHIM_LAUNCHER_FILE, SHIM_CONFIG_LIMIT, ShimConfig};
+
+const MAX_BIN_ENTRIES: usize = 128;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -47,11 +50,8 @@ pub(super) fn requested(
     let mut names = HashSet::new();
     let mut result = Vec::new();
     for entry in bin.into_iter().flat_map(|entries| entries.binaries()) {
-        if result.len() >= 64 {
-            return Err(invalid(
-                Path::new("bin"),
-                "at most 64 commands are supported",
-            ));
+        if result.len() >= MAX_BIN_ENTRIES {
+            return Err(invalid(Path::new("bin"), "too many commands in bin"));
         }
         let target = PathBuf::from(entry.path.replace('\\', "/"));
         if target.as_os_str().len() > 1024
@@ -308,7 +308,7 @@ pub(super) fn verify_owned(
 /// Validate recorded names and fingerprints before deriving global shim paths.
 pub(super) fn validate(records: &[InstalledShim]) -> bool {
     let mut names = HashSet::new();
-    records.len() <= 64
+    records.len() <= MAX_BIN_ENTRIES
         && records.iter().all(|record| {
             crate::package::valid_component(&record.name)
                 && record.name == record.name.to_ascii_lowercase()
@@ -476,7 +476,7 @@ mod tests {
             json!([["tool.exe", "alias", "nul\0argument"]]),
             json!([["tool.exe", "alias", "x".repeat(8193)]]),
             json!(
-                (0..65)
+                (0..=MAX_BIN_ENTRIES)
                     .map(|index| format!("tool{index}.exe"))
                     .collect::<Vec<_>>()
             ),
