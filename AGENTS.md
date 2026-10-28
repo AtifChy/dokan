@@ -1,9 +1,9 @@
-# Working on Dokan
+# Working on dokan
 
 ## Scope and source of truth
 
 - Follow the user's instructions and repository code over earlier chat summaries.
-- Work in the current checkout. Ignored `work/` directories and other Dokan copies
+- Work in the current checkout. Ignored `work/` directories and other dokan copies
   are scratch/reference material, not evidence that features exist here.
 - Read README.md, TODO.md, PLAN.md, and ARCHITECTURE.md before substantial changes.
 - TODO.md owns completion status. Update relevant items when behavior changes;

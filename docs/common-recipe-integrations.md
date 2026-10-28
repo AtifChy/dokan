@@ -52,7 +52,7 @@ artifact cache identity remains the expected digest.
 
 ## Ownership and recovery
 
-PATH and PSModulePath removal affects only entries Dokan inserted. Preexisting
+PATH and PSModulePath removal affects only entries dokan inserted. Preexisting
 entries, other package additions, later unrelated edits and original registry
 types are retained. Whole-value `env_set` cannot share a variable with a path-list
 integration. Environment values and headers are omitted from diagnostics.
@@ -69,7 +69,7 @@ Empty destination folders can remain after cleanup.
 
 The active CLI supplies PowerShell, the user environment and per-user destinations
 through the shared lifecycle-options helper used by install, update and uninstall.
-Shortcuts live in `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Dokan Apps`.
+Shortcuts live in `%APPDATA%\Microsoft\Windows\Start Menu\Programs\dokan Apps`.
 Modules live in `%LOCALAPPDATA%\dokan\modules\<package>\<module-name>`.
 The core creates missing ordinary folders only for recipes needing them. Uninstall
 uses recorded destinations even if the current profile environment changes.

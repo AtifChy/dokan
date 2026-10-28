@@ -1,4 +1,4 @@
-//! Shared directory names for the explicit caller-selected Dokan root.
+//! Shared directory names for the explicit caller-selected dokan root.
 
 pub(crate) const APPS_DIR: &str = "apps";
 pub(crate) const BUCKETS_DIR: &str = "buckets";

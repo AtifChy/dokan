@@ -64,7 +64,7 @@ additional source forms remain pending. Complete one callable operation before
 expanding policy controls. Artifact verification remains independent at current
 API boundaries until an owned-file contract can justify avoiding extra passes.
 
-Tasks: define a Dokan-owned root and configuration precedence. resolve explicit
+Tasks: define a dokan-owned root and configuration precedence. resolve explicit
 local files and bucket/package identities. register/read local buckets. define
 lookup priority, supported layouts, and source errors. Do not scan buckets on
 every lookup when direct lookup or an operation-local index is sufficient.

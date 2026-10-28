@@ -322,7 +322,7 @@ impl Transaction {
         Ok(self.root.apps().join(&self.record.name).join(CURRENT_DIR))
     }
 
-    /// Reject required variables whose ownership was changed outside Dokan before this update.
+    /// Reject required variables whose ownership was changed outside dokan before this update.
     pub fn check_environment(
         &self,
         values: &std::collections::BTreeMap<String, String>,

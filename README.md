@@ -1,4 +1,4 @@
-# Dokan
+# dokan
 
 A Windows package manager in Rust, with package operations in `dokan-core`, a thin
 Clap CLI in `dokan-cli` and a standalone native launcher in `dokan-shim`.
@@ -643,7 +643,7 @@ Architecture properties inherit root values individually. objects replace whole
 properties rather than merging their members. `unknown_fields` contains extension
 paths. Normalized reports include license, binaries, persistence, environment and
 extraction settings, shortcuts, scripts, suggestions, notes, modules, and update
-recipes. Report schema versions describe Dokan output, not the Scoop input format.
+recipes. Report schema versions describe dokan output, not the Scoop input format.
 
 ## Diagnostic logging
 
@@ -672,7 +672,7 @@ For operational messages without dependency debug output, use:
 $env:RUST_LOG = "warn,dokan=info"
 ```
 
-Use `warn,dokan=debug` for Dokan internals. Plain `debug` also enables debug
+Use `warn,dokan=debug` for dokan internals. Plain `debug` also enables debug
 logging from dependencies.
 
 Git bucket logs identify cloning/fetching, checkout and completion at INFO.

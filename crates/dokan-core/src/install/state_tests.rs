@@ -1192,7 +1192,7 @@ fn lifecycle_script_boundaries_recover_after_abrupt_process_exit() {
                 modules: Some(modules),
             };
             let target = super::super::UserEnvironment::at_key(format!(
-                r"Software\Dokan\Tests\{}-integrations",
+                r"Software\dokan\Tests\{}-integrations",
                 root.path().file_name().unwrap().to_string_lossy()
             ))
             .unwrap();
@@ -1259,7 +1259,7 @@ fn lifecycle_script_boundaries_recover_after_abrupt_process_exit() {
             assert!(!root.work().join("shortcuts/Tool.lnk").exists());
             assert!(fs::symlink_metadata(root.work().join("modules/hook/Fixture")).is_err());
             let key = format!(
-                r"Software\Dokan\Tests\{}-integrations",
+                r"Software\dokan\Tests\{}-integrations",
                 root.path().file_name().unwrap().to_string_lossy()
             );
             let registry = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER)

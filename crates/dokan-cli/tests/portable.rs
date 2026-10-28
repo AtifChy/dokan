@@ -88,7 +88,7 @@ async fn cli_installs_cookie_notes_and_shortcut_recipes_and_removes_owned_shortc
         "{output}"
     );
     let shortcut =
-        roaming.join(r"Microsoft\Windows\Start Menu\Programs\Dokan Apps\Group\CLI Tool.lnk");
+        roaming.join(r"Microsoft\Windows\Start Menu\Programs\dokan Apps\Group\CLI Tool.lnk");
     assert!(shortcut.is_file());
     assert!(
         !local.join("dokan/modules").exists(),

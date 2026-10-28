@@ -1,6 +1,6 @@
 # Process-crash recovery
 
-Dokan recovers owned filesystem work after abrupt process termination. This
+dokan recovers owned filesystem work after abrupt process termination. This
 contract assumes a private, stable root and a functioning local filesystem.
 It does not guarantee persistence after power loss or storage failure, atomic
 visibility to concurrent readers throughout directory swaps, or rollback of

@@ -101,7 +101,7 @@ Launch using argument APIs, without a shell command string:
 <engine> -NoLogo -NoProfile -NonInteractive -File <owned-bridge> <bootstrap-path>
 ```
 
-The bridge is an embedded Dokan resource written into an owned operation
+The bridge is an embedded dokan resource written into an owned operation
 workspace. Bootstrap data contains the control endpoint and session nonce.
 Manifest values and paths are data, rather than interpolated PowerShell code.
 The startup handshake reports protocol version, engine edition/version and
@@ -200,7 +200,7 @@ Name limits and workspace components with constants in their owning modules.
 Pipe reads, writes, helper replies and child waits all share the active deadline
 and cancellation path. A stalled pipe must not bypass cancellation. Bound helper
 request counts and individual native actions as part of the phase budget.
-These limits bound Dokan's transport and retained data, not arbitrary script
+These limits bound dokan's transport and retained data, not arbitrary script
 allocations, filesystem writes or network requests inside the worker.
 The implemented runner caps configurable execution/cleanup timeouts at one day
 and one minute, and each retained tail at 1 MiB. Zero retained bytes is allowed.
@@ -462,7 +462,7 @@ Hold the existing short state writer lock only while checking/publishing state.
 Do not hold a filesystem/database transaction across arbitrary script execution.
 Another process must respect the operation lease before recovering that work.
 Native helper requests execute within the owning lifecycle, rather than launching
-a nested Dokan operation that attempts to reacquire its lease.
+a nested dokan operation that attempts to reacquire its lease.
 
 Recovery can reconcile recorded native directory/link actions. A phase marked
 started without a validated completion has uncertain external effects. Mark it

@@ -1,4 +1,4 @@
-//! Persistent bucket registrations under an explicit, caller-owned Dokan root.
+//! Persistent bucket registrations under an explicit, caller-owned dokan root.
 //! Git work is blocking and only performed by explicit add/update/remove calls.
 //! Listing/constructing repositories never synchronizes Git. Roots must be private and stable.
 

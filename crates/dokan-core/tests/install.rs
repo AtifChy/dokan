@@ -1016,7 +1016,7 @@ impl RegistryFixture {
     fn new(directory: &Path) -> Self {
         Self {
             key: format!(
-                r"Software\Dokan\Tests\{}",
+                r"Software\dokan\Tests\{}",
                 directory.file_name().unwrap().to_string_lossy()
             ),
         }

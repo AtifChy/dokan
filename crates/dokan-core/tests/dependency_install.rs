@@ -862,7 +862,7 @@ async fn dependency_hooks_use_owned_commands_and_environment_and_cannot_change_e
             json!("$manifest.depends = $null"),
         );
         let registry = RegistryGuard(format!(
-            r"Software\Dokan\Tests\{}",
+            r"Software\dokan\Tests\{}",
             fixture
                 .directory
                 .path()

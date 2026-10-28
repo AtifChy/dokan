@@ -3,7 +3,7 @@
 use std::{ffi::OsStr, path::PathBuf};
 
 #[cfg(windows)]
-const SHORTCUT_DIRECTORY: &str = r"Microsoft\Windows\Start Menu\Programs\Dokan Apps";
+const SHORTCUT_DIRECTORY: &str = r"Microsoft\Windows\Start Menu\Programs\dokan Apps";
 #[cfg(windows)]
 const MODULE_DIRECTORY: &str = r"dokan\modules";
 
@@ -45,7 +45,7 @@ mod tests {
         assert_eq!(
             result.shortcuts.unwrap(),
             PathBuf::from(
-                r"C:\Users\Example\Roaming\Microsoft\Windows\Start Menu\Programs\Dokan Apps"
+                r"C:\Users\Example\Roaming\Microsoft\Windows\Start Menu\Programs\dokan Apps"
             )
         );
         assert_eq!(

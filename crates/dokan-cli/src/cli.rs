@@ -36,7 +36,7 @@ impl From<Architecture> for dokan_core::Architecture {
     disable_version_flag = true
 )]
 pub(crate) struct Cli {
-    /// Dokan root (overrides DOKAN_ROOT. Default: %LOCALAPPDATA%\dokan)
+    /// dokan root (overrides DOKAN_ROOT. Default: %LOCALAPPDATA%\dokan)
     #[arg(long, global = true, value_name = "PATH")]
     pub root: Option<PathBuf>,
     /// Print dokan's version

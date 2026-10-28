@@ -1,4 +1,4 @@
-//! Filesystem boundary for a private Dokan root. Reject existing reparse points.
+//! Filesystem boundary for a private dokan root. Reject existing reparse points.
 //! A hostile process concurrently swapping ancestors is outside this contract.
 use std::{
     fs::{self, File, Metadata},

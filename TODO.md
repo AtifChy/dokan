@@ -2,7 +2,7 @@
 
 Progress reviewed 2026-10-27. initial scaffold: `51f44f8`. Status is based on this
 checkout, not earlier conversation claims, ignored `work/` projects, or other
-copies of Dokan.
+copies of dokan.
 
 Checked items describe implemented behavior. An unchecked item is unfinished,
 including partially implemented features. Parsing a field does not implement its
@@ -120,7 +120,7 @@ work. it is not implied by the parsing checkboxes above.
 
 ## Configuration and storage
 
-- [ ] Define a Dokan-owned root, override/config precedence, and per-user/global layouts.
+- [ ] Define a dokan-owned root, override/config precedence, and per-user/global layouts.
 - [ ] Read/write validated configuration with atomic replacement.
 - [x] Use apps/buckets/shims/persist/state/cache/temp at the selected root, with shared top-level constants and owner-specific children.
 - [ ] Handle Windows path normalization, long paths, case collisions, and invalid components.
@@ -238,7 +238,7 @@ work. it is not implied by the parsing checkboxes above.
 
 ## Installation state, updates, and recovery
 
-- [x] Install a first supported portable package into an isolated Dokan root.
+- [x] Install a first supported portable package into an isolated dokan root.
 - [x] Write installed manifest/source/version/architecture records atomically.
 - [x] Record installation completion timestamps before commit intent, preserve them through recovery/reuse and display Updated dates from stored metadata.
 - [x] Keep one installed manifest with validated hook changes and a single record fingerprint.
@@ -368,7 +368,7 @@ Every unchecked runtime row needs implementation and command-level tests.
 
 - [ ] Wire core operations into each pending row without adding business logic to the CLI.
 - [ ] Retain Scoop command/flag names without reproducing /?, --%, or case-insensitive command names.
-- [x] Distinguish package update, bucket refresh and deferred Dokan self-update. Reject conflicting targets and unsupported flags before mutation.
+- [x] Distinguish package update, bucket refresh and deferred dokan self-update. Reject conflicting targets and unsupported flags before mutation.
 - [ ] Implement import/export format compatibility, aliases, diagnostics, and optional remote integrations.
 
 ## Release discovery and maintainer functionality

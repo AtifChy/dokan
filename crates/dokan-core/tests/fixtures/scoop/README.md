@@ -12,8 +12,8 @@ Source links:
 - [install.ps1](https://github.com/ScoopInstaller/Scoop/blob/e6aa3b366bdee8ed138c1e0f7b85192ebdd35d0f/lib/install.ps1)
 - [manifest.ps1](https://github.com/ScoopInstaller/Scoop/blob/e6aa3b366bdee8ed138c1e0f7b85192ebdd35d0f/lib/manifest.ps1)
 
-`driver.ps1` is Dokan's test harness. It supplies an explicit operation scope and
-calls these upstream functions. Tests compare it with Dokan's independently
+`driver.ps1` is dokan's test harness. It supplies an explicit operation scope and
+calls these upstream functions. Tests compare it with dokan's independently
 implemented session and helper subset using the same engine, inputs and phase
 sequence. They compare effective JSON and stdout, with separate assertions for
 stderr and failures. No user Scoop installation or remote service is used.
@@ -30,4 +30,4 @@ are the pinned sources. `update-driver.ps1` compares native Rust ordering with
 the upstream implementation and runs the upstream update function against inert
 fixture integrations to pin old/new phase order. These fixtures make no network
 calls or installed-package changes. Update lifecycle regressions separately
-exercise real Dokan hooks and native integrations in temporary roots.
+exercise real dokan hooks and native integrations in temporary roots.

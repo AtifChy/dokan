@@ -194,7 +194,7 @@ Core operations emit `tracing` events/spans through macros, with no formatting,
 environment reads or subscriber initialization. Events summarize operation and
 artifact outcomes rather than recording each transport chunk or indexed file.
 Additional aggregate scans are gated on the corresponding event's level. No performance gain
-is claimed. Dokan events omit URLs, headers, recipe bodies and payload contents.
+is claimed. dokan events omit URLs, headers, recipe bodies and payload contents.
 
 The installer instruments futures and propagates both its subscriber and current
 span into bounded blocking workers. Entered-span guards stay in synchronous code.
@@ -759,7 +759,7 @@ Recipe `env_add_path` is implemented independently of that shim-directory hint.
 
 `IntegrationTargets` supplies absolute shortcut and module directories. Missing
 ordinary directories are created only when the corresponding integration is prepared
-or published. CLI selection uses APPDATA for a Dokan Apps Start Menu folder and
+or published. CLI selection uses APPDATA for a dokan Apps Start Menu folder and
 LOCALAPPDATA for `dokan/modules`, independently of core configuration selection.
 Shortcut preparation uses Windows `IShellLinkW` and `IPersistFile` to save bounded
 private `.lnk` files. Journaled publication never overwrites a destination and
@@ -771,7 +771,7 @@ before deletion. Ordinary tree deletion never follows these external links.
 Uninstall preserves foreign replacements. Update admission rejects changed ownership.
 The existing install and replacement journals cover publication, rollback and recovery.
 
-User PATH/PSModulePath changes track only entries Dokan inserted. They retain raw
+User PATH/PSModulePath changes track only entries dokan inserted. They retain raw
 predecessor registry values, restore exact bytes when the whole baseline still
 matches, and otherwise remove only matching owned entries. Existing entries are
 not adopted. Whole-value env_set ownership conflicts remain errors. The Windows

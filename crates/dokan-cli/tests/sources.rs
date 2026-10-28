@@ -463,7 +463,7 @@ fn root_fallbacks_are_cli_policy_and_local_reads_need_no_root() {
     let manifest = recipes.join("tool.json");
     fs::write(&manifest, r#"{"version":"opaque"}"#).unwrap();
     for (variable, directory, suffix) in [
-        ("LOCALAPPDATA", "appdata", "Dokan"),
+        ("LOCALAPPDATA", "appdata", "dokan"),
         ("USERPROFILE", "profile", ".dokan"),
         ("DOKAN_ROOT", "explicit-env", ""),
     ] {

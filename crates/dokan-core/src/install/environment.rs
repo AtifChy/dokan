@@ -535,7 +535,7 @@ mod tests {
     fn path_ownership_retains_registry_type_preexisting_entries_and_user_removals() {
         let fixture = tempfile::tempdir().unwrap();
         let path = format!(
-            r"Software\Dokan\Tests\{}",
+            r"Software\dokan\Tests\{}",
             fixture.path().file_name().unwrap().to_string_lossy()
         );
         let target = UserEnvironment::at_key(path.clone()).unwrap();
@@ -605,7 +605,7 @@ mod tests {
     fn environment_restores_raw_values_and_preserves_later_changes() {
         let fixture = tempfile::tempdir().unwrap();
         let path = format!(
-            r"Software\Dokan\Tests\{}",
+            r"Software\dokan\Tests\{}",
             fixture.path().file_name().unwrap().to_string_lossy()
         );
         let target = UserEnvironment::at_key(path.clone()).unwrap();

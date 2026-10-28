@@ -726,7 +726,7 @@ async fn updated_dependency_commands_and_environment_precede_dependent_hooks() {
             json!({"DOKAN_UPDATE_DEP_VALUE":"first"}),
         );
         let registry = Registry(format!(
-            r"Software\Dokan\Tests\{}",
+            r"Software\dokan\Tests\{}",
             f.directory.path().file_name().unwrap().to_string_lossy()
         ));
         let mut options = InstallOptions::new(Architecture::X64);
@@ -853,7 +853,7 @@ async fn removed_dependency_environment_is_patched_into_later_hook_sessions() {
     for foreign in [false, true] {
         let f = Fixture::new().await;
         let registry = Registry(format!(
-            r"Software\Dokan\Tests\{}",
+            r"Software\dokan\Tests\{}",
             f.directory.path().file_name().unwrap().to_string_lossy()
         ));
         let key = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER)
@@ -930,7 +930,7 @@ async fn foreign_environment_edits_are_preserved_and_block_replacement() {
         .unwrap();
     let f = Fixture::new().await;
     let registry = Registry(format!(
-        r"Software\Dokan\Tests\{}",
+        r"Software\dokan\Tests\{}",
         f.directory.path().file_name().unwrap().to_string_lossy()
     ));
     let key = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER)
@@ -1035,7 +1035,7 @@ async fn hook_order_rollback_persistence_and_original_environment_restoration() 
     for engine in engines {
         let f = Fixture::new().await;
         let registry = Registry(format!(
-            r"Software\Dokan\Tests\{}",
+            r"Software\dokan\Tests\{}",
             f.directory.path().file_name().unwrap().to_string_lossy()
         ));
         let key = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER)
