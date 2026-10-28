@@ -48,6 +48,7 @@ installation behavior. Keep this file as the single completion checklist.
 - [x] Share numbered command flows and structured outcome-first endings across implemented mutations, with actual counts, singular/plural wording and one-decimal elapsed seconds. Separate the footer with one blank line, omit legacy Done/retry text, and show only one line for empty bucket updates.
 - [x] Number update discovery and conditional search indexing from phases actually reached, then continue package work only when needed. Omit idle package phases while preserving checks and failure reporting.
 - [x] Keep discovery headings editable and resolve earlier question marks to the final total, preserving ordered bucket rows, diagnostics, clipped viewports and interruption cleanup.
+- [x] Show phase-specific bucket-sync gauges on each existing parallel refresh row, retaining spinners for unknown totals and preserving compact layouts and final discovery history.
 - [x] Render list, bucket list and known buckets with rounded terminal tables and uncolored ASCII tables with headers when redirected. Preserve natural redirected widths, Unicode values and empty-result behavior.
 - [x] Ignore build output and scratch/staging files.
 - [x] Initial Conventional Commit.

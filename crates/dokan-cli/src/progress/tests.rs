@@ -4,6 +4,183 @@ use dokan_core::{BucketEvent, InstallPackageEvent, InstallPhase};
 use indicatif::{InMemoryTerm, ProgressDrawTarget, TermLike};
 use tracing_subscriber::{Layer, layer::SubscriberExt};
 
+/// Parallel sync gauges stay on their original rows and reset for each measured Git phase.
+#[test]
+fn bucket_sync_gauges_track_phases_and_preserve_completed_discovery() {
+    for width in [120, 80, 40] {
+        let (progress, term) = progress_with_size(40, width);
+        let session = progress.session();
+        progress.step_unknown_total(1, "Syncing buckets");
+        progress.register_labels(["main", "extras"]);
+        let observer = progress.refresh_batch_observer().unwrap();
+        observer(BucketBatchEvent::Started {
+            index: 0,
+            name: "main",
+        });
+        observer(BucketBatchEvent::Started {
+            index: 1,
+            name: "extras",
+        });
+        let main = rows(&progress).install["main"].clone();
+        let extras = rows(&progress).install["extras"].clone();
+        observer(BucketBatchEvent::Progress {
+            index: 0,
+            name: "main",
+            event: BucketEvent::Receiving {
+                received: 1,
+                total: 8,
+                bytes: 1024,
+            },
+        });
+        observer(BucketBatchEvent::Progress {
+            index: 1,
+            name: "extras",
+            event: BucketEvent::Receiving {
+                received: 7,
+                total: 8,
+                bytes: 4096,
+            },
+        });
+        assert!(main.message().contains("receiving 1/8"));
+        assert!(extras.message().contains("receiving 7/8"));
+        if width >= 80 {
+            assert!(main.message().contains('━'));
+            assert!(main.message().find('╸').unwrap() < extras.message().find('╸').unwrap());
+        }
+        let other = extras.message();
+        for (event, expected) in [
+            (
+                BucketEvent::Receiving {
+                    received: 8,
+                    total: 8,
+                    bytes: 4096,
+                },
+                "receiving 8/8",
+            ),
+            (
+                BucketEvent::Indexing {
+                    indexed: 0,
+                    total: 8,
+                },
+                "indexing 0/8",
+            ),
+            (
+                BucketEvent::Deltas {
+                    resolved: 2,
+                    total: 4,
+                },
+                "deltas 2/4",
+            ),
+            (
+                BucketEvent::Checkout {
+                    completed: 1,
+                    total: 2,
+                },
+                "checkout 1/2",
+            ),
+        ] {
+            observer(BucketBatchEvent::Progress {
+                index: 0,
+                name: "main",
+                event,
+            });
+            let line = main.message();
+            assert!(line.contains(expected), "{line}");
+            assert_eq!(line.contains('━'), width >= 80, "{line}");
+            if width >= 80 {
+                assert_eq!(
+                    line.contains('╸'),
+                    !matches!(event, BucketEvent::Receiving { received: 8, .. }),
+                    "{line}"
+                );
+            }
+            assert_eq!(extras.message(), other);
+            assert_eq!(rows(&progress).install.len(), 2);
+        }
+        for event in [
+            BucketEvent::Connecting,
+            BucketEvent::Receiving {
+                received: 0,
+                total: 0,
+                bytes: 0,
+            },
+            BucketEvent::Indexing {
+                indexed: 0,
+                total: 0,
+            },
+            BucketEvent::Deltas {
+                resolved: 0,
+                total: 0,
+            },
+            BucketEvent::Checkout {
+                completed: 0,
+                total: 0,
+            },
+            BucketEvent::Validating {
+                entries: 4,
+                bytes: 4096,
+                complete: true,
+            },
+        ] {
+            observer(BucketBatchEvent::Progress {
+                index: 0,
+                name: "main",
+                event,
+            });
+            assert!(!main.message().contains(['━', '╸']), "{}", main.message());
+        }
+        observer(BucketBatchEvent::Progress {
+            index: 0,
+            name: "main",
+            event: BucketEvent::Checkout {
+                completed: 1,
+                total: 2,
+            },
+        });
+        let mut writer = LogWriter::new(progress.inner.multi.clone(), TerminalWriter(term.clone()));
+        writeln!(writer, "sync diagnostic").unwrap();
+        writer.flush().unwrap();
+        main.force_draw();
+        extras.force_draw();
+        assert!(term.contents().contains("checkout 1/2"));
+        let success = Ok(dokan_core::BucketRecord {
+            name: "main".into(),
+            source: dokan_core::BucketSource::Git {
+                repository: "fixture".into(),
+            },
+            revision: None,
+            updated_at: None,
+        });
+        observer(BucketBatchEvent::Completed {
+            index: 0,
+            name: "main",
+            result: &success,
+        });
+        let failed = Err(dokan_core::BucketError::Cancelled);
+        observer(BucketBatchEvent::Completed {
+            index: 1,
+            name: "extras",
+            result: &failed,
+        });
+        assert!(!main.message().contains(['━', '╸']));
+        assert!(!extras.message().contains(['━', '╸']));
+        progress.finish_operation("main", true);
+        progress.finish_operation("extras", false);
+        progress.resolve_discovery_total(1);
+        session.finish_with(Outcome::Batch {
+            action: BatchAction::UpdateBuckets,
+            succeeded: 1,
+            failed: 1,
+        });
+        let text = term.contents();
+        assert_eq!(text.matches("✔ main").count(), 1, "{text}");
+        assert_eq!(text.matches("✘ extras").count(), 1, "{text}");
+        assert_eq!(text.matches("sync diagnostic").count(), 1, "{text}");
+        assert!(!text.contains(['━', '╸']), "{text}");
+        assert!(!text.contains("/?]"), "{text}");
+    }
+}
+
 /// Local-only maintenance gets a conditional indexing phase and a neutral source footer.
 #[test]
 fn bare_update_indexes_local_sources_only_when_needed() {

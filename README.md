@@ -201,6 +201,11 @@ work. Step numbers and totals count the phases actually reached, including the
 optional indexing phase. Local-only index maintenance ends with Source refresh
 finished. Discovery headings remain editable until the total is known. Final terminal history
 contains each heading, result and diagnostic once, with no remaining `?` totals.
+Bucket synchronization uses one live row per bucket, with gauges for Git phases
+that report object or file totals. Gauges reset for receiving, indexing, delta
+resolution and checkout. Connection, preparation, validation and unknown totals
+use spinners. Narrow terminals retain the existing compact text layout, and
+settled rows keep only their final result and elapsed time.
 
 Downloads use one aligned indicatif row per package, with a gauge for known
 totals and accepted byte counts for unknown totals. Package announcements collect

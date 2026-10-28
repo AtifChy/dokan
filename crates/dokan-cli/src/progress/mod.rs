@@ -581,6 +581,17 @@ impl Progress {
 
     /// Script names and operation statuses occupy the shared detail column.
     fn update_operation(&self, rows: &Rows, name: &str, status: &str) {
+        self.update_operation_gauge(rows, name, status, None);
+    }
+
+    /// Render known phase counts through the same gauge layout used by bucket clones.
+    fn update_operation_gauge(
+        &self,
+        rows: &Rows,
+        name: &str,
+        status: &str,
+        gauge: Option<(u64, u64)>,
+    ) {
         if let Some(bar) = rows.install.get(name) {
             let version = rows
                 .operation_versions
@@ -591,12 +602,53 @@ impl Progress {
                 self.inner.palette,
                 name,
                 version,
-                None,
+                gauge,
                 &self.inner.palette.dim(status),
                 None,
             );
             bar.set_message(line);
         }
+    }
+
+    /// Git phase totals describe their own work, with spinners for unmeasured phases.
+    fn refresh_operation(&self, name: &str, event: BucketEvent) {
+        let (worked, total, status) = match event {
+            BucketEvent::Connecting => (0, 0, "connecting".to_owned()),
+            BucketEvent::Receiving {
+                received, total, ..
+            } => (
+                received,
+                total,
+                if total > 0 {
+                    format!("receiving {received}/{total}")
+                } else {
+                    format!("receiving {received}")
+                },
+            ),
+            BucketEvent::Indexing { indexed, total } => {
+                (indexed, total, format!("indexing {indexed}/{total}"))
+            }
+            BucketEvent::Deltas { resolved, total } => {
+                (resolved, total, format!("deltas {resolved}/{total}"))
+            }
+            BucketEvent::Checkout { completed, total } => {
+                (completed, total, format!("checkout {completed}/{total}"))
+            }
+            BucketEvent::Validating { entries, .. } => {
+                (entries, 0, format!("checking {entries} entries"))
+            }
+        };
+        let rows = self
+            .inner
+            .rows
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        self.update_operation_gauge(
+            &rows,
+            &sanitize(name),
+            &status,
+            (total > 0).then_some((worked as u64, total as u64)),
+        );
     }
 
     /// Show captured script text without hiding authored messages or blank lines.
@@ -794,32 +846,14 @@ impl Progress {
         })
     }
 
-    /// Coordinate parallel refresh rows while completed Git work waits for sequential indexing.
+    /// Keep each bucket's phase gauge on its existing operation row until Git work settles.
     pub(crate) fn refresh_batch_observer(&self) -> Option<BucketBatchObserver> {
         self.inner.enabled.then(|| {
             let progress = self.clone();
             Arc::new(move |event: BucketBatchEvent<'_>| match event {
                 BucketBatchEvent::Started { name, .. } => progress.operation(name, "updating"),
                 BucketBatchEvent::Progress { name, event, .. } => {
-                    let status = match event {
-                        BucketEvent::Connecting => "connecting".to_owned(),
-                        BucketEvent::Receiving {
-                            received, total, ..
-                        } => format!("receiving {received}/{total}"),
-                        BucketEvent::Indexing { indexed, total } => {
-                            format!("indexing {indexed}/{total}")
-                        }
-                        BucketEvent::Deltas { resolved, total } => {
-                            format!("deltas {resolved}/{total}")
-                        }
-                        BucketEvent::Validating { entries, .. } => {
-                            format!("checking {entries} entries")
-                        }
-                        BucketEvent::Checkout { completed, total } => {
-                            format!("checkout {completed}/{total}")
-                        }
-                    };
-                    progress.operation_status(name, &status);
+                    progress.refresh_operation(name, event);
                 }
                 BucketBatchEvent::Completed { name, result, .. } => progress
                     .pause_operation(name, if result.is_ok() { "updated" } else { "failed" }),
