@@ -1,0 +1,85 @@
+# Process-crash recovery
+
+Dokan recovers owned filesystem work after abrupt process termination. This
+contract assumes a private, stable root and a functioning local filesystem.
+It does not guarantee persistence after power loss or storage failure, atomic
+visibility to concurrent readers throughout directory swaps, or rollback of
+arbitrary external script effects. Recovery never downloads, invokes Git hooks
+or reruns recipe scripts.
+
+## Bucket transactions
+
+Atomic replacement of `state/buckets.json` commits managed bucket add, refresh
+and removal. Schema-1 journals in `state/bucket-transactions` record the previous
+and selected registration, ordering, candidate identity and checkout fingerprints.
+Recoverable retired checkouts live beside these journals. Referenced candidates
+remain protected from disposable `temp/buckets` cleanup.
+
+Before commit, recovery restores the previous checkout and registration. After
+commit, it keeps the selected checkout and removes private retired data. A crash
+between registry replacement and the next journal write is resolved by comparing
+the registry with the before/after registration. Rollback and cleanup have their
+own persisted phases, so another crash during recovery can be retried.
+
+Bucket mutations recover under their writer lease before starting new work.
+Core callers can explicitly call `BucketStore::recover()`. Its boolean indicates
+that a transaction or abandoned temporary work was successfully recovered.
+Bucket reads do not recover. They return a recovery error while checkout
+publication is unresolved. Committed private cleanup does not block reads.
+Locked cleanup warns and is retried by later mutations or explicit recovery.
+Another mutation of that bucket waits for cleanup to succeed, while unrelated
+bucket mutations can continue. A successful commit remains successful even if
+private cleanup must be retried.
+
+Refresh workers copy complete checkouts, including their Git metadata, into
+private directories. Copies use independent files and preserve shallow history.
+Links, alternate object stores and redirected repositories are rejected. Fetch
+and checkout change only the private candidate. Before publication, the
+coordinator rechecks the original fingerprint and preserves conflicting edits.
+No-op refreshes keep the active checkout. Batch result and registration ordering
+remain stable, and one failed source does not discard independent successes.
+
+`BucketLimits` bounds workspace bytes, entries and depth. Defaults are 1 GiB,
+1,100,000 entries and depth 64 per checkout. Entry and depth limits also have hard
+ceilings at those values. These bounds include Git metadata, in addition to
+existing transfer and recipe-tree budgets. Each active worker needs room for
+its checkout copy, and publication briefly retains the displaced checkout.
+Copies and fingerprinting add disk I/O. No performance improvement is claimed.
+
+Recovery rejects corrupt journals, registration conflicts and changed checkouts
+without deleting unresolved data. Search indexes remain derived data and are
+maintained through the existing explicit cache APIs.
+
+## Installation workspaces
+
+Schema-1 claims and separate lock files in `state/install/workspaces` protect
+operation directories under `temp/install` and preparations under
+`state/install/transactions`. Claims are published before payload writes.
+Independent leases stay held during downloads, staging and preparation, including
+before activation acquires the installation operation lease.
+
+Preparation hands ownership to the existing install/update journal while the
+operation and writer leases protect the transition. Recovery settles those
+journals first, then attempts workspace leases without waiting. Live work is
+skipped. Abandoned claimed directories are validated and removed with bounded
+traversal that rejects links and reparse points. Cleanup intent remains outside
+the directory, allowing partial deletion to be retried.
+
+`InstallStore::recover()` and the existing installation recovery entrypoints
+perform this cleanup. Installed-state reads retain their existing recovery
+behavior. The sweep does not select arbitrary generations for deletion and
+preserves active/retained generations, saved data and journal-owned rollback
+copies. Standalone download and staging callers still own their temporary roots.
+
+## Legacy and unresolved data
+
+Nonempty legacy work without sufficient ownership evidence is preserved.
+Recognized empty installation reservations can be reclaimed. Older development
+`state/bucket-removals` and `.add-*` directories under `buckets` are not adopted
+or removed automatically. Existing mismatches without a journal may require
+manual reconciliation. Development formats have no released migration contract.
+
+If ownership validation fails, retain the affected data and journal while
+investigating the reported path. Do not delete an active generation, persistence
+directory or registration to make recovery appear successful. Power-loss
+durability and user-facing cleanup commands remain separate future work.

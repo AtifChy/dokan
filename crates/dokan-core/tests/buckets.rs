@@ -75,8 +75,8 @@ fn batch_refresh_bounds_overlap_and_preserves_order_under_one_lease() {
     let completed = Arc::new(Mutex::new(Vec::new()));
     let observer = {
         let (rendezvous, published, active, peak, completed) = (
-            rendezvous.clone(),
-            published.clone(),
+            rendezvous,
+            published,
             active.clone(),
             peak.clone(),
             completed.clone(),
@@ -520,12 +520,11 @@ fn batch_registry_save_failure_restores_the_entry_before_later_publication() {
         .unwrap();
     assert!(matches!(
         results[0].result,
-        Err(BucketError::Io {
-            operation: "replace registry",
-            ..
-        })
+        Err(BucketError::Rollback { ref operation, .. })
+            if matches!(operation.as_ref(), BucketError::Io { operation: "replace registry", .. })
     ));
     assert!(results[1].result.is_ok());
+    store.recover().unwrap();
     let saved = store.list().unwrap();
     assert_eq!(saved[0].revision.as_deref(), Some(previous.as_str()));
     assert_eq!(saved[1].revision.as_deref(), Some(revision.as_str()));
@@ -537,7 +536,7 @@ fn batch_registry_save_failure_restores_the_entry_before_later_publication() {
             .target()
             .unwrap()
             .to_string(),
-        revision
+        previous
     );
     store.update("first").unwrap();
     assert_eq!(
@@ -1534,7 +1533,7 @@ fn bucket_removal_workspace_rejects_redirected_storage() {
     let outside = fixture.path().join("outside");
     fs::create_dir(&outside).unwrap();
     fs::write(outside.join("keep"), b"untouched").unwrap();
-    let link = store.root().join("state/bucket-removals");
+    let link = store.root().join("state/bucket-transactions/main");
     junction::create(&outside, &link).unwrap();
     assert!(matches!(
         store.remove("main"),

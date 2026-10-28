@@ -8,7 +8,7 @@ in [AGENTS.md](AGENTS.md).
 
 The workspace declares Rust 1.90 or newer with edition 2024. All targets check
 on Rust 1.90.0, and locked workspace tests pass on Rust 1.99.1 for
-x86_64-pc-windows-msvc (2026-10-27). Windows is the
+x86_64-pc-windows-msvc (2026-10-28). Windows is the
 primary runtime target. automated minimum-compiler and additional-target CI
 remain pending.
 
@@ -26,13 +26,17 @@ cargo clippy -p dokan-core --all-targets --locked --offline -- -D warnings
 cargo clippy --workspace --all-targets --locked --offline -- -D warnings
 ```
 
-The current checkout has 482 passing tests on Windows (2026-10-27), including
+The current checkout has 512 passing tests on Windows (2026-10-28), including
 local sources, dependency graphs, digests, download filenames, verification
 policy, concurrent loopback downloads, checked caching, ZIP staging and the
 combined pipeline and core bucket lifecycle/storage. Layout tests assert the
 seven top-level directories, initialization order and rejection of redirected
 shared parents. Bucket regressions cover real abrupt clone exits, callback
-cancellation and writer-locked temporary recovery. Bucket tests construct local
+cancellation and writer-locked temporary recovery. Additional bucket regressions
+cover journaled publication/removal, staged refreshes, crashes
+during rollback/cleanup, ordinary I/O failures and locked committed cleanup.
+Workspace ownership tests cover live cross-process leases, corrupt claims, links
+and repeated abrupt exits during orphan cleanup. Bucket tests construct local
 Git repositories through git2, require no Git executable and make no remote
 requests. Core installation tests exercise download, checked cache, staging,
 activation/removal and offline reuse. Installation state tests

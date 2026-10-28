@@ -1153,7 +1153,8 @@ fn metadata_work_is_recovered_only_when_the_installation_operation_is_idle() {
     InstallStore::initialize(root.path()).unwrap();
     assert!(!abandoned.exists());
     assert_eq!(fs::read(&unrelated).unwrap(), b"unrelated");
-    assert_eq!(fs::read_dir(root.state()).unwrap().count(), 3);
+    assert_eq!(fs::read_dir(root.state()).unwrap().count(), 4);
+    assert!(root.state().join("workspaces").is_dir());
 }
 
 /// Process termination at script boundaries must never replay hooks or accidentally honor deferred purge.

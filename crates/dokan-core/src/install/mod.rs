@@ -12,6 +12,7 @@ mod progress;
 mod shims;
 mod state;
 mod update;
+mod work;
 pub use engine::{
     InstallError, InstallOptions, InstallRecipe, PackageInstallResult, PortableInstaller,
 };

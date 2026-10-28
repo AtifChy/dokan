@@ -9,7 +9,8 @@ use crate::layout::STATE_DIR;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    BUCKETS_DIR, BucketError, BucketRecord, BucketSource, MAX_BUCKETS, checked_name, io_error, work,
+    BUCKETS_DIR, BucketError, BucketRecord, BucketSource, MAX_BUCKETS, checked_name, io_error,
+    transaction, work,
 };
 
 const REGISTRY_FILE: &str = "buckets.json";
@@ -154,6 +155,7 @@ pub(super) fn read(root: &Path) -> Result<Registry, BucketError> {
 pub(super) struct Writer {
     pub root: PathBuf,
     pub temp: PathBuf,
+    pub recovered: bool,
     _lease: File,
 }
 
@@ -185,12 +187,19 @@ pub(super) fn writer(root: &Path) -> Result<Writer, BucketError> {
         .map_err(|e| io_error("open bucket lock", &path, e))?;
     match lease.try_lock() {
         Ok(()) => {
-            let temp = work::recover(&root)?;
-            Ok(Writer {
+            let temp_parent = root.join(crate::layout::TEMP_DIR);
+            ensure_directory(&temp_parent)?;
+            let temp = temp_parent.join(BUCKETS_DIR);
+            ensure_directory(&temp)?;
+            let mut writer = Writer {
                 root,
                 temp,
+                recovered: false,
                 _lease: lease,
-            })
+            };
+            writer.recovered = transaction::recover(&writer)?;
+            writer.recovered |= work::recover(&writer.root)?;
+            Ok(writer)
         }
         Err(TryLockError::WouldBlock) => Err(BucketError::Busy { path }),
         Err(TryLockError::Error(source)) => Err(io_error("lock buckets", &path, source)),

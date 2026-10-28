@@ -567,7 +567,7 @@ mod tests {
         );
         assert_eq!(key.get_raw_value("PATH").unwrap().vtype, REG_EXPAND_SZ);
         target.remove(&changes).unwrap();
-        assert_eq!(target.read("PATH").unwrap(), Some(baseline.clone()));
+        assert_eq!(target.read("PATH").unwrap(), Some(baseline));
         target.apply(&changes).unwrap();
         target
             .write(

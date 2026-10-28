@@ -6,12 +6,10 @@ mod batch;
 mod git;
 mod progress;
 mod storage;
+mod transaction;
 mod work;
 
-use std::{
-    fs,
-    path::{Path, PathBuf},
-};
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -19,12 +17,10 @@ use crate::{CancellationToken, LocalRepository, package::valid_component};
 use storage::Registry;
 
 pub const MAX_BUCKETS: usize = 256;
-use crate::layout::{BUCKETS_DIR, STATE_DIR};
+use crate::layout::BUCKETS_DIR;
 pub use batch::{BucketBatchEvent, BucketBatchObserver, BucketUpdateOptions, BucketUpdateResult};
 pub use progress::{BucketEvent, BucketObserver};
 const CHECKOUT_DIR: &str = "checkout";
-const REMOVE_PREFIX: &str = "remove-";
-const REMOVALS_DIR: &str = "bucket-removals";
 
 #[derive(Debug, Clone, Copy)]
 pub struct BucketLimits {
@@ -33,6 +29,11 @@ pub struct BucketLimits {
     pub max_checkout_entries: usize,
     pub max_checkout_bytes: u64,
     pub max_checkout_depth: usize,
+    pub max_workspace_bytes: u64,
+    /// Workspace inventory also has a hard ceiling of 1,100,000 entries.
+    pub max_workspace_entries: usize,
+    /// Workspace traversal also has a hard ceiling of 64 components.
+    pub max_workspace_depth: usize,
 }
 
 impl Default for BucketLimits {
@@ -43,6 +44,9 @@ impl Default for BucketLimits {
             max_checkout_entries: 100_000,
             max_checkout_bytes: 256 * 1024 * 1024,
             max_checkout_depth: 32,
+            max_workspace_bytes: 1024 * 1024 * 1024,
+            max_workspace_entries: 1_100_000,
+            max_workspace_depth: 64,
         }
     }
 }
@@ -71,7 +75,7 @@ pub const KNOWN_BUCKETS: &[(&str, &str)] = &[
     ("games", "https://github.com/ScoopInstaller/Games"),
 ];
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum BucketSource {
     /// HTTPS URL or local Git repository path, cloned into owned root.
@@ -80,7 +84,7 @@ pub enum BucketSource {
     Local { path: PathBuf },
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BucketRecord {
     pub name: String,
@@ -93,6 +97,15 @@ pub struct BucketRecord {
 
 #[derive(Debug, thiserror::Error)]
 pub enum BucketError {
+    #[error("bucket recovery required at '{}': {reason}", dunce::simplified(path).display())]
+    Recovery { path: PathBuf, reason: &'static str },
+
+    #[error("bucket operation failed: {operation}. Recovery also failed: {recovery}")]
+    Rollback {
+        #[source]
+        operation: Box<BucketError>,
+        recovery: Box<BucketError>,
+    },
     #[error(transparent)]
     Source(#[from] crate::Error),
 
@@ -205,8 +218,16 @@ impl BucketStore {
         &self.root
     }
 
+    /// Read registrations without repairing an unfinished checkout publication.
     pub fn list(&self) -> Result<Vec<BucketRecord>, BucketError> {
+        transaction::check_read(&self.root)?;
         Ok(storage::read(&self.root)?.buckets)
+    }
+
+    /// Settle interrupted bucket transactions and abandoned work without fetching sources.
+    pub fn recover(&self) -> Result<bool, BucketError> {
+        let lease = storage::writer(&self.root)?;
+        Ok(lease.recovered)
     }
 
     pub fn path(&self, bucket: &BucketRecord) -> PathBuf {
@@ -330,6 +351,7 @@ impl BucketStore {
             "Adding bucket"
         );
         let lease = storage::writer(&self.root)?;
+        transaction::available(&lease.root, &name)?;
         let mut registry = storage::read(&lease.root)?;
         if registry.buckets.iter().any(|b| b.name == name) {
             return Err(crate::Error::DuplicateBucket { name }.into());
@@ -372,19 +394,16 @@ impl BucketStore {
                 reader.add_bucket(&name, &checkout)?;
 
                 check_cancelled(cancel)?;
-                fs::rename(&checkout, &destination)
-                    .map_err(|e| io_error("publish bucket", &destination, e))?;
-
                 (
                     BucketSource::Git { repository },
                     Some(revision),
                     Some(updated_at),
-                    Some((temp, checkout, destination)),
+                    Some(temp),
                 )
             }
         };
 
-        // Once a managed checkout is published, finish its bounded registry commit.
+        // Managed preparation checks cancellation before entering journaled publication.
         // Local references have no checkout publication and can still be cancelled here.
         if staged.is_none() {
             check_cancelled(cancel)?;
@@ -395,14 +414,18 @@ impl BucketStore {
             revision,
             updated_at,
         };
-        registry.buckets.push(record.clone());
-
-        if let Err(error) = storage::save(&lease, &registry) {
-            if let Some((_, checkout, destination)) = &staged {
-                fs::rename(destination, checkout)
-                    .map_err(|e| io_error("roll back bucket publication", destination, e))?;
-            }
-            return Err(error);
+        if let Some(candidate) = staged {
+            transaction::publish(
+                &lease,
+                &mut registry,
+                None,
+                Some(record.clone()),
+                Some(candidate),
+                self.limits,
+            )?;
+        } else {
+            registry.buckets.push(record.clone());
+            storage::save(&lease, &registry)?;
         }
 
         tracing::info!("Bucket added");
@@ -449,48 +472,27 @@ impl BucketStore {
         let _span = tracing::info_span!("bucket_remove", bucket = %name).entered();
         tracing::info!("Removing bucket");
         let lease = storage::writer(&self.root)?;
+        transaction::available(&lease.root, &name)?;
         let mut registry = storage::read(&lease.root)?;
         let index = find(&registry, &name)?;
 
-        let moved = if matches!(registry.buckets[index].source, BucketSource::Git { .. }) {
+        if matches!(registry.buckets[index].source, BucketSource::Git { .. }) {
             let checkout = lease.root.join(BUCKETS_DIR).join(&name);
             storage::directory(&checkout)?;
             git::clean(&name, &checkout)?;
 
-            // Removal staging can contain registered data until the registry commit.
-            // Keep it in state and exclude it from disposable clone recovery.
-            let removals = lease.root.join(STATE_DIR).join(REMOVALS_DIR);
-            storage::ensure_directory(&removals)?;
-            let trash = tempfile::Builder::new()
-                .prefix(REMOVE_PREFIX)
-                .rand_bytes(work::RANDOM_LENGTH)
-                .tempdir_in(&removals)
-                .map_err(|e| io_error("stage removal", &checkout, e))?;
-
-            let moved_path = trash.path().join(&name);
-
-            fs::rename(&checkout, &moved_path)
-                .map_err(|e| io_error("stage removal", &checkout, e))?;
-
-            Some((trash, moved_path, checkout))
+            let previous = registry.buckets[index].clone();
+            transaction::publish(
+                &lease,
+                &mut registry,
+                Some(previous),
+                None,
+                None,
+                self.limits,
+            )?;
         } else {
-            None
-        };
-
-        registry.buckets.remove(index);
-        if let Err(error) = storage::save(&lease, &registry) {
-            if let Some((_, moved_path, checkout)) = &moved {
-                fs::rename(moved_path, checkout)
-                    .map_err(|e| io_error("roll back bucket removal", checkout, e))?;
-            }
-            return Err(error);
-        }
-
-        if let Some((trash, _, _)) = moved {
-            let path = trash.path().to_owned();
-            trash
-                .close()
-                .map_err(|e| io_error("delete removed bucket", &path, e))?;
+            registry.buckets.remove(index);
+            storage::save(&lease, &registry)?;
         }
 
         tracing::info!("Bucket removed");

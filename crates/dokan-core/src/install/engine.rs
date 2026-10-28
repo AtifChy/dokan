@@ -8,8 +8,6 @@ use crate::{
 use std::{fs::File, path::PathBuf};
 use tracing::Instrument;
 
-const OPERATION_PREFIX: &str = "operation-";
-
 #[derive(Debug, Clone)]
 pub struct InstallOptions {
     pub architecture: Architecture,
@@ -829,14 +827,10 @@ impl PortableInstaller {
                 reason: "batch artifact count exceeds transfer limit",
             });
         }
-        let work_root = root.work();
-        let work = tokio::task::spawn_blocking(move || {
-            tempfile::Builder::new()
-                .prefix(OPERATION_PREFIX)
-                .tempdir_in(&work_root)
-                .map_err(|error| super::fs::error("create operation workspace", &work_root, error))
-        })
-        .await??;
+        let work_root = root.clone();
+        let work =
+            tokio::task::spawn_blocking(move || super::work::Workspace::create(&work_root, false))
+                .await??;
         if has_work {
             self.notify_phase(crate::InstallPhase::Fetching);
         }
@@ -1008,7 +1002,7 @@ impl PortableInstaller {
                         })?;
                         if current.record.generation != package.record.generation {
                             return Err(StateError::DependencyChanged {
-                                name: package.record.name.clone(),
+                                name: package.record.name,
                             }
                             .into());
                         }

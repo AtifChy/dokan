@@ -57,8 +57,9 @@ CLI bucket/search/info/cat wiring and root precedence are implemented and tested
 Future CLI additions remain guide-based for the user to apply. Unpublished bucket
 clones and registry temporary files now use `temp/buckets`, with cooperative
 add cancellation and writer-locked orphan cleanup. The root uses apps, buckets,
-shims, persist, state, cache and temp, with search indexes under cache/search. Interrupted publication/removal
-recovery, cache quota/quarantine cleanup, installation/global configuration and
+shims, persist, state, cache and temp, with search indexes under cache/search.
+Bucket publication/removal and staged refresh use registry-committed journals
+with process-crash rollback and retryable cleanup. Cache quota/quarantine cleanup, installation/global configuration and
 additional source forms remain pending. Complete one callable operation before
 expanding policy controls. Artifact verification remains independent at current
 API boundaries until an owned-file contract can justify avoiding extra passes.
@@ -118,7 +119,9 @@ Unicode filenames and broader source adapters remain
 pending compatibility work.
 
 Remaining tasks: request-input/CLI wiring, bounded retry/resume policy, total
-cache quota/age policy, orphan download/staging recovery and unverified freshness.
+cache quota/age policy, standalone download/staging orphan policy and unverified freshness.
+Portable installation now reclaims claimed orphan download/staging workspaces
+after journal recovery while independent leases protect live work.
 Core use/refresh/bypass modes exist. CLI no-cache maps to bypass.
 Future update/download force policy remains pending.
 The cache refuses unverified reuse and never replaces a corrupt entry implicitly. Filenames are already resolved before extraction planning.
@@ -156,7 +159,7 @@ current-plan revalidation, cancellation and owned temporary cleanup. The combine
 loopback regression covers download, cache publication, offline reuse and ZIP
 staging. The portable executor now connects this output to journaled activation.
 
-Remaining: ZIP64/Unicode/broader archive helpers, orphan-stage recovery and
+Remaining: ZIP64/Unicode/broader archive helpers, standalone staging ownership and
 additional executor integrations. Portable activation/state are implemented for
 the first supported recipe slice. Do not delay integration work for every archive backend.
 
@@ -187,7 +190,9 @@ availability, bounded native version ordering, complete closure downloads and a
 separate replacement journal. Old/new sessions use the update operation, with
 program-file rollback copies only for removal hooks, persistent-data preservation,
 one previous generation and separately retryable retirement. Reset, historical
-selection, holds, cleanup commands, self-update and orphan cleanup remain pending.
+selection, holds, cleanup commands and self-update remain pending. Claimed orphan
+preparations and operation workspaces now recover after process termination.
+Power-loss durability remains deferred.
 Use the real portable caller to refine artifact
 ownership and avoid redundant preparation, without weakening independent API
 verification contracts.

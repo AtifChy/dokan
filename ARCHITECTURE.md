@@ -82,13 +82,15 @@ New HTTPS clones request depth 1. Local clones remain full-depth because that
 transport rejects shallow fetch requests. Refresh retains the shallow boundary
 and connecting commits, using the existing history checks rather than forcing
 each fetch back to depth 1. This does not convert existing full-history buckets.
-Writer leases serialize mutations. registry replacement is atomic, and normal
-publication/removal failures attempt rollback. External local buckets are
+Writer leases serialize mutations. Registry replacement commits a journaled
+checkout transaction. Pre-commit failures restore the old state, and committed
+transactions finish cleanup. External local buckets are
 registered by reference and their source files are preserved on removal. Git
 tree/transfer budgets and dirty/history checks protect managed operations.
 `update_many_observed` holds one writer lease while bounded scoped threads open
-independent Git repositories. The coordinator saves each successful registry
-entry serially and restores its previous in-memory value after a save failure.
+independent private copies of the Git repositories. The coordinator revalidates
+each active checkout, swaps directory names and saves its registry entry serially.
+Failed saves retain the previous in-memory entry and attempt journaled rollback.
 Named per-bucket results retain input order. Started/progress callbacks can overlap,
 and completion follows registry publication. Single-bucket APIs use the same path
 with one worker. Thread startup failures precede dispatch, and worker panics become
@@ -98,19 +100,27 @@ The CLI uses four workers for bare/package update and bucket update, then indexe
 successful sources sequentially. Failed Git sources retain their ordered unavailable
 entries for package resolution. Waiting index rows do not tick. Core concurrency
 is caller-selected and independent of per-bucket budgets, with no performance
-claim or change to the existing crash-recovery boundary.
+claim. Refresh staging copies and hashes Git metadata and payload bytes, using
+independent files. Caller workspace budgets default to 1 GiB, 1,100,000 entries
+and depth 64. Entry/depth limits also have hard ceilings at those defaults.
 Unpublished clone and registry temporary files live under `temp/buckets` on the
 same filesystem as their destinations. Bucket add accepts an explicit cancellation
 token. The CLI registers Ctrl+C before starting the blocking worker and awaits
 its cleanup. Transfer/checkout callbacks and tree traversal observe cancellation.
 After checkout publication begins, the bounded registry commit completes.
 Installation metadata publication uses `temp/install`, and both installation
-leases protect abandoned metadata cleanup. Recoverable bucket removal work stays
-in `state/bucket-removals`, separate from disposable clone cleanup.
+leases protect abandoned metadata cleanup. Recoverable bucket work stays
+in `state/bucket-transactions`, separate from disposable clone cleanup.
 Writer-locked recovery removes exact owned temporary names with bounded traversal,
 rejecting links and preserving unrelated work. Read-only calls never recover.
-Checkout and registry updates are not a single crash-safe transaction. Recovery
-of interrupted publication/removal and stale recorded revisions remains pending. Core metadata search and redb/postcard cache
+Schema-1 bucket journals retain before/after registrations, ordering, candidate
+identities and checkout fingerprints. Recovery compares the registry against the
+recorded states to determine whether publication committed, then resumes rollback
+or cleanup without network access. Both paths tolerate repeated process exits.
+Foreign changes fail closed. Locked committed cleanup warns and prevents another
+mutation of that bucket while unrelated mutations and reads remain usable.
+`BucketStore::recover` is explicit, and mutations recover under the writer lease.
+Bucket reads report unfinished publication without changing storage. Core metadata search and redb/postcard cache
 reconciliation are separate from bucket mutation. The CLI explicitly
 maintains the derived index after mutations, preserves independent refresh
 successes and keeps output failures distinct.
@@ -127,6 +137,7 @@ successes and keeps output failures distinct.
 | `crates/dokan-core/src/buckets/storage.rs` | Bounded schema-1 registry, checked storage paths, writer leases and atomic replacement |
 | `crates/dokan-core/src/layout.rs` | Shared top-level names for apps, buckets, shims, persist, state, cache and temp |
 | `crates/dokan-core/src/buckets/work.rs` | Private same-filesystem temporary storage and bounded recovery of unpublished clone/registry work |
+| `crates/dokan-core/src/buckets/transaction.rs` | Checkout fingerprints, staged refresh copies, registry commit decisions and resumable bucket rollback/cleanup |
 | `crates/dokan-core/src/catalog/mod.rs` | Bounded nested discovery, path selection, query compilation and direct metadata search |
 | `crates/dokan-core/src/catalog/metadata.rs` | Borrowed JSON projection, shared source-read budget, owned cache fields and common result matching |
 | `crates/dokan-core/src/catalog/persistent.rs` | redb transactions, shared row decoding, Git/local reconciliation, recovery/fallback and cache cleanup |
@@ -173,6 +184,7 @@ successes and keeps output failures distinct.
 | `crates/dokan-core/src/install/engine.rs` | Owned recipe/artifact orchestration through bounded network and blocking phases |
 | `crates/dokan-core/src/install/graph.rs` | Explicit request binding, retained dependencies, bounded graph scheduling and per-request/package outcomes |
 | `crates/dokan-core/src/install/state.rs` | InstallStore, validated layout, schema-3 records, activation/removal journal and recovery |
+| `crates/dokan-core/src/install/work.rs` | Independent workspace leases, versioned ownership claims and bounded orphan cleanup after journal recovery |
 | `crates/dokan-core/src/install/fs.rs` | Bounded state reads/tree traversal, containment and filesystem publication |
 | `crates/dokan-cli/src/error.rs` | CLI output/core errors and broken-pipe classification |
 
@@ -625,8 +637,8 @@ The core `InstallStore` accepts a caller-owned root. CLI root selection uses
 The CLI and core use the same selected root for installation and bucket storage.
 Prefixes are `<root>/apps/<name>/current`, commands live in `<root>/shims`, and
 installation journals and leases live in `<root>/state/install`, with the bucket
-registry and writer lease in `<root>/state`. Recoverable bucket removal work lives
-in `<root>/state/bucket-removals`. Reusable artifacts and search indexes live in
+registry and writer lease in `<root>/state`. Recoverable bucket checkout work lives
+in `<root>/state/bucket-transactions`. Reusable artifacts and search indexes live in
 `<root>/cache`, and disposable bucket/install work uses `<root>/temp`.
 Shared top-level names are constants in `layout.rs`. Owners define their child names.
 Only reserved installation namespaces are claimed. The explicit root and validated
@@ -660,7 +672,16 @@ and bytes, and uninstall restores them only while the recorded value still match
 Persistence uses file hard links and directory junctions, retaining existing saved
 data and `.original` defaults. Explicit purge is journaled independently of ordinary
 removal. External script effects and power-loss durability are not transactional.
-Orphan preparations without committed intent and reset remain pending.
+Preparation and operation workspace claims live in `state/install/workspaces`,
+independently of installation-record schemas. Separate lease files remain outside
+the trees they protect. Claims precede payload writes, and leases span preparation,
+downloads and staging before activation takes the operation lease. Journal handoff
+occurs under the writer and operation leases. Recovery settles journals first,
+then tries workspace leases without waiting and removes only abandoned claimed
+trees. Cleanup intent remains outside partially deleted trees. Current/retained
+generations, persistence and journal-owned rollback data are never swept by absence
+of a current reference. Unknown legacy nonempty work is preserved with a warning.
+Reset remains pending. See [recovery](docs/recovery.md) for the process-crash boundary.
 
 `install/update/` owns update planning and replacement lifecycle execution.
 `update_requests` accepts typed named/all targets, explicit source availability,
@@ -790,7 +811,8 @@ can be reset or rebuilt without a migration contract. Schema checks remain in
 place. Directory changes never automatically delete or adopt existing data.
 Released-format migration design is deferred until after release.
 
-The active Windows checkout has 435 passing tests (2026-10-26), including
+The active Windows checkout has 512 passing tests (2026-10-28), including
+bucket transactions, orphan workspace leases, repeated recovery interruptions,
 installation, activation recovery and metadata/cache
 regressions and the existing core/CLI suites.
 These cover parsing,
@@ -798,7 +820,7 @@ local lookup, dependency graphs, digests, download names, verification policy,
 streaming comparison, concurrent loopback transfers, cache corruption/leases/
 recovery, real NTFS junctions, ZIP safety/resource limits, and the combined
 download/cache/staging pipeline and installations in owned temporary roots.
-Locked workspace tests pass on Rust 1.99.1 for Windows x64, and all targets
+Locked workspace tests pass on Rust 1.99.1 and Rust 1.90.0 for Windows x64, and all targets
 check successfully on the minimum Rust 1.90.0 compiler.
 Local bucket tests cover persistent ordering, native clone/refresh/removal,
 local edits/commits, rewritten history, unsupported tree entries, budgets,

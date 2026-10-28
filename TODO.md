@@ -157,7 +157,8 @@ work. it is not implied by the parsing checkboxes above.
 - [x] Recover abandoned unpublished clone/registry work under the writer lease with bounded containment checks.
 - [x] Publish installation metadata from temp/install and recover abandoned metadata files only under both installation leases.
 - [x] Test abrupt exits during transfer/checkout/validation, cancellation, reader/busy-writer behavior and temporary-path junctions.
-- [ ] Recover interrupted bucket publication/removal and stale registry revisions.
+- [x] Recover interrupted bucket publication/removal and stale registry revisions through registry-committed journals, staged refresh copies and retryable rollback/cleanup.
+- [x] Test abrupt exits during bucket publication, registry commit, rollback and cleanup, preserving foreign edits and allowing unrelated work during locked committed cleanup.
 - [x] Request depth-1 HTTPS clones, keep local clones full-depth and preserve incremental refresh/history checks.
 - [x] Validate shallow multi-commit/no-op refresh and preservation of dirty/local/rewritten history with an isolated smart HTTP fixture.
 - [ ] Benchmark HTTPS clone transfer/time and test live proxy/TLS compatibility under the shallow policy.
@@ -216,7 +217,8 @@ work. it is not implied by the parsing checkboxes above.
 - [x] Apply update force, cache bypass and hash-skip policy across the selected dependency closure.
 - [ ] Define unverified-cache freshness/provenance if persistent reuse is added.
 - [ ] Add total cache quota/age eviction and cache CLI listing/statistics.
-- [ ] Recover orphan download/staging directories after abrupt process termination. cache recovery handles only cache partials.
+- [x] Recover claimed portable-install download/staging workspaces after abrupt process termination, with independent leases protecting live work.
+- [ ] Define orphan ownership/recovery for standalone downloader/staging callers, which still supply their own temporary roots.
 - [ ] Define retry/resume rules that cannot silently trust corrupt partial data.
 - [x] Test timeout, truncation, digest mismatch, byte limits, redirects, cancellation, and independent completion on loopback.
 - [x] Test cache corruption, concurrent publication, Windows junction rejection, cross-process leases and abrupt-exit partial recovery offline.
@@ -261,7 +263,9 @@ work. it is not implied by the parsing checkboxes above.
 - [x] Persist validated direct dependency identities with default-empty compatibility for old dependency-free records. Protect both uninstall paths before scripts, deletion and purge.
 - [x] Reject hook dependency mutations and retain dependency ownership through abrupt-exit activation recovery.
 - [ ] Design installed-state migrations after release when compatibility is needed.
-- [ ] Recover orphan preparations and operation workspaces without committed intent.
+- [x] Recover claimed orphan preparations and operation workspaces without committed intent, after journal settlement and without sweeping active/retained generations or saved data. Preserve unclaimed legacy work.
+- [x] Test live cross-process workspace leases, repeated exits during claim/cleanup, partial deletion, locked files, corrupt ownership and reparse rejection offline.
+- [ ] Provide power-loss durability guarantees beyond the existing file-content sync and atomic metadata replacement boundaries.
 
 ## Application integration and script compatibility
 
@@ -399,7 +403,7 @@ implemented, while release-discovery execution is not an installation prerequisi
 - [x] Streaming vectors, chunk boundaries, mismatch, read failure, bypass, and size-limit regressions.
 - [x] Workspace strict Clippy and formatting passed on 2026-10-26.
 - [x] Concurrent transfer limits, fairness, redirects, local failures, retention, and temporary ownership regressions.
-- [x] Most recent active workspace test run: 482 passing tests on Windows, including dependency execution/reuse, package updates, graph failure isolation, native shims/current-link recovery, common recipe integrations, individual PATH ownership, foreign edits, rollback and abrupt-exit cleanup, CLI workflows, structured diagnostics and both PowerShell engines, 2026-10-27. Workspace strict Clippy, formatting and minimum Rust 1.90.0 all-target checks also pass.
+- [x] Most recent active workspace test run: 512 passing tests on Windows on Rust 1.99.1 and Rust 1.90.0, including bucket transactions, staged refreshes, live workspace leases, repeated recovery interruptions, dependency execution/reuse, package updates, native integrations, foreign edits, CLI workflows and both PowerShell engines, 2026-10-28. Workspace strict Clippy, formatting and minimum Rust 1.90.0 all-target checks also pass.
 - [x] Apply CLI discovery/portable workflows and keep future CLI additions guide-based.
 - [x] Apply dependency-aware installation to the active CLI with unique dependency rows, reuse reporting, accurate new-install counts and per-request failure status.
 - [x] Test chains/diamonds, source conflicts, cycles, limits, retained dependency reuse, cancellation, offline caches, child PATH/environment, hook mutation rejection, removal protection and generation/crash recovery.

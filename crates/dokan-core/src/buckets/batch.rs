@@ -9,8 +9,8 @@ use std::{
 };
 
 use super::{
-    BUCKETS_DIR, BucketError, BucketEvent, BucketObserver, BucketRecord, BucketSource, BucketStore,
-    MAX_BUCKETS, checked_name, find, git, storage,
+    BucketError, BucketEvent, BucketObserver, BucketRecord, BucketSource, BucketStore, MAX_BUCKETS,
+    checked_name, find, git, storage, transaction,
 };
 use crate::CancellationToken;
 
@@ -199,7 +199,8 @@ impl BucketStore {
                     break;
                 };
                 active -= 1;
-                let result = result.and_then(|record| publish(&lease, &mut registry, record));
+                let result = result
+                    .and_then(|prepared| publish(&lease, &mut registry, prepared, self.limits));
                 results[index] = Some(complete(
                     index,
                     names[index].clone(),
@@ -239,6 +240,13 @@ impl BucketStore {
 }
 
 /// Each worker owns its Git handles and returns metadata without touching the shared registry.
+struct Refreshed {
+    record: BucketRecord,
+    candidate: tempfile::TempDir,
+    expected: String,
+}
+
+/// Prepare a complete replacement while the active checkout remains unchanged.
 fn refresh(
     name: &str,
     record: Option<&BucketRecord>,
@@ -246,8 +254,9 @@ fn refresh(
     limits: super::BucketLimits,
     cancel: &CancellationToken,
     notify: Option<BucketObserver>,
-) -> Result<BucketRecord, BucketError> {
+) -> Result<Refreshed, BucketError> {
     tracing::info!("Updating bucket");
+    transaction::available(root, name)?;
     let record = record.ok_or_else(|| crate::Error::UnknownBucket {
         name: name.to_owned(),
     })?;
@@ -256,14 +265,18 @@ fn refresh(
             name: name.to_owned(),
         });
     }
-    let checkout = root.join(BUCKETS_DIR).join(name);
-    storage::directory(&checkout)?;
+    let (candidate, expected) = transaction::prepare(root, name, limits, cancel)?;
+    let checkout = candidate.path().join(super::CHECKOUT_DIR);
     git::update(name, &checkout, limits, cancel, notify.as_ref())?;
     let (revision, updated_at) = git::head_metadata(name, &checkout)?;
-    Ok(BucketRecord {
-        revision: Some(revision),
-        updated_at: Some(updated_at),
-        ..record.clone()
+    Ok(Refreshed {
+        record: BucketRecord {
+            revision: Some(revision),
+            updated_at: Some(updated_at),
+            ..record.clone()
+        },
+        candidate,
+        expected,
     })
 }
 
@@ -271,13 +284,26 @@ fn refresh(
 fn publish(
     lease: &storage::Writer,
     registry: &mut storage::Registry,
-    record: BucketRecord,
+    prepared: Refreshed,
+    limits: super::BucketLimits,
 ) -> Result<BucketRecord, BucketError> {
+    let Refreshed {
+        record,
+        candidate,
+        expected,
+    } = prepared;
     let index = find(registry, &record.name)?;
-    let previous = std::mem::replace(&mut registry.buckets[index], record.clone());
-    if let Err(error) = storage::save(lease, registry) {
-        registry.buckets[index] = previous;
-        return Err(error);
+    transaction::revalidate(&lease.root, &record.name, &expected, limits)?;
+    let previous = registry.buckets[index].clone();
+    if previous != record {
+        transaction::publish(
+            lease,
+            registry,
+            Some(previous),
+            Some(record.clone()),
+            Some(candidate),
+            limits,
+        )?;
     }
     tracing::info!(bucket = %record.name, "Bucket updated");
     Ok(record)

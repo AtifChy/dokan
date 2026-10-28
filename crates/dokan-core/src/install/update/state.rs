@@ -182,10 +182,12 @@ impl Transaction {
             &root.persist().join(&old.record.name),
             &old.record.persistence,
         )?;
+        drop(_writer);
         let mut prepared =
             root.prepare_inner(stage, manifest, source, old.record.architecture, None, true)?;
         prepared.record.extensions = old.record.extensions.clone();
         root.contextualize(&mut prepared, context)?;
+        let _writer = root.lock()?;
         let (owned_environment, foreign_environment) = old
             .record
             .environment_target

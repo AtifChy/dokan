@@ -71,9 +71,9 @@ explicit caller-supplied root. It registers external local directories by refere
 HTTPS/local Git sources using git2 without a Git executable. Managed buckets
 support fast-forward refresh and removal, with protection for dirty, detached or
 locally committed checkouts. Registry writes use an exclusive process lease and
-atomic replacement. normal publication/removal failures attempt rollback.
-Git transfer/tree budgets are explicit. A crash-safe transaction spanning
-both registry and checkout publication/removal remains pending. View the bundled known list with
+atomic replacement. Journaled checkout publication/removal rolls back before
+registry commit and finishes private cleanup after commit, including after a
+process crash. Git transfer/tree/workspace budgets are explicit. View the bundled known list with
 `dokan bucket known`. Core callers explicitly refresh the derived search
 index after source mutations. The CLI performs that orchestration.
 
@@ -86,7 +86,12 @@ order. Failed sources remain unavailable to package updates. Cancellation stops
 queued work and waits for active workers, retaining completed publications.
 The CLI indexes successful sources sequentially after the Git batch. Existing
 per-bucket budgets still apply, so aggregate resource use grows with concurrency.
-Four is an initial bounded default, not a measured optimum. No CLI flag is added.
+Four is an initial bounded default, not a measured optimum. Each worker refreshes
+an independent private copy of its checkout and Git metadata. The coordinator
+revalidates the active copy and journals its replacement. Workspace defaults are
+1 GiB, 1,100,000 entries and depth 64 per bucket, in addition to existing budgets.
+Staging increases temporary disk use and performs streamed copies and hashing.
+No CLI flag is added.
 
 New HTTPS clones request depth 1. Local-file clones retain full history because
 libgit2's local transport does not support shallow fetches. Refresh fetches use
@@ -101,9 +106,16 @@ its exclusive writer lease, with bounded traversal and rejection of links.
 Read-only commands leave staging untouched. Connection/server waits can delay
 cancellation until libgit2 invokes a callback. Once checkout publication starts,
 the short registry commit finishes before returning. Removal work that can still
-hold registered data stays under `state/bucket-removals`, outside disposable cleanup.
+hold registered data stays under `state/bucket-transactions`, outside disposable cleanup.
+Bucket mutations recover first. Core callers can also use `BucketStore::recover`.
+Bucket reads report unresolved publication without performing recovery. Committed
+cleanup can be retried without blocking reads or unrelated bucket changes.
 Installation metadata replacement files use `temp/install`, with abandoned-file
-cleanup protected by both installation leases. Existing development
+cleanup protected by both installation leases. Claimed installation workspaces and
+preparations have independent leases, so recovery skips live downloads and removes
+abandoned work after settling journals. Recovery never fetches or reruns scripts.
+Power-loss durability remains deferred. See [recovery](docs/recovery.md).
+Existing development
 `.add-*` leftovers under `buckets/` are not relocated or deleted automatically.
 
 git2 uses bundled libgit2 with HTTPS enabled and needs a native C toolchain/zlib.
@@ -461,12 +473,13 @@ private-root/
   state/
     buckets.json
     buckets.lock
-    bucket-removals/
+    bucket-transactions/
     install/
       operation.lock
       lock
       journal.json
       transactions/
+      workspaces/
   cache/
     artifacts/
     search/<bucket>.redb
@@ -552,7 +565,9 @@ bounded, awaited blocking workers.
 Journal intent precedes activation/removal. Recovery reconciles matching intent
 under the short activation lease. Tests cover abrupt exits at each recorded
 boundary, partial deletion, locked Windows files, corruption and junctions.
-Power-loss durability and orphan preparation/work cleanup remain pending.
+Claimed orphan preparations and operation workspaces recover after journals
+settle, with separate leases protecting live work. Power-loss durability remains
+pending.
 
 The portable executor reuses existing core dependencies. The CLI uses Tokio for its installation
 runtime and Ctrl-C cancellation. Bucket add and refresh also use awaited blocking

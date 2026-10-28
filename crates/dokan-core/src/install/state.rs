@@ -9,7 +9,6 @@ use std::{
     fs::{self, File, TryLockError},
     path::{Path, PathBuf},
 };
-use tempfile::TempDir;
 
 pub(super) use crate::layout::APPS_DIR;
 use crate::layout::{CACHE_DIR, PERSIST_DIR, STATE_DIR, TEMP_DIR};
@@ -78,7 +77,7 @@ pub struct InstallStore {
 }
 
 pub(super) struct Prepared {
-    pub(super) directory: TempDir,
+    pub(super) directory: super::work::Workspace,
     pub(super) record: InstalledRecord,
     dependencies: Vec<DependencySnapshot>,
 }
@@ -252,6 +251,7 @@ impl InstallStore {
             owned::ensure_directory(&root.persist())?;
             root.check_layout()?;
             owned::recover_metadata(&root.work())?;
+            root.recover_locked()?;
             return Ok(root);
         }
         for path in [
@@ -520,7 +520,7 @@ impl InstallStore {
         let updated = self.recover_update_locked()?;
         let path = self.journal();
         if metadata(&path)?.is_none() {
-            return Ok(updated);
+            return Ok(super::work::recover(self)? || updated);
         }
         let journal: Journal = owned::json(&path, RECORD_LIMIT)?;
         if journal.schema_version != STATE_SCHEMA
@@ -539,6 +539,7 @@ impl InstallStore {
             self.settle(&pending, |_| Ok(()))?;
         }
         tracing::info!("Install state recovered");
+        super::work::recover(self)?;
         Ok(true)
     }
     /// Roll journaled publication or removal forward through idempotent filesystem steps.
@@ -932,11 +933,7 @@ impl InstallStore {
     ) -> Result<Prepared, StateError> {
         self.check_layout()?;
         let package = name(manifest.name())?;
-        let directory = tempfile::Builder::new()
-            .prefix(TRANSACTION_PREFIX)
-            .rand_bytes(16)
-            .tempdir_in(self.transactions())
-            .map_err(|source| error("prepare transaction", &self.transactions(), source))?;
+        let directory = super::work::Workspace::create(self, true)?;
         let generation = directory
             .path()
             .file_name()

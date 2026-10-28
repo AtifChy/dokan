@@ -276,6 +276,18 @@ fn clone_error(
 fn open(bucket: &str, path: &Path) -> Result<Repository, BucketError> {
     // Managed clones must not redirect metadata or workspace operations elsewhere.
     storage::directory(&path.join(GIT_DIR))?;
+    for relative in [
+        "objects/info/alternates",
+        "objects/info/http-alternates",
+        "commondir",
+    ] {
+        if storage::metadata(&path.join(GIT_DIR).join(relative))?.is_some() {
+            return Err(BucketError::Recovery {
+                path: path.to_owned(),
+                reason: "managed Git metadata must be self-contained",
+            });
+        }
+    }
 
     let repo = Repository::open(path).map_err(|source| BucketError::Git {
         bucket: bucket.to_owned(),

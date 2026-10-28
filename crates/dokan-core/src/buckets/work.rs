@@ -1,9 +1,6 @@
 //! Private bucket staging and recovery, always used under the bucket writer lease.
 
-use std::{
-    fs, io,
-    path::{Path, PathBuf},
-};
+use std::{fs, io, path::Path};
 
 use super::{BucketError, io_error, storage};
 
@@ -17,7 +14,7 @@ const MAX_CLEANUP_ENTRIES: usize = 1_100_000;
 const MAX_CLEANUP_DEPTH: usize = 64;
 
 /// Create same-filesystem staging and remove abandoned work while holding the writer lease.
-pub(super) fn recover(root: &Path) -> Result<PathBuf, BucketError> {
+pub(super) fn recover(root: &Path) -> Result<bool, BucketError> {
     let parent = root.join(TEMP_DIR);
     storage::ensure_directory(&parent)?;
     let parent = parent.join(BUCKETS_DIR);
@@ -26,6 +23,7 @@ pub(super) fn recover(root: &Path) -> Result<PathBuf, BucketError> {
         .canonicalize()
         .map_err(|e| io_error("resolve bucket temporary directory", &parent, e))?;
     let mut budget = MAX_CLEANUP_ENTRIES;
+    let mut recovered = false;
     for (index, entry) in fs::read_dir(&parent)
         .map_err(|e| io_error("read bucket temporary directory", &parent, e))?
         .enumerate()
@@ -40,6 +38,9 @@ pub(super) fn recover(root: &Path) -> Result<PathBuf, BucketError> {
         let name = entry.file_name();
         let Some(name) = name.to_str() else { continue };
         let directory = owned_name(name, ADD_PREFIX, "");
+        if directory && super::transaction::referenced(root, name)? {
+            continue;
+        }
         if !directory && !owned_name(name, REGISTRY_PREFIX, REGISTRY_SUFFIX) {
             continue;
         }
@@ -66,12 +67,13 @@ pub(super) fn recover(root: &Path) -> Result<PathBuf, BucketError> {
             });
         }
         tracing::info!("Removed abandoned bucket temporary work");
+        recovered = true;
     }
-    Ok(parent)
+    Ok(recovered)
 }
 
 /// Recognize only the exact names generated for owned bucket work.
-fn owned_name(name: &str, prefix: &str, suffix: &str) -> bool {
+pub(super) fn owned_name(name: &str, prefix: &str, suffix: &str) -> bool {
     name.strip_prefix(prefix)
         .and_then(|name| name.strip_suffix(suffix))
         .is_some_and(|random| {
