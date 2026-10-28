@@ -6,14 +6,6 @@ mod summary;
 mod tests;
 mod writer;
 
-use console::Style;
-use dokan_core::{
-    BucketBatchEvent, BucketBatchObserver, BucketEvent, BucketObserver, DownloadEvent,
-    DownloadObserver, DownloadState, InstallPackageEvent, InstallPackageObserver, InstallPhase,
-    InstallPhaseObserver,
-};
-use indicatif::{MultiProgress, ProgressBar, ProgressDrawTarget, ProgressStyle};
-use layout::RowLayout;
 use std::{
     collections::{HashMap, HashSet},
     io::{self, IsTerminal},
@@ -22,6 +14,14 @@ use std::{
     time::{Duration, Instant},
 };
 
+use console::Style;
+use dokan_core::{
+    BucketBatchEvent, BucketBatchObserver, BucketEvent, BucketObserver, DownloadEvent,
+    DownloadObserver, DownloadState, InstallPackageEvent, InstallPackageObserver, InstallPhase,
+    InstallPhaseObserver,
+};
+use indicatif::{MultiProgress, ProgressBar, ProgressDrawTarget, ProgressStyle};
+use layout::RowLayout;
 pub(crate) use summary::{BatchAction, BucketChange, Outcome, update_wording};
 pub(crate) use writer::ProgressWriter;
 

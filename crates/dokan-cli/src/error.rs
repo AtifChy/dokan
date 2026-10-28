@@ -69,8 +69,9 @@ impl CliError {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use std::io::Write;
+
+    use super::*;
 
     struct FailingWriter(io::ErrorKind);
 

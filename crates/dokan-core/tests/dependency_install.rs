@@ -1,14 +1,15 @@
+use std::{
+    collections::HashMap,
+    fs,
+    sync::{Arc, Mutex},
+};
+
 use dokan_core::{
     Architecture, CancellationToken, InstallOptions, InstallPackageOutcome, InstallRequest,
     InstallStore, LocalRepository, PortableInstaller, ProxyPolicy,
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::{
-    collections::HashMap,
-    fs,
-    sync::{Arc, Mutex},
-};
 
 struct Fixture {
     directory: tempfile::TempDir,

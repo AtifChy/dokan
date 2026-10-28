@@ -1,14 +1,17 @@
 //! Update hooks use distinct retained-old and candidate-new sessions under one operation lease.
-use super::super::{
-    InstallError, InstallStore, InstalledPackage,
-    lifecycle::{self, LifecycleOptions},
-    state::InstallContext,
+use std::{collections::BTreeMap, path::PathBuf};
+
+use super::{
+    super::{
+        InstallError, InstallStore, InstalledPackage,
+        lifecycle::{self, LifecycleOptions},
+        state::InstallContext,
+    },
+    state::{Phase, Transaction},
 };
-use super::state::{Phase, Transaction};
 use crate::{CancellationToken, LoadedManifest, StagedPackage};
 #[cfg(windows)]
 use crate::{HookOperation, HookPhase};
-use std::{collections::BTreeMap, path::PathBuf};
 
 pub(in crate::install) struct Replacement<'a> {
     pub stage: StagedPackage,

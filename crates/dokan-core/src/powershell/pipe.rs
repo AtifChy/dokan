@@ -92,8 +92,9 @@ pub(super) fn create(name: &str) -> io::Result<NamedPipeServer> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use tokio::net::windows::named_pipe::ClientOptions;
+
+    use super::*;
 
     #[tokio::test]
     async fn private_pipe_accepts_its_owner_and_rejects_another_first_instance() {

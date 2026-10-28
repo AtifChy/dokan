@@ -18,11 +18,6 @@ mod staging;
 mod stream_verification;
 mod verification;
 mod version;
-pub use version::{VersionError, compare_versions};
-
-pub use reqwest::header as download_headers;
-pub use tokio_util::sync::CancellationToken;
-
 pub use buckets::{
     BucketBatchEvent, BucketBatchObserver, BucketError, BucketEvent, BucketLimits, BucketObserver,
     BucketRecord, BucketSource, BucketStore, BucketUpdateOptions, BucketUpdateResult,
@@ -72,9 +67,12 @@ pub use process::{
     ProcessStream, run_process,
 };
 pub use repository::{LoadedPackage, LocalBucket, LocalRepository, ResolvedPackage};
+pub use reqwest::header as download_headers;
 pub use resolve::{ResolutionLimits, ResolvedGraph, ResolvedPlan};
 pub use staging::{StagedPackage, StagingError, StagingLimits, StagingReport, stage_package};
 pub use stream_verification::{
     ArtifactVerifier, VerificationError, VerificationOutcome, verify_reader,
 };
+pub use tokio_util::sync::CancellationToken;
 pub use verification::{ArtifactVerification, UnverifiedReason, VerificationPolicy};
+pub use version::{VersionError, compare_versions};

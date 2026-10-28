@@ -1,6 +1,7 @@
 //! Shared sidecar format for the installer and independent native launcher.
-use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
 
 pub const SHIM_CONFIG_LIMIT: u64 = 64 * 1024;
 pub const LAUNCHER_FILE: &str = "dokan-shim.exe";

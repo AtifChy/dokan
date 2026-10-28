@@ -1,19 +1,21 @@
 //! Replacement intent is independent of installation and deferred retirement intent.
-use super::super::state::{
-    self, CURRENT_DIR, CURRENT_PREFIX, GENERATIONS_DIR, InstallContext, MANIFEST_FILE,
-    MANIFEST_LIMIT, PAYLOAD_DIR, RECORD_FILE, RECORD_LIMIT,
-};
-use super::super::{
-    InstallStore, InstalledPackage, InstalledRecord, StateError, current, fs as owned, persist,
-    shims,
-};
-use crate::{CancellationToken, LoadedManifest, StagedPackage, StagingLimits};
-use serde::{Deserialize, Serialize};
 use std::{
     fs::{self, File},
     io::{Read, Write},
     path::{Path, PathBuf},
 };
+
+use serde::{Deserialize, Serialize};
+
+use super::super::{
+    InstallStore, InstalledPackage, InstalledRecord, StateError, current, fs as owned, persist,
+    shims,
+    state::{
+        self, CURRENT_DIR, CURRENT_PREFIX, GENERATIONS_DIR, InstallContext, MANIFEST_FILE,
+        MANIFEST_LIMIT, PAYLOAD_DIR, RECORD_FILE, RECORD_LIMIT,
+    },
+};
+use crate::{CancellationToken, LoadedManifest, StagedPackage, StagingLimits};
 
 const UPDATE_FILE: &str = "update.json";
 const UPDATE_SCHEMA: u32 = 1;

@@ -1,7 +1,8 @@
-use super::super::BucketStore;
-use super::*;
-use git2::{IndexAddOption, Repository, RepositoryInitOptions, Signature};
 use std::process::{Command, Output};
+
+use git2::{IndexAddOption, Repository, RepositoryInitOptions, Signature};
+
+use super::{super::BucketStore, *};
 
 fn commit(repo: &Repository, version: &str) -> String {
     fs::write(

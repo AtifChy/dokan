@@ -1,10 +1,9 @@
 mod metadata;
 mod persistent;
 
-pub use persistent::{CachedSearch, CatalogCacheStats, SearchCacheError};
-
 use std::{collections::BTreeMap, fs, path::PathBuf};
 
+pub use persistent::{CachedSearch, CatalogCacheStats, SearchCacheError};
 use regex::{Regex, RegexBuilder};
 use serde::{Deserialize, Serialize};
 

@@ -1,16 +1,18 @@
 //! Refresh explicit source availability before asking the core to update installed closures.
-use crate::{
-    cli::UpdateArgs,
-    error::CliError,
-    progress::{BatchAction, Outcome, Progress, update_wording},
+use std::{
+    io::{self, Write},
+    path::PathBuf,
 };
+
 use dokan_core::{
     Architecture, BucketSource, CacheMode, CancellationToken, InstallStore, PortableInstaller,
     UpdateOptions, UpdatePackageOutcome, UpdateRequest, VerificationPolicy,
 };
-use std::{
-    io::{self, Write},
-    path::PathBuf,
+
+use crate::{
+    cli::UpdateArgs,
+    error::CliError,
+    progress::{BatchAction, Outcome, Progress, update_wording},
 };
 
 /// Validate all target forms before mutation and keep bucket-only update available without operands.

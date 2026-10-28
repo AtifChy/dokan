@@ -646,8 +646,9 @@ fn read_only_empty_store_does_not_initialize_storage() {
 /// Cancellation interrupts fetched-tree validation, while checkout publication completes its registry commit.
 #[test]
 fn observable_refresh_cancels_before_publication_and_finishes_after_checkout_begins() {
-    use dokan_core::{BucketEvent, CancellationToken};
     use std::sync::{Arc, Mutex};
+
+    use dokan_core::{BucketEvent, CancellationToken};
     let fixture = TempDir::new().unwrap();
     let source = upstream(&fixture.path().join("source"));
     let initial = commit(&source, "1");
@@ -828,8 +829,9 @@ fn native_clone_refresh_and_remove_work_without_a_git_executable() {
 /// Real checkout callbacks retain their initial and final counts through throttling.
 #[test]
 fn observed_clone_preserves_checkout_boundaries() {
-    use dokan_core::{BucketEvent, CancellationToken};
     use std::sync::{Arc, Mutex};
+
+    use dokan_core::{BucketEvent, CancellationToken};
 
     let fixture = TempDir::new().unwrap();
     let repo = upstream(&fixture.path().join("upstream"));
@@ -869,8 +871,9 @@ fn observed_clone_preserves_checkout_boundaries() {
 /// Cancelling before transport starts unwinds staging without entering Git transfer.
 #[test]
 fn connecting_observer_can_cancel_before_transport_starts() {
-    use dokan_core::{BucketEvent, CancellationToken};
     use std::sync::Arc;
+
+    use dokan_core::{BucketEvent, CancellationToken};
 
     let fixture = TempDir::new().unwrap();
     let repo = upstream(&fixture.path().join("upstream"));

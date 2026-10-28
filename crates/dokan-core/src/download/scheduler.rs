@@ -11,9 +11,9 @@ use tokio_util::sync::CancellationToken;
 use tracing::Instrument;
 use url::Url;
 
-use super::transfer::validate_headers;
 use super::{
     DownloadError, DownloadRequest, DownloadResult, DownloadSetupError, DownloadState, Downloader,
+    transfer::validate_headers,
 };
 
 pub(super) struct Pending<'a> {

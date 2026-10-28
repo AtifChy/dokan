@@ -1,14 +1,16 @@
 //! Recorded file hard links and directory junctions into an owned persistence namespace.
+use std::{
+    fs,
+    path::{Component, Path, PathBuf},
+};
+
+use serde::{Deserialize, Serialize};
+
 use super::{
     StateError,
     fs::{self as owned, error, invalid, metadata},
 };
 use crate::LoadedManifest;
-use serde::{Deserialize, Serialize};
-use std::{
-    fs,
-    path::{Component, Path, PathBuf},
-};
 
 const MAPPING_LIMIT: usize = 64;
 const ORIGINAL_SUFFIX: &str = ".original";
@@ -173,6 +175,7 @@ fn same_file(a: &Path, b: &Path) -> Result<bool, StateError> {
     #[cfg(windows)]
     {
         use std::os::windows::io::AsRawHandle;
+
         use windows::Win32::{
             Foundation::HANDLE,
             Storage::FileSystem::{BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle},

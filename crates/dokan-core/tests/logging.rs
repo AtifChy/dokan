@@ -1,13 +1,14 @@
-use dokan_core::{
-    Architecture, BucketSource, BucketStore, CancellationToken, CatalogLimits, InstallOptions,
-    InstallStore, LoadedManifest, PortableInstaller, ProxyPolicy,
-};
-use sha2::Digest;
 use std::{
     fs,
     io::{self, Write},
     sync::{Arc, Mutex},
 };
+
+use dokan_core::{
+    Architecture, BucketSource, BucketStore, CancellationToken, CatalogLimits, InstallOptions,
+    InstallStore, LoadedManifest, PortableInstaller, ProxyPolicy,
+};
+use sha2::Digest;
 use tracing::{Instrument, instrument::WithSubscriber};
 use tracing_subscriber::{filter::Targets, fmt::MakeWriter, prelude::*};
 

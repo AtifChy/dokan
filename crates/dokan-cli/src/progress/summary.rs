@@ -1,6 +1,8 @@
-use super::{Palette, sanitize};
-use console::Style;
 use std::time::Duration;
+
+use console::Style;
+
+use super::{Palette, sanitize};
 
 /// Batch actions select wording and units without encoding presentation in callers.
 #[derive(Clone, Copy)]

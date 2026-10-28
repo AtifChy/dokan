@@ -4,17 +4,18 @@ mod install;
 mod integrations;
 mod update;
 
+use std::io::{self, Write};
+
 pub(crate) use bucket::bucket;
 pub(crate) use discover::{cat, info, search};
-pub(crate) use install::{install, list, prefix, uninstall};
-pub(crate) use update::update;
-
-use crate::error::CliError;
 use dokan_core::{
     BucketError, BucketStore, BucketUpdateOptions, BucketUpdateResult, CancellationToken,
     CatalogLimits,
 };
-use std::io::{self, Write};
+pub(crate) use install::{install, list, prefix, uninstall};
+pub(crate) use update::update;
+
+use crate::error::CliError;
 
 fn complete(report: Result<(), CliError>, failure: Option<CliError>) -> Result<(), CliError> {
     if let Err(error) = report

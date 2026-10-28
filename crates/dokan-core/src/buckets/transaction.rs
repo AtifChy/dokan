@@ -1,4 +1,14 @@
 //! Registry replacement commits checkout transactions. Recovery never fetches or runs Git hooks.
+use std::{
+    fs::{self, File},
+    io::{Read, Write},
+    path::{Path, PathBuf},
+};
+
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use tempfile::TempDir;
+
 use super::{
     BucketError, BucketLimits, BucketRecord, BucketSource, CHECKOUT_DIR as CHECKOUT, checked_name,
     git, io_error, storage, work,
@@ -7,14 +17,6 @@ use crate::{
     CancellationToken,
     layout::{BUCKETS_DIR, STATE_DIR, TEMP_DIR},
 };
-use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
-use std::{
-    fs::{self, File},
-    io::{Read, Write},
-    path::{Path, PathBuf},
-};
-use tempfile::TempDir;
 
 const DIRECTORY: &str = "bucket-transactions";
 const RETIRED: &str = "retired";

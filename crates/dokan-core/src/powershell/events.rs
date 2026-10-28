@@ -1,5 +1,6 @@
-use serde::{Deserialize, Serialize};
 use std::sync::Arc;
+
+use serde::{Deserialize, Serialize};
 
 /// Optional synchronous callback for actual script execution boundaries.
 /// Return promptly without blocking or panicking.

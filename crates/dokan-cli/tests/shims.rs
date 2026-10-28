@@ -1,6 +1,4 @@
 #![cfg(windows)]
-use serde_json::json;
-use sha2::Digest;
 use std::{
     env, fs,
     io::{Cursor, Write},
@@ -11,6 +9,9 @@ use std::{
         atomic::{AtomicUsize, Ordering},
     },
 };
+
+use serde_json::json;
+use sha2::Digest;
 
 const REPORT_ENV: &str = "DOKAN_NATIVE_INSTALL_TEST_REPORT";
 

@@ -1,6 +1,7 @@
+use std::io;
+
 use super::*;
 use crate::{CancellationToken, StagingLimits, stage_package};
-use std::io;
 
 /// Stage an integration-free payload with an opaque upstream version.
 fn prepared(root: &InstallStore, name: &str) -> Prepared {

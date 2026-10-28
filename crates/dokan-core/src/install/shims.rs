@@ -1,17 +1,18 @@
-use serde::{Deserialize, Serialize};
 use std::{
     collections::HashSet,
     fs,
     path::{Component, Path, PathBuf},
 };
 
+use serde::{Deserialize, Serialize};
+
 use super::{
     StateError,
     fs::{self as owned, directory, error, invalid, metadata},
 };
+pub(super) use crate::layout::SHIMS_DIR;
 use crate::{Architecture, LoadedManifest};
 
-pub(super) use crate::layout::SHIMS_DIR;
 const LAUNCHER_FILE: &str = "launcher.exe";
 const LAUNCHER_LIMIT: u64 = 8 * 1024 * 1024;
 pub use dokan_shim::{LAUNCHER_FILE as SHIM_LAUNCHER_FILE, SHIM_CONFIG_LIMIT, ShimConfig};
@@ -413,8 +414,9 @@ pub(super) fn remove(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use serde_json::json;
+
+    use super::*;
 
     /// Build only source data so command preflight cannot run processes or transfers.
     fn manifest(bin: serde_json::Value) -> LoadedManifest {

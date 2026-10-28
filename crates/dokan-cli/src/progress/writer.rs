@@ -1,5 +1,6 @@
-use indicatif::MultiProgress;
 use std::io::{self, Write};
+
+use indicatif::MultiProgress;
 use tracing_subscriber::fmt::MakeWriter;
 
 #[derive(Clone)]

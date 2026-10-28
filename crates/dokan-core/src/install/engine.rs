@@ -1,3 +1,7 @@
+use std::{fs::File, path::PathBuf};
+
+use tracing::Instrument;
+
 use super::{InstallStore, InstalledPackage, StateError};
 use crate::{
     Architecture, ArtifactCache, CacheError, CacheKey, CacheLookup, CacheMode, CacheOptions,
@@ -5,8 +9,6 @@ use crate::{
     DownloadSetupError, DownloadedArtifact, Downloader, InstallPlan, LoadedManifest,
     RequiredCapability, StagingError, StagingLimits, VerificationPolicy, stage_package,
 };
-use std::{fs::File, path::PathBuf};
-use tracing::Instrument;
 
 #[derive(Debug, Clone)]
 pub struct InstallOptions {

@@ -1,12 +1,13 @@
 #[path = "support/download_server.rs"]
 mod download_server;
 
+use std::sync::{Arc, Mutex};
+
 use dokan_core::{
     Architecture, CancellationToken, DownloadOptions, DownloadRequest, DownloadState, Downloader,
     LoadedManifest, ProxyPolicy,
 };
 use download_server::Server;
-use std::sync::{Arc, Mutex};
 
 const ABC: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
 

@@ -1,17 +1,20 @@
-use super::StateError;
-use super::fs::{self as owned, directory, error, invalid, metadata};
-use crate::{
-    Architecture, LoadedManifest, PackageId, PackageSpec, StagedPackage, UnverifiedReason,
-};
-use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
     fs::{self, File, TryLockError},
     path::{Path, PathBuf},
 };
 
+use serde::{Deserialize, Serialize};
+
+use super::{
+    StateError,
+    fs::{self as owned, directory, error, invalid, metadata},
+};
 pub(super) use crate::layout::APPS_DIR;
-use crate::layout::{CACHE_DIR, PERSIST_DIR, STATE_DIR, TEMP_DIR};
+use crate::{
+    Architecture, LoadedManifest, PackageId, PackageSpec, StagedPackage, UnverifiedReason,
+    layout::{CACHE_DIR, PERSIST_DIR, STATE_DIR, TEMP_DIR},
+};
 const INSTALL_STATE_DIR: &str = "install";
 const TRANSACTIONS_DIR: &str = "transactions";
 const INSTALL_WORK_DIR: &str = "install";

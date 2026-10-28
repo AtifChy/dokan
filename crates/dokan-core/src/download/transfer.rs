@@ -1,21 +1,22 @@
-use std::sync::atomic::Ordering;
-use std::{path::Path, sync::atomic::AtomicU64};
+use std::{
+    path::Path,
+    sync::atomic::{AtomicU64, Ordering},
+};
 
-use reqwest::StatusCode;
-use tokio::fs::File;
-use tokio::io::AsyncWriteExt;
-use tokio::time::Instant;
+use reqwest::{
+    StatusCode,
+    header::{
+        ACCEPT_ENCODING, CONTENT_ENCODING, CONTENT_LENGTH, CONTENT_RANGE, HeaderMap, LOCATION,
+    },
+};
+use tokio::{fs::File, io::AsyncWriteExt, time::Instant};
 use tokio_util::sync::CancellationToken;
 use url::Url;
 
-use reqwest::header::{
-    ACCEPT_ENCODING, CONTENT_ENCODING, CONTENT_LENGTH, CONTENT_RANGE, HeaderMap, LOCATION,
+use super::{
+    DownloadError, DownloadedArtifact, Downloader, progress::TransferProgress, scheduler::Pending,
 };
-
 use crate::{ArtifactVerifier, VerificationError};
-
-use super::{DownloadError, DownloadedArtifact, Downloader};
-use super::{progress::TransferProgress, scheduler::Pending};
 
 const DOWNLOAD_PREFIX: &str = ".dokan-download-";
 

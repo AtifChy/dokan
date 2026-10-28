@@ -13,12 +13,12 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use storage::{entry_file, io_error, layout, lease, regular_file};
+
 use crate::{
     ArtifactPlan, ArtifactVerification, ArtifactVerifier, DownloadedArtifact, ExpectedDigest,
     UnverifiedReason, VerificationError, VerificationOutcome, verify_reader,
 };
-
-use storage::{entry_file, io_error, layout, lease, regular_file};
 
 const PARTIAL_PREFIX: &str = ".dokan-cache-";
 const PARTIAL_SUFFIX: &str = ".part";

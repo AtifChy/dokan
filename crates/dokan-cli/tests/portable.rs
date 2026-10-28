@@ -1,5 +1,3 @@
-use serde_json::json;
-use sha2::Digest;
 use std::{
     fs,
     io::{Cursor, Write},
@@ -10,6 +8,9 @@ use std::{
         atomic::{AtomicUsize, Ordering},
     },
 };
+
+use serde_json::json;
+use sha2::Digest;
 
 fn cli(args: &[&std::ffi::OsStr]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_dokan"))

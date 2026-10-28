@@ -1,12 +1,15 @@
 //! Operation-local dependency binding and outcomes, separate from transfer and activation.
-use super::engine::Source;
-use super::{InstallError, InstallRecipe, InstallStore, InstalledPackage, PackageInstallResult};
-use crate::{
-    Architecture, CancellationToken, LocalRepository, PackageId, PackageSpec, ResolutionLimits,
-};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     path::PathBuf,
+};
+
+use super::{
+    InstallError, InstallRecipe, InstallStore, InstalledPackage, PackageInstallResult,
+    engine::Source,
+};
+use crate::{
+    Architecture, CancellationToken, LocalRepository, PackageId, PackageSpec, ResolutionLimits,
 };
 
 /// Sources are explicit. Captured manifests are moved without reopening their contents.

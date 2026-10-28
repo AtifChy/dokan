@@ -1,11 +1,12 @@
 //! Scoop hook ordering around reversible native integration and journaled removal.
+use std::{collections::BTreeMap, path::PathBuf};
+
 #[cfg(windows)]
 use super::InstalledRecord;
 #[cfg(windows)]
 use super::state::{APPS_DIR, PAYLOAD_DIR};
 use super::{InstallError, InstallOptions, InstallStore, InstalledPackage};
 use crate::{Architecture, CancellationToken, HookPhase, LoadedManifest, StagedPackage};
-use std::{collections::BTreeMap, path::PathBuf};
 
 #[cfg(windows)]
 const CONFIG_FILE: &str = "config.json";

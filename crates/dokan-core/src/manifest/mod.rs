@@ -1,10 +1,9 @@
 pub mod fields;
 pub mod updates;
 
-pub use fields::{BinaryInfo, PersistInfo, StringList};
-
 use std::{collections::BTreeMap, fs::File, io::Read, path::Path};
 
+pub use fields::{BinaryInfo, PersistInfo, StringList};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 

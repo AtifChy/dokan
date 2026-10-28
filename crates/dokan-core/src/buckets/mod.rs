@@ -12,14 +12,15 @@ mod work;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
-
-use crate::{CancellationToken, LocalRepository, package::valid_component};
 use storage::Registry;
 
+use crate::{CancellationToken, LocalRepository, package::valid_component};
+
 pub const MAX_BUCKETS: usize = 256;
-use crate::layout::BUCKETS_DIR;
 pub use batch::{BucketBatchEvent, BucketBatchObserver, BucketUpdateOptions, BucketUpdateResult};
 pub use progress::{BucketEvent, BucketObserver};
+
+use crate::layout::BUCKETS_DIR;
 const CHECKOUT_DIR: &str = "checkout";
 
 #[derive(Debug, Clone, Copy)]

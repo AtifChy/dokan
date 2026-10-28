@@ -3,7 +3,6 @@
 use std::{fs, io, path::Path};
 
 use super::{BucketError, io_error, storage};
-
 use crate::layout::{BUCKETS_DIR, TEMP_DIR};
 pub(super) const ADD_PREFIX: &str = "add-";
 pub(super) const REGISTRY_PREFIX: &str = "registry-";

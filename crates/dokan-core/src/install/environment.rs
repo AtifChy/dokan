@@ -1,10 +1,12 @@
 //! Explicit user registry environment with journaled ownership and conditional undo.
+use std::{collections::BTreeMap, path::Path};
+
+use serde::{Deserialize, Serialize};
+
 use super::{
     StateError,
     fs::{error, invalid},
 };
-use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, path::Path};
 
 const VALUE_LIMIT: usize = 64 * 1024;
 
@@ -333,10 +335,12 @@ impl UserEnvironment {
     fn notify(&self) {
         #[cfg(windows)]
         if self.key == "Environment" {
-            use windows::Win32::Foundation::{LPARAM, WPARAM};
             use windows::{
-                Win32::UI::WindowsAndMessaging::{
-                    HWND_BROADCAST, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_SETTINGCHANGE,
+                Win32::{
+                    Foundation::{LPARAM, WPARAM},
+                    UI::WindowsAndMessaging::{
+                        HWND_BROADCAST, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_SETTINGCHANGE,
+                    },
                 },
                 core::w,
             };
@@ -519,11 +523,12 @@ pub(super) fn valid(changes: &[EnvironmentChange]) -> bool {
 
 #[cfg(all(test, windows))]
 mod tests {
-    use super::*;
     use winreg::{
         RegKey, RegValue,
         enums::{HKEY_CURRENT_USER, REG_EXPAND_SZ},
     };
+
+    use super::*;
 
     /// Do not adopt preexisting paths, and restore only entries still present when an update starts.
     #[test]

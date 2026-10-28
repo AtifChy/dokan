@@ -1,5 +1,6 @@
 //! Narrow COM boundary for creating ordinary Unicode shell-link files.
 use std::path::Path;
+
 use windows::{
     Win32::{
         System::Com::{

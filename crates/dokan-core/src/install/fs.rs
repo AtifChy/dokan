@@ -1,13 +1,15 @@
 //! Filesystem boundary for a private Dokan root. Reject existing reparse points.
 //! A hostile process concurrently swapping ancestors is outside this contract.
-use super::StateError;
-use serde::{Serialize, de::DeserializeOwned};
-use sha2::{Digest, Sha256};
 use std::{
     fs::{self, File, Metadata},
     io::{self, Read, Write},
     path::{Path, PathBuf},
 };
+
+use serde::{Serialize, de::DeserializeOwned};
+use sha2::{Digest, Sha256};
+
+use super::StateError;
 
 const METADATA_PREFIX: &str = "metadata-";
 const METADATA_SUFFIX: &str = ".tmp";

@@ -1,8 +1,9 @@
-use super::{DownloadError, DownloadRequest, Downloader, scheduler::Pending};
 use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
+
+use super::{DownloadError, DownloadRequest, Downloader, scheduler::Pending};
 
 /// A transfer snapshot identified by its input index within the current batch.
 /// Only local filenames and optional caller-supplied package names are exposed.
@@ -136,8 +137,9 @@ impl<'a> TransferProgress<'a> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use std::sync::Mutex;
+
+    use super::*;
 
     /// Intermediate snapshots are throttled, but final bytes are never lost.
     #[test]

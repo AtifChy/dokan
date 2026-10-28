@@ -1,6 +1,9 @@
+use std::{
+    borrow::Cow,
+    io::{self, Write},
+};
+
 use indicatif::MultiProgress;
-use std::borrow::Cow;
-use std::io::{self, Write};
 
 pub(super) const PREFIX_COLUMNS: usize = 4;
 

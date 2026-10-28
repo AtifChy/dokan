@@ -5,13 +5,13 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use crate::layout::STATE_DIR;
 use serde::{Deserialize, Serialize};
 
 use super::{
     BUCKETS_DIR, BucketError, BucketRecord, BucketSource, MAX_BUCKETS, checked_name, io_error,
     transaction, work,
 };
+use crate::layout::STATE_DIR;
 
 const REGISTRY_FILE: &str = "buckets.json";
 const LOCK_FILE: &str = "buckets.lock";

@@ -1,8 +1,9 @@
+use std::time::Duration;
+
 use super::{
     BAR_WIDTH, GAUGE_SLOT, LABEL_WIDTH, Palette, SIZE_WIDTH, TIME_WIDTH, bar_text, label_width,
     time_text,
 };
-use std::time::Duration;
 
 /// Share a batch's label width while dropping optional columns on small terminals.
 #[derive(Clone, Copy)]

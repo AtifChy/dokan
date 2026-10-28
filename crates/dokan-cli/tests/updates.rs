@@ -1,7 +1,3 @@
-use dokan_core::{BucketSource, BucketStore, InstallStore};
-use git2::{Repository, Signature};
-use serde_json::json;
-use sha2::{Digest, Sha256};
 use std::{
     ffi::OsStr,
     fs,
@@ -12,6 +8,11 @@ use std::{
         atomic::{AtomicUsize, Ordering},
     },
 };
+
+use dokan_core::{BucketSource, BucketStore, InstallStore};
+use git2::{Repository, Signature};
+use serde_json::json;
+use sha2::{Digest, Sha256};
 
 /// Run the active binary with isolated root and child-only networking inputs.
 fn cli(root: &Path, args: &[&OsStr]) -> Output {

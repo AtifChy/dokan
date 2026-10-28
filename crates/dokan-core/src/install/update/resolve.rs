@@ -1,15 +1,18 @@
 //! Update candidates follow installed provenance, while new dependencies use repository priority.
-use super::{UpdateMetadata, UpdateOptions, UpdateRequest, UpdateSkipReason};
-use crate::install::{
-    InstallError, InstallStore, InstalledPackage,
-    engine::Source,
-    graph::{ExecutionGraph, Metadata},
-};
-use crate::{Architecture, CancellationToken, LoadedManifest, LocalRepository, PackageSpec};
 use std::{
     cmp::Ordering,
     collections::{HashMap, HashSet, VecDeque},
     path::PathBuf,
+};
+
+use super::{UpdateMetadata, UpdateOptions, UpdateRequest, UpdateSkipReason};
+use crate::{
+    Architecture, CancellationToken, LoadedManifest, LocalRepository, PackageSpec,
+    install::{
+        InstallError, InstallStore, InstalledPackage,
+        engine::Source,
+        graph::{ExecutionGraph, Metadata},
+    },
 };
 
 struct Node {

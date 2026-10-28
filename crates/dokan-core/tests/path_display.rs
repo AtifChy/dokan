@@ -1,10 +1,11 @@
 #![cfg(windows)]
 
+use std::{error::Error as _, io, path::PathBuf};
+
 use dokan_core::{
     BucketError, CacheError, DownloadSetupError, Error, PowerShellError, ProcessFailure,
     SearchCacheError, StagingError, StateError,
 };
-use std::{error::Error as _, io, path::PathBuf};
 
 /// Format ordinary drive paths consistently while preserving structured path/source data.
 #[test]

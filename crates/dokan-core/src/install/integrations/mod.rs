@@ -2,15 +2,17 @@
 #[cfg(windows)]
 mod windows;
 
-use super::{InstallOptions, InstalledRecord, StateError, current, fs as owned};
-use crate::{Architecture, LoadedManifest};
-use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
     fs,
     io::Write,
     path::{Component, Path, PathBuf},
 };
+
+use serde::{Deserialize, Serialize};
+
+use super::{InstallOptions, InstalledRecord, StateError, current, fs as owned};
+use crate::{Architecture, LoadedManifest};
 
 const SHORTCUT_PREFIX: &str = "shortcut-";
 const SHORTCUT_LIMIT: u64 = 1024 * 1024;

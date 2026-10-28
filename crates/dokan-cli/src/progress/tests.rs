@@ -1,9 +1,10 @@
-use super::writer::LogWriter;
-use super::*;
+use std::io::Write;
+
 use dokan_core::{BucketEvent, InstallPackageEvent, InstallPhase};
 use indicatif::{InMemoryTerm, ProgressDrawTarget, TermLike};
-use std::io::Write;
 use tracing_subscriber::{Layer, layer::SubscriberExt};
+
+use super::{writer::LogWriter, *};
 
 /// Unchanged updates stop after discovery, while forced work retains its numbered phases.
 #[cfg(windows)]

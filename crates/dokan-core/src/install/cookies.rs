@@ -1,6 +1,7 @@
 //! Translate manifest cookies into explicit request headers without a persistent cookie jar.
-use crate::LoadedManifest;
 use reqwest::header::{COOKIE, HeaderMap, HeaderValue};
+
+use crate::LoadedManifest;
 
 /// Validate cookie-pairs before transfers and omit cookie contents from errors and diagnostics.
 pub(super) fn headers(manifest: &LoadedManifest) -> Result<HeaderMap, super::InstallError> {

@@ -1,5 +1,6 @@
-use dokan_core::compare_versions;
 use std::cmp::Ordering;
+
+use dokan_core::compare_versions;
 
 /// Cover numeric coercion, separators, suffixes, dates and comparison-equivalent spellings.
 fn pairs() -> Vec<[String; 2]> {
@@ -71,11 +72,12 @@ fn bounded_comparison_is_reflexive_and_antisymmetric() {
 #[cfg(windows)]
 #[tokio::test]
 async fn pinned_scoop_comparison_and_update_lifecycle_order() {
+    use std::{fs, path::PathBuf};
+
     use dokan_core::{
         CancellationToken, PowerShellExecutionPolicy, PowerShellScript, ProcessLimits,
         run_powershell,
     };
-    use std::{fs, path::PathBuf};
     let engines: Vec<_> = ["powershell.exe", "pwsh.exe"]
         .into_iter()
         .filter_map(|n| {

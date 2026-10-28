@@ -1,5 +1,6 @@
-use super::*;
 use std::process::Command;
+
+use super::*;
 
 fn root() -> (tempfile::TempDir, InstallStore) {
     let temp = tempfile::tempdir().unwrap();

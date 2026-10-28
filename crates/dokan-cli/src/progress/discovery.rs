@@ -1,7 +1,8 @@
 //! Keep update discovery editable until its final step count can be committed once.
 
-use super::{Progress, output};
 use indicatif::{ProgressBar, ProgressDrawTarget};
+
+use super::{Progress, output};
 
 #[derive(Default)]
 pub(super) struct Discovery {

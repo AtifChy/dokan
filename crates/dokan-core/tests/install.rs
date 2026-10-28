@@ -1,9 +1,3 @@
-use dokan_core::{
-    Architecture, CacheMode, CancellationToken, InstallError, InstallOptions, InstallStore,
-    PortableInstaller, ProxyPolicy, StateError, UnverifiedReason, VerificationPolicy,
-};
-use serde_json::{Value, json};
-use sha2::Digest;
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -12,6 +6,13 @@ use std::{
         atomic::{AtomicUsize, Ordering},
     },
 };
+
+use dokan_core::{
+    Architecture, CacheMode, CancellationToken, InstallError, InstallOptions, InstallStore,
+    PortableInstaller, ProxyPolicy, StateError, UnverifiedReason, VerificationPolicy,
+};
+use serde_json::{Value, json};
+use sha2::Digest;
 
 struct Server {
     url: String,

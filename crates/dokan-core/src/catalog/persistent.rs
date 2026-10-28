@@ -1,22 +1,25 @@
 //! Rebuildable search metadata, never installation authority. Per-bucket redb
 //! files permit independent recovery. Shared leases protect readers from cache
 //! replacement; writers use one transaction for rows and indexed revision.
-use super::{
-    Budget, CatalogLimits, Located, SearchReport, Stamp, compile_query,
-    metadata::{Fields, Reader},
-    scan, search_location,
-};
-use crate::layout::CACHE_DIR;
-use crate::{BucketError, BucketRecord, BucketSource, BucketStore, Error, LocalBucket};
-use redb::{Database, ReadTransaction, ReadableDatabase, ReadableTable, TableDefinition};
-use regex::Regex;
-use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs::{self, File, TryLockError},
     io,
     path::{Path, PathBuf},
+};
+
+use redb::{Database, ReadTransaction, ReadableDatabase, ReadableTable, TableDefinition};
+use regex::Regex;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+use super::{
+    Budget, CatalogLimits, Located, SearchReport, Stamp, compile_query,
+    metadata::{Fields, Reader},
+    scan, search_location,
+};
+use crate::{
+    BucketError, BucketRecord, BucketSource, BucketStore, Error, LocalBucket, layout::CACHE_DIR,
 };
 
 const ROWS: TableDefinition<&str, &[u8]> = TableDefinition::new("metadata_v1");

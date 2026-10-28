@@ -879,6 +879,7 @@ async fn write_json(path: PathBuf, value: &impl Serialize) -> Result<(), Session
 
 async fn read_snapshot(path: PathBuf) -> Result<Vec<u8>, SessionFailure> {
     use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+
     use windows::Win32::{
         Foundation::HANDLE,
         Storage::FileSystem::{

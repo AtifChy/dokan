@@ -1,6 +1,7 @@
 #![cfg(windows)]
-use dokan_shim::ShimConfig;
 use std::{env, ffi::OsString, fs, os::windows::ffi::OsStrExt, process::Command};
+
+use dokan_shim::ShimConfig;
 
 const REPORT_ENV: &str = "DOKAN_SHIM_TEST_REPORT";
 

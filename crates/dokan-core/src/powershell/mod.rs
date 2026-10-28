@@ -9,6 +9,8 @@ mod protocol;
 #[cfg(windows)]
 mod session;
 
+use std::{ffi::OsString, path::PathBuf};
+
 pub use events::{
     HookObserver, HookPhase, PowerShellErrorRecord, PowerShellEvent, PowerShellEventKind,
     PowerShellEventStats, PowerShellMessageLevel, PowerShellPosition,
@@ -18,8 +20,6 @@ pub use session::{
     HookContext, HookOperation, HookResult, PhaseContext, PowerShellEngine, PowerShellSession,
     PowerShellSessionError, SessionFailure, SessionOptions,
 };
-
-use std::{ffi::OsString, path::PathBuf};
 
 use crate::{
     CancellationToken, ProcessCommand, ProcessError, ProcessLimits, ProcessOutput, run_process,

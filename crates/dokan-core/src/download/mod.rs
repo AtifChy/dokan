@@ -11,12 +11,11 @@ use std::{
     time::Duration,
 };
 
+pub use progress::{DownloadEvent, DownloadObserver, DownloadState};
 use reqwest::{Client, header::HeaderMap};
 use tempfile::TempPath;
 
 use crate::{ArtifactPlan, VerificationError, VerificationOutcome};
-
-pub use progress::{DownloadEvent, DownloadObserver, DownloadState};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum ProxyPolicy {

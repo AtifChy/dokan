@@ -1,11 +1,13 @@
 //! Claims outlive disposable trees. Independent leases protect preparation before activation.
-use super::{InstallStore, StateError, fs as owned};
-use serde::{Deserialize, Serialize};
 use std::{
     fs::{self, File, TryLockError},
     path::{Path, PathBuf},
 };
+
+use serde::{Deserialize, Serialize};
 use tempfile::TempDir;
+
+use super::{InstallStore, StateError, fs as owned};
 
 const CLAIMS: &str = "workspaces";
 const OPERATION: &str = "operation-";
