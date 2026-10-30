@@ -39,7 +39,7 @@ tracing = { version = "0.1.44", default-features = false }
 tracing-subscriber = { version = "0.3.23", default-features = false }
 url = "2.5.8"
 windows = { version = "0.62.2", default-features = false }
-winreg = { version = "0.55.0", default-features = false }
+winreg = { version = "0.56.0", default-features = false }
 zip = { version = "9.1.0", default-features = false }
 
 [profile.release]

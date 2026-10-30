@@ -15,6 +15,7 @@ const VALUE_LIMIT: usize = 64 * 1024;
 pub struct UserEnvironment {
     key: String,
 }
+
 impl UserEnvironment {
     /// Recheck the original baseline of still-needed variables after conditional deactivation.
     pub(super) fn check_baseline(
@@ -257,7 +258,7 @@ impl UserEnvironment {
             {
                 Ok(Some(RawValue {
                     kind: value.vtype as u32,
-                    bytes: value.bytes,
+                    bytes: value.bytes.into_owned(),
                 }))
             }
             Ok(_) => Err(invalid(
@@ -282,7 +283,7 @@ impl UserEnvironment {
             Some(value) => key.set_raw_value(
                 name,
                 &RegValue {
-                    bytes: value.bytes.clone(),
+                    bytes: value.bytes.clone().into(),
                     vtype: if value.kind == REG_EXPAND_SZ as u32 {
                         REG_EXPAND_SZ
                     } else {
@@ -417,6 +418,7 @@ struct RawValue {
     kind: u32,
     bytes: Vec<u8>,
 }
+
 impl RawValue {
     /// Windows treats an empty environment value as removal.
     fn desired(value: &str) -> Option<Self> {
