@@ -137,7 +137,7 @@ pub(super) fn refresh(
     }
     let started = Arc::new(AtomicBool::new(false));
     let observer: SearchCacheObserver = {
-        let (steps, started, progress) = (steps.clone(), started.clone(), progress.clone());
+        let (steps, progress) = (steps.clone(), progress.clone());
         Arc::new(move |event: SearchCacheEvent<'_>| match event {
             SearchCacheEvent::Started { bucket } => {
                 if !started.swap(true, Ordering::SeqCst) {

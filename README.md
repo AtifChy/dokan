@@ -86,12 +86,20 @@ order. Failed sources remain unavailable to package updates. Cancellation stops
 queued work and waits for active workers, retaining completed publications.
 The CLI indexes successful sources sequentially after the Git batch. Existing
 per-bucket budgets still apply, so aggregate resource use grows with concurrency.
-Four is an initial bounded default, not a measured optimum. Each worker refreshes
-an independent private copy of its checkout and Git metadata. The coordinator
+Four is an initial bounded default, not a measured optimum. Workers first check
+the advertised origin revision without fetching objects. Clean buckets whose
+HEAD and registration metadata match that revision skip copying and fingerprinting.
+Local state is checked again before reporting success. Unsupported or ambiguous upstream
+configurations and older metadata retain the staged path. Changed buckets refresh
+an independent private copy of their checkout and Git metadata. The coordinator
 revalidates the active copy and journals its replacement. Workspace defaults are
 1 GiB, 1,100,000 entries and depth 64 per bucket, in addition to existing budgets.
-Staging increases temporary disk use and performs streamed copies and hashing.
-No CLI flag is added.
+Staging increases temporary disk use and fingerprints bytes during the streamed
+copy, then independently verifies the candidate and source. The journal reuses
+the final active-checkout fingerprint. Recovery ownership checks remain intact.
+The remote check adds a connection before fetching changes. Debug logs include
+phase timings and work counts. No CLI flag is added. See the
+[local sync measurements](docs/bucket-sync-performance.md) for the offline benchmark.
 
 New HTTPS clones request depth 1. Local-file clones retain full history because
 libgit2's local transport does not support shallow fetches. Refresh fetches use

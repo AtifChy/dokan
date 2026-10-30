@@ -3,6 +3,7 @@ use std::{
     fs::{self, File},
     io::{Read, Write},
     path::{Path, PathBuf},
+    time::Instant,
 };
 
 use serde::{Deserialize, Serialize};
@@ -68,12 +69,17 @@ fn parent(root: &Path) -> PathBuf {
 }
 
 /// Inventory ordinary files deterministically, bounding work before hashing or copying.
-fn inventory(path: &Path, limits: &Limits) -> Result<Vec<PathBuf>, BucketError> {
+fn inventory(
+    path: &Path,
+    limits: &Limits,
+    cancel: &CancellationToken,
+) -> Result<Vec<PathBuf>, BucketError> {
     storage::directory(path)?;
     let mut pending = vec![PathBuf::new()];
     let mut entries = Vec::new();
     let mut bytes = 0u64;
     while let Some(relative) = pending.pop() {
+        super::check_cancelled(cancel)?;
         if entries.len() >= limits.entries || relative.components().count() > limits.depth {
             return Err(failure(path, "workspace traversal limit exceeded"));
         }
@@ -106,25 +112,56 @@ fn inventory(path: &Path, limits: &Limits) -> Result<Vec<PathBuf>, BucketError> 
     Ok(entries)
 }
 
+/// Reject links and enforce workspace budgets even when no candidate needs publication.
+pub(super) fn inspect(
+    root: &Path,
+    name: &str,
+    value: BucketLimits,
+    cancel: &CancellationToken,
+) -> Result<(), BucketError> {
+    inventory(&root.join(BUCKETS_DIR).join(name), &limits(value), cancel)?;
+    Ok(())
+}
+
+/// Keep copied and independently verified fingerprints byte-for-byte compatible with journals.
+fn hash_entry(hash: &mut Sha256, relative: &Path, meta: &fs::Metadata) {
+    let name = relative.as_os_str().as_encoded_bytes();
+    hash.update((name.len() as u64).to_le_bytes());
+    hash.update(name);
+    hash.update([u8::from(meta.is_file())]);
+    if meta.is_file() {
+        hash.update(meta.len().to_le_bytes());
+    }
+}
+
 /// Fingerprint both Git metadata and checkout bytes so recovery preserves external edits.
 fn digest(path: &Path, limits: &Limits) -> Result<String, BucketError> {
-    let entries = inventory(path, limits)?;
+    fingerprint(path, limits, &CancellationToken::new())
+}
+
+/// Permit cancellation during private preparation without interrupting journal settlement.
+fn fingerprint(
+    path: &Path,
+    limits: &Limits,
+    cancel: &CancellationToken,
+) -> Result<String, BucketError> {
+    let started = Instant::now();
+    let entries = inventory(path, limits, cancel)?;
+    let count = entries.len();
     let mut hash = Sha256::new();
     let mut buffer = [0u8; 65536];
     let mut total = 0u64;
     for relative in entries {
+        super::check_cancelled(cancel)?;
         let target = path.join(&relative);
-        let name = relative.as_os_str().as_encoded_bytes();
-        hash.update((name.len() as u64).to_le_bytes());
-        hash.update(name);
         let meta =
             storage::metadata(&target)?.ok_or_else(|| failure(&target, "workspace changed"))?;
-        hash.update([u8::from(meta.is_file())]);
+        hash_entry(&mut hash, &relative, &meta);
         if meta.is_file() {
-            hash.update(meta.len().to_le_bytes());
             let mut file =
                 File::open(&target).map_err(|e| io_error("fingerprint bucket file", &target, e))?;
             loop {
+                super::check_cancelled(cancel)?;
                 let n = file
                     .read(&mut buffer)
                     .map_err(|e| io_error("fingerprint bucket file", &target, e))?;
@@ -141,6 +178,12 @@ fn digest(path: &Path, limits: &Limits) -> Result<String, BucketError> {
             }
         }
     }
+    tracing::debug!(
+        elapsed_ms = started.elapsed().as_secs_f64() * 1000.0,
+        entries = count,
+        bytes = total,
+        "Bucket workspace fingerprinted"
+    );
     Ok(hex::encode(hash.finalize()))
 }
 
@@ -160,10 +203,10 @@ pub(super) fn prepare(
     value: BucketLimits,
     cancel: &CancellationToken,
 ) -> Result<(TempDir, String), BucketError> {
+    let started = Instant::now();
     let source = root.join(BUCKETS_DIR).join(name);
     git::clean(name, &source)?;
     let budget = limits(value);
-    let initial = digest(&source, &budget)?;
     let directory = tempfile::Builder::new()
         .prefix(work::ADD_PREFIX)
         .rand_bytes(work::RANDOM_LENGTH)
@@ -173,20 +216,33 @@ pub(super) fn prepare(
     fs::create_dir(&destination)
         .map_err(|e| io_error("create bucket candidate", &destination, e))?;
     let mut copied = 0u64;
-    for relative in inventory(&source, &budget)? {
+    let mut hash = Sha256::new();
+    let entries = inventory(&source, &budget, cancel)?;
+    let count = entries.len();
+    for relative in entries {
         super::check_cancelled(cancel)?;
-        if relative.as_os_str().is_empty() {
-            continue;
-        }
         let input = source.join(&relative);
         let output = destination.join(&relative);
         let meta =
             storage::metadata(&input)?.ok_or_else(|| failure(&input, "workspace changed"))?;
+        hash_entry(&mut hash, &relative, &meta);
+        if relative.as_os_str().is_empty() {
+            continue;
+        }
         if meta.is_dir() {
             fs::create_dir(&output)
                 .map_err(|e| io_error("create candidate directory", &output, e))?;
         } else {
-            let count = copy_file(&input, &output, budget.bytes.saturating_sub(copied), cancel)?;
+            let count = copy_file(
+                &input,
+                &output,
+                budget.bytes.saturating_sub(copied),
+                cancel,
+                &mut hash,
+            )?;
+            if count != meta.len() {
+                return Err(failure(&source, "checkout changed during preparation"));
+            }
             copied = copied.saturating_add(count);
             if copied > budget.bytes {
                 return Err(failure(&source, "workspace byte limit exceeded"));
@@ -195,10 +251,20 @@ pub(super) fn prepare(
                 .map_err(|e| io_error("preserve candidate permissions", &output, e))?;
         }
     }
-    if digest(&destination, &budget)? != initial || digest(&source, &budget)? != initial {
+    let initial = hex::encode(hash.finalize());
+    if fingerprint(&destination, &budget, cancel)? != initial
+        || fingerprint(&source, &budget, cancel)? != initial
+    {
         return Err(failure(&source, "checkout changed during preparation"));
     }
     git::clean(name, &destination)?;
+    tracing::debug!(
+        bucket = name,
+        elapsed_ms = started.elapsed().as_secs_f64() * 1000.0,
+        entries = count,
+        bytes = copied,
+        "Bucket refresh prepared"
+    );
     Ok((directory, initial))
 }
 
@@ -208,6 +274,7 @@ fn copy_file(
     output: &Path,
     remaining: u64,
     cancel: &CancellationToken,
+    hash: &mut Sha256,
 ) -> Result<u64, BucketError> {
     let mut reader = File::open(input).map_err(|e| io_error("read candidate source", input, e))?;
     let mut writer =
@@ -229,21 +296,23 @@ fn copy_file(
         writer
             .write_all(&buffer[..n])
             .map_err(|e| io_error("copy candidate file", output, e))?;
+        hash.update(&buffer[..n]);
     }
 }
 
-/// Recheck the captured checkout immediately before serial publication.
+/// Return the verified active fingerprint for journal publication without rereading its bytes.
 pub(super) fn revalidate(
     root: &Path,
     name: &str,
     expected: &str,
     value: BucketLimits,
-) -> Result<(), BucketError> {
+) -> Result<String, BucketError> {
     let path = root.join(BUCKETS_DIR).join(name);
-    if digest(&path, &limits(value))? != expected {
+    let actual = digest(&path, &limits(value))?;
+    if actual != expected {
         return Err(failure(&path, "checkout changed during refresh"));
     }
-    Ok(())
+    Ok(actual)
 }
 
 /// Replace synced transaction metadata through the existing private temporary namespace.
@@ -333,10 +402,12 @@ fn checked(path: &Path, expected: &Option<String>, budget: &Limits) -> Result<bo
 
 /// Resolve registry commit ambiguity before undoing names, then persist independently retryable cleanup.
 fn settle(lease: &storage::Writer, path: &Path, intent: &mut Intent) -> Result<(), BucketError> {
+    let started = Instant::now();
     let name = path
         .file_stem()
         .and_then(|v| v.to_str())
         .ok_or_else(|| failure(path, "invalid transaction name"))?;
+    let _span = tracing::debug_span!("bucket_settle", bucket = name).entered();
     let active = lease.root.join(BUCKETS_DIR).join(name);
     let workspace = parent(&lease.root).join(name);
     if matches!(intent.phase, Phase::Publishing | Phase::RollingBack)
@@ -421,6 +492,11 @@ fn settle(lease: &storage::Writer, path: &Path, intent: &mut Intent) -> Result<(
     }
     remove(&workspace, &intent.limits)?;
     fs::remove_file(path).map_err(|e| io_error("finish bucket transaction", path, e))?;
+    tracing::debug!(
+        bucket = name,
+        elapsed_ms = started.elapsed().as_secs_f64() * 1000.0,
+        "Bucket transaction settled"
+    );
     Ok(())
 }
 
@@ -439,8 +515,17 @@ fn remove(path: &Path, budget: &Limits) -> Result<(), BucketError> {
         entries: budget.entries.saturating_add(2),
         depth: budget.depth.saturating_add(1),
     };
-    inventory(path, &cleanup)?;
-    fs::remove_dir_all(path).map_err(|e| io_error("clean bucket transaction", path, e))
+    let started = Instant::now();
+    let count = inventory(path, &cleanup, &CancellationToken::new())?.len();
+    fs::remove_dir_all(path)
+        .map_err(|e| io_error("clean bucket transaction", path, e))
+        .inspect(|()| {
+            tracing::debug!(
+                elapsed_ms = started.elapsed().as_secs_f64() * 1000.0,
+                entries = count,
+                "Bucket private tree cleaned"
+            )
+        })
 }
 
 /// Publish one checkout change, retaining intent through ordinary errors and abrupt exits.
@@ -451,7 +536,9 @@ pub(super) fn publish(
     after: Option<BucketRecord>,
     candidate: Option<TempDir>,
     budget: BucketLimits,
+    expected: Option<&str>,
 ) -> Result<(), BucketError> {
+    let started = Instant::now();
     let record = after
         .as_ref()
         .or(before.as_ref())
@@ -476,17 +563,22 @@ pub(super) fn publish(
         .iter()
         .position(|r| r.name == name)
         .unwrap_or(registry.buckets.len());
+    let new_digest = candidate
+        .as_ref()
+        .map(|c| digest(&c.path().join(CHECKOUT), &limits(budget)))
+        .transpose()?;
+    let old_digest = before
+        .as_ref()
+        .map(|_| match expected {
+            Some(expected) => revalidate(&lease.root, &name, expected, budget),
+            None => digest(&active, &limits(budget)),
+        })
+        .transpose()?;
     let mut intent = Intent {
         schema: 1,
         position,
-        old_digest: before
-            .as_ref()
-            .map(|_| digest(&active, &limits(budget)))
-            .transpose()?,
-        new_digest: candidate
-            .as_ref()
-            .map(|c| digest(&c.path().join(CHECKOUT), &limits(budget)))
-            .transpose()?,
+        old_digest,
+        new_digest,
         candidate: candidate
             .as_ref()
             .and_then(|c| c.path().file_name())
@@ -528,6 +620,7 @@ pub(super) fn publish(
         checkpoint("registry");
         Ok(())
     })();
+    tracing::debug!(bucket = %name, elapsed_ms = started.elapsed().as_secs_f64() * 1000.0, success = result.is_ok(), "Bucket publication finished");
     if let Err(operation) = result {
         if let Err(recovery) = settle(lease, &path, &mut intent) {
             return Err(BucketError::Rollback {

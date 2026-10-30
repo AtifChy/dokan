@@ -87,8 +87,13 @@ checkout transaction. Pre-commit failures restore the old state, and committed
 transactions finish cleanup. External local buckets are
 registered by reference and their source files are preserved on removal. Git
 tree/transfer budgets and dirty/history checks protect managed operations.
-`update_many_observed` holds one writer lease while bounded scoped threads open
-independent private copies of the Git repositories. The coordinator revalidates
+`update_many_observed` holds one writer lease while bounded scoped threads check
+advertised origin refs before preparing independent private copies. A clean bucket
+with matching HEAD/registration metadata and one unambiguous upstream fetch mapping
+can finish without staging or full-content fingerprint passes. The coordinator
+rechecks local state after that remote check. Metadata-only inventories still enforce
+workspace budgets and reject links. Unsupported mappings and metadata repair use
+the staged path. The coordinator revalidates
 each active checkout, swaps directory names and saves its registry entry serially.
 Failed saves retain the previous in-memory entry and attempt journaled rollback.
 Named per-bucket results retain input order. Started/progress callbacks can overlap,
@@ -103,8 +108,13 @@ and distinguish its publication result from fallback scans. Warm checks are sile
 so the separate indexing phase appears only for real work. Failed Git sources retain their ordered unavailable
 entries for package resolution. Waiting index rows do not tick. Core concurrency
 is caller-selected and independent of per-bucket budgets, with no performance
-claim. Refresh staging copies and hashes Git metadata and payload bytes, using
-independent files. Caller workspace budgets default to 1 GiB, 1,100,000 entries
+claim. Refresh staging hashes Git metadata and payload bytes as it copies them,
+using independent files. Candidate and source verification remain separate reads.
+Publication computes the candidate fingerprint before final active revalidation,
+then reuses that verified active fingerprint in the unchanged journal format.
+Recovery retains its ownership checks. Changed refreshes incur an extra remote
+connection. Debug timings distinguish remote checks, preparation, fetch/checkout,
+publication and cleanup. Caller workspace budgets default to 1 GiB, 1,100,000 entries
 and depth 64. Entry/depth limits also have hard ceilings at those defaults.
 Unpublished clone and registry temporary files live under `temp/buckets` on the
 same filesystem as their destinations. Bucket add accepts an explicit cancellation

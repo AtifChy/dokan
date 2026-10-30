@@ -11,8 +11,8 @@ use git2::{
 use url::Url;
 
 use super::{
-    BucketError, BucketEvent, BucketLimits, BucketObserver, check_cancelled, io_error,
-    progress::BucketProgress, storage,
+    BucketError, BucketEvent, BucketLimits, BucketObserver, BucketRecord, check_cancelled,
+    io_error, progress::BucketProgress, storage,
 };
 use crate::CancellationToken;
 
@@ -402,6 +402,167 @@ pub(super) fn clean(bucket: &str, checkout: &Path) -> Result<(), BucketError> {
     check_clean(bucket, &open(bucket, checkout)?)
 }
 
+#[derive(PartialEq, Eq)]
+struct RemoteState {
+    head: String,
+    revision: git2::Oid,
+    upstream: String,
+    upstream_revision: git2::Oid,
+    source: String,
+    url: String,
+    refspecs: Vec<String>,
+}
+
+/// Retain the exact local configuration whose advertised upstream matched HEAD.
+pub(super) struct RemoteCheck(RemoteState);
+
+/// Recognize only an unambiguous origin fetch mapping for the current tracked branch.
+fn remote_state(repo: &Repository) -> Option<RemoteState> {
+    let head = repo.head().ok()?;
+    let head_name = head.name().ok()?;
+    if repo.branch_upstream_remote(head_name).ok()?.as_str().ok()? != "origin" {
+        return None;
+    }
+    let upstream = upstream(repo).ok()?;
+    let upstream_name = upstream.name().ok()?;
+    let remote = repo.find_remote("origin").ok()?;
+    let mut mapping = None;
+    for spec in remote.refspecs() {
+        if spec.direction() != git2::Direction::Fetch {
+            continue;
+        }
+        if spec.str().ok()?.starts_with('^') {
+            return None;
+        }
+        if spec.dst_matches(upstream_name) {
+            if mapping.is_some() {
+                return None;
+            }
+            mapping = Some(
+                spec.rtransform(upstream_name)
+                    .ok()?
+                    .as_str()
+                    .ok()?
+                    .to_owned(),
+            );
+        }
+    }
+    let source = mapping?;
+    if !source.starts_with("refs/heads/")
+        || repo.branch_upstream_merge(head_name).ok()?.as_str().ok()? != source
+    {
+        return None;
+    }
+    let refspecs = remote
+        .fetch_refspecs()
+        .ok()?
+        .iter()
+        .map(|spec| spec.ok().flatten().map(str::to_owned))
+        .collect::<Option<Vec<_>>>()?;
+    Some(RemoteState {
+        head: head_name.to_owned(),
+        revision: head.peel_to_commit().ok()?.id(),
+        upstream: upstream_name.to_owned(),
+        upstream_revision: upstream.peel_to_commit().ok()?.id(),
+        source,
+        url: remote.url().ok()?.to_owned(),
+        refspecs,
+    })
+}
+
+/// Apply the same transport restrictions to advertisements and staged fetches.
+fn origin<'repo>(
+    bucket: &str,
+    repo: &'repo Repository,
+) -> Result<git2::Remote<'repo>, BucketError> {
+    let remote = repo
+        .find_remote("origin")
+        .map_err(|source| BucketError::Git {
+            bucket: bucket.to_owned(),
+            operation: "read origin",
+            source,
+        })?;
+    let url = remote.url().map_err(|source| BucketError::Git {
+        bucket: bucket.to_owned(),
+        operation: "read origin URL",
+        source,
+    })?;
+    if !url.starts_with("file://") {
+        source(PathBuf::from(url))?;
+    }
+    Ok(remote)
+}
+
+/// Query advertised refs without fetching objects or modifying the managed repository.
+pub(super) fn check_remote(
+    bucket: &str,
+    checkout: &Path,
+    record: &BucketRecord,
+    cancel: &CancellationToken,
+    notify: Option<&BucketObserver>,
+) -> Result<Option<RemoteCheck>, BucketError> {
+    let started = Instant::now();
+    let repo = open(bucket, checkout)?;
+    check_clean(bucket, &repo)?;
+    let mut remote = origin(bucket, &repo)?;
+    let Some(state) = remote_state(&repo) else {
+        return Ok(None);
+    };
+    let (revision, updated_at) = head_metadata(bucket, checkout)?;
+    if record.revision.as_deref() != Some(revision.as_str())
+        || record.updated_at != Some(updated_at)
+        || revision != state.revision.to_string()
+    {
+        return Ok(None);
+    }
+    if let Some(notify) = notify {
+        notify(BucketEvent::Connecting);
+    }
+    check_cancelled(cancel)?;
+    let mut callbacks = git2::RemoteCallbacks::new();
+    callbacks.sideband_progress(|_| !cancel.is_cancelled());
+    let connection = remote
+        .connect_auth(git2::Direction::Fetch, Some(callbacks), None)
+        .map_err(|source| clone_error(bucket, "check remote", source, cancel))?;
+    let advertised = connection.list().map_err(|source| BucketError::Git {
+        bucket: bucket.to_owned(),
+        operation: "read remote refs",
+        source,
+    })?;
+    let unchanged = advertised
+        .iter()
+        .find(|head| head.name() == state.source)
+        .is_some_and(|head| head.oid() == state.revision);
+    check_cancelled(cancel)?;
+    tracing::debug!(
+        bucket,
+        elapsed_ms = started.elapsed().as_secs_f64() * 1000.0,
+        refs = advertised.len(),
+        unchanged,
+        "Bucket remote checked"
+    );
+    Ok(unchanged.then_some(RemoteCheck(state)))
+}
+
+/// Reopen local state after the remote query and reject edits before reporting success.
+pub(super) fn confirm_remote(
+    bucket: &str,
+    checkout: &Path,
+    checked: &RemoteCheck,
+) -> Result<(), BucketError> {
+    let repo = open(bucket, checkout)?;
+    check_clean(bucket, &repo)?;
+    if remote_state(&repo).as_ref() != Some(&checked.0) {
+        return Err(BucketError::Recovery {
+            path: checkout.to_owned(),
+            reason: "checkout configuration changed during refresh",
+        });
+    }
+    tracing::info!(bucket, "Bucket is up to date");
+    Ok(())
+}
+
+/// Fetch and validate a private candidate before advancing its checked-out branch.
 pub(super) fn update(
     bucket: &str,
     checkout: &Path,
@@ -418,23 +579,7 @@ pub(super) fn update(
     check_cancelled(cancel)?;
 
     {
-        let mut remote = repo
-            .find_remote("origin")
-            .map_err(|source| BucketError::Git {
-                bucket: bucket.to_owned(),
-                operation: "read origin",
-                source,
-            })?;
-        let url = remote.url().map_err(|source| BucketError::Git {
-            bucket: bucket.to_owned(),
-            operation: "read origin URL",
-            source,
-        })?;
-
-        // A locally edited remote still has to obey the supported transport policy.
-        if !url.starts_with("file://") {
-            source(PathBuf::from(url))?;
-        }
+        let mut remote = origin(bucket, &repo)?;
 
         tracing::info!("Fetching bucket");
         remote
@@ -688,6 +833,24 @@ mod tests {
         assert!(repo.is_shallow());
         assert!(repo.find_commit(parent).is_err());
         check_clean("main", &repo).unwrap();
+        source
+            .reference("refs/heads/main", tip, true, "fixture")
+            .unwrap();
+        let checkout = checkout.canonicalize().unwrap();
+        let (revision, updated_at) = head_metadata("main", &checkout).unwrap();
+        let record = BucketRecord {
+            name: "main".to_owned(),
+            source: super::super::BucketSource::Git {
+                repository: source.workdir().unwrap().to_owned(),
+            },
+            revision: Some(revision),
+            updated_at: Some(updated_at),
+        };
+        let checked = check_remote("main", &checkout, &record, &CancellationToken::new(), None)
+            .unwrap()
+            .unwrap();
+        confirm_remote("main", &checkout, &checked).unwrap();
+        assert!(repo.find_commit(parent).is_err());
         std::fs::write(checkout.join("keep"), b"local data").unwrap();
         assert!(matches!(
             check_clean("main", &repo),

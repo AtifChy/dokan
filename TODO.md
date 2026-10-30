@@ -155,6 +155,7 @@ work. it is not implied by the parsing checkboxes above.
 - [x] Cancel bucket add through explicit tokens and CLI Ctrl+C, awaiting the blocking worker before returning.
 - [x] Observe and cancel bucket refresh through fetch/tree validation, finishing bounded checkout/head/registry publication once started. Preserve failed registration availability explicitly.
 - [x] Refresh buckets with configurable bounded core workers under one writer lease and serialized registry publication. Use four workers across CLI refresh paths, retain ordered results and unavailable sources, index sequentially and join active work on cancellation.
+- [x] Skip staging for verified unchanged remote revisions. Hash during private copies and reuse final active validation in journals, retaining recovery checks, workspace limits, single connection notifications and conditional indexing. Add phase timings and reproducible local one/four-worker measurements.
 - [x] Recover abandoned unpublished clone/registry work under the writer lease with bounded containment checks.
 - [x] Publish installation metadata from temp/install and recover abandoned metadata files only under both installation leases.
 - [x] Test abrupt exits during transfer/checkout/validation, cancellation, reader/busy-writer behavior and temporary-path junctions.

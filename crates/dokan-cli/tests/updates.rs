@@ -387,6 +387,15 @@ fn every_update_form_publishes_changed_git_and_local_indexes_before_returning() 
             "missing index was not repaired by {args:?}"
         );
         assert_eq!(repaired.stats.hits, store.list().unwrap().len());
+        fs::write(root.join("cache/search/main.redb"), b"corrupt index").unwrap();
+        success(cli(&root, &operands));
+        let repaired = store.search_cached(None, CatalogLimits::default()).unwrap();
+        assert_eq!(
+            repaired.stats.parsed, 0,
+            "corrupt index was not repaired by {args:?}"
+        );
+        assert_eq!(repaired.stats.rebuilds, 0);
+        assert_eq!(repaired.stats.hits, store.list().unwrap().len());
     }
 }
 

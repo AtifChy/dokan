@@ -173,6 +173,24 @@ fn git_bucket_logs_transfer_checkout_and_refresh_phases_without_source_paths() {
         assert!(line.contains("bucket=main"), "{line}");
     }
     assert!(text.contains("Git transfer complete:"), "{text}");
+    for phase in [
+        "Bucket remote checked",
+        "Bucket workspace fingerprinted",
+        "Bucket refresh prepared",
+        "Bucket fetch and checkout finished",
+        "Bucket publication finished",
+        "Bucket private tree cleaned",
+        "Bucket transaction settled",
+    ] {
+        let line = text
+            .lines()
+            .find(|line| line.contains(phase))
+            .unwrap_or_else(|| panic!("missing {phase}: {text}"));
+        assert!(
+            line.contains("elapsed_ms=") && line.contains("bucket=main"),
+            "{line}"
+        );
+    }
     assert!(text.contains('%'), "{text}");
     assert!(text.contains(" B") || text.contains(" KiB"), "{text}");
     assert!(!text.contains("private-upstream"));

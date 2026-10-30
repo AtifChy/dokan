@@ -423,6 +423,7 @@ impl BucketStore {
                 Some(record.clone()),
                 Some(candidate),
                 self.limits,
+                None,
             )?;
         } else {
             registry.buckets.push(record.clone());
@@ -490,6 +491,7 @@ impl BucketStore {
                 None,
                 None,
                 self.limits,
+                None,
             )?;
         } else {
             registry.buckets.remove(index);

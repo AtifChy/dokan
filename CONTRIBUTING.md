@@ -172,6 +172,17 @@ explicitly selected PATH-discovered PowerShell engines and owned temporary roots
 The pinned [Scoop reference fixtures](crates/dokan-core/tests/fixtures/scoop/README.md)
 are offline test data, not an installed Scoop dependency.
 
+## Bucket sync measurements
+
+The ignored local bucket-sync benchmark compares unchanged and changed four-bucket
+batches with one and four workers, using small-file and large-object fixtures.
+It creates owned temporary roots, contacts no network services and asserts no
+wall-clock thresholds. See [method and results](docs/bucket-sync-performance.md).
+
+```powershell
+cargo test -p dokan-core --release --test bucket_sync sync_disk_benchmark --locked --offline -- --ignored --nocapture
+```
+
 ## Rust skills checks
 
 ```powershell

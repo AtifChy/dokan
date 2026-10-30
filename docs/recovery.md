@@ -31,11 +31,21 @@ Another mutation of that bucket waits for cleanup to succeed, while unrelated
 bucket mutations can continue. A successful commit remains successful even if
 private cleanup must be retried.
 
-Refresh workers copy complete checkouts, including their Git metadata, into
+Refresh workers first query advertised origin refs. Clean checkouts whose actual
+HEAD and registration metadata match the unambiguously mapped upstream can finish
+without copying or fingerprinting. The coordinator rechecks cleanliness, HEAD and
+tracking configuration after the query. Metadata-only inventories still reject
+links and enforce workspace budgets. Unsupported mappings and metadata repairs
+fall back to staging.
+
+Changed refreshes copy complete checkouts, including their Git metadata, into
 private directories. Copies use independent files and preserve shallow history.
 Links, alternate object stores and redirected repositories are rejected. Fetch
 and checkout change only the private candidate. Before publication, the
-coordinator rechecks the original fingerprint and preserves conflicting edits.
+coordinator fingerprints the candidate, rechecks the original fingerprint and
+reuses that final active validation in the journal. Preparation hashes bytes while
+copying and independently verifies both candidate and source. Recovery retains
+all ownership checks and preserves conflicting edits.
 No-op refreshes keep the active checkout. Batch result and registration ordering
 remain stable, and one failed source does not discard independent successes.
 
@@ -44,7 +54,9 @@ remain stable, and one failed source does not discard independent successes.
 ceilings at those values. These bounds include Git metadata, in addition to
 existing transfer and recipe-tree budgets. Each active worker needs room for
 its checkout copy, and publication briefly retains the displaced checkout.
-Copies and fingerprinting add disk I/O. No performance improvement is claimed.
+Copies and fingerprinting add disk I/O. The
+[local benchmark](bucket-sync-performance.md) measures this cost separately from
+HTTPS latency. Phase timings are available through debug logging.
 
 Recovery rejects corrupt journals, registration conflicts and changed checkouts
 without deleting unresolved data. Search indexes remain derived data and are

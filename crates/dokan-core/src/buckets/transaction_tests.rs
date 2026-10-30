@@ -307,6 +307,47 @@ fn staged_refresh_revalidates_edits_and_bounds_workspace_copy() {
     );
 }
 
+/// The journal must retain the captured source identity rather than accepting a later edit.
+#[test]
+fn publication_reuses_only_a_matching_final_active_fingerprint() {
+    let (_temp, repo, store) = fixture();
+    add(&store, &repo);
+    let lease = storage::writer(store.root()).unwrap();
+    let mut registry = storage::read(&lease.root).unwrap();
+    let before = registry.buckets[0].clone();
+    let budget = BucketLimits::default();
+    let (candidate, expected) =
+        prepare(&lease.root, "main", budget, &CancellationToken::new()).unwrap();
+    commit(&repo, "2");
+    let checkout = candidate.path().join(CHECKOUT);
+    git::update("main", &checkout, budget, &CancellationToken::new(), None).unwrap();
+    let (revision, updated_at) = git::head_metadata("main", &checkout).unwrap();
+    let after = BucketRecord {
+        revision: Some(revision),
+        updated_at: Some(updated_at),
+        ..before.clone()
+    };
+    fs::write(lease.root.join("buckets/main/app.json"), b"foreign edit").unwrap();
+    assert!(
+        publish(
+            &lease,
+            &mut registry,
+            Some(before.clone()),
+            Some(after),
+            Some(candidate),
+            budget,
+            Some(&expected)
+        )
+        .is_err()
+    );
+    assert_eq!(registry.buckets, [before]);
+    assert!(!parent(store.root()).join("main.json").exists());
+    assert_eq!(
+        fs::read(lease.root.join("buckets/main/app.json")).unwrap(),
+        b"foreign edit"
+    );
+}
+
 #[cfg(windows)]
 #[test]
 fn locked_retirement_preserves_commit_and_allows_unrelated_mutations() {
