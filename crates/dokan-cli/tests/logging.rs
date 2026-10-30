@@ -46,7 +46,7 @@ fn plain_levels_and_module_filters_keep_json_clean_and_show_the_source() {
             "{filter:?}: {logs}"
         );
         assert_eq!(
-            logs.contains("dokan_core::catalog::persistent:"),
+            logs.contains("dokan_core::catalog:"),
             core,
             "{filter:?}: {logs}"
         );

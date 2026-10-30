@@ -4,7 +4,7 @@ use std::{error::Error as _, io, path::PathBuf};
 
 use dokan_core::{
     BucketError, CacheError, DownloadSetupError, Error, PowerShellError, ProcessFailure,
-    SearchCacheError, StagingError, StateError,
+    StagingError, StateError,
 };
 
 /// Format ordinary drive paths consistently while preserving structured path/source data.
@@ -51,7 +51,6 @@ fn path_errors_simplify_windows_drive_names_without_mutating_fields() {
         }
         .to_string(),
         PowerShellError::ScriptPath { path: path.clone() }.to_string(),
-        SearchCacheError::SourceChanged { path }.to_string(),
     ] {
         assert!(message.contains(shown), "{message}");
         assert!(!message.contains(r"\\?\"), "{message}");

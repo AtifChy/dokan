@@ -8,7 +8,7 @@ use dokan_core::{CatalogLimits, LoadedManifest};
 
 use crate::{
     cli::{AppArgs, InfoArgs},
-    commands::{complete, warnings},
+    commands::complete,
     error::CliError,
     inspect::render_info,
     root::store,
@@ -19,14 +19,13 @@ pub(crate) fn search(
     query: Option<String>,
     json: bool,
 ) -> Result<(), CliError> {
-    let cached = store(root)?.search_cached(query.as_deref(), CatalogLimits::default())?;
-    let report = cached.report;
+    let report = store(root)?
+        .repository()?
+        .search(query.as_deref(), CatalogLimits::default())?;
     let incomplete = !report.errors.is_empty();
 
     let mut out = io::stdout().lock();
     let output = (|| -> Result<(), CliError> {
-        warnings(cached.notices)?;
-
         if json {
             let errors: Vec<_> = report.errors.iter().map(ToString::to_string).collect();
             serde_json::to_writer_pretty(

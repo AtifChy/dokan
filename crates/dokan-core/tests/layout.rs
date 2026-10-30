@@ -19,9 +19,11 @@ fn bucket_and_installation_storage_use_the_requested_layout_in_either_order() {
             .add("local", BucketSource::Local { path: source })
             .unwrap();
         let search = buckets
-            .search_cached(None, CatalogLimits::default())
+            .repository()
+            .unwrap()
+            .search(None, CatalogLimits::default())
             .unwrap();
-        assert_eq!(search.report.matches.len(), 1);
+        assert_eq!(search.matches.len(), 1);
         let registry = fs::read(path.join("state/buckets.json")).unwrap();
         let root = InstallStore::initialize(&path).unwrap();
         assert!(root.list().unwrap().is_empty());
@@ -49,7 +51,6 @@ fn bucket_and_installation_storage_use_the_requested_layout_in_either_order() {
         assert!(path.join("state/install/transactions").is_dir());
         assert!(path.join("temp/install").is_dir());
         assert!(path.join("temp/buckets").is_dir());
-        assert!(path.join("cache/search/local.redb").is_file());
         assert_eq!(fs::read(path.join("state/buckets.json")).unwrap(), registry);
     }
 }

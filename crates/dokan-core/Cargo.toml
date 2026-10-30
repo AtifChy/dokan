@@ -14,8 +14,7 @@ hex.workspace = true
 jiff = { workspace = true, features = ["serde", "std"] }
 md-5.workspace = true
 percent-encoding.workspace = true
-postcard = { workspace = true, features = ["alloc"] }
-redb = { workspace = true, features = ["std"] }
+rayon.workspace = true
 regex = { workspace = true, features = ["perf", "std", "unicode-case", "unicode-perl"] }
 reqwest = { workspace = true, features = ["http2", "native-tls", "system-proxy"] }
 serde.workspace = true
