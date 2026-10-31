@@ -27,7 +27,10 @@ pub use cache::{
     ArtifactCache, CacheBypassReason, CacheError, CacheKey, CacheLookup, CacheMode, CacheOptions,
     CachePublication, CacheRecovery, CachedArtifact,
 };
-pub use catalog::{CatalogLimits, SearchMatch, SearchReport};
+pub use catalog::{
+    CachedSearch, CatalogCacheStats, CatalogLimits, SearchCacheError, SearchCacheEvent,
+    SearchCacheObserver, SearchMatch, SearchReport,
+};
 pub use digest::{DigestAlgorithm, DigestParseError, ExpectedDigest};
 pub use download::{
     DownloadError, DownloadEvent, DownloadObserver, DownloadOptions, DownloadRequest,

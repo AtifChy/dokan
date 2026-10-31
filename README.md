@@ -159,6 +159,8 @@ rows. its version is independent of inspection and artifact-plan report schemas.
 redb has an 8 MiB page-cache budget per opened bucket, plus inventory/decoded
 allocations. no total heap cap or performance claim is implied. Cache disk quota,
 quarantine cleanup and immutable source generations remain pending.
+Debug logs separate filesystem inventory time from index work. See the
+[search benchmark](docs/search-performance.md) for a repeatable local comparison.
 
 Planning parses expected MD5, SHA-1, SHA-256, and SHA-512 digests into fixed-size
 arrays using `hex`, checks their encoding/length, and retains contextual errors.

@@ -4,6 +4,8 @@ use std::path::PathBuf;
 pub enum Error {
     #[error("bucket '{name}' is unavailable after refresh")]
     BucketUnavailable { name: String },
+    #[error("cached search metadata for '{package}': {message}")]
+    CachedSearchDiagnostic { package: String, message: String },
 
     #[error("invalid download in manifest field '{field}[{index}]': {source}")]
     InvalidDownload {

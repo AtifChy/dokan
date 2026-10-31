@@ -193,6 +193,7 @@ fn native_bucket_to_search_info_cat_refresh_and_remove_workflow() {
             .id()
             .to_string()
     );
+    assert!(root.join("cache/search/main.redb").is_file());
     let result: Value =
         serde_json::from_str(&success(cli(&root, &["search", "^rg$", "--json"]))).unwrap();
     assert_eq!(result["matches"][0]["id"]["bucket"], "main");
@@ -231,6 +232,7 @@ fn native_bucket_to_search_info_cat_refresh_and_remove_workflow() {
     success(cli(&root, &["bucket", "rm", "main"]));
     assert!(source.join("bucket/r/ripgrep.json").exists());
     assert!(!root.join("buckets/main").exists());
+    assert!(!root.join("cache/search/main.redb").exists());
     assert!(!cli(&root, &["info", "ripgrep"]).status.success());
 }
 
@@ -297,7 +299,8 @@ fn search_lists_metadata_even_when_installation_fields_are_invalid() {
 
 #[cfg(windows)]
 #[test]
-fn concurrent_cli_searches_read_recipe_metadata_without_a_search_cache() {
+fn concurrent_cli_searches_share_cached_metadata_without_opening_recipe_files() {
+    use std::os::windows::fs::OpenOptionsExt;
     let fixture = TempDir::new().unwrap();
     let root = fixture.path().join("dokan");
     let local = fixture.path().join("recipes");
@@ -317,6 +320,11 @@ fn concurrent_cli_searches_read_recipe_metadata_without_a_search_cache() {
             "--local".as_ref(),
         ],
     ));
+    let _guard = fs::File::options()
+        .read(true)
+        .share_mode(0)
+        .open(local.join("tool.json"))
+        .unwrap();
     let children: Vec<_> = (0..4)
         .map(|_| {
             Command::new(env!("CARGO_BIN_EXE_dokan"))
@@ -336,7 +344,6 @@ fn concurrent_cli_searches_read_recipe_metadata_without_a_search_cache() {
         assert_eq!(result["matches"][0]["id"]["name"], "tool");
         assert_eq!(result["errors"], serde_json::json!([]));
     }
-    assert!(!root.join("cache/search").exists());
 }
 
 #[test]
@@ -537,7 +544,7 @@ fn clap_errors_and_update_admission_have_no_side_effects() {
 }
 
 #[test]
-fn search_after_bucket_add_ignores_a_leftover_search_cache() {
+fn cache_failure_warns_without_undoing_registration_or_contaminating_json() {
     let fixture = TempDir::new().unwrap();
     let root = fixture.path().join("dokan");
     let recipes = fixture.path().join("recipes");
@@ -561,9 +568,11 @@ fn search_after_bucket_add_ignores_a_leftover_search_cache() {
         ],
     );
     assert!(added.status.success());
+    assert!(String::from_utf8_lossy(&added.stderr).contains("warning:"));
     assert!(root.join("state/buckets.json").is_file());
     let searched = cli(&root, &["search", "tool", "--json"]);
     assert!(searched.status.success());
+    assert!(String::from_utf8_lossy(&searched.stderr).contains("warning:"));
     let report: Value = serde_json::from_slice(&searched.stdout).unwrap();
     assert_eq!(report["matches"][0]["id"]["name"], "tool");
     assert_eq!(report["errors"], serde_json::json!([]));

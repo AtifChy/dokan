@@ -147,6 +147,9 @@ pub(crate) fn update(
             if let Err(error) = &outcome.result {
                 writeln!(stderr, "{}: {error}", outcome.name)?;
             }
+            for notice in outcome.warnings() {
+                writeln!(stderr, "warning: {notice}")?;
+            }
         }
         for result in report.requests {
             if let Err(error) = result {

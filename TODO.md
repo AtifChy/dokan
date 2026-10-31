@@ -171,6 +171,7 @@ work. it is not implied by the parsing checkboxes above.
 - [x] Test cold/warm parity, locked-source hits, outdated-schema rebuilds, changed/deleted/renamed paths, corruption, limits and junctions.
 - [x] Wire cached CLI search and refresh/cleanup of derived metadata after bucket changes.
 - [x] Share source sync and index maintenance across all update forms, including local indexes. Observe actual cache work, expose a conditional indexing phase and verify immediate warm caches after changed-source publication.
+- [x] Restore persistent cached search after the direct-scan experiment, preserving CLI styling. Add inventory/index timings and an opt-in release comparison.
 - [ ] Add cache disk quota/age policy and corrupt-database quarantine cleanup.
 
 ## Internal operation planning

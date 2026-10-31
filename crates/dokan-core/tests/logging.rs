@@ -5,7 +5,7 @@ use std::{
 };
 
 use dokan_core::{
-    Architecture, BucketSource, BucketStore, CancellationToken, InstallOptions,
+    Architecture, BucketSource, BucketStore, CancellationToken, CatalogLimits, InstallOptions,
     InstallStore, LoadedManifest, PortableInstaller, ProxyPolicy,
 };
 use sha2::Digest;
@@ -59,6 +59,37 @@ fn subscriber_at(
                 .with_target(true)
                 .with_writer(output),
         )
+}
+
+#[test]
+fn search_diagnostics_include_module_and_bucket_without_recipe_contents() {
+    let fixture = tempfile::tempdir().unwrap();
+    let source = fixture.path().join("recipes");
+    fs::create_dir(&source).unwrap();
+    fs::write(
+        source.join("tool.json"),
+        r#"{"version":"1","post_install":"private-script-text"}"#,
+    )
+    .unwrap();
+    let store = BucketStore::new(fixture.path().join("root"));
+    let output = Output::default();
+    tracing::subscriber::with_default(subscriber(output.clone()), || {
+        tracing::debug!(target: "other_crate", "unrelated event");
+        store
+            .add("local", BucketSource::Local { path: source })
+            .unwrap();
+        for _ in 0..2 {
+            let result = store.search_cached(None, CatalogLimits::default()).unwrap();
+            assert_eq!(result.report.matches.len(), 1);
+        }
+    });
+    let text = output.text();
+    assert!(text.contains("dokan_core::buckets"), "{text}");
+    assert!(text.contains("bucket=local"), "{text}");
+    assert!(text.contains("hits=1"), "{text}");
+    assert!(!text.contains("private-script-text"));
+    assert!(!text.contains("unrelated event"));
+    assert!(!text.contains(fixture.path().to_str().unwrap()));
 }
 
 #[test]

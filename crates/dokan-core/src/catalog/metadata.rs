@@ -1,14 +1,8 @@
 //! Search-only projection. No Manifest/InstallFields, validators or execution.
-//! Raw JSON fields borrow the reusable input buffer; skipped recipe data is not
+//! Raw JSON fields borrow the reusable input buffer. Skipped recipe data is not
 //! materialized. Invalid metadata shapes are ignored, not installation errors.
 
-use std::{
-    collections::BTreeMap,
-    fs::File,
-    io::Read,
-    path::Path,
-    sync::atomic::{AtomicU64, Ordering},
-};
+use std::{collections::BTreeMap, fs::File, io::Read, path::Path};
 
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -19,35 +13,32 @@ use crate::{Error, MAX_MANIFEST_BYTES, repository::PackageLocation};
 
 /// Shared buffer and actual-read budget for the whole search, including cache
 /// reconciliation and uncached fallback across all selected buckets.
-pub(super) struct Reader<'a> {
+pub(super) struct Reader {
     buffer: Vec<u8>,
-    bytes: &'a AtomicU64,
+    bytes: u64,
     limit: u64,
 }
 
-impl<'a> Reader<'a> {
-    pub fn new(bytes: &'a AtomicU64, limit: u64) -> Self {
+impl Reader {
+    pub fn new(limit: u64) -> Self {
         Self {
             buffer: Vec::new(),
-            bytes,
+            bytes: 0,
             limit,
         }
     }
 
     pub fn read(&mut self, path: &Path) -> Result<Fields, Error> {
         self.buffer.clear();
-        let current = self.bytes.load(Ordering::Relaxed);
         let allowance = self
             .limit
-            .saturating_sub(current)
+            .saturating_sub(self.bytes)
             .saturating_add(1)
             .min(MAX_MANIFEST_BYTES + 1);
         let read =
             File::open(path).and_then(|file| file.take(allowance).read_to_end(&mut self.buffer));
-        let previous = self
-            .bytes
-            .fetch_add(self.buffer.len() as u64, Ordering::Relaxed);
-        if previous.saturating_add(self.buffer.len() as u64) > self.limit {
+        self.bytes = self.bytes.saturating_add(self.buffer.len() as u64);
+        if self.bytes > self.limit {
             return Err(super::limit("manifest bytes read", self.limit));
         }
         read.map_err(|source| Error::ReadManifest {
@@ -217,8 +208,7 @@ mod tests {
         std::fs::write(&second, small).unwrap();
         let declared =
             std::fs::metadata(&first).unwrap().len() + std::fs::metadata(&second).unwrap().len();
-        let bytes = AtomicU64::new(0);
-        let mut reader = Reader::new(&bytes, declared);
+        let mut reader = Reader::new(declared);
         assert_eq!(reader.read(&first).unwrap().version, "1");
         std::fs::write(&second, br#"{"version":"a larger file after discovery"}"#).unwrap();
         assert!(
@@ -231,8 +221,7 @@ mod tests {
         let fixture = tempfile::tempdir().unwrap();
         let path = fixture.path().join("invalid.json");
         std::fs::write(&path, b"invalid").unwrap();
-        let bytes = AtomicU64::new(0);
-        let mut reader = Reader::new(&bytes, 7);
+        let mut reader = Reader::new(7);
         assert!(matches!(reader.read(&path), Err(Error::Json(_))));
         assert!(matches!(
             reader.read(&path),

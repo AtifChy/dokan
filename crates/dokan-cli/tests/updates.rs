@@ -269,6 +269,135 @@ fn empty_all_selection_and_missing_named_roots_have_distinct_outcomes() {
     );
 }
 
+/// All bucket-refresh entry points retain ordered plain output and independent failure counts.
+#[test]
+fn every_update_form_publishes_changed_git_and_local_indexes_before_returning() {
+    use dokan_core::CatalogLimits;
+    for args in [
+        vec!["update"],
+        vec!["update", "--all"],
+        vec!["bucket", "update"],
+        vec!["bucket", "update", "main"],
+    ] {
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path().join("root");
+        let source = fixture.path().join("upstream");
+        let repo = Repository::init(&source).unwrap();
+        fs::create_dir(source.join("bucket")).unwrap();
+        for name in ["changed", "removed"] {
+            fs::write(
+                source.join(format!("bucket/{name}.json")),
+                br#"{"version":"1"}"#,
+            )
+            .unwrap();
+        }
+        commit(&repo);
+        InstallStore::initialize(&root).unwrap();
+        let store = BucketStore::new(&root);
+        store
+            .add(
+                "main",
+                BucketSource::Git {
+                    repository: source.clone(),
+                },
+            )
+            .unwrap();
+        let local = fixture.path().join("local");
+        fs::create_dir(&local).unwrap();
+        fs::write(local.join("local.json"), br#"{"version":"old"}"#).unwrap();
+        if args.len() != 3 {
+            store
+                .add(
+                    "local",
+                    BucketSource::Local {
+                        path: local.clone(),
+                    },
+                )
+                .unwrap();
+        }
+        store.search_cached(None, CatalogLimits::default()).unwrap();
+        fs::write(
+            source.join("bucket/changed.json"),
+            br#"{"version":"new-version"}"#,
+        )
+        .unwrap();
+        fs::remove_file(source.join("bucket/removed.json")).unwrap();
+        fs::write(
+            source.join("bucket/added.json"),
+            br#"{"version":"new-package"}"#,
+        )
+        .unwrap();
+        fs::write(
+            local.join("local.json"),
+            br#"{"version":"local-new-version"}"#,
+        )
+        .unwrap();
+        commit(&repo);
+        let operands = args.iter().map(OsStr::new).collect::<Vec<_>>();
+        success(cli(&root, &operands));
+        // A stale cache would parse here, so these assertions cannot pass via lazy search repair.
+        let probe = store.search_cached(None, CatalogLimits::default()).unwrap();
+        assert_eq!(probe.stats.parsed, 0, "{args:?}");
+        assert_eq!(probe.stats.rebuilds, 0, "{args:?}");
+        assert_eq!(probe.stats.hits, store.list().unwrap().len(), "{args:?}");
+        assert!(
+            probe
+                .report
+                .matches
+                .iter()
+                .any(|item| item.id.name() == "changed" && item.version == "new-version")
+        );
+        assert!(
+            probe
+                .report
+                .matches
+                .iter()
+                .any(|item| item.id.name() == "added")
+        );
+        assert!(
+            !probe
+                .report
+                .matches
+                .iter()
+                .any(|item| item.id.name() == "removed")
+        );
+        if store.list().unwrap().len() == 2 {
+            assert!(
+                probe
+                    .report
+                    .matches
+                    .iter()
+                    .any(|item| item.version == "local-new-version")
+            );
+        }
+        store.remove_search_cache("main").unwrap();
+        let dirty = root.join("buckets/main/dirty");
+        fs::write(&dirty, b"preserve local edit").unwrap();
+        let failed = cli(&root, &operands);
+        assert!(!failed.status.success(), "{args:?}");
+        assert!(
+            !root.join("cache/search/main.redb").exists(),
+            "failed refresh must not index stale sources"
+        );
+        fs::remove_file(dirty).unwrap();
+        success(cli(&root, &operands));
+        let repaired = store.search_cached(None, CatalogLimits::default()).unwrap();
+        assert_eq!(
+            repaired.stats.parsed, 0,
+            "missing index was not repaired by {args:?}"
+        );
+        assert_eq!(repaired.stats.hits, store.list().unwrap().len());
+        fs::write(root.join("cache/search/main.redb"), b"corrupt index").unwrap();
+        success(cli(&root, &operands));
+        let repaired = store.search_cached(None, CatalogLimits::default()).unwrap();
+        assert_eq!(
+            repaired.stats.parsed, 0,
+            "corrupt index was not repaired by {args:?}"
+        );
+        assert_eq!(repaired.stats.rebuilds, 0);
+        assert_eq!(repaired.stats.hits, store.list().unwrap().len());
+    }
+}
 
 /// All bucket-refresh entry points retain ordered plain output and independent failure counts.
 #[test]

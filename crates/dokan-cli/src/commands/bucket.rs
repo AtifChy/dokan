@@ -7,7 +7,7 @@ use dokan_core::{BucketRecord, BucketSource, BucketStore, CancellationToken, KNO
 
 use crate::{
     cli::{BucketAction, BucketArgs},
-    commands::complete,
+    commands::{complete, refresh_catalog, warnings},
     error::CliError,
     progress::{BatchAction, BucketChange, Outcome},
     root::store,
@@ -48,7 +48,7 @@ pub(crate) fn bucket(
             let key = name.to_ascii_lowercase();
             // Clone rows key by the lowercase name the core will confirm anyway.
             let observed = if local {
-                progress.step(1, 1, "Registering bucket");
+                progress.step(1, 2, "Registering bucket");
                 progress.operation(&key, "registering");
                 None
             } else {
@@ -61,6 +61,18 @@ pub(crate) fn bucket(
                         progress.finish_operation(&key, true);
                     } else {
                         progress.finish_bucket(&key, true);
+                    }
+                    let steps = if local { 2 } else { 4 };
+                    progress.step(steps, steps, "Updating search index");
+                    progress.operation(&key, "indexing");
+                    let notices = refresh_catalog(&store, &record.name);
+                    progress.finish_operation(&key, true);
+                    if progress.enabled() {
+                        for notice in notices {
+                            progress.warning(&notice);
+                        }
+                    } else {
+                        warnings(notices)?;
                     }
                     if !progress.enabled() {
                         writeln!(
@@ -142,7 +154,19 @@ pub(crate) fn bucket(
                     },
                 ));
             }
+            progress.operation_status(&key, "clearing cache");
+            let warning = store
+                .remove_search_cache(&name)
+                .err()
+                .map(|error| format!("bucket removed, but search cache cleanup failed: {error}"));
             progress.finish_operation(&key, true);
+            if let Some(warning) = warning {
+                if progress.enabled() {
+                    progress.warning(&warning);
+                } else {
+                    warnings(vec![warning])?;
+                }
+            }
             if !progress.enabled() {
                 writeln!(out, "Removed bucket '{key}'.")?;
             }
@@ -275,6 +299,7 @@ pub(super) fn refresh_with_output(
             if progress.enabled() {
                 continue;
             }
+            warnings(outcome.warnings())?;
             if !outcome.managed {
                 if let Err(error) = outcome.result {
                     writeln!(io::stderr().lock(), "warning: {}: {error}", outcome.name)?;

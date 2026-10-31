@@ -1,0 +1,896 @@
+//! Rebuildable search metadata, never installation authority. Per-bucket redb
+//! files permit independent recovery. Shared leases protect readers from cache
+//! replacement. Writers use one transaction for rows and indexed revision.
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs::{self, File, TryLockError},
+    io,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Instant,
+};
+
+use redb::{Database, ReadTransaction, ReadableDatabase, ReadableTable, TableDefinition};
+use regex::Regex;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+use super::{
+    Budget, CatalogLimits, Located, SearchReport, Stamp, compile_query,
+    metadata::{Fields, Reader},
+    scan, search_location,
+};
+use crate::{
+    BucketError, BucketRecord, BucketSource, BucketStore, Error, LocalBucket, layout::CACHE_DIR,
+};
+
+const ROWS: TableDefinition<&str, &[u8]> = TableDefinition::new("metadata_v1");
+const STATE: TableDefinition<&str, &[u8]> = TableDefinition::new("state");
+const SEARCH_DIR: &str = "search";
+const DATABASE_EXTENSION: &str = "redb";
+const LOCK_EXTENSION: &str = "lock";
+const CORRUPT_PREFIX: &str = "corrupt-";
+const MAX_DATABASE_BYTES: u64 = 512 * 1024 * 1024;
+const MAX_ROW_BYTES: usize = 2 * 1024 * 1024;
+const MAX_CACHE_ROWS: usize = 50_000;
+const MAX_CATALOG_BYTES: usize = 128 * 1024 * 1024;
+// Version 2 stores exactly one metadata result per row, replacing two Options.
+const INDEX_SCHEMA: u32 = 2;
+
+#[derive(Debug, Default, Clone, Copy)]
+pub struct CatalogCacheStats {
+    pub parsed: usize,
+    pub reused: usize,
+    pub removed: usize,
+    pub hits: usize,
+    pub rebuilds: usize,
+    pub git_changed_paths: usize,
+}
+impl CatalogCacheStats {
+    fn add(&mut self, other: Self) {
+        self.parsed += other.parsed;
+        self.reused += other.reused;
+        self.removed += other.removed;
+        self.hits += other.hits;
+        self.rebuilds += other.rebuilds;
+        self.git_changed_paths += other.git_changed_paths;
+    }
+}
+
+#[derive(Debug)]
+pub struct CachedSearch {
+    pub report: SearchReport,
+    pub stats: CatalogCacheStats,
+    /// Recoverable cache problems. Source search still reports its own errors.
+    pub notices: Vec<String>,
+}
+
+/// Cache reconciliation boundaries. Warm hits emit no events.
+#[derive(Debug)]
+pub enum SearchCacheEvent<'a> {
+    Started {
+        bucket: &'a str,
+    },
+    Completed {
+        bucket: &'a str,
+        result: Result<&'a CatalogCacheStats, &'a SearchCacheError>,
+    },
+}
+
+/// Return promptly without panicking. Events borrow metadata, never recipe contents.
+pub type SearchCacheObserver = Arc<dyn Fn(SearchCacheEvent<'_>) + Send + Sync>;
+
+#[derive(Debug, thiserror::Error)]
+pub enum SearchCacheError {
+    #[error("search cache database failed: {0}")]
+    Database(#[source] redb::Error),
+    #[error("search cache encoding failed: {0}")]
+    Encoding(#[from] postcard::Error),
+    #[error("cannot {operation} search cache '{}': {source}", dunce::simplified(path).display())]
+    Io {
+        operation: &'static str,
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
+    #[error("search cache is busy")]
+    Busy,
+    #[error("invalid search cache: {0}")]
+    Invalid(&'static str),
+    #[error("search cache limit exceeded: {0}")]
+    Limit(&'static str),
+    #[error("source changed while indexing '{}'. Retry the search", dunce::simplified(path).display())]
+    SourceChanged { path: PathBuf },
+    #[error("search metadata source failed: {0}")]
+    Source(#[source] Error),
+}
+fn db(error: impl Into<redb::Error>) -> SearchCacheError {
+    SearchCacheError::Database(error.into())
+}
+fn io_error(operation: &'static str, path: &Path, source: io::Error) -> SearchCacheError {
+    SearchCacheError::Io {
+        operation,
+        path: path.to_owned(),
+        source,
+    }
+}
+fn recoverable(error: &SearchCacheError) -> bool {
+    match error {
+        SearchCacheError::Encoding(_) | SearchCacheError::Invalid(_) => true,
+        SearchCacheError::Database(error) => match error {
+            redb::Error::Corrupted(_)
+            | redb::Error::UpgradeRequired(_)
+            | redb::Error::RepairAborted => true,
+            redb::Error::Io(error) => matches!(
+                error.kind(),
+                io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof
+            ),
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct IndexState {
+    schema: u32,
+    directory: String,
+    inventory: String,
+    revision: Option<String>,
+    count: usize,
+}
+#[derive(Serialize, Deserialize)]
+struct Row {
+    name: String,
+    stamp: Stamp,
+    metadata: Result<Fields, String>,
+}
+
+/// The same row decoding and allocation guards apply to queries and updates.
+#[derive(Default)]
+struct DecodeBudget {
+    rows: usize,
+    bytes: usize,
+}
+
+impl DecodeBudget {
+    fn row(&mut self, key: &str, bytes: &[u8]) -> Result<Row, SearchCacheError> {
+        self.rows += 1;
+        self.bytes = self.bytes.saturating_add(bytes.len());
+        if self.rows > MAX_CACHE_ROWS
+            || self.bytes > MAX_CATALOG_BYTES
+            || bytes.len() > MAX_ROW_BYTES
+            || !relative_path(key)
+        {
+            return Err(SearchCacheError::Invalid("cache row limits/path exceeded"));
+        }
+        let row: Row = postcard::from_bytes(bytes)?;
+        if !crate::package::valid_component(&row.name) || row.name != row.name.to_ascii_lowercase()
+        {
+            return Err(SearchCacheError::Invalid("invalid cached metadata"));
+        }
+        Ok(row)
+    }
+}
+struct Snapshot<'a> {
+    bucket: &'a LocalBucket,
+    files: BTreeMap<String, &'a Located>,
+    inventory: String,
+    revision: Option<String>,
+    git_root: Option<PathBuf>,
+}
+impl<'a> Snapshot<'a> {
+    fn new(
+        bucket: &'a LocalBucket,
+        files: &'a [Located],
+        record: &BucketRecord,
+        store: &BucketStore,
+    ) -> Result<Self, SearchCacheError> {
+        let mut by_path = BTreeMap::new();
+        let mut hash = Sha256::new();
+        for file in files {
+            let relative = file
+                .location
+                .path
+                .strip_prefix(&bucket.directory)
+                .map_err(|_| SearchCacheError::Invalid("source escaped its bucket"))?;
+            let relative = relative
+                .to_str()
+                .ok_or(SearchCacheError::Invalid(
+                    "non-UTF-8 source path is not cacheable",
+                ))?
+                .replace('\\', "/");
+            if !relative_path(&relative) {
+                return Err(SearchCacheError::Invalid("invalid relative source path"));
+            }
+            hash.update((relative.len() as u64).to_le_bytes());
+            hash.update(relative.as_bytes());
+            hash.update(file.stamp.bytes.to_le_bytes());
+            for time in [file.stamp.modified, file.stamp.created] {
+                hash.update([u8::from(time.is_some())]);
+                if let Some(time) = time {
+                    hash.update(time.to_le_bytes());
+                }
+            }
+            by_path.insert(relative, file);
+        }
+        let git_root =
+            matches!(record.source, BucketSource::Git { .. }).then(|| store.path(record));
+        let revision = if let Some(root) = &git_root {
+            let repo = git2::Repository::open(root)
+                .map_err(|_| SearchCacheError::Invalid("cannot read bucket Git revision"))?;
+            Some(
+                repo.head()
+                    .and_then(|head| head.peel_to_commit())
+                    .map_err(|_| SearchCacheError::Invalid("cannot resolve bucket HEAD"))?
+                    .id()
+                    .to_string(),
+            )
+        } else {
+            None
+        };
+        Ok(Self {
+            bucket,
+            files: by_path,
+            inventory: hex::encode(hash.finalize()),
+            revision,
+            git_root,
+        })
+    }
+    fn state(&self) -> Result<IndexState, SearchCacheError> {
+        Ok(IndexState {
+            schema: INDEX_SCHEMA,
+            directory: self
+                .bucket
+                .directory
+                .to_str()
+                .ok_or(SearchCacheError::Invalid("non-UTF-8 bucket directory"))?
+                .to_owned(),
+            inventory: self.inventory.clone(),
+            revision: self.revision.clone(),
+            count: self.files.len(),
+        })
+    }
+    fn current(&self, state: &IndexState) -> bool {
+        state.schema == INDEX_SCHEMA
+            && self.bucket.directory.to_str() == Some(&state.directory)
+            && state.revision == self.revision
+            && state.inventory == self.inventory
+            && state.count == self.files.len()
+            && self
+                .files
+                .values()
+                .all(|file| file.stamp.modified.is_some())
+    }
+}
+
+fn relative_path(path: &str) -> bool {
+    !path.is_empty()
+        && !path.contains(['\\', ':', '\0'])
+        && path
+            .split('/')
+            .all(|part| !part.is_empty() && part != "." && part != "..")
+}
+fn ordinary(path: &Path, directory: bool) -> Result<bool, SearchCacheError> {
+    let meta = match fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(io_error("inspect", path, error)),
+    };
+    if super::is_link(&meta)
+        || if directory {
+            !meta.is_dir()
+        } else {
+            !meta.is_file()
+        }
+    {
+        return Err(SearchCacheError::Io {
+            operation: "inspect",
+            path: path.to_owned(),
+            source: io::Error::other("expected ordinary cache path without links/reparse points"),
+        });
+    }
+    Ok(true)
+}
+fn database_file(path: &Path) -> Result<bool, SearchCacheError> {
+    if !ordinary(path, false)? {
+        return Ok(false);
+    }
+    let metadata =
+        fs::metadata(path).map_err(|source| io_error("inspect database", path, source))?;
+    if metadata.len() > MAX_DATABASE_BYTES {
+        return Err(SearchCacheError::Limit("database exceeds 512 MiB"));
+    }
+    Ok(true)
+}
+/// Validate each parent before using the rebuildable search namespace under cache.
+fn directory(store: &BucketStore, create: bool) -> Result<PathBuf, SearchCacheError> {
+    if !ordinary(store.root(), true)? {
+        return Err(SearchCacheError::Invalid("missing bucket root"));
+    }
+    let cache = store.root().join(CACHE_DIR);
+    let path = cache.join(SEARCH_DIR);
+    for directory in [&cache, &path] {
+        if create {
+            match fs::create_dir(directory) {
+                Ok(()) => (),
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => (),
+                Err(error) => return Err(io_error("create directory", directory, error)),
+            }
+        }
+        if !ordinary(directory, true)? {
+            break;
+        }
+    }
+    Ok(path)
+}
+fn lease(path: &Path, exclusive: bool) -> Result<File, SearchCacheError> {
+    ordinary(path, false)?;
+    let file = File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path)
+        .map_err(|error| io_error("open lease", path, error))?;
+    let result = if exclusive {
+        file.try_lock()
+    } else {
+        file.try_lock_shared()
+    };
+    match result {
+        Ok(()) => Ok(file),
+        Err(TryLockError::WouldBlock) => Err(SearchCacheError::Busy),
+        Err(TryLockError::Error(error)) => Err(io_error("lock", path, error)),
+    }
+}
+fn builder() -> redb::Builder {
+    let mut builder = Database::builder();
+    builder.set_cache_size(8 * 1024 * 1024);
+    builder
+}
+
+fn state(transaction: &ReadTransaction) -> Result<Option<IndexState>, SearchCacheError> {
+    let table = match transaction.open_table(STATE) {
+        Ok(table) => table,
+        Err(redb::TableError::TableDoesNotExist(_)) => return Ok(None),
+        Err(error) => return Err(db(error)),
+    };
+    let value = table.get("index").map_err(db)?;
+    value
+        .map(|value| {
+            if value.value().len() > 16 * 1024 {
+                return Err(SearchCacheError::Invalid("oversized state"));
+            }
+            Ok(postcard::from_bytes(value.value())?)
+        })
+        .transpose()
+}
+
+fn read_rows(transaction: &ReadTransaction) -> Result<BTreeMap<String, Row>, SearchCacheError> {
+    let table = match transaction.open_table(ROWS) {
+        Ok(table) => table,
+        Err(redb::TableError::TableDoesNotExist(_)) => return Ok(BTreeMap::new()),
+        Err(error) => return Err(db(error)),
+    };
+    let mut rows = BTreeMap::new();
+    let mut budget = DecodeBudget::default();
+    for entry in table.iter().map_err(db)? {
+        let (key, value) = entry.map_err(db)?;
+        rows.insert(
+            key.value().to_owned(),
+            budget.row(key.value(), value.value())?,
+        );
+    }
+    Ok(rows)
+}
+
+fn query(
+    transaction: &ReadTransaction,
+    snapshot: &Snapshot<'_>,
+    regex: &Regex,
+) -> Result<SearchReport, SearchCacheError> {
+    let table = match transaction.open_table(ROWS) {
+        Ok(table) => table,
+        Err(redb::TableError::TableDoesNotExist(_)) => {
+            return Err(SearchCacheError::Invalid("missing cached metadata table"));
+        }
+        Err(error) => return Err(db(error)),
+    };
+    let mut report = SearchReport {
+        matches: Vec::new(),
+        errors: Vec::new(),
+    };
+    let mut budget = DecodeBudget::default();
+    for entry in table.iter().map_err(db)? {
+        let (key, value) = entry.map_err(db)?;
+        let row = budget.row(key.value(), value.value())?;
+        let file = snapshot
+            .files
+            .get(key.value())
+            .ok_or(SearchCacheError::Invalid(
+                "cache row outside source inventory",
+            ))?;
+        if row.name != file.location.id.name() || row.stamp != file.stamp {
+            return Err(SearchCacheError::Invalid("cached row identity mismatch"));
+        }
+        match row.metadata {
+            Err(message) => report.errors.push(Error::CachedSearchDiagnostic {
+                package: file.location.id.to_string(),
+                message,
+            }),
+            Ok(fields) => {
+                if let Some(found) = fields.into_match(&file.location, regex) {
+                    report.matches.push(found);
+                }
+            }
+        }
+    }
+    if budget.rows != snapshot.files.len() {
+        return Err(SearchCacheError::Invalid("cache row count mismatch"));
+    }
+    report.matches.sort_by(|a, b| a.id.name().cmp(b.id.name()));
+    Ok(report)
+}
+
+fn git_changes(snapshot: &Snapshot<'_>, previous: &IndexState) -> Option<BTreeSet<String>> {
+    let root = snapshot.git_root.as_ref()?;
+    if previous.revision == snapshot.revision {
+        return Some(BTreeSet::new());
+    }
+    let repo = git2::Repository::open(root).ok()?;
+    let old = repo
+        .find_commit(git2::Oid::from_str(previous.revision.as_ref()?).ok()?)
+        .ok()?
+        .tree()
+        .ok()?;
+    let new = repo
+        .find_commit(git2::Oid::from_str(snapshot.revision.as_ref()?).ok()?)
+        .ok()?
+        .tree()
+        .ok()?;
+    let diff = repo.diff_tree_to_tree(Some(&old), Some(&new), None).ok()?;
+    let canonical = root.canonicalize().ok()?;
+    let directory = snapshot.bucket.directory.strip_prefix(&canonical).ok()?;
+    let mut changed = BTreeSet::new();
+    for delta in diff.deltas() {
+        for file in [delta.old_file(), delta.new_file()] {
+            if let Some(path) = file
+                .path()
+                .and_then(|path| path.strip_prefix(directory).ok())
+                .and_then(Path::to_str)
+            {
+                changed.insert(path.replace('\\', "/"));
+            }
+        }
+    }
+    Some(changed)
+}
+
+fn parse(file: &Located, reader: &mut Reader) -> Result<Row, SearchCacheError> {
+    let metadata = match reader.read(&file.location.path) {
+        Ok(fields) => Ok(fields),
+        Err(error) if matches!(error, Error::Json(_) | Error::ManifestTooLarge { .. }) => {
+            Err(error.to_string())
+        }
+        Err(error) => return Err(SearchCacheError::Source(error)),
+    };
+    let after = fs::symlink_metadata(&file.location.path)
+        .map_err(|error| io_error("recheck source", &file.location.path, error))?;
+    if !after.is_file() || super::is_link(&after) || super::stamp(&after) != file.stamp {
+        return Err(SearchCacheError::SourceChanged {
+            path: file.location.path.clone(),
+        });
+    }
+    Ok(Row {
+        name: file.location.id.name().to_owned(),
+        stamp: file.stamp.clone(),
+        metadata,
+    })
+}
+
+fn rebuild(
+    path: &Path,
+    snapshot: &Snapshot<'_>,
+    regex: &Regex,
+    reader: &mut Reader,
+    quarantine: bool,
+) -> Result<(SearchReport, CatalogCacheStats), SearchCacheError> {
+    if quarantine && ordinary(path, false)? {
+        let quarantine = tempfile::Builder::new()
+            .prefix(CORRUPT_PREFIX)
+            .tempfile_in(path.parent().unwrap())
+            .map_err(|error| io_error("reserve quarantine", path, error))?
+            .into_temp_path();
+        fs::rename(path, &quarantine)
+            .map_err(|error| io_error("quarantine corrupt database", path, error))?;
+        quarantine
+            .keep()
+            .map_err(|error| io_error("retain quarantine", path, error.error))?;
+    }
+    let database = builder().create(path).map_err(db)?;
+    let read = database.begin_read().map_err(db)?;
+    let previous = state(&read)?;
+    let compatible = previous.as_ref().is_some_and(|previous| {
+        previous.schema == INDEX_SCHEMA
+            && snapshot.bucket.directory.to_str() == Some(previous.directory.as_str())
+    });
+    let previous_rows = if compatible {
+        read_rows(&read)?
+    } else {
+        BTreeMap::new()
+    };
+    drop(read);
+    let changed = previous
+        .as_ref()
+        .filter(|_| compatible)
+        .and_then(|previous| git_changes(snapshot, previous));
+    let revision_changed = previous
+        .as_ref()
+        .is_some_and(|previous| previous.revision != snapshot.revision);
+    let mut stats = CatalogCacheStats {
+        rebuilds: usize::from(!compatible),
+        git_changed_paths: changed.as_ref().map_or(0, BTreeSet::len),
+        ..Default::default()
+    };
+    let mut replacements = Vec::new();
+    for (path, file) in &snapshot.files {
+        let reusable = previous_rows.get(path).is_some_and(|row| {
+            row.name == file.location.id.name()
+                && row.stamp == file.stamp
+                && row.stamp.modified.is_some()
+        }) && !changed.as_ref().is_some_and(|paths| paths.contains(path))
+            && !(revision_changed && changed.is_none());
+        if reusable {
+            stats.reused += 1;
+        } else {
+            let row = parse(file, reader)?;
+            let encoded = postcard::to_allocvec(&row)?;
+            if encoded.len() > MAX_ROW_BYTES {
+                return Err(SearchCacheError::Limit("encoded row bytes"));
+            }
+            replacements.push((path, encoded));
+            stats.parsed += 1;
+        }
+    }
+    let transaction = database.begin_write().map_err(db)?;
+    if !compatible {
+        transaction.delete_table(ROWS).map_err(db)?;
+    }
+    {
+        let mut rows = transaction.open_table(ROWS).map_err(db)?;
+        for key in previous_rows
+            .keys()
+            .filter(|key| !snapshot.files.contains_key(*key))
+        {
+            rows.remove(key.as_str()).map_err(db)?;
+            stats.removed += 1;
+        }
+        for (key, bytes) in &replacements {
+            rows.insert(key.as_str(), bytes.as_slice()).map_err(db)?;
+        }
+        // Check the final encoded size before committing, so an over-budget
+        // update cannot replace a usable committed generation.
+        let mut bytes = 0usize;
+        for entry in rows.iter().map_err(db)? {
+            let (_, value) = entry.map_err(db)?;
+            bytes = bytes.saturating_add(value.value().len());
+            if bytes > MAX_CATALOG_BYTES {
+                return Err(SearchCacheError::Limit("encoded catalog bytes"));
+            }
+        }
+        let state = postcard::to_allocvec(&snapshot.state()?)?;
+        transaction
+            .open_table(STATE)
+            .map_err(db)?
+            .insert("index", state.as_slice())
+            .map_err(db)?;
+    }
+    transaction.commit().map_err(db)?;
+    let report = query(&database.begin_read().map_err(db)?, snapshot, regex)?;
+    Ok((report, stats))
+}
+
+/// Return warm rows silently, or bracket the bounded writer attempt with cache observations.
+fn cached(
+    store: &BucketStore,
+    snapshot: &Snapshot<'_>,
+    regex: &Regex,
+    reader: &mut Reader,
+    notify: Option<&SearchCacheObserver>,
+) -> Result<(SearchReport, CatalogCacheStats), SearchCacheError> {
+    let directory = directory(store, true)?;
+    let path = directory.join(format!("{}.{DATABASE_EXTENSION}", snapshot.bucket.name));
+    let lease_path = directory.join(format!("{}.{LOCK_EXTENSION}", snapshot.bucket.name));
+    let shared = lease(&lease_path, false)?;
+    let read = (|| {
+        if !database_file(&path)? {
+            return Ok(None);
+        }
+        let database = builder().open_read_only(&path).map_err(db)?;
+        let transaction = database.begin_read().map_err(db)?;
+        if state(&transaction)?
+            .as_ref()
+            .is_some_and(|state| snapshot.current(state))
+        {
+            return query(&transaction, snapshot, regex).map(Some);
+        }
+        Ok(None)
+    })();
+    let quarantine = match read {
+        Ok(Some(report)) => {
+            return Ok((
+                report,
+                CatalogCacheStats {
+                    hits: 1,
+                    reused: snapshot.files.len(),
+                    ..Default::default()
+                },
+            ));
+        }
+        Ok(None) => false,
+        Err(error) if recoverable(&error) => true,
+        Err(error) => return Err(error),
+    };
+    drop(shared);
+    if let Some(notify) = notify {
+        notify(SearchCacheEvent::Started {
+            bucket: &snapshot.bucket.name,
+        });
+    }
+    let result = (|| {
+        let _exclusive = lease(&lease_path, true)?;
+        database_file(&path)?;
+        match rebuild(&path, snapshot, regex, reader, quarantine) {
+            Err(error) if !quarantine && recoverable(&error) => {
+                rebuild(&path, snapshot, regex, reader, true)
+            }
+            result => result,
+        }
+    })();
+    if let Some(notify) = notify {
+        notify(SearchCacheEvent::Completed {
+            bucket: &snapshot.bucket.name,
+            result: result.as_ref().map(|(_, stats)| stats),
+        });
+    }
+    result
+}
+
+fn run(
+    store: &BucketStore,
+    selected: Option<&str>,
+    query: Option<&str>,
+    limits: CatalogLimits,
+    notify: Option<&SearchCacheObserver>,
+) -> Result<CachedSearch, BucketError> {
+    let _span = tracing::info_span!("catalog_search", refresh = selected.is_some()).entered();
+    tracing::info!("Searching buckets");
+    let regex = compile_query(query)?;
+    let mut records = store.list()?;
+    if let Some(name) = selected {
+        records.retain(|record| record.name.eq_ignore_ascii_case(name));
+        if records.is_empty() {
+            return Err(Error::UnknownBucket {
+                name: name.to_owned(),
+            }
+            .into());
+        }
+    }
+    let repository = store.repository_from_records(&records)?;
+    let mut result = CachedSearch {
+        report: SearchReport {
+            matches: Vec::new(),
+            errors: Vec::new(),
+        },
+        stats: Default::default(),
+        notices: Vec::new(),
+    };
+    let mut budget = Budget::default();
+    let mut reader = Reader::new(limits.max_manifest_bytes);
+    for (bucket, record) in repository.buckets.iter().zip(&records) {
+        let _bucket_span = tracing::debug_span!("catalog_bucket", bucket = %bucket.name).entered();
+        let inventory_started = Instant::now();
+        let files = scan(bucket, limits, &mut budget, false)?;
+        let snapshot = Snapshot::new(bucket, &files, record, store);
+        tracing::debug!(
+            files = files.len(),
+            elapsed_ms = inventory_started.elapsed().as_secs_f64() * 1000.0,
+            "Search inventory ready"
+        );
+        let cache_started = Instant::now();
+        let cached =
+            snapshot.and_then(|snapshot| cached(store, &snapshot, &regex, &mut reader, notify));
+        match cached {
+            Ok((mut report, stats)) => {
+                tracing::debug!(
+                    elapsed_ms = cache_started.elapsed().as_secs_f64() * 1000.0,
+                    parsed = stats.parsed,
+                    reused = stats.reused,
+                    hits = stats.hits,
+                    rebuilds = stats.rebuilds,
+                    "Search index ready"
+                );
+                result.stats.add(stats);
+                result.report.matches.append(&mut report.matches);
+                result.report.errors.append(&mut report.errors);
+            }
+            Err(SearchCacheError::Source(error @ Error::CatalogLimit { .. })) => {
+                return Err(error.into());
+            }
+            Err(error) => {
+                tracing::debug!("Search cache unavailable, scanning metadata");
+                result.notices.push(format!(
+                    "search cache unavailable for {}. Reading metadata directly: {error}",
+                    bucket.name
+                ));
+                for file in files {
+                    let package = file.location.id.to_string();
+                    match search_location(file.location, &regex, &mut reader) {
+                        Ok(Some(found)) => result.report.matches.push(found),
+                        Ok(None) => (),
+                        Err(error @ Error::CatalogLimit { .. }) => return Err(error.into()),
+                        Err(error) => result.report.errors.push(Error::PackageManifest {
+                            package,
+                            source: Box::new(error),
+                        }),
+                    }
+                }
+            }
+        }
+    }
+    tracing::info!(
+        matches = result.report.matches.len(),
+        errors = result.report.errors.len(),
+        "Search complete"
+    );
+    Ok(result)
+}
+
+impl BucketStore {
+    /// Searches derived metadata. Unchanged searches open no recipe files.
+    /// No Git fetch, process or recipe execution occurs. Filesystem inventory
+    /// (size/modified/created time) catches ordinary local edits. It is a cache
+    /// invalidation heuristic, not a cryptographic local-tamper guarantee.
+    pub fn search_cached(
+        &self,
+        query: Option<&str>,
+        limits: CatalogLimits,
+    ) -> Result<CachedSearch, BucketError> {
+        run(self, None, query, limits, None)
+    }
+    /// Reconcile one registered index through the ordinary warm-cache and repair paths.
+    pub fn refresh_search_cache(
+        &self,
+        name: &str,
+        limits: CatalogLimits,
+    ) -> Result<CachedSearch, BucketError> {
+        self.refresh_search_cache_observed(name, limits, None)
+    }
+
+    /// Observe actual reconciliation before its writer work. Warm checks remain silent.
+    pub fn refresh_search_cache_observed(
+        &self,
+        name: &str,
+        limits: CatalogLimits,
+        notify: Option<SearchCacheObserver>,
+    ) -> Result<CachedSearch, BucketError> {
+        run(self, Some(name), None, limits, notify.as_ref())
+    }
+    /// Unregistering a bucket excludes it immediately. Cleanup only touches its
+    /// validated owned cache filename, never the recipe source or quarantine.
+    pub fn remove_search_cache(&self, name: &str) -> Result<(), SearchCacheError> {
+        if !crate::package::valid_component(name) {
+            return Err(SearchCacheError::Invalid("invalid bucket name"));
+        }
+        if !ordinary(self.root(), true)? {
+            return Ok(());
+        }
+        let directory = directory(self, false)?;
+        if !ordinary(&directory, true)? {
+            return Ok(());
+        }
+        let name = name.to_ascii_lowercase();
+        let _guard = lease(&directory.join(format!("{name}.{LOCK_EXTENSION}")), true)?;
+        let path = directory.join(format!("{name}.{DATABASE_EXTENSION}"));
+        if ordinary(&path, false)? {
+            fs::remove_file(&path).map_err(|error| io_error("remove", &path, error))?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn file_changes_during_reconciliation_do_not_quarantine_a_valid_database() {
+        let fixture = tempfile::tempdir().unwrap();
+        let source = fixture.path().join("recipes");
+        fs::create_dir(&source).unwrap();
+        let file = source.join("a.json");
+        fs::write(&file, br#"{"version":"1"}"#).unwrap();
+        let store = BucketStore::new(fixture.path().join("dokan"));
+        store
+            .add("main", BucketSource::Local { path: source })
+            .unwrap();
+        store.search_cached(None, CatalogLimits::default()).unwrap();
+        // Force reconciliation with a known inventory, then mutate the source
+        // after discovery but before reading it. No timing-dependent race.
+        fs::write(&file, br#"{"version":"inventory before the edit"}"#).unwrap();
+        let records = store.list().unwrap();
+        let repository = store.repository_from_records(&records).unwrap();
+        let bucket = &repository.buckets[0];
+        let files = scan(
+            bucket,
+            CatalogLimits::default(),
+            &mut Budget::default(),
+            false,
+        )
+        .unwrap();
+        let snapshot = Snapshot::new(bucket, &files, &records[0], &store).unwrap();
+        let path = store.root().join("cache/search/main.redb");
+        let before = {
+            let database = builder().open_read_only(&path).unwrap();
+            postcard::to_allocvec(&state(&database.begin_read().unwrap()).unwrap().unwrap())
+                .unwrap()
+        };
+        fs::write(
+            &file,
+            br#"{"version":"changed between discovery and read"}"#,
+        )
+        .unwrap();
+        let result = cached(
+            &store,
+            &snapshot,
+            &compile_query(None).unwrap(),
+            &mut Reader::new(1024),
+            None,
+        );
+        assert!(matches!(
+            result,
+            Err(SearchCacheError::SourceChanged { .. })
+        ));
+        let database = builder().open_read_only(&path).unwrap();
+        let after =
+            postcard::to_allocvec(&state(&database.begin_read().unwrap()).unwrap().unwrap())
+                .unwrap();
+        assert_eq!(after, before);
+        assert!(
+            !fs::read_dir(path.parent().unwrap())
+                .unwrap()
+                .filter_map(Result::ok)
+                .any(|entry| entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with(CORRUPT_PREFIX))
+        );
+        drop(database);
+        assert_eq!(
+            store
+                .search_cached(None, CatalogLimits::default())
+                .unwrap()
+                .report
+                .matches[0]
+                .version,
+            "changed between discovery and read"
+        );
+    }
+
+    #[test]
+    fn database_size_guard_is_distinct_from_row_size_and_accepts_the_boundary() {
+        let fixture = tempfile::tempdir().unwrap();
+        let path = fixture.path().join("cache.redb");
+        let file = File::create(&path).unwrap();
+        file.set_len(MAX_ROW_BYTES as u64 + 1).unwrap();
+        assert!(database_file(&path).unwrap());
+        file.set_len(MAX_DATABASE_BYTES).unwrap();
+        assert!(database_file(&path).unwrap());
+        file.set_len(MAX_DATABASE_BYTES + 1).unwrap();
+        assert!(matches!(
+            database_file(&path),
+            Err(SearchCacheError::Limit(_))
+        ));
+    }
+}

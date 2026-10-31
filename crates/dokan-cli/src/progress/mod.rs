@@ -486,6 +486,19 @@ impl Progress {
         }
     }
 
+    /// Update real operation boundaries without replacing the active spinner.
+    pub(crate) fn operation_status(&self, name: &str, status: &str) {
+        if !self.inner.enabled {
+            return;
+        }
+        let rows = self
+            .inner
+            .rows
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        self.update_operation(&rows, &sanitize(name), status);
+    }
+
     /// Pause completed Git work without retaining a ticker while indexing waits.
     fn pause_operation(&self, name: &str, status: &str) {
         let rows = self
@@ -536,6 +549,22 @@ impl Progress {
             &sanitize(name),
             if ok { Ok(()) } else { Err(None) },
         );
+    }
+
+    /// Remove a transient index status without adding a second persistent bucket result.
+    pub(crate) fn discard_operation(&self, name: &str) {
+        let mut rows = self
+            .inner
+            .rows
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let name = sanitize(name);
+        rows.operation_versions.remove(&name);
+        if let Some(bar) = rows.install.remove(&name) {
+            bar.disable_steady_tick();
+            bar.finish_and_clear();
+            self.inner.multi.remove(&bar);
+        }
     }
 
     /// Keep prior completed records in history before starting the next active row.
@@ -933,7 +962,7 @@ impl Progress {
             match row.as_mut() {
                 Some(existing) if phase == BucketPhase::Checkout && !existing.checkout_step => {
                     existing.checkout_step = true;
-                    heading = Some((3, 3, "Checking out bucket"));
+                    heading = Some((3, 4, "Checking out bucket"));
                     // Like install's fetch section, commit the transfer row so its
                     // ✔ line stays under the clone step. The checkout row starts
                     // detached and joins the multi after this event's heading
@@ -969,7 +998,7 @@ impl Progress {
                         && phase != BucketPhase::Connecting =>
                 {
                     existing.phase = phase;
-                    heading = Some((2, 3, "Cloning bucket"));
+                    heading = Some((2, 4, "Cloning bucket"));
                 }
                 Some(existing) if phase > existing.phase => {
                     // Keep the same ticking handle through all transfer stages.
@@ -981,7 +1010,7 @@ impl Progress {
                         BucketPhase::Checkout => (3, "Checking out bucket"),
                         _ => (2, "Cloning bucket"),
                     };
-                    heading = Some((index, 3, label));
+                    heading = Some((index, 4, label));
                     row = Some(BucketRow {
                         bar: self.new_bar(),
                         attached: true,

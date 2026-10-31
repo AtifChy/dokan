@@ -1,8 +1,11 @@
 mod metadata;
+mod persistent;
 
-use std::{collections::BTreeMap, fs, path::PathBuf, sync::atomic::AtomicU64};
+use std::{collections::BTreeMap, fs, path::PathBuf};
 
-use rayon::prelude::*;
+pub use persistent::{
+    CachedSearch, CatalogCacheStats, SearchCacheError, SearchCacheEvent, SearchCacheObserver,
+};
 use regex::{Regex, RegexBuilder};
 use serde::{Deserialize, Serialize};
 
@@ -42,7 +45,7 @@ pub struct SearchMatch {
 #[derive(Debug)]
 pub struct SearchReport {
     pub matches: Vec<SearchMatch>,
-    /// Unreadable/invalid JSON remains visible; installation-schema errors are
+    /// Unreadable/invalid JSON remains visible. Installation-schema errors are
     /// deliberately outside search and do not prevent metadata discovery.
     pub errors: Vec<Error>,
 }
@@ -54,30 +57,29 @@ struct Budget {
     bytes: u64,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Stamp {
+    bytes: u64,
+    modified: Option<u128>,
+    created: Option<u128>,
+}
 struct Located {
     location: PackageLocation,
+    stamp: Stamp,
 }
-
-// #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-// struct Stamp {
-//     bytes: u64,
-//     modified: Option<u128>,
-//     created: Option<u128>,
-// }
-
-// fn stamp(meta: &fs::Metadata) -> Stamp {
-//     let nanos = |time: Result<std::time::SystemTime, std::io::Error>| {
-//         time.ok()?
-//             .duration_since(std::time::UNIX_EPOCH)
-//             .ok()
-//             .map(|value| value.as_nanos())
-//     };
-//     Stamp {
-//         bytes: meta.len(),
-//         modified: nanos(meta.modified()),
-//         created: nanos(meta.created()),
-//     }
-// }
+fn stamp(meta: &fs::Metadata) -> Stamp {
+    let nanos = |time: Result<std::time::SystemTime, std::io::Error>| {
+        time.ok()?
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()
+            .map(|value| value.as_nanos())
+    };
+    Stamp {
+        bytes: meta.len(),
+        modified: nanos(meta.modified()),
+        created: nanos(meta.created()),
+    }
+}
 
 pub(crate) fn is_link(meta: &fs::Metadata) -> bool {
     #[cfg(windows)]
@@ -110,7 +112,7 @@ fn scan(
         });
     }
     let mut pending = vec![(bucket.directory.clone(), 0)];
-    let mut candidates: BTreeMap<String, Vec<PathBuf>> = BTreeMap::new();
+    let mut candidates: BTreeMap<String, Vec<(PathBuf, Stamp)>> = BTreeMap::new();
     while let Some((directory, depth)) = pending.pop() {
         let entries = fs::read_dir(&directory).map_err(|source| Error::ReadBucket {
             path: directory.clone(),
@@ -131,7 +133,7 @@ fn scan(
                 continue;
             }
             let path = entry.path();
-            // Does not follow links; on Windows metadata is already available
+            // Does not follow links. On Windows metadata is already available
             // from directory enumeration, avoiding a separate filesystem call.
             let meta = entry.metadata().map_err(|source| Error::ReadBucket {
                 path: path.clone(),
@@ -174,16 +176,16 @@ fn scan(
             candidates
                 .entry(name.to_ascii_lowercase())
                 .or_default()
-                .push(path);
+                .push((path, stamp(&meta)));
         }
     }
     let mut result = Vec::new();
     for (name, mut paths) in candidates {
-        paths.sort();
+        paths.sort_by(|a, b| a.0.cmp(&b.0));
         // Flat manifests win over nested recipes with the same identity.
         let flat: Vec<_> = paths
             .iter()
-            .filter(|p| p.parent() == Some(bucket.directory.as_path()))
+            .filter(|p| p.0.parent() == Some(bucket.directory.as_path()))
             .collect();
         let selected = if flat.len() == 1 {
             (*flat[0]).clone()
@@ -192,10 +194,11 @@ fn scan(
         } else {
             return Err(Error::AmbiguousManifest {
                 package: format!("{}/{name}", bucket.name),
-                first: paths[0].clone(),
-                second: paths[1].clone(),
+                first: paths[0].0.clone(),
+                second: paths[1].0.clone(),
             });
         };
+        let (selected, stamp) = selected;
         let path = if canonical_paths {
             selected
                 .canonicalize()
@@ -213,6 +216,7 @@ fn scan(
             return Err(Error::ManifestOutsideBucket { path });
         }
         result.push(Located {
+            stamp,
             location: PackageLocation {
                 id: PackageId {
                     bucket: bucket.name.clone(),
@@ -236,64 +240,37 @@ pub(crate) fn bucket_catalog(
 }
 
 impl LocalRepository {
-    /// Case-insensitive Rust regex over qualified names, descriptions and binary
+    /// Case-insensitive Rust regex over qualified names and binary
     /// basenames/aliases in generic and architecture-specific fields. No network,
     /// process execution, full manifest loading or installation validation.
-    /// Only metadata is decoded; unrelated recipe data is skipped.
+    /// Only metadata is decoded. Unrelated recipe data is skipped.
     pub fn search(
         &self,
         query: Option<&str>,
         limits: CatalogLimits,
     ) -> Result<SearchReport, Error> {
-        let _span = tracing::info_span!("catalog_search").entered();
-        tracing::info!("Searching buckets");
         let regex = compile_query(query)?;
-        let mut budget = Budget::default();
-        let mut items = Vec::new();
-        for bucket in &self.buckets {
-            items.extend(scan(bucket, limits, &mut budget, false)?);
-        }
-
-        let bytes_budget = AtomicU64::new(0);
-        let results: Result<Vec<_>, Error> = items
-            .par_iter()
-            .map_init(
-                || metadata::Reader::new(&bytes_budget, limits.max_manifest_bytes),
-                |reader, item| {
-                    let location = item.location.clone();
-                    let package = location.id.to_string();
-                    match search_location(location, &regex, reader) {
-                        Ok(found) => Ok((found, None)),
-                        Err(error @ Error::CatalogLimit { .. }) => Err(error),
-                        Err(error) => Ok((
-                            None,
-                            Some(Error::PackageManifest {
-                                package,
-                                source: Box::new(error),
-                            }),
-                        )),
-                    }
-                },
-            )
-            .collect();
-
         let mut report = SearchReport {
             matches: Vec::new(),
             errors: Vec::new(),
         };
-        for (found, error) in results? {
-            if let Some(m) = found {
-                report.matches.push(m);
-            }
-            if let Some(e) = error {
-                report.errors.push(e);
+        let mut budget = Budget::default();
+        let mut reader = metadata::Reader::new(limits.max_manifest_bytes);
+        for bucket in &self.buckets {
+            for item in scan(bucket, limits, &mut budget, false)? {
+                let location = item.location;
+                let package = location.id.to_string();
+                match search_location(location, &regex, &mut reader) {
+                    Ok(Some(found)) => report.matches.push(found),
+                    Ok(None) => (),
+                    Err(error @ Error::CatalogLimit { .. }) => return Err(error),
+                    Err(error) => report.errors.push(Error::PackageManifest {
+                        package,
+                        source: Box::new(error),
+                    }),
+                }
             }
         }
-        tracing::info!(
-            matches = report.matches.len(),
-            errors = report.errors.len(),
-            "Search complete"
-        );
         Ok(report)
     }
 }

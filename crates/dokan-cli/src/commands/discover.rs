@@ -1,14 +1,15 @@
 use std::{
     ffi::OsStr,
-    io::{self, Write},
+    io::{self, IsTerminal, Write},
     path::{Path, PathBuf},
 };
 
+use console::Style;
 use dokan_core::{CatalogLimits, LoadedManifest};
 
 use crate::{
     cli::{AppArgs, InfoArgs},
-    commands::complete,
+    commands::{complete, warnings},
     error::CliError,
     inspect::render_info,
     root::store,
@@ -19,12 +20,16 @@ pub(crate) fn search(
     query: Option<String>,
     json: bool,
 ) -> Result<(), CliError> {
-    let report = store(root)?
-        .repository()?
-        .search(query.as_deref(), CatalogLimits::default())?;
+    let cached = store(root)?.search_cached(query.as_deref(), CatalogLimits::default())?;
+    warnings(cached.notices)?;
+    let report = cached.report;
     let incomplete = !report.errors.is_empty();
 
     let mut out = io::stdout().lock();
+
+    // Colors follow console's stdout detection, honoring NO_COLOR and CLICOLOR.
+    let colors = io::stdout().is_terminal() && console::colors_enabled();
+
     let output = (|| -> Result<(), CliError> {
         if json {
             let errors: Vec<_> = report.errors.iter().map(ToString::to_string).collect();
@@ -35,21 +40,27 @@ pub(crate) fn search(
         } else if report.matches.is_empty() {
             writeln!(out, "No matching packages in registered buckets.")?;
         } else {
+            let name_style = Style::new().bold().force_styling(colors);
+            let version_style = Style::new().green().force_styling(colors);
+            let dim_style = Style::new().dim().force_styling(colors);
+
             for item in &report.matches {
+                let bins = if item.binaries.is_empty() {
+                    String::new()
+                } else {
+                    format!(" ({})", item.binaries.join(", "))
+                };
+
                 writeln!(
                     out,
                     "{} {}{}",
-                    item.id,
-                    item.version,
-                    if item.binaries.is_empty() {
-                        String::new()
-                    } else {
-                        format!(" ({})", item.binaries.join(", "))
-                    }
+                    name_style.apply_to(&item.id),
+                    version_style.apply_to(&item.version),
+                    dim_style.apply_to(&bins),
                 )?;
 
                 if let Some(description) = &item.description {
-                    writeln!(out, "  {description}")?;
+                    writeln!(out, "  {}", dim_style.apply_to(description))?;
                 }
             }
         }
