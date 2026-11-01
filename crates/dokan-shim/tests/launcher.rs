@@ -35,6 +35,7 @@ fn launcher_preserves_arguments_environment_directory_streams_and_exit_code() {
     let target = root.path().join("target 日本語.exe");
     fs::copy(env::current_exe().unwrap(), &target).unwrap();
     let config = ShimConfig {
+        argument_suffix: None,
         schema_version: 1,
         package: "fixture".into(),
         generation: "fixture".into(),
@@ -103,7 +104,7 @@ fn missing_oversized_or_invalid_configs_fail_cleanly() {
         assert!(String::from_utf8_lossy(&output.stderr).contains("dokan-shim:"));
     }
     for (version, target) in [
-        (2, env::current_exe().unwrap()),
+        (999, root.path().join("never-run.exe")),
         (1, "relative.exe".into()),
         (1, alias.clone()),
         (1, root.path().join("script.cmd")),
@@ -111,6 +112,7 @@ fn missing_oversized_or_invalid_configs_fail_cleanly() {
         fs::write(
             alias.with_extension("shim"),
             serde_json::to_vec(&ShimConfig {
+                argument_suffix: None,
                 schema_version: version,
                 package: "fixture".into(),
                 generation: "fixture".into(),

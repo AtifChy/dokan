@@ -229,7 +229,7 @@ pub(in crate::install) async fn replace(
                     &mut transaction.record,
                     &transaction.base,
                     manifest,
-                    options.shim_launcher.as_deref(),
+                    crate::install::shims::Inputs::from(options),
                 )?;
                 let current = dunce::simplified(&transaction.expose()?).to_owned();
                 let values = session
@@ -241,7 +241,7 @@ pub(in crate::install) async fn replace(
                     &mut transaction.record,
                     &transaction.base,
                     manifest,
-                    options.shim_launcher.as_deref(),
+                    crate::install::shims::Inputs::from(options),
                     options.user_environment.clone(),
                     values,
                 )?;
@@ -326,14 +326,14 @@ pub(in crate::install) async fn replace(
             &mut transaction.record,
             &transaction.base,
             original,
-            options.shim_launcher.as_deref(),
+            crate::install::shims::Inputs::from(options),
         )?;
         // Integration metadata is durable before any native publication, including persistence-only recipes.
         root.prepare_integrations(
             &mut transaction.record,
             &transaction.base,
             original,
-            options.shim_launcher.as_deref(),
+            crate::install::shims::Inputs::from(options),
             options.user_environment.clone(),
             BTreeMap::new(),
         )?;

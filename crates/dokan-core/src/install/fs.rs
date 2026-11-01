@@ -15,8 +15,8 @@ const METADATA_PREFIX: &str = "metadata-";
 const METADATA_SUFFIX: &str = ".tmp";
 const METADATA_RANDOM_LENGTH: usize = 16;
 const MAX_TEMP_ENTRIES: usize = 1024;
-// Allow 20,000 payload nodes plus metadata, 64 shim configs and 64 persisted links.
-const TREE_NODE_LIMIT: usize = 20_256;
+// Allow 20,000 payload nodes plus metadata, 128 command pairs and script wrappers.
+const TREE_NODE_LIMIT: usize = 20_768;
 
 pub(super) fn error(operation: &'static str, path: &Path, source: io::Error) -> StateError {
     StateError::Io {

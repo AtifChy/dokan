@@ -577,3 +577,25 @@ parent/worker memory before increasing concurrency or introducing worker pooling
 - [Process-wrap wrappers and feature selection](https://docs.rs/process-wrap/10.0.1/process_wrap/)
 - [Process-wrap Windows Job Object behavior](https://docs.rs/process-wrap/latest/x86_64-pc-windows-msvc/process_wrap/tokio/struct.JobObject.html)
 - [Process-wrap compiler policy](https://docs.rs/crate/process-wrap/10.0.1)
+
+## Script command wrappers
+
+Manifest `bin` entries support EXE/COM, `.cmd`/`.bat` and `.ps1` targets. Each
+command retains an owned launcher and bounded sidecar. Script commands also own
+`.cmd` and UTF-8-with-BOM `.ps1` wrappers. PowerShell wrappers forward `$input`
+when the caller supplies pipeline input, pass fixed and caller arguments as arrays
+and return `$LASTEXITCODE`. Fixed strings use Windows argument parsing before
+PowerShell literal quoting. Batch wrappers invoke the UTF-16 native launcher,
+which preserves Unicode target paths without changing console codepages.
+
+PowerShell script commands require the explicitly selected `InstallOptions`
+engine. Batch commands use COMSPEC or cmd.exe from the explicit child environment.
+The launcher supplies the legacy cmd.exe prefix/suffix separately from caller
+arguments. Shell invocation still follows that shell's own quoting and CLI exit
+rules, including explicit `exit $LASTEXITCODE` when using PowerShell `-Command`.
+
+Missing bare payload names may resolve through the caller's PATH/PATHEXT. Absolute
+external targets remain references and are never copied, removed or claimed as
+owned files. Their generated wrappers and sidecars are owned. Foreign wrapper
+replacements block uninstall before intent or hooks. Updates verify old ownership,
+remove obsolete wrappers and preserve external files. No conflict backups occur.

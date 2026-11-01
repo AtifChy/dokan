@@ -24,7 +24,7 @@ pub(super) const PAYLOAD_DIR: &str = "payload";
 pub(super) const GENERATIONS_DIR: &str = "generations";
 pub(super) const CURRENT_DIR: &str = "current";
 pub(super) const CURRENT_PREFIX: &str = ".current-";
-const STATE_SCHEMA: u32 = 3;
+const STATE_SCHEMA: u32 = 4;
 pub(super) const RECORD_FILE: &str = "install.json";
 pub(super) const MANIFEST_FILE: &str = "manifest.json";
 const TRANSACTION_PREFIX: &str = "txn-";
@@ -929,15 +929,16 @@ impl InstallStore {
     }
 
     /// Prepare immutable generation metadata and native commands outside the writer lock.
-    pub(super) fn prepare_inner(
+    pub(super) fn prepare_inner<'a>(
         &self,
         stage: StagedPackage,
         manifest: &LoadedManifest,
         source: PathBuf,
         architecture: Architecture,
-        launcher: Option<&Path>,
+        launcher: impl Into<super::shims::Inputs<'a>>,
         defer: bool,
     ) -> Result<Prepared, StateError> {
+        let launcher = launcher.into();
         self.check_layout()?;
         let package = name(manifest.name())?;
         let directory = super::work::Workspace::create(self, true)?;
@@ -1015,14 +1016,15 @@ impl InstallStore {
         })
     }
     /// Prepare native portable metadata without a script phase.
-    pub(super) fn prepare(
+    pub(super) fn prepare<'a>(
         &self,
         stage: StagedPackage,
         manifest: &LoadedManifest,
         source: PathBuf,
         architecture: Architecture,
-        launcher: Option<&Path>,
+        launcher: impl Into<super::shims::Inputs<'a>>,
     ) -> Result<Prepared, StateError> {
+        let launcher = launcher.into();
         self.prepare_inner(stage, manifest, source, architecture, launcher, false)
     }
     /// Keep payload paths stable during scripts and commit native effects only after teardown.
@@ -1102,13 +1104,14 @@ impl InstallStore {
     }
 
     /// Stage command ownership after pre-install so environment expressions can use installed commands.
-    pub(super) fn lifecycle_commands(
+    pub(super) fn lifecycle_commands<'a>(
         &self,
         record: &mut InstalledRecord,
         base: &Path,
         manifest: &LoadedManifest,
-        launcher: Option<&Path>,
+        launcher: impl Into<super::shims::Inputs<'a>>,
     ) -> Result<(), StateError> {
+        let launcher = launcher.into();
         if owned::digest(&owned::bytes(&base.join(MANIFEST_FILE), MANIFEST_LIMIT)?)
             != record.manifest_sha256
         {
@@ -1166,15 +1169,16 @@ impl InstallStore {
         Ok(current)
     }
     /// Record reversible native integration ownership before exposing it to post-install hooks.
-    pub(super) fn prepare_integrations(
+    pub(super) fn prepare_integrations<'a>(
         &self,
         record: &mut InstalledRecord,
         base: &Path,
         manifest: &LoadedManifest,
-        launcher: Option<&Path>,
+        launcher: impl Into<super::shims::Inputs<'a>>,
         environment: Option<super::UserEnvironment>,
         values: BTreeMap<String, String>,
     ) -> Result<(), StateError> {
+        let launcher = launcher.into();
         let payload = base.join(PAYLOAD_DIR);
         owned::tree(&payload, true)?;
         let current = self.apps().join(&record.name).join(CURRENT_DIR);
@@ -1252,7 +1256,7 @@ impl InstallStore {
             record.environment = changes;
             record.environment_target = Some(target);
         }
-        if record.shim_launcher_sha256.is_none() {
+        if record.shims.is_empty() {
             (record.shims, record.shim_launcher_sha256) = super::shims::prepare(
                 base, &payload, &current, &payload, manifest, record, launcher,
             )?;
@@ -1278,15 +1282,16 @@ impl InstallStore {
         Ok(())
     }
 
-    pub(super) fn integrate_lifecycle(
+    pub(super) fn integrate_lifecycle<'a>(
         &self,
         record: &mut InstalledRecord,
         base: &Path,
         manifest: &LoadedManifest,
-        launcher: Option<&Path>,
+        launcher: impl Into<super::shims::Inputs<'a>>,
         environment: Option<super::UserEnvironment>,
         values: BTreeMap<String, String>,
     ) -> Result<(), StateError> {
+        let launcher = launcher.into();
         self.prepare_integrations(record, base, manifest, launcher, environment, values)?;
         let payload = base.join(PAYLOAD_DIR);
         let current = self.apps().join(&record.name).join(CURRENT_DIR);
@@ -1382,15 +1387,16 @@ impl InstallStore {
         Ok(package)
     }
     /// Commit integrations for recipes without a post-install script session.
-    pub(super) fn commit_lifecycle(
+    pub(super) fn commit_lifecycle<'a>(
         &self,
         mut record: InstalledRecord,
         base: &Path,
         manifest: &LoadedManifest,
-        launcher: Option<&Path>,
+        launcher: impl Into<super::shims::Inputs<'a>>,
         environment: Option<super::UserEnvironment>,
         values: BTreeMap<String, String>,
     ) -> Result<InstalledPackage, StateError> {
+        let launcher = launcher.into();
         self.integrate_lifecycle(&mut record, base, manifest, launcher, environment, values)?;
         self.finish_lifecycle(record, base, manifest)
     }
@@ -1555,6 +1561,11 @@ impl InstallStore {
             return Err(StateError::NotInstalled { name: package });
         }
         let installed = self.read_package(&active, &package)?;
+        super::shims::verify_owned(
+            &self.shims(),
+            &installed.record.shims,
+            installed.record.shim_launcher_sha256.as_deref(),
+        )?;
         if let Some(batch) = batch {
             let expected =
                 batch
@@ -1683,6 +1694,11 @@ impl InstallStore {
         }
         let installed = self.read_package(&active, &package)?;
         self.check_dependents(&package)?;
+        super::shims::verify_owned(
+            &self.shims(),
+            &installed.record.shims,
+            installed.record.shim_launcher_sha256.as_deref(),
+        )?;
         let manifest = self.installed_manifest(&installed)?;
         if super::lifecycle::has_uninstall_hooks(&manifest, installed.record.architecture) {
             return Err(StateError::Hooks { name: package });

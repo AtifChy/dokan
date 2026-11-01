@@ -14,4 +14,6 @@ pub struct ShimConfig {
     pub generation: String,
     pub target: PathBuf,
     pub arguments: Option<String>,
+    #[serde(default)]
+    pub argument_suffix: Option<String>,
 }

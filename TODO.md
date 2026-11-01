@@ -91,10 +91,10 @@ work. it is not implied by the parsing checkboxes above.
 | `url`, `hash` | Parsed sources, digests, bounded transfers and checked-only caching | Broader sources/names and CLI transfer execution |
 | `architecture` | Typed branches and inspection fallback | Host detection, explicit selection, emulation/fallback policy |
 | `depends`, `suggest` | Install/update closure execution, installed source/architecture reuse and removal protection. suggestion groups | Hold reconciliation, implicit helpers, suggestion presentation |
-| `bin` | Binary paths, aliases, argument strings | Owned native EXE/COM aliases and fixed arguments implemented. Script/external targets pending |
+| `bin` | Owned native, batch and PowerShell aliases, fixed arguments and external references | Shim management commands and conflict backup/restore |
 | `persist` | File hard links, directory junctions, saved-data precedence, updates and uninstall/purge | Reset |
 | `env_add_path`, `env_set` | User env_set expansion, individually owned PATH entries and conditional registry undo | Global environment integration |
-| `extract_dir`, `extract_to`, `innosetup` | Effective inputs and bounded classic ZIP staging | ZIP64, broader backends and installation wiring |
+| `extract_dir`, `extract_to`, `innosetup` | Native ZIP/ZIP64, tar/streams, 7z, CAB, MSI and Inno staging with archive-indexed slots | Unsupported native variants and external fallback remain explicit boundaries |
 | `installer`, `uninstaller` | File-before-script execution, substitutions, keep, native supervision and retained PowerShell scope | Broader compatibility fixtures |
 | `pre_install`, `post_install`, `pre_uninstall`, `post_uninstall` | Ordered execution with native integrations, stored context and interruption recovery | Native helper dispatch and broader compatibility coverage |
 | `shortcuts`, `psmodule` | CLI user destinations, owned shell-link files and module junctions, per-package PSModulePath entries | Global integration policy |
@@ -309,7 +309,10 @@ work. it is not implied by the parsing checkboxes above.
 - [x] Track native command ownership, reject conflicts and remove only matching command files.
 - [x] Test abrupt exits, partial shim pairs, changed command files and redirected current links.
 - [x] Exercise bucket ZIP install, two native aliases, conflicts, uninstall and offline cache reinstall through the CLI.
-- [ ] Add shim command listing/resolution, conflict backup/restore and script wrapper support.
+- [x] Add owned batch and PowerShell command wrappers with pipeline forwarding, literal fixed arguments, exit codes and `$persist_dir` substitution.
+- [x] Resolve payload, absolute external and caller PATH/PATHEXT targets without adopting external files. Verify wrapper ownership through update and uninstall.
+- [x] Reject incompatible schema-3 installed records without removing data. Schema 4 records wrapper fingerprints and external references.
+- [ ] Add shim command listing/resolution and conflict backup/restore.
 - [x] Implement persistent file/directory mappings, saved-data precedence, backups and uninstall/purge.
 - [x] Expand user env_set in PowerShell scope and apply/remove registry values with conditional ownership undo.
 - [x] Apply/remove user recipe PATH entries with individual ownership, preserving preexisting paths, other packages and later edits.

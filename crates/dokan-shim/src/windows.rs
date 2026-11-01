@@ -68,7 +68,7 @@ pub(super) fn run() -> io::Result<i32> {
         return Err(io::Error::other("shim config exceeds 64 KiB"));
     }
     let config: ShimConfig = serde_json::from_slice(&bytes).map_err(io::Error::other)?;
-    if config.schema_version != 1
+    if !matches!(config.schema_version, 1 | 2)
         || !config.target.is_absolute()
         || config.target == executable
         || !config
@@ -90,6 +90,9 @@ pub(super) fn run() -> io::Result<i32> {
     let arguments = raw_arguments()?;
     if !arguments.is_empty() {
         command.raw_arg(arguments);
+    }
+    if let Some(suffix) = config.argument_suffix.filter(|text| !text.is_empty()) {
+        command.raw_arg(suffix);
     }
     let status = command.status()?;
     Ok(status.code().unwrap_or(1))

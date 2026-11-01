@@ -651,7 +651,7 @@ Only reserved installation namespaces are claimed. The explicit root and validat
 control layout replace the root marker file. Initialization refuses occupied
 apps, shims and persistence namespaces without established control state. Each
 `apps/<name>/generations/<nonce>/` contains payload, one installed `manifest.json`,
-schema-3 ownership/undo records and prepared commands. The manifest contains
+schema-4 ownership/undo records and prepared commands. The manifest contains
 validated hook changes and has one fingerprint in `install.json`. Versions
 remain metadata. Verified current and persistence junctions are the only intentional
 reparse points. Tree traversal skips recorded persistence links only after checking
@@ -711,7 +711,7 @@ installations, and exact nightly versions always refresh uncached and unverified
 Stable/nightly transitions remain unsupported.
 
 Replacement uses schema-1 `state/install/update.json`, independently of the legacy
-schema-3 install/removal journal. Under the operation lease it revalidates the
+schema-4 install/removal journal. Under the operation lease it revalidates the
 entire installed snapshot, dependency generations, current link, commands and
 environment ownership before hooks. Separate old/new sessions use stable paths
 and `$cmd = update`, with old removal hooks/native deactivation/post-uninstall
@@ -757,10 +757,18 @@ the waiting shim while the target receives Ctrl-C/Ctrl-Break. Serde/JSON and
 selected Windows bindings are its normal dependencies. The existing junction
 crate is now also a Windows runtime dependency of the core.
 
-The supported native subset uses only EXE/COM targets inside owned payloads,
-aliases and literal `$dir`/`$original_dir` argument substitution. Script wrappers,
-external targets, conflict backup/restore, automatic persistence of the shim directory and shim
-management commands remain pending. The CLI prints the shim directory PATH hint.
+Commands support owned payload EXE/COM, batch and PowerShell targets, plus
+absolute external references and missing bare payload names resolved through the
+caller's explicit PATH/PATHEXT. External files are referenced, never adopted or
+removed. Fixed arguments substitute literal `$dir`, `$original_dir` and
+`$persist_dir` values. PowerShell wrappers preserve pipeline input and literal
+fixed arguments. Batch wrappers delegate to the Unicode native launcher, which
+uses an explicit PowerShell engine or caller-selected command interpreter.
+Schema-2 sidecars add a command-line suffix for legacy cmd.exe invocation and
+retain native schema-1 launcher compatibility. Schema-4 installed records include
+wrapper fingerprints and external-reference identity. Incompatible development
+records fail without deleting data. Conflict backup/restore, automatic persistence
+of the shim directory and shim management commands remain pending. The CLI prints the shim directory PATH hint.
 Recipe `env_add_path` is implemented independently of that shim-directory hint.
 
 `IntegrationTargets` supplies absolute shortcut and module directories. Missing

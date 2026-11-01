@@ -992,7 +992,7 @@ mod tests {
                     &manifest,
                     root.path().join("source.json"),
                     Architecture::X64,
-                    Some(&launcher),
+                    Some(launcher.as_path()),
                 )
                 .unwrap(),
             )
@@ -1008,13 +1008,18 @@ mod tests {
         )
         .unwrap();
         tx.deactivate().unwrap();
-        root.lifecycle_commands(&mut tx.record, &tx.base, &manifest, Some(&launcher))
-            .unwrap();
+        root.lifecycle_commands(
+            &mut tx.record,
+            &tx.base,
+            &manifest,
+            Some(launcher.as_path()),
+        )
+        .unwrap();
         root.prepare_integrations(
             &mut tx.record,
             &tx.base,
             &manifest,
-            Some(&launcher),
+            Some(launcher.as_path()),
             None,
             Default::default(),
         )

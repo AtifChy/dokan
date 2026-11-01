@@ -669,7 +669,7 @@ impl PortableInstaller {
                             &worker_root.shims(),
                             &loaded,
                             architecture,
-                            options.shim_launcher.as_deref(),
+                            crate::install::shims::Inputs::from(&options),
                             &old.record,
                         )?;
                         if old.record.environment_target.as_ref().is_some_and(|t| {
@@ -687,7 +687,7 @@ impl PortableInstaller {
                             &worker_root.shims(),
                             &loaded,
                             architecture,
-                            options.shim_launcher.as_deref(),
+                            crate::install::shims::Inputs::from(&options),
                         )?;
                     }
                     if plan.downloads.len() > options.staging.max_artifacts {
@@ -1105,7 +1105,7 @@ impl PortableInstaller {
                             &item.loaded,
                             item.source,
                             options.architecture,
-                            options.shim_launcher.as_deref(),
+                            crate::install::shims::Inputs::from(&options),
                         )?;
                         root.contextualize(
                             &mut prepared,

@@ -9,6 +9,7 @@ mod integrations;
 mod lifecycle;
 mod persist;
 mod progress;
+mod shim_wrappers;
 mod shims;
 mod state;
 mod uninstall;

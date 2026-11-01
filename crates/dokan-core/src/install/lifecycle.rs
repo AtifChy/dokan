@@ -416,7 +416,7 @@ pub(super) async fn install(
                     &mut record,
                     &base,
                     manifest,
-                    options.shim_launcher.as_deref(),
+                    crate::install::shims::Inputs::from(options),
                 )?;
                 let current = dunce::simplified(&root.environment_scope(&record)?).to_owned();
                 let environment = session
@@ -427,7 +427,7 @@ pub(super) async fn install(
                     &mut record,
                     &base,
                     manifest,
-                    options.shim_launcher.as_deref(),
+                    crate::install::shims::Inputs::from(options),
                     options.user_environment.clone(),
                     environment,
                 )?;
@@ -491,7 +491,7 @@ pub(super) async fn install(
             record,
             &base,
             original,
-            options.shim_launcher.as_deref(),
+            crate::install::shims::Inputs::from(options),
             options.user_environment.clone(),
             BTreeMap::new(),
         )

@@ -1,5 +1,5 @@
 use std::{
-    collections::HashSet,
+    collections::{BTreeMap, HashSet},
     fs,
     path::{Component, Path, PathBuf},
 };
@@ -27,6 +27,33 @@ pub struct InstalledShim {
     pub target: PathBuf,
     pub arguments: Option<String>,
     pub config_sha256: String,
+    pub external: bool,
+    pub wrappers: BTreeMap<String, String>,
+}
+
+/// Child command discovery uses only environment and engines supplied by the caller.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Inputs<'a> {
+    launcher: Option<&'a Path>,
+    engine: Option<&'a Path>,
+    environment: &'a [(std::ffi::OsString, std::ffi::OsString)],
+}
+impl<'a> From<Option<&'a Path>> for Inputs<'a> {
+    fn from(launcher: Option<&'a Path>) -> Self {
+        Self {
+            launcher,
+            ..Self::default()
+        }
+    }
+}
+impl<'a> From<&'a super::InstallOptions> for Inputs<'a> {
+    fn from(options: &'a super::InstallOptions) -> Self {
+        Self {
+            launcher: options.shim_launcher.as_deref(),
+            engine: options.powershell.as_deref(),
+            environment: &options.environment,
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -58,24 +85,21 @@ pub(super) fn requested(
             || target.components().count() > 32
             || target
                 .components()
-                .any(|part| !matches!(part, Component::Normal(_) | Component::CurDir))
+                .any(|part| matches!(part, Component::ParentDir))
             || entry
                 .path
-                .contains([':', '\0', '"', '<', '>', '|', '*', '?'])
+                .contains(['\0', '"', '<', '>', '|', '*', '?', '\r', '\n'])
+            || (target.has_root() && !target.is_absolute())
+            || (!target.is_absolute() && entry.path.contains(':'))
         {
-            return Err(invalid(
-                &target,
-                "bin target must be a relative path inside the payload",
-            ));
+            return Err(invalid(&target, "bin target is not a supported path"));
         }
-        if !target
-            .extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("exe") || ext.eq_ignore_ascii_case("com"))
-        {
-            return Err(invalid(
-                &target,
-                "only native EXE and COM bin targets are supported",
-            ));
+        if target.extension().is_some_and(|ext| {
+            !["exe", "com", "cmd", "bat", "ps1"]
+                .iter()
+                .any(|known| ext.eq_ignore_ascii_case(known))
+        }) {
+            return Err(invalid(&target, "unsupported bin target extension"));
         }
         let name = entry
             .alias
@@ -90,21 +114,9 @@ pub(super) fn requested(
         if !crate::package::valid_component(&name) || !names.insert(name.clone()) {
             return Err(invalid(&target, "invalid or duplicate bin alias"));
         }
-        if entry
-            .arguments
-            .as_ref()
-            .is_some_and(|args| args.contains("$persist_dir"))
-        {
-            return Err(invalid(
-                &target,
-                "bin persistence substitutions are not implemented",
-            ));
-        }
-        if entry
-            .arguments
-            .as_ref()
-            .is_some_and(|args| args.contains('\0') || args.encode_utf16().count() > 8192)
-        {
+        if entry.arguments.as_ref().is_some_and(|args| {
+            args.contains(['\0', '\r', '\n']) || args.encode_utf16().count() > 8192
+        }) {
             return Err(invalid(
                 &target,
                 "bin arguments exceed their supported size",
@@ -132,7 +144,97 @@ fn target_file(payload: &Path, relative: &Path) -> Result<PathBuf, StateError> {
     Ok(path)
 }
 
-/// Stage one shared launcher and immutable sidecars before recording install intent.
+/// Resolve only caller-selected search paths, never the package manager's process environment.
+fn external(target: &Path, inputs: Inputs<'_>) -> Result<PathBuf, StateError> {
+    let candidates = if target.is_absolute() {
+        vec![target.to_owned()]
+    } else {
+        if target.components().count() != 1 {
+            return Err(invalid(target, "missing relative bin target"));
+        }
+        let path = inputs
+            .environment
+            .iter()
+            .find(|(key, _)| key.eq_ignore_ascii_case("PATH"))
+            .map(|(_, value)| value);
+        let extensions: Vec<_> = inputs
+            .environment
+            .iter()
+            .find(|(key, _)| key.eq_ignore_ascii_case("PATHEXT"))
+            .and_then(|(_, value)| value.to_str())
+            .unwrap_or(".COM;.EXE;.BAT;.CMD;.PS1")
+            .split(';')
+            .map(|value| value.trim().trim_start_matches('.'))
+            .filter(|value| {
+                ["com", "exe", "bat", "cmd", "ps1"]
+                    .iter()
+                    .any(|known| value.eq_ignore_ascii_case(known))
+            })
+            .take(16)
+            .collect();
+        let mut candidates = Vec::new();
+        if let Some(path) = path {
+            for (index, directory) in std::env::split_paths(path).enumerate() {
+                if index >= 128 {
+                    return Err(invalid(
+                        target,
+                        "command search path exceeds 128 directories",
+                    ));
+                }
+                if !directory.is_absolute() {
+                    return Err(invalid(&directory, "command search paths must be absolute"));
+                }
+                if target.extension().is_some() {
+                    candidates.push(directory.join(target));
+                } else {
+                    for extension in &extensions {
+                        candidates.push(directory.join(target).with_extension(extension));
+                    }
+                }
+            }
+        }
+        candidates
+    };
+    for candidate in candidates {
+        match fs::metadata(&candidate) {
+            Ok(meta) if meta.is_file() => return Ok(candidate),
+            Ok(_) => (),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
+            Err(source) => return Err(error("inspect external command", &candidate, source)),
+        }
+    }
+    Err(invalid(
+        target,
+        "external command was not found in the caller search path",
+    ))
+}
+
+/// Resolve a payload first and record external files only as references.
+fn resolve(
+    payload: &Path,
+    target: &Path,
+    inputs: Inputs<'_>,
+) -> Result<(PathBuf, bool), StateError> {
+    if !target.is_absolute() && metadata(&payload.join(target))?.is_some() {
+        target_file(payload, target)?;
+        return Ok((target.to_owned(), false));
+    }
+    Ok((external(target, inputs)?, true))
+}
+
+/// Require an explicit command interpreter for batch payloads without consulting global configuration.
+fn command_interpreter(inputs: Inputs<'_>) -> Result<PathBuf, StateError> {
+    if let Some((_, value)) = inputs
+        .environment
+        .iter()
+        .find(|(key, _)| key.eq_ignore_ascii_case("COMSPEC"))
+    {
+        return external(Path::new(value), inputs);
+    }
+    external(Path::new("cmd.exe"), inputs)
+}
+
+/// Stage a shared launcher, immutable configs and script wrappers before install intent.
 pub(super) fn prepare(
     directory: &Path,
     payload: &Path,
@@ -140,17 +242,18 @@ pub(super) fn prepare(
     original: &Path,
     manifest: &LoadedManifest,
     record: &super::InstalledRecord,
-    launcher: Option<&Path>,
+    inputs: Inputs<'_>,
 ) -> Result<(Vec<InstalledShim>, Option<String>), StateError> {
     let requests = requested(manifest, record.architecture)?;
     if requests.is_empty() {
         return Ok((Vec::new(), None));
     }
     #[cfg(not(windows))]
-    return Err(invalid(directory, "native shims require Windows"));
+    return Err(invalid(directory, "command shims require Windows"));
     #[cfg(windows)]
     {
-        let launcher = launcher
+        let launcher = inputs
+            .launcher
             .ok_or_else(|| invalid(directory, "the native shim launcher was not supplied"))?;
         let bytes = owned::bytes(launcher, LAUNCHER_LIMIT)?;
         if !bytes.starts_with(b"MZ") {
@@ -163,19 +266,116 @@ pub(super) fn prepare(
         owned::ensure_directory(&stage)?;
         owned::write_new(&stage.join(LAUNCHER_FILE), &bytes)?;
         let hash = owned::digest(&bytes);
+        let persist = current
+            .parent()
+            .and_then(Path::parent)
+            .and_then(Path::parent)
+            .ok_or_else(|| invalid(current, "current command path has no installation root"))?
+            .join(crate::layout::PERSIST_DIR)
+            .join(&record.name);
         let mut records = Vec::new();
         for request in requests {
-            target_file(payload, &request.target)?;
-            let arguments = request.arguments.map(|args| {
-                args.replace("$original_dir", &original.to_string_lossy())
-                    .replace("$dir", &current.to_string_lossy())
+            let (target, external) = resolve(payload, &request.target, inputs)?;
+            let absolute = if external {
+                target.clone()
+            } else {
+                current.join(&target)
+            };
+            let script = absolute.extension().is_some_and(|extension| {
+                ["ps1", "cmd", "bat"]
+                    .iter()
+                    .any(|known| extension.eq_ignore_ascii_case(known))
             });
+            let original_arg = if script {
+                dunce::simplified(original)
+            } else {
+                original
+            };
+            let persist_arg = if script {
+                dunce::simplified(&persist)
+            } else {
+                &persist
+            };
+            let current_arg = if script {
+                dunce::simplified(current)
+            } else {
+                current
+            };
+            let arguments = request.arguments.map(|args| {
+                args.replace("$original_dir", &original_arg.to_string_lossy())
+                    .replace("$persist_dir", &persist_arg.to_string_lossy())
+                    .replace("$dir", &current_arg.to_string_lossy())
+            });
+            let mut wrappers = BTreeMap::new();
+            let extension = absolute
+                .extension()
+                .and_then(|extension| extension.to_str())
+                .unwrap_or_default();
+            let (program, prefix, suffix) = if extension.eq_ignore_ascii_case("ps1") {
+                for (extension, bytes) in
+                    super::shim_wrappers::render(&request.name, &absolute, arguments.as_deref())?
+                {
+                    if bytes.len() as u64 > SHIM_CONFIG_LIMIT {
+                        return Err(invalid(&stage, "script command wrapper exceeds 64 KiB"));
+                    }
+                    owned::write_new(&stage.join(format!("{}.{extension}", request.name)), &bytes)?;
+                    wrappers.insert(extension, owned::digest(&bytes));
+                }
+                let engine = inputs
+                    .engine
+                    .filter(|engine| engine.is_absolute())
+                    .ok_or_else(|| {
+                        invalid(
+                            &absolute,
+                            "an explicit PowerShell engine is required for script command wrappers",
+                        )
+                    })?;
+                (
+                    engine.to_owned(),
+                    Some(format!(
+                        "-NoLogo -NoProfile -ExecutionPolicy Bypass -File \"{}\" {}",
+                        dunce::simplified(&absolute).display(),
+                        arguments.as_deref().unwrap_or_default()
+                    )),
+                    None,
+                )
+            } else if ["cmd", "bat"]
+                .iter()
+                .any(|known| extension.eq_ignore_ascii_case(known))
+            {
+                for (extension, bytes) in
+                    super::shim_wrappers::render(&request.name, &absolute, arguments.as_deref())?
+                {
+                    if bytes.len() as u64 > SHIM_CONFIG_LIMIT {
+                        return Err(invalid(&stage, "script command wrapper exceeds 64 KiB"));
+                    }
+                    owned::write_new(&stage.join(format!("{}.{extension}", request.name)), &bytes)?;
+                    wrappers.insert(extension, owned::digest(&bytes));
+                }
+                (
+                    command_interpreter(inputs)?,
+                    Some(format!(
+                        "/d /s /c \"\"{}\" {}",
+                        dunce::simplified(&absolute).display(),
+                        arguments.as_deref().unwrap_or_default()
+                    )),
+                    Some("\"".to_owned()),
+                )
+            } else if ["exe", "com"]
+                .iter()
+                .any(|known| extension.eq_ignore_ascii_case(known))
+            {
+                (absolute, arguments.clone(), None)
+            } else {
+                return Err(invalid(&absolute, "unsupported resolved command extension"));
+            };
             let config = ShimConfig {
-                schema_version: 1,
+                schema_version: 2,
                 package: record.name.clone(),
                 generation: record.generation.clone(),
-                target: current.join(&request.target),
-                arguments: arguments.clone(),
+                target: program,
+                arguments: prefix,
+                argument_suffix: suffix,
             };
             let config_bytes = serde_json::to_vec(&config).map_err(|source| StateError::Json {
                 path: stage.clone(),
@@ -187,9 +387,11 @@ pub(super) fn prepare(
             owned::write_new(&stage.join(format!("{}.shim", request.name)), &config_bytes)?;
             records.push(InstalledShim {
                 name: request.name,
-                target: request.target,
+                target,
                 arguments,
                 config_sha256: owned::digest(&config_bytes),
+                external,
+                wrappers,
             });
         }
         Ok((records, Some(hash)))
@@ -198,7 +400,7 @@ pub(super) fn prepare(
 
 /// Reject conflicts for both files of a command before publishing journal intent.
 fn available(root: &Path, name: &str) -> Result<(), StateError> {
-    for extension in ["exe", "shim"] {
+    for extension in ["exe", "shim", "cmd", "ps1"] {
         let path = root.join(format!("{name}.{extension}"));
         if metadata(&path)?.is_some() {
             return Err(invalid(
@@ -219,14 +421,47 @@ pub(super) fn preflight(root: &Path, records: &[InstalledShim]) -> Result<(), St
     Ok(())
 }
 
+/// Validate known interpreter requirements before any download or lifecycle mutation.
+fn preflight_interpreters(
+    requests: &[RequestedShim],
+    inputs: Inputs<'_>,
+) -> Result<(), StateError> {
+    for request in requests {
+        if request
+            .target
+            .extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("ps1"))
+        {
+            let engine = inputs
+                .engine
+                .filter(|engine| engine.is_absolute())
+                .ok_or_else(|| {
+                    invalid(
+                        &request.target,
+                        "an explicit PowerShell engine is required for script command wrappers",
+                    )
+                })?;
+            external(engine, inputs)?;
+        } else if request.target.extension().is_some_and(|extension| {
+            ["cmd", "bat"]
+                .iter()
+                .any(|known| extension.eq_ignore_ascii_case(known))
+        }) {
+            command_interpreter(inputs)?;
+        }
+    }
+    Ok(())
+}
+
 /// Reject unsupported commands, missing launchers and conflicts before downloading.
 pub(super) fn preflight_manifest(
     root: &Path,
     manifest: &LoadedManifest,
     arch: Architecture,
-    launcher: Option<&Path>,
+    inputs: Inputs<'_>,
 ) -> Result<(), StateError> {
     let requests = requested(manifest, arch)?;
+    preflight_interpreters(&requests, inputs)?;
     if requests.is_empty() {
         return Ok(());
     }
@@ -234,7 +469,8 @@ pub(super) fn preflight_manifest(
     return Err(invalid(root, "native shims require Windows"));
     #[cfg(windows)]
     {
-        let launcher = launcher
+        let launcher = inputs
+            .launcher
             .filter(|path| path.is_absolute())
             .ok_or_else(|| invalid(root, "an absolute native shim launcher path is required"))?;
         let bytes = owned::bytes(launcher, LAUNCHER_LIMIT)?;
@@ -257,13 +493,15 @@ pub(super) fn preflight_update(
     root: &Path,
     manifest: &LoadedManifest,
     arch: Architecture,
-    launcher: Option<&Path>,
+    inputs: Inputs<'_>,
     old: &super::InstalledRecord,
 ) -> Result<(), StateError> {
     verify_owned(root, &old.shims, old.shim_launcher_sha256.as_deref())?;
     let requests = requested(manifest, arch)?;
+    preflight_interpreters(&requests, inputs)?;
     if !requests.is_empty() {
-        let launcher = launcher
+        let launcher = inputs
+            .launcher
             .filter(|p| p.is_absolute())
             .ok_or_else(|| invalid(root, "an absolute native shim launcher path is required"))?;
         if !owned::bytes(launcher, LAUNCHER_LIMIT)?.starts_with(b"MZ") {
@@ -274,7 +512,18 @@ pub(super) fn preflight_update(
         }
     }
     for request in requests {
-        if !old.shims.iter().any(|s| s.name == request.name) {
+        if let Some(previous) = old.shims.iter().find(|shim| shim.name == request.name) {
+            for extension in ["cmd", "ps1"] {
+                if !previous.wrappers.contains_key(extension)
+                    && metadata(&root.join(format!("{}.{extension}", request.name)))?.is_some()
+                {
+                    return Err(invalid(
+                        root,
+                        "foreign script command conflicts with update",
+                    ));
+                }
+            }
+        } else {
             available(root, &request.name)?;
         }
     }
@@ -295,6 +544,18 @@ pub(super) fn verify_owned(
         let hash =
             launcher_hash.ok_or_else(|| invalid(root, "shim launcher fingerprint is missing"))?;
         let exe_exists = matches(&executable, hash, LAUNCHER_LIMIT)?;
+        for (extension, hash) in &record.wrappers {
+            if !matches(
+                &root.join(format!("{}.{extension}", record.name)),
+                hash,
+                SHIM_CONFIG_LIMIT,
+            )? {
+                return Err(invalid(
+                    root,
+                    "installed script command ownership is missing",
+                ));
+            }
+        }
         if !exe_exists || !config_exists {
             return Err(invalid(
                 &executable,
@@ -318,11 +579,23 @@ pub(super) fn validate(records: &[InstalledShim]) -> bool {
                     .config_sha256
                     .bytes()
                     .all(|byte| byte.is_ascii_hexdigit())
-                && !record.target.is_absolute()
-                && record
-                    .target
-                    .components()
-                    .all(|part| matches!(part, Component::Normal(_) | Component::CurDir))
+                && (if record.external {
+                    record.target.is_absolute()
+                } else {
+                    !record.target.has_root()
+                        && record
+                            .target
+                            .components()
+                            .all(|part| matches!(part, Component::Normal(_) | Component::CurDir))
+                })
+                && (record.wrappers.is_empty()
+                    || (record.wrappers.len() == 2
+                        && ["cmd", "ps1"]
+                            .iter()
+                            .all(|extension| record.wrappers.contains_key(*extension))))
+                && record.wrappers.values().all(|hash| {
+                    hash.len() == 64 && hash.bytes().all(|byte| byte.is_ascii_hexdigit())
+                })
         })
 }
 
@@ -372,6 +645,19 @@ pub(super) fn publish(
             fs::hard_link(staged, &executable)
                 .map_err(|source| error("publish native shim", &executable, source))?;
         }
+        for (extension, hash) in &record.wrappers {
+            let destination = root.join(format!("{}.{extension}", record.name));
+            if !matches(&destination, hash, SHIM_CONFIG_LIMIT)? {
+                let staged = generation
+                    .join(SHIMS_DIR)
+                    .join(format!("{}.{extension}", record.name));
+                if !matches(&staged, hash, SHIM_CONFIG_LIMIT)? {
+                    return Err(invalid(&staged, "prepared script command is missing"));
+                }
+                fs::hard_link(&staged, &destination)
+                    .map_err(|source| error("publish script command", &destination, source))?;
+            }
+        }
     }
     Ok(())
 }
@@ -390,6 +676,15 @@ pub(super) fn remove(
         let hash =
             launcher_hash.ok_or_else(|| invalid(root, "shim launcher fingerprint is missing"))?;
         let executable_exists = matches(&executable, hash, LAUNCHER_LIMIT)?;
+        for (extension, hash) in &record.wrappers {
+            let wrapper = root.join(format!("{}.{extension}", record.name));
+            if matches(&wrapper, hash, SHIM_CONFIG_LIMIT)? && !config_exists {
+                return Err(invalid(
+                    &wrapper,
+                    "script command ownership metadata is missing",
+                ));
+            }
+        }
         if executable_exists && !config_exists {
             return Err(invalid(
                 &executable,
@@ -400,6 +695,13 @@ pub(super) fn remove(
     for record in records {
         let config = root.join(format!("{}.shim", record.name));
         let executable = root.join(format!("{}.exe", record.name));
+        for extension in record.wrappers.keys() {
+            let wrapper = root.join(format!("{}.{extension}", record.name));
+            if metadata(&wrapper)?.is_some() {
+                fs::remove_file(&wrapper)
+                    .map_err(|source| error("remove owned script command", &wrapper, source))?;
+            }
+        }
         if metadata(&executable)?.is_some() {
             fs::remove_file(&executable)
                 .map_err(|source| error("remove owned shim", &executable, source))?;
@@ -466,13 +768,9 @@ mod tests {
     fn unsafe_paths_conflicting_names_and_unsupported_arguments_fail_preflight() {
         for bin in [
             json!("../outside.exe"),
-            json!("C:\\outside.exe"),
             json!("/outside.exe"),
-            json!("tool.ps1"),
-            json!("tool.cmd"),
             json!([["tool.exe", "NUL"]]),
             json!([["tool.exe", "same"], ["next.exe", "SAME"]]),
-            json!([["tool.exe", "alias", "$persist_dir/file"]]),
             json!([["tool.exe", "alias", "nul\0argument"]]),
             json!([["tool.exe", "alias", "x".repeat(8193)]]),
             json!(

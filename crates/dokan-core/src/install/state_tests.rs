@@ -280,7 +280,7 @@ fn prepared_commands(root: &InstallStore, name: &str) -> Prepared {
         &loaded,
         PathBuf::from("source.json"),
         Architecture::X64,
-        Some(&launcher),
+        Some(launcher.as_path()),
     )
     .unwrap()
 }
@@ -380,7 +380,9 @@ fn changed_commands_block_removal_before_other_aliases_are_deleted() {
         assert!(root.shims().join("tool.shim").exists());
         assert!(package.prefix.join("tool.exe").exists());
         fs::write(path, saved).unwrap();
-        assert!(root.recover().unwrap());
+        assert!(!root.recover().unwrap());
+        assert_eq!(root.list().unwrap().len(), 1);
+        root.uninstall("tool").unwrap();
         assert!(root.list().unwrap().is_empty());
     }
 }
@@ -605,10 +607,16 @@ fn unknown_record_data_is_read_and_retained_but_future_versions_fail() {
         root.find("tool").unwrap().unwrap().record.extensions["custom"]["data"],
         "preserved"
     );
-    record["schema_version"] = serde_json::json!(999);
-    fs::write(&path, serde_json::to_vec(&record).unwrap()).unwrap();
-    assert!(root.uninstall("tool").is_err());
-    assert!(path.exists());
+    for schema in [3, 999] {
+        record["schema_version"] = serde_json::json!(schema);
+        fs::write(&path, serde_json::to_vec(&record).unwrap()).unwrap();
+        assert!(root.uninstall("tool").is_err());
+        assert!(path.exists());
+        assert_eq!(
+            fs::read(installed.payload.join("tool.exe")).unwrap(),
+            b"portable"
+        );
+    }
 }
 
 #[test]

@@ -61,6 +61,12 @@ process runner and honor `keep`. PowerShell files run in the retained session.
 Arguments support scalar/list forms and literal directory, global and version
 substitutions. Execution boundaries are journaled without automatic replay.
 
+Command integration also supports batch and PowerShell wrappers, absolute
+external targets and caller-selected PATH lookup. Wrappers retain ownership
+fingerprints and external files remain references through update and uninstall.
+Fixed arguments support `$persist_dir` as well as directory substitutions.
+Script commands require the standalone launcher and explicitly supplied engines.
+
 ```powershell
 cargo run -p dokan-cli -- inspect --manifest .\app.json --json
 ```
