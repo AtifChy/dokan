@@ -786,6 +786,11 @@ fn search_disk_benchmark() {
     println!(
         "4096 manifests, direct={direct_elapsed:?}, initial_index={initial_elapsed:?}, reopened_hits={warm_times:?}"
     );
+    let started = Instant::now();
+    let maintenance = store.maintain_search_cache("main", limits).unwrap();
+    println!("Maintenance without matches: {:?}", started.elapsed());
+    assert_eq!(maintenance.stats.hits, 1);
+    assert!(maintenance.errors.is_empty());
     // Idle alone does not guarantee that Windows evicts filesystem cache pages.
     std::thread::sleep(Duration::from_secs(30));
     let started = Instant::now();
@@ -800,4 +805,41 @@ fn search_disk_benchmark() {
         serde_json::to_value(&direct.matches).unwrap()
     );
     println!("Existing index after 30 seconds idle: {idle_elapsed:?}");
+}
+
+/// Maintenance preserves diagnostics through cold, warm and fallback paths.
+#[test]
+fn maintenance_preserves_diagnostics_without_search_results() {
+    let fixture = tempfile::tempdir().unwrap();
+    let (store, source) = local(fixture.path());
+    write(&source.join("broken.json"), "invalid JSON");
+    let cold = store
+        .maintain_search_cache("main", CatalogLimits::default())
+        .unwrap();
+    assert_eq!(cold.stats.parsed, 3);
+    assert_eq!(cold.errors.len(), 1);
+    let warm = store
+        .maintain_search_cache("main", CatalogLimits::default())
+        .unwrap();
+    assert_eq!(warm.stats.hits, 1);
+    assert_eq!(warm.errors[0].to_string(), cold.errors[0].to_string());
+    let search = store.search_cached(None, CatalogLimits::default()).unwrap();
+    assert_eq!(search.report.matches.len(), 2);
+    assert_eq!(
+        search.report.errors[0].to_string(),
+        cold.errors[0].to_string()
+    );
+    fs::write(cache(&store), "corrupt").unwrap();
+    let rebuilt = store
+        .maintain_search_cache("main", CatalogLimits::default())
+        .unwrap();
+    assert_eq!(rebuilt.stats.rebuilds, 1);
+    assert_eq!(rebuilt.errors.len(), 1);
+    store.remove_search_cache("main").unwrap();
+    fs::create_dir(cache(&store)).unwrap();
+    let fallback = store
+        .maintain_search_cache("main", CatalogLimits::default())
+        .unwrap();
+    assert!(!fallback.notices.is_empty());
+    assert_eq!(fallback.errors.len(), 1);
 }

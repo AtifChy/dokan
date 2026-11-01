@@ -18,7 +18,7 @@ use sha2::{Digest, Sha256};
 use super::{
     Budget, CatalogLimits, Located, SearchReport, Stamp, compile_query,
     metadata::{Fields, Reader},
-    scan, search_location,
+    scan,
 };
 use crate::{
     BucketError, BucketRecord, BucketSource, BucketStore, Error, LocalBucket, layout::CACHE_DIR,
@@ -55,6 +55,14 @@ impl CatalogCacheStats {
         self.rebuilds += other.rebuilds;
         self.git_changed_paths += other.git_changed_paths;
     }
+}
+
+/// Outcome of metadata maintenance without materialized package matches.
+#[derive(Debug)]
+pub struct SearchCacheMaintenance {
+    pub stats: CatalogCacheStats,
+    pub notices: Vec<String>,
+    pub errors: Vec<Error>,
 }
 
 #[derive(Debug)]
@@ -388,7 +396,7 @@ fn read_rows(transaction: &ReadTransaction) -> Result<BTreeMap<String, Row>, Sea
 fn query(
     transaction: &ReadTransaction,
     snapshot: &Snapshot<'_>,
-    regex: &Regex,
+    regex: Option<&Regex>,
 ) -> Result<SearchReport, SearchCacheError> {
     let table = match transaction.open_table(ROWS) {
         Ok(table) => table,
@@ -420,7 +428,9 @@ fn query(
                 message,
             }),
             Ok(fields) => {
-                if let Some(found) = fields.into_match(&file.location, regex) {
+                if let Some(found) =
+                    regex.and_then(|regex| fields.into_match(&file.location, regex))
+                {
                     report.matches.push(found);
                 }
             }
@@ -429,7 +439,9 @@ fn query(
     if budget.rows != snapshot.files.len() {
         return Err(SearchCacheError::Invalid("cache row count mismatch"));
     }
-    report.matches.sort_by(|a, b| a.id.name().cmp(b.id.name()));
+    if regex.is_some() {
+        report.matches.sort_by(|a, b| a.id.name().cmp(b.id.name()));
+    }
     Ok(report)
 }
 
@@ -492,7 +504,7 @@ fn parse(file: &Located, reader: &mut Reader) -> Result<Row, SearchCacheError> {
 fn rebuild(
     path: &Path,
     snapshot: &Snapshot<'_>,
-    regex: &Regex,
+    regex: Option<&Regex>,
     reader: &mut Reader,
     quarantine: bool,
 ) -> Result<(SearchReport, CatalogCacheStats), SearchCacheError> {
@@ -533,6 +545,10 @@ fn rebuild(
         git_changed_paths: changed.as_ref().map_or(0, BTreeSet::len),
         ..Default::default()
     };
+    let mut report = SearchReport {
+        matches: Vec::new(),
+        errors: Vec::new(),
+    };
     let mut replacements = Vec::new();
     for (path, file) in &snapshot.files {
         let reusable = previous_rows.get(path).is_some_and(|row| {
@@ -541,16 +557,28 @@ fn rebuild(
                 && row.stamp.modified.is_some()
         }) && !changed.as_ref().is_some_and(|paths| paths.contains(path))
             && !(revision_changed && changed.is_none());
-        if reusable {
+        let parsed;
+        let row = if reusable {
             stats.reused += 1;
+            &previous_rows[path]
         } else {
-            let row = parse(file, reader)?;
+            parsed = parse(file, reader)?;
+            let row = &parsed;
             let encoded = postcard::to_allocvec(&row)?;
             if encoded.len() > MAX_ROW_BYTES {
                 return Err(SearchCacheError::Limit("encoded row bytes"));
             }
             replacements.push((path, encoded));
             stats.parsed += 1;
+            row
+        };
+        if regex.is_none()
+            && let Err(message) = &row.metadata
+        {
+            report.errors.push(Error::CachedSearchDiagnostic {
+                package: file.location.id.to_string(),
+                message: message.clone(),
+            });
         }
     }
     let transaction = database.begin_write().map_err(db)?;
@@ -587,7 +615,11 @@ fn rebuild(
             .map_err(db)?;
     }
     transaction.commit().map_err(db)?;
-    let report = query(&database.begin_read().map_err(db)?, snapshot, regex)?;
+    let report = if regex.is_some() {
+        query(&database.begin_read().map_err(db)?, snapshot, regex)?
+    } else {
+        report
+    };
     Ok((report, stats))
 }
 
@@ -595,7 +627,7 @@ fn rebuild(
 fn cached(
     store: &BucketStore,
     snapshot: &Snapshot<'_>,
-    regex: &Regex,
+    regex: Option<&Regex>,
     reader: &mut Reader,
     notify: Option<&SearchCacheObserver>,
 ) -> Result<(SearchReport, CatalogCacheStats), SearchCacheError> {
@@ -663,10 +695,15 @@ fn run(
     query: Option<&str>,
     limits: CatalogLimits,
     notify: Option<&SearchCacheObserver>,
+    maintenance: bool,
 ) -> Result<CachedSearch, BucketError> {
     let _span = tracing::info_span!("catalog_search", refresh = selected.is_some()).entered();
     tracing::info!("Searching buckets");
-    let regex = compile_query(query)?;
+    let regex = if maintenance {
+        None
+    } else {
+        Some(compile_query(query)?)
+    };
     let mut records = store.list()?;
     if let Some(name) = selected {
         records.retain(|record| record.name.eq_ignore_ascii_case(name));
@@ -699,8 +736,8 @@ fn run(
             "Search inventory ready"
         );
         let cache_started = Instant::now();
-        let cached =
-            snapshot.and_then(|snapshot| cached(store, &snapshot, &regex, &mut reader, notify));
+        let cached = snapshot
+            .and_then(|snapshot| cached(store, &snapshot, regex.as_ref(), &mut reader, notify));
         match cached {
             Ok((mut report, stats)) => {
                 tracing::debug!(
@@ -726,7 +763,11 @@ fn run(
                 ));
                 for file in files {
                     let package = file.location.id.to_string();
-                    match search_location(file.location, &regex, &mut reader) {
+                    match reader.read(&file.location.path).map(|fields| {
+                        regex
+                            .as_ref()
+                            .and_then(|regex| fields.into_match(&file.location, regex))
+                    }) {
                         Ok(Some(found)) => result.report.matches.push(found),
                         Ok(None) => (),
                         Err(error @ Error::CatalogLimit { .. }) => return Err(error.into()),
@@ -757,7 +798,7 @@ impl BucketStore {
         query: Option<&str>,
         limits: CatalogLimits,
     ) -> Result<CachedSearch, BucketError> {
-        run(self, None, query, limits, None)
+        run(self, None, query, limits, None, false)
     }
     /// Reconcile one registered index through the ordinary warm-cache and repair paths.
     pub fn refresh_search_cache(
@@ -775,8 +816,32 @@ impl BucketStore {
         limits: CatalogLimits,
         notify: Option<SearchCacheObserver>,
     ) -> Result<CachedSearch, BucketError> {
-        run(self, Some(name), None, limits, notify.as_ref())
+        run(self, Some(name), None, limits, notify.as_ref(), false)
     }
+    /// Reconcile metadata and diagnostics without allocating package search results.
+    pub fn maintain_search_cache(
+        &self,
+        name: &str,
+        limits: CatalogLimits,
+    ) -> Result<SearchCacheMaintenance, BucketError> {
+        self.maintain_search_cache_observed(name, limits, None)
+    }
+
+    /// Observe actual maintenance while retaining the ordinary repair and fallback paths.
+    pub fn maintain_search_cache_observed(
+        &self,
+        name: &str,
+        limits: CatalogLimits,
+        notify: Option<SearchCacheObserver>,
+    ) -> Result<SearchCacheMaintenance, BucketError> {
+        let result = run(self, Some(name), None, limits, notify.as_ref(), true)?;
+        Ok(SearchCacheMaintenance {
+            stats: result.stats,
+            notices: result.notices,
+            errors: result.report.errors,
+        })
+    }
+
     /// Unregistering a bucket excludes it immediately. Cleanup only touches its
     /// validated owned cache filename, never the recipe source or quarantine.
     pub fn remove_search_cache(&self, name: &str) -> Result<(), SearchCacheError> {
@@ -844,7 +909,7 @@ mod tests {
         let result = cached(
             &store,
             &snapshot,
-            &compile_query(None).unwrap(),
+            Some(&compile_query(None).unwrap()),
             &mut Reader::new(1024),
             None,
         );

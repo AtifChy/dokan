@@ -146,6 +146,11 @@ registration order, including local registrations on all-source updates. The
 optional core `SearchCacheObserver` reports actual reconciliation and its result,
 while warm cache hits emit no events. Cache failures remain qualified warnings.
 
+Index maintenance uses `maintain_search_cache` and its observed variant to return
+statistics, notices and diagnostics without constructing search matches. Existing
+refresh APIs retain their search-report behavior for core callers.
+
+
 Corrupt caches rebuild. unavailable/busy caches warn through returned notices and
 fall back to fresh metadata scans. Source I/O failures abort publication, and a
 source change during indexing preserves the committed cache. The file-stamp

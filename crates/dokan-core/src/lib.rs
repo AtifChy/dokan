@@ -29,7 +29,7 @@ pub use cache::{
 };
 pub use catalog::{
     CachedSearch, CatalogCacheStats, CatalogLimits, SearchCacheError, SearchCacheEvent,
-    SearchCacheObserver, SearchMatch, SearchReport,
+    SearchCacheMaintenance, SearchCacheObserver, SearchMatch, SearchReport,
 };
 pub use digest::{DigestAlgorithm, DigestParseError, ExpectedDigest};
 pub use download::{

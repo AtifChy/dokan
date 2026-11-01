@@ -25,17 +25,11 @@ fn complete(report: Result<(), CliError>, failure: Option<CliError>) -> Result<(
 }
 
 fn refresh_catalog(store: &BucketStore, name: &str) -> Vec<String> {
-    match store.refresh_search_cache(name, CatalogLimits::default()) {
+    match store.maintain_search_cache(name, CatalogLimits::default()) {
         Ok(cached) => cached
             .notices
             .into_iter()
-            .chain(
-                cached
-                    .report
-                    .errors
-                    .into_iter()
-                    .map(|error| error.to_string()),
-            )
+            .chain(cached.errors.into_iter().map(|error| error.to_string()))
             .collect(),
         Err(error) => vec![format!(
             "bucket operation succeeded, but search cache refresh failed: {error}"

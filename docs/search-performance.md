@@ -49,3 +49,11 @@ recurring phase. No manifests were parsed on those calls. First-use index creati
 was slower than one direct scan, so eager indexing after source mutations matters.
 These figures describe this synthetic warm-filesystem run, not a performance
 promise or a controlled reproduction of the reported 3–5 second idle delay.
+
+## Maintenance without matches
+
+The benchmark also calls `maintain_search_cache` on the same existing index.
+On Windows with Rust 1.99.1 on 2026-11-01, that call took 19.1 ms, including
+14.4 ms of inventory work and 3.8 ms of cache work. Same-run ordinary searches
+took 20.4–21.1 ms. This is one warm local sample, not a general speed guarantee.
+Maintenance still validates all rows and returns malformed-manifest diagnostics.

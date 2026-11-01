@@ -159,7 +159,7 @@ pub(super) fn refresh(
         }
         outcome.index = Some(
             store
-                .refresh_search_cache_observed(
+                .maintain_search_cache_observed(
                     &outcome.name,
                     CatalogLimits::default(),
                     Some(observer.clone()),
@@ -167,7 +167,7 @@ pub(super) fn refresh(
                 .map(|cached| IndexReport {
                     stats: cached.stats,
                     notices: cached.notices,
-                    errors: cached.report.errors,
+                    errors: cached.errors,
                 }),
         );
         if let Some(Ok(index)) = &outcome.index {

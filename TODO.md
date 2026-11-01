@@ -174,6 +174,8 @@ work. it is not implied by the parsing checkboxes above.
 - [x] Restore persistent cached search after the direct-scan experiment, preserving CLI styling. Add inventory/index timings and an opt-in release comparison.
 - [ ] Add cache disk quota/age policy and corrupt-database quarantine cleanup.
 
+- [x] Maintain search indexes without materializing package matches, retaining diagnostics, validation and fallback.
+
 ## Internal operation planning
 
 - [x] Build partial typed previews from resolved local sources, dependencies, and explicit architecture.
