@@ -855,3 +855,15 @@ Internal staging checks the exact digest/bypass policy and byte length before
 reusing the proof. Public File-based staging retains its independent digest pass.
 Windows uses read/delete sharing to exclude concurrent writers. Other platforms
 retain the existing stable-input assumption.
+
+## Shared uninstall admission
+
+The batch API retains one installation operation lease across hooks and callbacks.
+Initial recovery and installed-record loading build reverse dependency edges and
+admission generation snapshots. Each target rereads and validates its own current
+record before journaling removal. Successful hook-free removals update edges in
+memory. Hooks and uncertain errors rebuild live dependency metadata under the
+writer lease without replacing the initial generation snapshots. Inventory errors
+block remaining work with shared structured error sources. Ordinary missing or
+required targets do not cause unnecessary full rescans. Removal journals, purge
+boundaries and the standalone single-package paths retain their contracts.

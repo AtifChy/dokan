@@ -926,3 +926,528 @@ async fn dependency_hooks_use_owned_commands_and_environment_and_cannot_change_e
         assert!(removed.exists());
     }
 }
+
+/// Count dependency inventories without a process-global tracing subscriber.
+struct InventoryCount(Arc<std::sync::atomic::AtomicUsize>);
+impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for InventoryCount {
+    fn on_event(&self, event: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
+        struct Visitor<'a>(&'a std::sync::atomic::AtomicUsize);
+        impl tracing::field::Visit for Visitor<'_> {
+            fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+                if field.name() == "message"
+                    && format!("{value:?}").contains("Loaded uninstall dependency inventory")
+                {
+                    self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                }
+            }
+        }
+        event.record(&mut Visitor(&self.0));
+    }
+}
+
+#[tokio::test]
+async fn batch_uninstall_orders_diamond_and_shares_inventory_and_lease() {
+    use tracing_subscriber::prelude::*;
+    let fixture = Fixture::new().await;
+    for (name, dependencies) in [
+        ("shared", Value::Null),
+        ("left", json!("shared")),
+        ("right", json!("shared")),
+        ("app", json!(["left", "right"])),
+    ] {
+        fixture.write("main", name, dependencies);
+    }
+    let mut installer = fixture.installer();
+    assert_eq!(
+        installer
+            .install_requests(
+                &fixture.root,
+                fixture.repository(&["main"]),
+                vec![request("app")],
+                &CancellationToken::new()
+            )
+            .await
+            .unwrap()
+            .failed_requests(),
+        0
+    );
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let observed = seen.clone();
+    let root = fixture.root.clone();
+    installer.set_package_observer(Some(Arc::new(move |event| {
+        if let dokan_core::InstallPackageEvent::Removing { name } = event {
+            assert!(matches!(root.list(), Err(dokan_core::StateError::Busy)));
+            observed.lock().unwrap().push(name.to_owned());
+        }
+    })));
+    let scans = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let subscriber = tracing_subscriber::registry().with(InventoryCount(scans.clone()));
+    let _subscriber = tracing::subscriber::set_default(subscriber);
+    let names = ["shared", "right", "left", "app"].map(str::to_owned);
+    let report = installer
+        .uninstall_many(&fixture.root, &names, false, &CancellationToken::new())
+        .await
+        .unwrap();
+    assert!(report.results.iter().all(|result| result.result.is_ok()));
+    assert_eq!(
+        report
+            .results
+            .iter()
+            .map(|result| result.name.as_str())
+            .collect::<Vec<_>>(),
+        ["shared", "right", "left", "app"]
+    );
+    assert_eq!(*seen.lock().unwrap(), ["app", "right", "left", "shared"]);
+    assert_eq!(scans.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert!(fixture.root.list().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn batch_uninstall_keeps_external_dependents_and_reports_duplicate_and_missing_targets() {
+    let fixture = Fixture::new().await;
+    fixture.write("main", "dependency", Value::Null);
+    fixture.write("main", "keeper", json!("dependency"));
+    fixture.write("main", "independent", Value::Null);
+    let mut installer = fixture.installer();
+    installer
+        .install_requests(
+            &fixture.root,
+            fixture.repository(&["main"]),
+            vec![request("keeper"), request("independent")],
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    let report = installer
+        .uninstall_many(
+            &fixture.root,
+            &["dependency", "DEPENDENCY", "independent", "missing"].map(str::to_owned),
+            false,
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert!(
+        matches!(&report.results[0].result, Err(dokan_core::InstallError::State(dokan_core::StateError::RequiredBy { dependents, .. })) if dependents == &["keeper"])
+    );
+    assert!(matches!(
+        report.results[1].result,
+        Err(dokan_core::InstallError::DuplicateUninstall { .. })
+    ));
+    assert!(report.results[2].result.is_ok());
+    assert!(matches!(
+        report.results[3].result,
+        Err(dokan_core::InstallError::State(
+            dokan_core::StateError::NotInstalled { .. }
+        ))
+    ));
+    assert_eq!(fixture.root.list().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn batch_uninstall_cancellation_preserves_unstarted_dependencies() {
+    let fixture = Fixture::new().await;
+    fixture.write("main", "dependency", Value::Null);
+    fixture.write("main", "app", json!("dependency"));
+    let mut installer = fixture.installer();
+    installer
+        .install_requests(
+            &fixture.root,
+            fixture.repository(&["main"]),
+            vec![request("app")],
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    let cancel = CancellationToken::new();
+    let observed = cancel.clone();
+    installer.set_package_observer(Some(Arc::new(move |event| {
+        if matches!(
+            event,
+            dokan_core::InstallPackageEvent::Removed { name: "app" }
+        ) {
+            observed.cancel();
+        }
+    })));
+    let report = installer
+        .uninstall_many(
+            &fixture.root,
+            &["dependency", "app"].map(str::to_owned),
+            false,
+            &cancel,
+        )
+        .await
+        .unwrap();
+    assert!(matches!(
+        report.results[0].result,
+        Err(dokan_core::InstallError::Cancelled)
+    ));
+    assert!(report.results[1].result.is_ok());
+    assert!(fixture.root.find("dependency").unwrap().is_some());
+}
+
+#[tokio::test]
+async fn empty_and_precancelled_uninstall_batches_do_not_initialize_roots() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("absent");
+    let root = InstallStore::initialize(&path).unwrap();
+    fs::remove_dir_all(&path).unwrap();
+    let installer = PortableInstaller::new(InstallOptions::new(Architecture::X64)).unwrap();
+    assert!(
+        installer
+            .uninstall_many(&root, &[], false, &CancellationToken::new())
+            .await
+            .unwrap()
+            .results
+            .is_empty()
+    );
+    let cancel = CancellationToken::new();
+    cancel.cancel();
+    let report = installer
+        .uninstall_many(&root, &["app".to_owned()], false, &cancel)
+        .await
+        .unwrap();
+    assert!(matches!(
+        report.results[0].result,
+        Err(dokan_core::InstallError::Cancelled)
+    ));
+    assert!(!path.exists());
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn batch_uninstall_hook_failure_keeps_dependency_and_allows_independent_removal() {
+    use tracing_subscriber::prelude::*;
+    let engines: Vec<_> = ["powershell.exe", "pwsh.exe"]
+        .iter()
+        .filter_map(|name| {
+            std::env::split_paths(&std::env::var_os("PATH").unwrap())
+                .map(|path| path.join(name))
+                .find(|path| path.is_absolute() && path.is_file())
+        })
+        .collect();
+    assert!(!engines.is_empty());
+    for engine in engines {
+        let fixture = Fixture::new().await;
+        fixture.write("main", "dependency", Value::Null);
+        fixture.write("main", "app", json!("dependency"));
+        fixture.write("main", "independent", Value::Null);
+        fixture.edit(
+            "main",
+            "app",
+            "pre_uninstall",
+            json!("throw 'expected batch failure'"),
+        );
+        let mut options = InstallOptions::new(Architecture::X64);
+        options.powershell = Some(engine);
+        options.environment = std::env::vars_os().collect();
+        options.downloads.proxy = ProxyPolicy::Disabled;
+        options.cache = dokan_core::CacheMode::Bypass;
+        let mut installer = PortableInstaller::new(options).unwrap();
+        assert_eq!(
+            installer
+                .install_requests(
+                    &fixture.root,
+                    fixture.repository(&["main"]),
+                    vec![request("app"), request("independent")],
+                    &CancellationToken::new()
+                )
+                .await
+                .unwrap()
+                .failed_requests(),
+            0
+        );
+        let scans = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let _subscriber = tracing::subscriber::set_default(
+            tracing_subscriber::registry().with(InventoryCount(scans.clone())),
+        );
+        let report = installer
+            .uninstall_many(
+                &fixture.root,
+                &["dependency", "app", "independent"].map(str::to_owned),
+                true,
+                &CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(matches!(
+            report.results[0].result,
+            Err(dokan_core::InstallError::State(
+                dokan_core::StateError::RequiredBy { .. }
+            ))
+        ));
+        assert!(matches!(
+            report.results[1].result,
+            Err(dokan_core::InstallError::PowerShell(_))
+        ));
+        assert!(report.results[2].result.is_ok());
+        assert!(fixture.root.find("app").unwrap().is_some());
+        assert!(fixture.root.find("dependency").unwrap().is_some());
+        assert!(scans.load(std::sync::atomic::Ordering::SeqCst) >= 2);
+    }
+}
+
+#[tokio::test]
+async fn batch_uninstall_fails_closed_after_inventory_corruption() {
+    let fixture = Fixture::new().await;
+    for name in ["first", "broken", "last"] {
+        fixture.write("main", name, Value::Null);
+    }
+    let mut installer = fixture.installer();
+    installer
+        .install_requests(
+            &fixture.root,
+            fixture.repository(&["main"]),
+            ["first", "broken", "last"]
+                .into_iter()
+                .map(request)
+                .collect(),
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    let broken = fixture
+        .root
+        .find("broken")
+        .unwrap()
+        .unwrap()
+        .payload
+        .parent()
+        .unwrap()
+        .join("install.json");
+    installer.set_package_observer(Some(Arc::new(move |event| {
+        if matches!(
+            event,
+            dokan_core::InstallPackageEvent::Removed { name: "first" }
+        ) {
+            fs::write(&broken, b"invalid record").unwrap();
+        }
+    })));
+    let report = installer
+        .uninstall_many(
+            &fixture.root,
+            &["first", "broken", "last"].map(str::to_owned),
+            false,
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert!(report.results[0].result.is_ok());
+    assert!(report.results[1].result.is_err());
+    assert!(matches!(
+        report.results[2].result,
+        Err(dokan_core::InstallError::UninstallInventory(_))
+    ));
+    assert!(fixture.root.find("last").unwrap().is_some());
+}
+
+#[tokio::test]
+async fn batch_uninstall_revalidates_target_metadata_before_removal() {
+    let fixture = Fixture::new().await;
+    for name in ["changed", "independent"] {
+        fixture.write("main", name, Value::Null);
+    }
+    let mut installer = fixture.installer();
+    installer
+        .install_requests(
+            &fixture.root,
+            fixture.repository(&["main"]),
+            ["changed", "independent"]
+                .into_iter()
+                .map(request)
+                .collect(),
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    let installed = fixture.root.find("changed").unwrap().unwrap();
+    let record = installed.payload.parent().unwrap().join("install.json");
+    let mut modified = installed.record;
+    modified.version = "foreign-version".to_owned();
+    installer.set_package_observer(Some(Arc::new(move |event| {
+        if matches!(
+            event,
+            dokan_core::InstallPackageEvent::Removing { name: "changed" }
+        ) {
+            fs::write(&record, serde_json::to_vec(&modified).unwrap()).unwrap();
+        }
+    })));
+    let report = installer
+        .uninstall_many(
+            &fixture.root,
+            &["changed", "independent"].map(str::to_owned),
+            false,
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert!(report.results[0].result.is_err());
+    assert!(report.results[1].result.is_ok());
+    assert_eq!(
+        fixture
+            .root
+            .find("changed")
+            .unwrap()
+            .unwrap()
+            .record
+            .version,
+        "foreign-version"
+    );
+}
+
+#[tokio::test]
+async fn batch_uninstall_rejects_selected_cycles_without_blocking_disjoint_packages() {
+    let fixture = Fixture::new().await;
+    for name in ["left", "right", "independent"] {
+        fixture.write("main", name, Value::Null);
+    }
+    let mut installer = fixture.installer();
+    installer
+        .install_requests(
+            &fixture.root,
+            fixture.repository(&["main"]),
+            ["left", "right", "independent"]
+                .into_iter()
+                .map(request)
+                .collect(),
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    // Deliberately construct structurally valid cyclic control data in the owned fixture.
+    for (name, dependency) in [("left", "right"), ("right", "left")] {
+        let installed = fixture.root.find(name).unwrap().unwrap();
+        let generation = installed.payload.parent().unwrap();
+        let mut manifest: Value =
+            serde_json::from_slice(&fs::read(generation.join("manifest.json")).unwrap()).unwrap();
+        manifest["depends"] = json!(dependency);
+        let bytes = serde_json::to_vec(&manifest).unwrap();
+        fs::write(generation.join("manifest.json"), &bytes).unwrap();
+        let mut record = installed.record;
+        record.manifest_sha256 = hex::encode(Sha256::digest(&bytes));
+        record.dependencies =
+            serde_json::from_value(json!([{"bucket":"main", "name":dependency}])).unwrap();
+        fs::write(
+            generation.join("install.json"),
+            serde_json::to_vec(&record).unwrap(),
+        )
+        .unwrap();
+    }
+    let report = installer
+        .uninstall_many(
+            &fixture.root,
+            &["left", "right", "independent"].map(str::to_owned),
+            false,
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert!(report.results[0].result.is_err());
+    assert!(report.results[1].result.is_err());
+    assert!(report.results[2].result.is_ok());
+    assert_eq!(fixture.root.list().unwrap().len(), 2);
+}
+
+/// Measure completed removals after fixture installation, excluding network/setup time.
+#[tokio::test]
+#[ignore = "local release batch uninstall benchmark"]
+async fn batch_uninstall_benchmark() {
+    for batch in [false, true] {
+        let fixture = Fixture::new().await;
+        let names: Vec<_> = (0..64).map(|index| format!("app{index:03}")).collect();
+        for name in &names {
+            fixture.write("main", name, Value::Null);
+        }
+        let mut installer = fixture.installer();
+        let installed = installer
+            .install_requests(
+                &fixture.root,
+                fixture.repository(&["main"]),
+                names.iter().map(|name| request(name)).collect(),
+                &CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(installed.failed_requests(), 0);
+        let started = std::time::Instant::now();
+        if batch {
+            let report = installer
+                .uninstall_many(&fixture.root, &names, false, &CancellationToken::new())
+                .await
+                .unwrap();
+            assert!(report.results.iter().all(|result| result.result.is_ok()));
+        } else {
+            for name in &names {
+                installer
+                    .uninstall(&fixture.root, name, false, &CancellationToken::new())
+                    .await
+                    .unwrap();
+            }
+        }
+        println!(
+            "packages=64, batch={batch}, elapsed={:?}",
+            started.elapsed()
+        );
+        assert!(fixture.root.list().unwrap().is_empty());
+    }
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn batch_uninstall_does_not_reopen_unrelated_records_between_hook_free_removals() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let fixture = Fixture::new().await;
+    for name in ["first", "second", "unrelated"] {
+        fixture.write("main", name, Value::Null);
+    }
+    let mut installer = fixture.installer();
+    installer
+        .install_requests(
+            &fixture.root,
+            fixture.repository(&["main"]),
+            ["first", "second", "unrelated"]
+                .into_iter()
+                .map(request)
+                .collect(),
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    let path = fixture
+        .root
+        .find("unrelated")
+        .unwrap()
+        .unwrap()
+        .payload
+        .parent()
+        .unwrap()
+        .join("manifest.json");
+    let locked = Arc::new(Mutex::new(None));
+    let owner = locked.clone();
+    installer.set_package_observer(Some(Arc::new(move |event| {
+        if matches!(
+            event,
+            dokan_core::InstallPackageEvent::Removed { name: "first" }
+        ) {
+            *owner.lock().unwrap() = Some(
+                fs::File::options()
+                    .read(true)
+                    .share_mode(0)
+                    .open(&path)
+                    .unwrap(),
+            );
+        }
+    })));
+    let report = installer
+        .uninstall_many(
+            &fixture.root,
+            &["first", "second"].map(str::to_owned),
+            false,
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert!(report.results.iter().all(|result| result.result.is_ok()));
+    drop(locked.lock().unwrap().take());
+    assert!(fixture.root.find("unrelated").unwrap().is_some());
+}

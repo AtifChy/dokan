@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs::{self, File, TryLockError},
     path::{Path, PathBuf},
 };
@@ -1451,7 +1451,7 @@ impl InstallStore {
                 source: Box::new(source),
             })
     }
-    /// Capture verified removal input and journal script preparation under an operation lease.
+    /// Capture verified removal input while retaining the ordinary single-operation lease.
     pub(super) fn begin_uninstall(
         &self,
         package: &str,
@@ -1460,13 +1460,104 @@ impl InstallStore {
         self.check_layout()?;
         let _writer = self.lock()?;
         self.recover_locked()?;
+        let (installed, manifest) = self.begin_uninstall_admitted(package, None)?;
+        Ok((operation, installed, manifest))
+    }
+
+    /// Recover and inventory installed dependencies once under the batch operation lease.
+    pub(super) fn begin_uninstall_batch(&self) -> Result<RemovalBatch, StateError> {
+        let operation = self.operation_lock()?;
+        self.check_layout()?;
+        let _writer = self.lock()?;
+        owned::recover_metadata(&self.work())?;
+        self.recover_locked()?;
+        let packages = self.list_locked()?;
+        let generations = packages
+            .iter()
+            .map(|package| {
+                (
+                    package.record.name.clone(),
+                    package.record.generation.clone(),
+                )
+            })
+            .collect();
+        let mut batch = RemovalBatch {
+            _operation: operation,
+            packages: BTreeMap::new(),
+            dependents: BTreeMap::new(),
+            generations,
+        };
+        batch.replace(packages);
+        Ok(batch)
+    }
+
+    /// Refresh dependency metadata after hooks or an uncertain removal outcome.
+    pub(super) fn refresh_uninstall_batch(
+        &self,
+        batch: &mut RemovalBatch,
+    ) -> Result<(), StateError> {
+        let _writer = self.lock()?;
+        self.recover_locked()?;
+        batch.replace(self.list_locked()?);
+        Ok(())
+    }
+
+    /// Validate the current target while the batch retains its operation lease.
+    pub(super) fn begin_uninstall_in_batch(
+        &self,
+        package: &str,
+        batch: &RemovalBatch,
+    ) -> Result<(InstalledPackage, LoadedManifest), StateError> {
+        self.check_layout()?;
+        let _writer = self.lock()?;
+        self.begin_uninstall_admitted(package, Some(batch))
+    }
+
+    /// Share ownership checks and journal preparation without reacquiring the operation lease.
+    fn begin_uninstall_admitted(
+        &self,
+        package: &str,
+        batch: Option<&RemovalBatch>,
+    ) -> Result<(InstalledPackage, LoadedManifest), StateError> {
         let package = name(package)?;
         let active = self.apps().join(&package);
         if metadata(&active)?.is_none() {
             return Err(StateError::NotInstalled { name: package });
         }
         let installed = self.read_package(&active, &package)?;
-        self.check_dependents(&package)?;
+        if let Some(batch) = batch {
+            let expected =
+                batch
+                    .generations
+                    .get(&package)
+                    .ok_or_else(|| StateError::NotInstalled {
+                        name: package.clone(),
+                    })?;
+            if installed.record.generation != *expected
+                || batch
+                    .packages
+                    .get(&package)
+                    .is_none_or(|previous| previous.record != installed.record)
+            {
+                return Err(invalid(
+                    &active,
+                    "installed generation changed during uninstall batch",
+                ));
+            }
+            let dependents = batch
+                .dependents
+                .get(&package)
+                .map(|names| names.iter().cloned().collect::<Vec<_>>())
+                .unwrap_or_default();
+            if !dependents.is_empty() {
+                return Err(StateError::RequiredBy {
+                    name: package,
+                    dependents,
+                });
+            }
+        } else {
+            self.check_dependents(&package)?;
+        }
         let manifest = self.installed_manifest(&installed)?;
         tracing::info!(package = %package, "Removing package");
         let links = super::persist::links(
@@ -1483,7 +1574,7 @@ impl InstallStore {
             purge: false,
         };
         owned::publish_json(&self.journal(), &journal, &self.work())?;
-        Ok((operation, installed, manifest))
+        Ok((installed, manifest))
     }
     /// Remove native state while retaining an explicit post-uninstall boundary and saved data.
     pub(super) fn remove_for_hooks(&self, record: &InstalledRecord) -> Result<(), StateError> {
@@ -1584,6 +1675,45 @@ impl InstallStore {
         self.settle(&journal, checkpoint)?;
         tracing::info!("Package removed");
         Ok(())
+    }
+}
+
+/// One operation lease and validated dependency inventory for an uninstall batch.
+pub(super) struct RemovalBatch {
+    _operation: File,
+    pub(super) packages: BTreeMap<String, InstalledPackage>,
+    pub(super) dependents: BTreeMap<String, BTreeSet<String>>,
+    generations: BTreeMap<String, String>,
+}
+impl RemovalBatch {
+    /// Replace only live dependency metadata, retaining initial generation admission snapshots.
+    fn replace(&mut self, packages: Vec<InstalledPackage>) {
+        tracing::debug!(
+            packages = packages.len(),
+            "Loaded uninstall dependency inventory"
+        );
+        self.dependents.clear();
+        self.packages.clear();
+        for package in packages {
+            for dependency in &package.record.dependencies {
+                self.dependents
+                    .entry(dependency.name().to_owned())
+                    .or_default()
+                    .insert(package.record.name.clone());
+            }
+            self.packages.insert(package.record.name.clone(), package);
+        }
+    }
+    /// Remove committed edges without rereading unrelated installed records.
+    pub(super) fn forget(&mut self, name: &str) {
+        if let Some(package) = self.packages.remove(name) {
+            for dependency in package.record.dependencies {
+                if let Some(names) = self.dependents.get_mut(dependency.name()) {
+                    names.remove(name);
+                }
+            }
+        }
+        self.dependents.remove(name);
     }
 }
 

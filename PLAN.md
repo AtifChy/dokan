@@ -311,3 +311,8 @@ throughput claims have measurements on representative Windows systems.
 
 These are implementation decisions to resolve with evidence, not automatic
 requirements to pause for permission. Follow the user's current instructions.
+
+Batch uninstall now shares dependency admission under one operation lease, uses
+dependents-first execution and rebuilds metadata after hooks or uncertain failures.
+Core callers receive per-request outcomes in argument order. CLI uninstall uses
+the batch API, and single-package APIs remain available.

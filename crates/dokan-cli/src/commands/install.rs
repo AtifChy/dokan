@@ -402,19 +402,40 @@ pub(crate) fn uninstall(
             }
         });
         tokio::task::yield_now().await;
+        let parsed: Vec<_> = args
+            .apps
+            .into_iter()
+            .map(|app| {
+                let name = text(&app).map(str::to_owned);
+                (app, name)
+            })
+            .collect();
+        let targets: Vec<_> = parsed
+            .iter()
+            .filter_map(|(_, name)| name.as_ref().ok().cloned())
+            .collect();
+        let batch = executor
+            .uninstall_many(&root, &targets, args.purge, &cancel)
+            .await;
+        signal.abort();
+        let _ = signal.await;
+        let mut entries = batch?.results.into_iter();
         let mut outcomes = Vec::new();
-        for app in args.apps {
-            let result = match text(&app) {
-                Ok(name) => executor
-                    .uninstall(&root, name, args.purge, &cancel)
-                    .await
+        for (app, parsed) in parsed {
+            let result = match parsed {
+                Ok(_) => entries
+                    .next()
+                    .ok_or_else(|| {
+                        CliError::from(dokan_core::InstallError::InputState(
+                            "missing uninstall outcome",
+                        ))
+                    })?
+                    .result
                     .map_err(CliError::from),
                 Err(error) => Err(error),
             };
             outcomes.push((app, result));
         }
-        signal.abort();
-        let _ = signal.await;
         Ok::<_, CliError>(outcomes)
     })?;
 
@@ -429,7 +450,13 @@ pub(crate) fn uninstall(
     let report = (|| -> io::Result<()> {
         for (app, result) in outcomes {
             if progress.enabled() {
-                if !progress.was_reported(Path::new(&app))
+                if (!progress.was_reported(Path::new(&app))
+                    || matches!(
+                        &result,
+                        Err(CliError::Install(
+                            dokan_core::InstallError::DuplicateUninstall { .. }
+                        ))
+                    ))
                     && let Err(error) = result
                 {
                     progress.error(&format!("error: {}: {error}", app.display()));

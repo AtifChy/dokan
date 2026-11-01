@@ -178,6 +178,8 @@ work. it is not implied by the parsing checkboxes above.
 
 - [x] Retain owned verified artifact handles through publication and staging, move same-filesystem downloads into cache and verify cross-filesystem fallback copies. Preserve independent public API verification.
 
+- [x] Share uninstall dependency inventory and operation lease across batches, remove selected dependents first, preserve per-request diagnostics and refresh admission after hooks or uncertain failures.
+
 ## Internal operation planning
 
 - [x] Build partial typed previews from resolved local sources, dependencies, and explicit architecture.
@@ -411,7 +413,7 @@ implemented, while release-discovery execution is not an installation prerequisi
 - [x] Streaming vectors, chunk boundaries, mismatch, read failure, bypass, and size-limit regressions.
 - [x] Workspace strict Clippy and formatting passed on 2026-10-26.
 - [x] Concurrent transfer limits, fairness, redirects, local failures, retention, and temporary ownership regressions.
-- [x] Most recent active workspace test run: 517 passing tests on Windows with Rust 1.99.1, 2026-11-01. Includes in-place Git refresh, registry repair, legacy journal recovery and core/CLI lifecycle coverage. Workspace strict Clippy, formatting and Rust 1.90.0 all-target checks pass.
+- [x] Most recent active validation: 533 workspace tests pass on Windows with Rust 1.99.1, plus the added locked-manifest batch regression, 2026-11-01. Formatting, strict Clippy and Rust 1.90.0 all-target checks pass. Includes owned artifacts, dependency-aware uninstall, cache maintenance, lifecycle and recovery coverage.
 - [x] Apply CLI discovery/portable workflows and keep future CLI additions guide-based.
 - [x] Apply dependency-aware installation to the active CLI with unique dependency rows, reuse reporting, accurate new-install counts and per-request failure status.
 - [x] Test chains/diamonds, source conflicts, cycles, limits, retained dependency reuse, cancellation, offline caches, child PATH/environment, hook mutation rejection, removal protection and generation/crash recovery.

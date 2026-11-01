@@ -748,3 +748,15 @@ platforms retain the private-directory and stable-input requirement.
 
 See [owned artifact measurements](docs/artifact-ownership-performance.md) for the
 copy/verification accounting and the local publication benchmark.
+
+`PortableInstaller::uninstall_many` shares one operation lease and validated
+dependency inventory across a removal batch. Selected dependents are removed
+before their dependencies. Argument order breaks ties among ready targets.
+Unselected dependents still block removal, failed dependents remain blockers and
+independent work continues. Reports retain request order, and duplicate canonical
+targets receive explicit errors. Hooks and uncertain failures refresh the inventory.
+Observers run while the batch holds its operation lease. The CLI uses this batch
+API, while existing single-package APIs keep their behavior.
+
+See [batch uninstall measurements](docs/batch-uninstall-performance.md) for the
+local single-call/batch comparison and dependency-inventory behavior.

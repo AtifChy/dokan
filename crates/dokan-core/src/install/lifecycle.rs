@@ -509,12 +509,34 @@ pub(super) async fn uninstall(
     cancel: &CancellationToken,
     observer: Option<&crate::InstallPackageObserver>,
 ) -> Result<Option<crate::ProcessOutput>, InstallError> {
+    uninstall_in_batch(root, package, purge, options, cancel, observer, None).await
+}
+
+/// Use an existing batch lease and report whether hooks require an inventory refresh.
+pub(super) async fn uninstall_in_batch(
+    root: &InstallStore,
+    package: &str,
+    purge: bool,
+    options: &mut InstallOptions,
+    cancel: &CancellationToken,
+    observer: Option<&crate::InstallPackageObserver>,
+    batch: Option<(&super::state::RemovalBatch, &mut bool)>,
+) -> Result<Option<crate::ProcessOutput>, InstallError> {
     #[cfg(not(windows))]
     let _ = observer;
     if cancel.is_cancelled() {
         return Err(InstallError::Cancelled);
     }
-    let (_lease, installed, original) = root.begin_uninstall(package)?;
+    let (_lease, installed, original) = if let Some((batch, _)) = batch.as_ref() {
+        let (installed, original) = root.begin_uninstall_in_batch(package, batch)?;
+        (None, installed, original)
+    } else {
+        let (lease, installed, original) = root.begin_uninstall(package)?;
+        (Some(lease), installed, original)
+    };
+    if let Some((_, hooks)) = batch {
+        *hooks = has_uninstall_hooks(&original, installed.record.architecture);
+    }
     options.architecture = installed.record.architecture;
     let result = async {
         #[cfg(windows)]

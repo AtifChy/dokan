@@ -230,13 +230,28 @@ async fn cli_installs_dependency_graphs_reuses_existing_packages_and_protects_re
             .count(),
         1
     );
+    let removed = cli(&[
+        "--root".as_ref(),
+        root.as_os_str(),
+        "uninstall".as_ref(),
+        "shared".as_ref(),
+        "good".as_ref(),
+        "right".as_ref(),
+        "left".as_ref(),
+        "addon".as_ref(),
+        "app".as_ref(),
+        "SHARED".as_ref(),
+    ]);
+    assert!(!removed.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&removed.stderr)
+            .matches("duplicate uninstall target")
+            .count(),
+        1
+    );
     for name in ["app", "left", "right", "addon", "shared", "good"] {
-        success(cli(&[
-            "--root".as_ref(),
-            root.as_os_str(),
-            "uninstall".as_ref(),
-            name.as_ref(),
-        ]));
+        assert!(String::from_utf8_lossy(&removed.stdout).contains(&format!("Uninstalled {name}")));
+        assert!(!root.join("apps").join(name).exists());
     }
 }
 

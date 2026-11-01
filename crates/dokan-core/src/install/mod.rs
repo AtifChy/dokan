@@ -11,6 +11,7 @@ mod persist;
 mod progress;
 mod shims;
 mod state;
+mod uninstall;
 mod update;
 mod work;
 
@@ -26,6 +27,7 @@ pub use progress::{
 };
 pub use shims::{InstalledShim, SHIM_CONFIG_LIMIT, SHIM_LAUNCHER_FILE, ShimConfig};
 pub use state::{InstallStore, InstalledPackage, InstalledRecord};
+pub use uninstall::{UninstallBatchReport, UninstallPackageResult};
 pub use update::{
     UpdateBatchReport, UpdateOptions, UpdatePackageOutcome, UpdatePackageResult, UpdateRequest,
     UpdateSkipReason,

@@ -65,6 +65,10 @@ pub enum InstallError {
     UnsupportedFeatures { fields: Vec<String> },
     #[error("duplicate installation name '{name}' in this batch")]
     Duplicate { name: String },
+    #[error("duplicate uninstall target '{name}'")]
+    DuplicateUninstall { name: String },
+    #[error("{0}")]
+    UninstallInventory(#[source] std::sync::Arc<StateError>),
     #[error("invalid install options: {reason}")]
     Options { reason: &'static str },
     #[error("download setup failed: {0}")]
@@ -324,6 +328,25 @@ impl PortableInstaller {
         if let Some(observer) = &self.phase_observer {
             observer(phase);
         }
+    }
+
+    /// Remove selected dependents first while sharing one validated dependency inventory.
+    pub async fn uninstall_many(
+        &self,
+        root: &InstallStore,
+        packages: &[String],
+        purge: bool,
+        cancel: &CancellationToken,
+    ) -> Result<super::UninstallBatchReport, InstallError> {
+        super::uninstall::run(
+            self.options.clone(),
+            self.package_observer.clone(),
+            root,
+            packages,
+            purge,
+            cancel,
+        )
+        .await
     }
 
     /// Execute removal hooks on a bounded awaited worker, then journal native removal and purge.
