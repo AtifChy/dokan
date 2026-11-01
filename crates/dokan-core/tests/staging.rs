@@ -58,6 +58,215 @@ fn clean(parent: &Path) {
     assert_eq!(fs::read_dir(parent).unwrap().count(), 0);
 }
 
+/// Build a cabinet in memory using only deterministic synthetic member bytes.
+fn cabinet_bytes(entries: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut builder = cab::CabinetBuilder::new();
+    let folder = builder.add_folder(cab::CompressionType::MsZip);
+    for (name, _) in entries {
+        folder.add_file(*name);
+    }
+    let mut writer = builder.build(Cursor::new(Vec::new())).unwrap();
+    while let Some(mut member) = writer.next_file().unwrap() {
+        let (_, bytes) = entries
+            .iter()
+            .find(|(name, _)| *name == member.file_name())
+            .unwrap();
+        member.write_all(bytes).unwrap();
+    }
+    writer.finish().unwrap().into_inner()
+}
+
+/// Construct the minimal declarative tables needed to recover a portable MSI source tree.
+fn msi_bytes(cabinet: Option<&str>, embedded: Option<&[u8]>, default_dir: &str) -> Vec<u8> {
+    use msi::{Column, Insert, Package, PackageType, Value};
+    let mut package = Package::create(PackageType::Installer, Cursor::new(Vec::new())).unwrap();
+    for (name, columns) in [
+        (
+            "Directory",
+            vec![
+                Column::build("Directory").primary_key().string(72),
+                Column::build("Directory_Parent").nullable().string(72),
+                Column::build("DefaultDir").string(255),
+            ],
+        ),
+        (
+            "Component",
+            vec![
+                Column::build("Component").primary_key().string(72),
+                Column::build("Directory_").string(72),
+            ],
+        ),
+        (
+            "File",
+            vec![
+                Column::build("File").primary_key().string(72),
+                Column::build("Component_").string(72),
+                Column::build("FileName").string(255),
+                Column::build("FileSize").int32(),
+                Column::build("Sequence").int32(),
+            ],
+        ),
+        (
+            "Media",
+            vec![
+                Column::build("DiskId").primary_key().int16(),
+                Column::build("LastSequence").int32(),
+                Column::build("Cabinet").nullable().string(255),
+            ],
+        ),
+    ] {
+        package.create_table(name, columns).unwrap();
+    }
+    package
+        .insert_rows(
+            Insert::into("Directory")
+                .row(vec![
+                    Value::from("TARGETDIR"),
+                    Value::Null,
+                    Value::from("SourceDir"),
+                ])
+                .row(vec![
+                    Value::from("APP"),
+                    Value::from("TARGETDIR"),
+                    Value::from(default_dir),
+                ]),
+        )
+        .unwrap();
+    package
+        .insert_rows(Insert::into("Component").row(vec![Value::from("C"), Value::from("APP")]))
+        .unwrap();
+    package
+        .insert_rows(Insert::into("File").row(vec![
+            Value::from("payload1"),
+            Value::from("C"),
+            Value::from("TOOL.EXE|tool.exe"),
+            Value::from(7),
+            Value::from(1),
+        ]))
+        .unwrap();
+    package
+        .insert_rows(Insert::into("Media").row(vec![
+            Value::from(1),
+            Value::from(1),
+            cabinet.map_or(Value::Null, Value::from),
+        ]))
+        .unwrap();
+    if let Some(bytes) = embedded {
+        package
+            .write_stream("payload.cab")
+            .unwrap()
+            .write_all(bytes)
+            .unwrap();
+    }
+    package.into_inner().unwrap().into_inner()
+}
+
+#[test]
+fn native_cabinet_and_msi_reconstruct_payloads_without_running_installers() {
+    let parent = tempfile::tempdir().unwrap();
+    let cab = cabinet_bytes(&[("payload1", b"payload")]);
+    let stage = run(
+        document(&["app.cab"]),
+        std::slice::from_ref(&cab),
+        parent.path(),
+        StagingLimits::default(),
+        &CancellationToken::new(),
+    )
+    .unwrap();
+    assert_eq!(fs::read(stage.path().join("payload1")).unwrap(), b"payload");
+    drop(stage);
+    let msi = msi_bytes(Some("#payload.cab"), Some(&cab), "Target:Source");
+    let stage = run(
+        document(&["app.msi"]),
+        &[msi],
+        parent.path(),
+        StagingLimits::default(),
+        &CancellationToken::new(),
+    )
+    .unwrap();
+    assert_eq!(
+        fs::read(stage.path().join("SourceDir/Source/tool.exe")).unwrap(),
+        b"payload"
+    );
+}
+
+#[test]
+fn msi_external_media_must_be_declared_and_missing_members_are_errors() {
+    let parent = tempfile::tempdir().unwrap();
+    let cab = cabinet_bytes(&[("payload1", b"payload")]);
+    let msi = msi_bytes(Some("media.cab"), None, "App");
+    assert!(
+        run(
+            document(&["app.msi"]),
+            std::slice::from_ref(&msi),
+            parent.path(),
+            StagingLimits::default(),
+            &CancellationToken::new()
+        )
+        .is_err()
+    );
+    clean(parent.path());
+    let stage = run(
+        document(&["app.msi", "media.cab"]),
+        &[msi, cab],
+        parent.path(),
+        StagingLimits::default(),
+        &CancellationToken::new(),
+    )
+    .unwrap();
+    assert_eq!(
+        fs::read(stage.path().join("SourceDir/App/tool.exe")).unwrap(),
+        b"payload"
+    );
+    drop(stage);
+    let mut empty = cabinet_bytes(&[("unused", b"payload")]);
+    empty[28..30].fill(0);
+    let msi = msi_bytes(Some("#payload.cab"), Some(&empty), "App");
+    assert!(
+        run(
+            document(&["app.msi"]),
+            &[msi],
+            parent.path(),
+            StagingLimits::default(),
+            &CancellationToken::new()
+        )
+        .is_err()
+    );
+    clean(parent.path());
+}
+
+#[test]
+fn msi_loose_files_and_path_validation_use_only_declared_artifacts() {
+    let parent = tempfile::tempdir().unwrap();
+    let msi = msi_bytes(None, None, "App");
+    let stage = run(
+        document(&["app.msi", "tool.exe"]),
+        &[msi, b"payload".to_vec()],
+        parent.path(),
+        StagingLimits::default(),
+        &CancellationToken::new(),
+    )
+    .unwrap();
+    assert_eq!(
+        fs::read(stage.path().join("SourceDir/App/tool.exe")).unwrap(),
+        b"payload"
+    );
+    drop(stage);
+    let cab = cabinet_bytes(&[("payload1", b"payload")]);
+    let msi = msi_bytes(Some("#payload.cab"), Some(&cab), "../outside");
+    assert!(matches!(
+        run(
+            document(&["app.msi"]),
+            &[msi],
+            parent.path(),
+            StagingLimits::default(),
+            &CancellationToken::new()
+        ),
+        Err(StagingError::UnsafePath { .. })
+    ));
+    clean(parent.path());
+}
+
 /// Create native 7z fixtures with an encoded header and optional solid payload blocks.
 fn seven_zip(entries: &[(&str, &[u8])], solid: bool) -> Vec<u8> {
     use sevenz_rust2::{ArchiveEntry, ArchiveWriter, SourceReader};
@@ -991,7 +1200,7 @@ fn input_counts_extraction_counts_innosetup_and_other_archive_formats_are_explic
         ),
         Err(StagingError::InputCount { .. })
     ));
-    for name in ["app.msi", "app.rar"] {
+    for name in ["app.rar", "app.part1.rar"] {
         assert!(matches!(
             run(
                 document(&[name]),

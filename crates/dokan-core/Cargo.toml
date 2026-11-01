@@ -5,6 +5,8 @@ edition.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+cab.workspace = true
+msi.workspace = true
 bzip2 = { workspace = true, features = ["default"] }
 flate2 = { workspace = true, features = ["zlib-rs"] }
 lzma-rust2 = { workspace = true, features = ["std", "xz"] }

@@ -15,6 +15,8 @@ pub(super) enum Format {
     File,
     Zip,
     SevenZip,
+    Cabinet,
+    Msi,
     Tar(Compression),
     Stream(Compression),
 }
@@ -39,6 +41,12 @@ pub(super) fn classify(filename: &str) -> Result<Format, StagingError> {
     if name.ends_with(".7z") {
         return Ok(Format::SevenZip);
     }
+    if name.ends_with(".cab") {
+        return Ok(Format::Cabinet);
+    }
+    if name.ends_with(".msi") {
+        return Ok(Format::Msi);
+    }
     for (suffix, compression) in [
         (".gz", Compression::Gzip),
         (".bz2", Compression::Bzip2),
@@ -49,10 +57,7 @@ pub(super) fn classify(filename: &str) -> Result<Format, StagingError> {
             return Ok(Format::Stream(compression));
         }
     }
-    if [".rar", ".msi", ".cab"]
-        .iter()
-        .any(|suffix| name.ends_with(suffix))
-    {
+    if [".rar"].iter().any(|suffix| name.ends_with(suffix)) {
         return Err(StagingError::UnsupportedArchive {
             filename: filename.to_owned(),
         });

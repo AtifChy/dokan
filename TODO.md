@@ -248,7 +248,8 @@ work. it is not implied by the parsing checkboxes above.
 - [x] Bound input/expanded bytes, classic ZIP directory allocation, entry/node counts, path bytes and depth across a package.
 - [x] Classify compound TAR suffixes and compressed streams explicitly without treating recognized unsupported archives as plain files.
 - [x] Stage native 7z solid/independent blocks and encoded headers using the unmodified upstream decoder, with path/count/output checks and checksum completion.
-- [ ] Add remaining native archive backends: CAB, MSI and Inno Setup.
+- [x] Extract native CAB and MSI source trees without executing installer actions. Restrict external/loose media to declared, policy-verified handles and reject missing members.
+- [ ] Add native Inno Setup extraction.
 - [x] Expose synchronous cache/staging APIs for caller-bounded blocking workers. never spawn extraction on network pollers implicitly.
 - [x] Attempt owned TempDir cleanup on errors, token cancellation and owner drop. preserve input/cache/active installation paths.
 

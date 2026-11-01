@@ -1,8 +1,10 @@
 //! Blocking ZIP/plain-file staging into one disposable private directory.
 //! No activation, installation state, script execution or integration effects.
 
+mod cabinet;
 mod envelope;
 mod format;
+mod msi;
 mod native;
 mod output;
 mod path;
@@ -361,7 +363,8 @@ fn stage_inner(
     let mut budget = Budget::default();
     let mut unverified = Vec::new();
     let mut archive_index = 0;
-    for (index, (mut file, &format)) in inputs.into_iter().zip(&formats).enumerate() {
+    let mut verified = Vec::new();
+    for (index, mut file) in inputs.into_iter().enumerate() {
         check_cancel(cancel)?;
         let metadata = file.metadata().map_err(StagingError::Input)?;
         if !metadata.is_file() {
@@ -402,6 +405,20 @@ fn stage_inner(
         if let Some(reason) = plan.downloads[index].verification.unverified_reason() {
             unverified.push((index, reason))
         }
+        file.seek(SeekFrom::Start(0)).map_err(StagingError::Input)?;
+        verified.push((file, outcome));
+    }
+    let sources = verified
+        .iter()
+        .map(|(file, _)| file.try_clone().map_err(StagingError::Input))
+        .collect::<Result<Vec<_>, _>>()?;
+    let filenames: Vec<_> = plan
+        .downloads
+        .iter()
+        .map(|artifact| artifact.source.filename())
+        .collect();
+    for (index, ((mut file, outcome), &format)) in verified.into_iter().zip(&formats).enumerate() {
+        check_cancel(cancel)?;
         file.seek(SeekFrom::Start(0)).map_err(StagingError::Input)?;
         if matches!(format, format::Format::Zip) {
             let envelope = envelope::inspect(&mut file, &limits)?;
@@ -459,6 +476,18 @@ fn stage_inner(
         } else if !matches!(format, format::Format::File) {
             let decoded = if matches!(format, format::Format::SevenZip) {
                 seven_zip::prepare(file, parent, &mut budget, &limits, cancel)?
+            } else if matches!(format, format::Format::Cabinet) {
+                cabinet::prepare(file, parent, &mut budget, &limits, cancel)?
+            } else if matches!(format, format::Format::Msi) {
+                msi::prepare(
+                    file,
+                    &sources,
+                    &filenames,
+                    parent,
+                    &mut budget,
+                    &limits,
+                    cancel,
+                )?
             } else {
                 native::prepare(
                     file,
@@ -558,16 +587,19 @@ fn stage_inner(
                 .open(&destination)
                 .map_err(|source| output_error("create file", &destination, source))?;
             match &mut prepared.content {
-                Content::File(file) => copy_entry(
-                    file,
-                    &mut output,
-                    &entry,
-                    prepared.index,
-                    &destination,
-                    &mut report,
-                    &limits,
-                    cancel,
-                )?,
+                Content::File(file) => {
+                    file.seek(SeekFrom::Start(0)).map_err(StagingError::Input)?;
+                    copy_entry(
+                        file,
+                        &mut output,
+                        &entry,
+                        prepared.index,
+                        &destination,
+                        &mut report,
+                        &limits,
+                        cancel,
+                    )?
+                }
                 Content::Indexed { file, offsets } => {
                     file.seek(SeekFrom::Start(offsets[entry.index]))
                         .map_err(StagingError::Input)?;

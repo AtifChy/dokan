@@ -33,6 +33,17 @@ header allocation and dictionary policy remain upstream. Encryption, anti-items,
 links and special entries are rejected. The crate is Apache-2.0 licensed and
 uses native Rust decoders. Production disables its encoder and utility features.
 
+CAB and MSI payload extraction use `cab` and `msi`. Cabinets support the native
+backend's Stored, MSZIP and LZX decoding. Split cabinets and unsupported codecs
+remain errors. MSI extraction reads Directory, Component, File and Media tables
+and reconstructs the source tree under `SourceDir`, preferring long and source-side
+names. Embedded cabinets are read from MSI streams. External cabinets and loose
+files must be declared artifacts and pass the selected verification policy before
+any decoding starts. Missing members, inconsistent sizes, directory cycles and
+unsafe paths fail staging. No Windows Installer actions or custom actions execute.
+These MIT-licensed Rust libraries add compound-file, encoding and LZX support.
+Metadata read budgets apply during parsing. No extractor executable is required.
+
 ```powershell
 cargo run -p dokan-cli -- inspect --manifest .\app.json --json
 ```
