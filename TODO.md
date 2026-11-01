@@ -236,6 +236,8 @@ work. it is not implied by the parsing checkboxes above.
 
 ## Extraction and staging
 
+- [x] Share archive layout admission and bounded output primitives independently of backend decoding.
+
 - [x] Implement blocking classic ZIP Stored/Deflate and plain-file staging into owned temporary directories.
 - [ ] Support ZIP64, encrypted/multipart/SFX archives, Unicode names and additional archive formats explicitly.
 - [x] Apply extract_dir/extract_to in archive order, including blank slots. plain files consume no slot.

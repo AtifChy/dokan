@@ -2,7 +2,9 @@
 //! No activation, installation state, script execution or integration effects.
 
 mod envelope;
+mod output;
 mod path;
+mod selection;
 
 use std::{
     fs::{self, File, OpenOptions},
@@ -10,6 +12,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use output::{copy_entry, create_directories};
 use tempfile::TempDir;
 use tokio_util::sync::CancellationToken;
 use zip::{
@@ -574,6 +577,7 @@ fn stage_inner(
     })
 }
 
+/// Validate ZIP-specific entry kinds before handing names to common layout admission.
 fn prepare_zip(
     archive: &ZipArchive<File>,
     artifact: usize,
@@ -583,20 +587,7 @@ fn prepare_zip(
     limits: &StagingLimits,
     cancel: &CancellationToken,
 ) -> Result<Vec<Entry>, StagingError> {
-    let wrapper = extraction
-        .extract_dir
-        .map(|name| components(name, false, limits))
-        .transpose()?;
-    let prefix = extraction
-        .extract_to
-        .map(|name| components(name, false, limits))
-        .transpose()?
-        .unwrap_or_default();
-    let mut wrapper_found = wrapper.is_none();
-    let mut raw_paths = Paths::default();
-    let mut entries = Vec::new();
-    for index in 0..archive.len() {
-        check_cancel(cancel)?;
+    let entries = (0..archive.len()).map(|index| {
         let file = archive
             .by_index_data(index)
             .map_err(|source| StagingError::Zip { artifact, source })?;
@@ -630,139 +621,9 @@ fn prepare_zip(
         let name = file
             .name()
             .map_err(|source| StagingError::Zip { artifact, source })?;
-        budget.path_bytes = budget
-            .path_bytes
-            .checked_add(name.len())
-            .filter(|&n| n <= limits.max_total_path_bytes)
-            .ok_or(StagingError::Limit {
-                resource: "total entry path bytes",
-            })?;
-        let parts = components(&name, directory, limits)?;
-        raw_paths.insert(&parts, directory, limits)?;
-        let selected = match &wrapper {
-            None => &parts[..],
-            Some(wrapper) => {
-                if parts.len() < wrapper.len()
-                    || !parts
-                        .iter()
-                        .zip(wrapper)
-                        .all(|(a, b)| a.eq_ignore_ascii_case(b))
-                {
-                    continue;
-                }
-                if parts.len() == wrapper.len() {
-                    if directory {
-                        wrapper_found = true
-                    }
-                    continue;
-                }
-                wrapper_found = true;
-                &parts[wrapper.len()..]
-            }
-        };
-        if selected.is_empty() {
-            continue;
-        }
-        let mut output = prefix.clone();
-        output.extend_from_slice(selected);
-        // Composition can exceed limits even when both inputs individually fit.
-        let output = components(&output.join("/"), false, limits)?;
-        paths.insert(&output, directory, limits)?;
-        if file.size() > limits.max_file_bytes {
-            return Err(StagingError::Limit {
-                resource: "expanded file bytes",
-            });
-        }
-        if !directory {
-            add(
-                &mut budget.expanded,
-                file.size(),
-                limits.max_total_bytes,
-                "expanded bytes",
-            )?
-        }
-        entries.push(Entry {
-            index,
-            relative: relative(&output),
-            directory,
-            size: file.size(),
-        });
-    }
-    if !wrapper_found {
-        return Err(StagingError::MissingExtractDir {
-            artifact,
-            name: extraction.extract_dir.unwrap().to_owned(),
-        });
-    }
-    Ok(entries)
-}
-
-fn create_directories(root: &Path, relative: &Path) -> Result<(), StagingError> {
-    let mut path = root.to_owned();
-    for component in relative.components() {
-        path.push(component);
-        match fs::create_dir(&path) {
-            Ok(()) => (),
-            Err(source) if source.kind() == io::ErrorKind::AlreadyExists => directory(&path)?,
-            Err(source) => return Err(output_error("create directory", &path, source)),
-        }
-    }
-    Ok(())
-}
-
-#[expect(
-    clippy::too_many_arguments,
-    reason = "one copy loop shares the per-package budgets"
-)]
-fn copy_entry(
-    input: &mut impl Read,
-    output: &mut File,
-    entry: &Entry,
-    artifact: usize,
-    path: &Path,
-    report: &mut StagingReport,
-    limits: &StagingLimits,
-    cancel: &CancellationToken,
-) -> Result<(), StagingError> {
-    let mut buffer = [0; 64 * 1024];
-    let mut copied = 0u64;
-    loop {
-        check_cancel(cancel)?;
-        let length = entry
-            .size
-            .saturating_sub(copied)
-            .saturating_add(1)
-            .min(buffer.len() as u64) as usize;
-        let count = match input.read(&mut buffer[..length]) {
-            Ok(0) => break,
-            Ok(count) => count,
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-            Err(source) => return Err(output_error("read artifact entry for", path, source)),
-        };
-        copied = copied
-            .checked_add(count as u64)
-            .filter(|&n| n <= entry.size)
-            .ok_or(StagingError::SizeMismatch {
-                artifact,
-                entry: entry.index,
-            })?;
-        add(
-            &mut report.bytes,
-            count as u64,
-            limits.max_total_bytes,
-            "actual expanded bytes",
-        )?;
-        output
-            .write_all(&buffer[..count])
-            .map_err(|source| output_error("write file", path, source))?;
-    }
-    if copied != entry.size {
-        return Err(StagingError::SizeMismatch {
-            artifact,
-            entry: entry.index,
-        });
-    }
-    Ok(())
+        Ok((index, name.into_owned(), directory, file.size()))
+    });
+    selection::prepare(entries, artifact, extraction, paths, budget, limits, cancel)
 }
 
 #[cfg(test)]
