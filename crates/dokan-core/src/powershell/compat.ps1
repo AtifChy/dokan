@@ -29,7 +29,7 @@ function Invoke-HookScript {
         $script = $script.script
     }
     if ($script) {
-        $DokanHasStatus = $null -ne (Get-Command Write-DokanHookStatus -ErrorAction SilentlyContinue)
+        $DokanHasStatus = -not $script:DokanInstallerStatus -and $null -ne (Get-Command Write-DokanHookStatus -ErrorAction SilentlyContinue)
         if ($DokanHasStatus) { Write-DokanHookStatus $true }
         if ($script:DokanShowHookStatus) { Write-Host "Running $HookType script... " -NoNewline }
         Invoke-Command ([scriptblock]::Create($script -join "`r`n"))
@@ -38,8 +38,25 @@ function Invoke-HookScript {
     }
 }
 
-# Match the upstream installer scope for script-only recipes. Native installer
-# files need the lifecycle driver and must never be silently skipped here.
+# Validate the owned payload before executing an installer or uninstaller file.
+function Resolve-DokanInstallerFile([string] $Root, [string] $File) {
+    if ([IO.Path]::IsPathRooted($File) -or $File -match '[:*?]') { throw 'Installer file must be a relative payload path' }
+    $DokanBase = [IO.Path]::GetFullPath($Root).TrimEnd('\', '/')
+    $DokanFile = [IO.Path]::GetFullPath((Join-Path $DokanBase $File))
+    if (-not $DokanFile.StartsWith($DokanBase + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) { throw 'Installer file is outside the app directory' }
+    $DokanItem = Get-Item -LiteralPath $DokanFile -Force -ErrorAction Stop
+    if ($DokanItem.PSIsContainer) { throw 'Installer file is not a regular file' }
+    $DokanCheck = $DokanItem.FullName
+    while ($DokanCheck.Length -ge $DokanBase.Length) {
+        $DokanEntry = Get-Item -LiteralPath $DokanCheck -Force -ErrorAction Stop
+        if ($DokanEntry.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Installer file traverses a reparse point' }
+        if ($DokanCheck -eq $DokanBase) { break }
+        $DokanCheck = [IO.Path]::GetDirectoryName($DokanCheck)
+    }
+    return $DokanFile
+}
+
+# Preserve Scoop's file-before-script order and installer helper scope.
 function Invoke-Installer {
     [CmdletBinding()]
     param(
@@ -55,10 +72,34 @@ function Invoke-Installer {
     )
     $type = if ($Uninstall) { 'uninstaller' } else { 'installer' }
     $installer = arch_specific $type $Manifest $ProcessorArchitecture
-    if ($installer.file -or $installer.args) {
-        throw 'Native installer files and arguments are not implemented'
+    $DokanHasFile = $installer.file -or $installer.args
+    $DokanHasStatus = $DokanHasFile -and $null -ne (Get-Command Write-DokanHookStatus -ErrorAction SilentlyContinue)
+    if ($DokanHasStatus) { Write-DokanHookStatus $true }
+    $script:DokanInstallerStatus = [bool] $DokanHasStatus
+    try {
+        if ($DokanHasFile) {
+            if ($installer.file) { $DokanFilename = $installer.file }
+            elseif ($Name.Count -gt 0) { $DokanFilename = $Name[0] }
+            else { throw 'Installer filename is missing' }
+            $progName = Resolve-DokanInstallerFile $Path $DokanFilename
+            $substitutions = @{ '$dir' = $Path; '$global' = $Global; '$version' = $Manifest.version }
+            $fnArgs = @(substitute $installer.args $substitutions)
+            if ($progName.EndsWith('.ps1', [StringComparison]::OrdinalIgnoreCase)) {
+                & $progName @fnArgs
+            } else {
+                $status = Invoke-ExternalCommand $progName -ArgumentList $fnArgs -Activity "Running $type ..."
+                if (-not $status) { throw "$type failed" }
+                if (-not $installer.keep) {
+                    $DokanChecked = Resolve-DokanInstallerFile $Path $DokanFilename
+                    Remove-Item -LiteralPath $DokanChecked -ErrorAction Stop
+                }
+            }
+        }
+        Invoke-HookScript -HookType $type -Manifest $Manifest -ProcessorArchitecture $ProcessorArchitecture
+    } finally {
+        $script:DokanInstallerStatus = $false
     }
-    Invoke-HookScript -HookType $type -Manifest $Manifest -ProcessorArchitecture $ProcessorArchitecture
+    if ($DokanHasStatus) { Write-DokanHookStatus $false }
 }
 
 function get_config($name, $default) {
@@ -170,3 +211,28 @@ function modulesdir($global) { "$(basedir $global)\modules" }
 function appdir($app, $global) { "$(appsdir $global)\$app" }
 function versiondir($app, $version, $global) { "$(appdir $app $global)\$version" }
 function persistdir($app, $global) { "$(basedir $global)\persist\$app" }
+# Replace literal placeholders without evaluating manifest argument text.
+function substitute($entity, [Hashtable] $params, [Bool]$regexEscape = $false) {
+    if ($null -ne $entity) {
+        $newentity = $entity.PSObject.Copy()
+        switch ($entity.GetType().Name) {
+            'String' {
+                $params.Keys | Sort-Object Length -Descending | ForEach-Object {
+                    $value = $params[$_]
+                    if ($regexEscape -eq $false -or $null -eq $value) {
+                        $newentity = $newentity.Replace($_, $value)
+                    } else {
+                        $newentity = $newentity.Replace($_, [Regex]::Escape($value))
+                    }
+                }
+            }
+            'Object[]' {
+                $newentity = $entity | ForEach-Object { , (substitute $_ $params $regexEscape) }
+            }
+            'PSCustomObject' {
+                $newentity.PSObject.Properties | ForEach-Object { $_.Value = substitute $_.Value $params $regexEscape }
+            }
+        }
+    }
+    return $newentity
+}

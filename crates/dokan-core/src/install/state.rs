@@ -121,6 +121,8 @@ struct Journal {
     generation: String,
     #[serde(default)]
     purge: bool,
+    #[serde(default)]
+    hook: Option<(crate::HookPhase, bool)>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -611,6 +613,7 @@ impl InstallStore {
                         name: journal.name.clone(),
                         generation: journal.generation.clone(),
                         purge: false,
+                        hook: None,
                     };
                     owned::replace_json(&self.journal(), &cleanup, &self.work())?;
                 }
@@ -770,6 +773,7 @@ impl InstallStore {
                 name: journal.name.clone(),
                 generation: journal.generation.clone(),
                 purge: false,
+                hook: None,
             };
             return owned::replace_json(&self.journal(), &pending, &self.work());
         }
@@ -1066,6 +1070,7 @@ impl InstallStore {
             name: record.name.clone(),
             generation: record.generation.clone(),
             purge: false,
+            hook: None,
         };
         let transaction = prepared.directory.keep();
         owned::publish_json(&self.journal(), &journal, &self.work())?;
@@ -1076,6 +1081,26 @@ impl InstallStore {
             .map_err(|e| error("reserve stable generation", &selected, e))?;
         Ok((operation, record, selected))
     }
+    /// Record execution boundaries without replaying arbitrary script or installer effects on recovery.
+    #[cfg(windows)]
+    pub(super) fn lifecycle_hook(
+        &self,
+        record: &InstalledRecord,
+        phase: crate::HookPhase,
+        running: bool,
+    ) -> Result<(), StateError> {
+        let _writer = self.lock()?;
+        let mut journal: Journal = owned::json(&self.journal(), RECORD_LIMIT)?;
+        if journal.name != record.name || journal.generation != record.generation {
+            return Err(invalid(
+                &self.journal(),
+                "hook journal identity differs from active generation",
+            ));
+        }
+        journal.hook = Some((phase, running));
+        owned::replace_json(&self.journal(), &journal, &self.work())
+    }
+
     /// Stage command ownership after pre-install so environment expressions can use installed commands.
     pub(super) fn lifecycle_commands(
         &self,
@@ -1120,6 +1145,7 @@ impl InstallStore {
             name: record.name.clone(),
             generation: record.generation.clone(),
             purge: false,
+            hook: None,
         };
         owned::replace_json(&self.journal(), &journal, &self.work())?;
         let active = self.apps().join(&record.name);
@@ -1274,6 +1300,7 @@ impl InstallStore {
                 name: record.name.clone(),
                 generation: record.generation.clone(),
                 purge: false,
+                hook: None,
             },
             &self.work(),
         )?;
@@ -1283,6 +1310,7 @@ impl InstallStore {
             name: record.name.clone(),
             generation: record.generation.clone(),
             purge: false,
+            hook: None,
         };
         owned::replace_json(&self.journal(), &journal, &self.work())?;
         super::current::publish(
@@ -1345,6 +1373,7 @@ impl InstallStore {
             name: record.name.clone(),
             generation: record.generation.clone(),
             purge: false,
+            hook: None,
         };
         owned::replace_json(&self.journal(), &journal, &self.work())?;
         self.settle(&journal, |_| Ok(()))?;
@@ -1424,6 +1453,7 @@ impl InstallStore {
             name: record.name.clone(),
             generation: record.generation.clone(),
             purge: false,
+            hook: None,
         };
         // Retain prepared data before publishing intent, so an error/unwind after
         // publication cannot delete a payload that recovery needs.
@@ -1572,6 +1602,7 @@ impl InstallStore {
             name: package,
             generation: installed.record.generation.clone(),
             purge: false,
+            hook: None,
         };
         owned::publish_json(&self.journal(), &journal, &self.work())?;
         Ok((installed, manifest))
@@ -1585,6 +1616,7 @@ impl InstallStore {
             name: record.name.clone(),
             generation: record.generation.clone(),
             purge: false,
+            hook: None,
         };
         owned::replace_json(&self.journal(), &journal, &self.work())?;
         self.settle(&journal, |_| Ok(()))
@@ -1602,6 +1634,7 @@ impl InstallStore {
             name: record.name.clone(),
             generation: record.generation.clone(),
             purge,
+            hook: None,
         };
         owned::replace_json(&self.journal(), &journal, &self.work())?;
         self.settle(&journal, |_| Ok(()))?;
@@ -1666,6 +1699,7 @@ impl InstallStore {
             name: package,
             generation: installed.record.generation,
             purge,
+            hook: None,
         };
         if metadata(&self.transactions().join(&journal.generation))?.is_some() {
             return Err(invalid(&active, "transaction path already exists"));

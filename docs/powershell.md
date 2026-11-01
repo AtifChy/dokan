@@ -5,8 +5,8 @@ hook session with a private control pipe and typed diagnostics are implemented.
 All six script phases, persistence, user env_set, recipe PATH additions, shortcuts,
 modules and expanded notes are connected to installation and removal. Typed helper
 RPC and an explicit managed process dispatcher are implemented for session callers.
-Journaled mutating integration helpers, live raw output events, native installer
-files/arguments and installer dispatcher wiring remain pending.
+Native installer files and arguments use the lifecycle process dispatcher.
+Journaled mutating integration helpers and live raw output events remain pending.
 [TODO.md](../TODO.md) owns completion status and [PLAN.md](../PLAN.md) owns order.
 
 ## Decisions
@@ -293,8 +293,8 @@ The worker retains its original manifest object between calls. Hook-local
 assignments do not replace it. No manifest inspection report drives execution.
 The adapter validates snapshots, not installation plans or integration support.
 
-Supported helpers are `arch_specific`, `Invoke-HookScript`, script-only
-`Invoke-Installer`, `get_config`, `coalesce`, `info`, `warn`, `error`, `success`,
+Supported helpers are `arch_specific`, `Invoke-HookScript`, `Invoke-Installer`,
+`substitute`, `Invoke-ExternalCommand`, `get_config`, `coalesce`, `info`, `warn`, `error`, `success`,
 `abort`, `basedir`, `appsdir`, `shimdir`, `modulesdir`, `appdir`, `versiondir` and
 `persistdir`. Installer/uninstaller scripts receive Scoop's installer scope,
 including switch-valued `$global`, `$Path`, `$Name`, `$AppName`, `$type` and
@@ -326,8 +326,8 @@ Completed native output tails are written into new private files and replayed as
 raw console bytes, preserving invalid UTF-8. Ordinary nonzero native exits retain
 Scoop's false/continuation-code helper behavior. Spawn, I/O and supervision errors
 retain typed Rust sources and fail the phase. `RunAs` requires existing elevation
-and never opens a UAC relaunch. Installer orchestration will supply this dispatcher
-when native installer files are enabled. No global handler or runtime is selected.
+and never opens a UAC relaunch. Install, update and removal supply this dispatcher
+explicitly. No global handler or runtime is selected.
 
 ### Structured diagnostics for Rust callers
 
@@ -421,17 +421,26 @@ fingerprint in `install.json`. Versions remain metadata rather than path compone
 
 All six script phases are connected. An operation lease prevents concurrent
 recovery while PowerShell runs. Installation and removal reuse one process each,
-including script-only installer/uninstaller scope. Native installer files and
-arguments remain explicitly unsupported.
+including installer/uninstaller file and script scope. Native files run through
+the supervised process runner. PowerShell files execute inside the retained
+session. File execution precedes the manifest script. Explicit relative `file`
+paths and the first artifact filename when only `args` is set are supported.
+Paths must remain within the payload without reparse points. Arguments substitute
+literal `$dir`, `$global` and `$version` values using the pinned Scoop rules.
+Scalar arguments become one element before PowerShell splatting, avoiding the
+pinned implementation's character-by-character scalar splat.
+Native files require exit code zero and are removed after success unless `keep`
+is true. PowerShell files remain present, matching Scoop. Helper callers may
+specify continuation codes through `Invoke-ExternalCommand`.
 
 Install ordering:
 
 1. Resolve, validate and freeze inputs, then download, verify and stage privately.
 2. Reserve the package operation and journal preparation of its stable generation.
-3. Run pre-install, validate staged input identity, then run installer.script.
+3. Run pre-install, validate staged input identity, then run the installer file and installer script.
 4. Publish current and shims, expand/apply environment and publish persistence,
-   recording reversible native ownership before post-install. Shortcuts, modules
-   and PATH remain unsupported.
+   recording reversible native ownership before post-install, including shortcuts,
+   modules and recipe PATH entries.
 5. Update the worker's phase context, run post-install and validate its result.
 6. Await worker teardown, then commit the completed installed record and journal.
 
@@ -448,8 +457,9 @@ The native-only synchronous removal API refuses recipes with removal scripts.
 PortableInstaller::uninstall and the CLI execute them with explicit cancellation.
 Purge is recorded only after post-uninstall and worker teardown succeed.
 
-Executable installer file/argument substitution, supported success codes, `keep`
-and `.ps1` installers need their own fixtures. Do not shell-join native arguments.
+Local fixtures exercise file/argument substitution, native exit failure, `keep`
+and `.ps1` installers on both engines. Ordinary argument lists and legacy literal
+Windows command lines remain distinct in the process API.
 Do not reorder persistence before pre-install or postpone every hook until the
 end merely to reuse the current portable activation call.
 
@@ -468,6 +478,8 @@ cover these script boundaries without a second installation database:
 | Post-uninstall started | Keep removal complete and retain saved data |
 | Final uninstall/purge | Finish the successfully authorized native removal or purge |
 
+Each executed phase records its start and completion in the active lifecycle
+journal. These markers never authorize replay of files or scripts.
 Control protocol IDs are not durable recovery records. Pre/installer failure
 publishes no final installation. Post-install failure undoes recorded native
 integrations. Pre-uninstall/uninstaller failure retains the installation.

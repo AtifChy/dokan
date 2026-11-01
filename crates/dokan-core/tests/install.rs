@@ -735,14 +735,6 @@ async fn unsupported_required_behavior_and_extensions_fail_before_requests() {
         (json!({"depends":"dependency"}), Some("depends")),
         (json!({"bin":"tool.exe"}), None),
         (
-            json!({"installer":{"file":"setup.exe","script":"throw 'must never execute'"}}),
-            Some("installer"),
-        ),
-        (
-            json!({"uninstaller":{"args":["/S"],"script":"throw 'must never execute'"}}),
-            Some("uninstaller"),
-        ),
-        (
             json!({"custom_required_action":true}),
             Some("custom_required_action"),
         ),
@@ -1251,10 +1243,9 @@ async fn failed_or_invalid_pre_install_never_publishes_native_integration() {
                 s if s.contains("version") || s.contains("cookie") => {
                     assert!(matches!(result, Err(InstallError::InputState(_))))
                 }
-                s if s.contains("installer") => assert!(matches!(
-                    result,
-                    Err(InstallError::UnsupportedFeatures { .. })
-                )),
+                s if s.contains("installer") => {
+                    assert!(matches!(result, Err(InstallError::PowerShell(_))))
+                }
                 _ => assert!(matches!(
                     result,
                     Err(InstallError::State(StateError::Invalid { .. }))
@@ -1896,5 +1887,133 @@ async fn cancellation_in_late_hooks_preserves_saved_data_and_correct_installatio
             );
             assert!(!root.recover().unwrap());
         }
+    }
+}
+
+/// This inert child records invocation and exits without touching any package-manager state.
+#[test]
+fn native_installer_fixture() {
+    let Some(report) = std::env::var_os("DOKAN_INSTALLER_REPORT") else {
+        return;
+    };
+    use std::io::Write;
+    let mut file = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(report)
+        .unwrap();
+    writeln!(file, "{}", std::env::current_dir().unwrap().display()).unwrap();
+    std::process::exit(
+        std::env::var("DOKAN_INSTALLER_EXIT")
+            .unwrap()
+            .parse()
+            .unwrap(),
+    );
+}
+
+/// Exercise default filenames, keep, native failure and file-before-script ordering through the lifecycle.
+#[cfg(windows)]
+#[tokio::test]
+async fn native_installer_files_use_managed_processes_and_owned_removal() {
+    let server = Server::start(Vec::new()).await;
+    for engine in powershell_engines() {
+        for (keep, exit) in [(false, 0), (true, 0), (true, 23)] {
+            let fixture = tempfile::tempdir().unwrap();
+            let registry = RegistryFixture::new(fixture.path());
+            let root = InstallStore::initialize(&fixture.path().join("root")).unwrap();
+            let report = fixture.path().join("native.txt");
+            let mut options = hook_options(&engine, &registry);
+            options.environment.extend([
+                (
+                    "DOKAN_INSTALLER_REPORT".into(),
+                    report.clone().into_os_string(),
+                ),
+                ("DOKAN_INSTALLER_EXIT".into(), exit.to_string().into()),
+                (
+                    "DOKAN_INSTALLER_EXE".into(),
+                    std::env::current_exe().unwrap().into_os_string(),
+                ),
+            ]);
+            let recipe = manifest(
+                fixture.path(),
+                "native-file",
+                json!({
+                    "version":"opaque", "url":server.url("/setup.exe"), "hash":hash(b"abc"),
+                    "pre_install":"Copy-Item -LiteralPath $env:DOKAN_INSTALLER_EXE -Destination \"$dir/setup.exe\" -Force",
+                    "installer":{"args":["--exact", "native_installer_fixture", "--nocapture"], "keep":keep,
+                        "script":"if (-not (Test-Path -LiteralPath $env:DOKAN_INSTALLER_REPORT)) { throw 'file did not execute first' }; [IO.File]::WriteAllText(\"$dir/after.txt\", 'after')"},
+                    "uninstaller":{"file":"setup.exe", "args":["--exact", "native_installer_fixture", "--nocapture"], "keep":true}
+                }),
+            );
+            let mut runner = PortableInstaller::new(options).unwrap();
+            let result = runner
+                .install(&root, vec![recipe], &CancellationToken::new())
+                .await
+                .unwrap()
+                .pop()
+                .unwrap()
+                .result;
+            assert!(report.is_file());
+            if exit == 0 {
+                let installed = result.unwrap();
+                assert_eq!(installed.payload.join("setup.exe").is_file(), keep);
+                assert!(installed.payload.join("after.txt").is_file());
+                if keep {
+                    runner
+                        .uninstall(&root, "native-file", false, &CancellationToken::new())
+                        .await
+                        .unwrap();
+                    assert_eq!(fs::read_to_string(&report).unwrap().lines().count(), 2);
+                }
+            } else {
+                assert!(
+                    matches!(result, Err(InstallError::PowerShell(_))),
+                    "{result:?}"
+                );
+                assert!(root.list().unwrap().is_empty());
+            }
+        }
+    }
+}
+
+/// Script files share the retained phase session and receive literal Scoop substitutions.
+#[cfg(windows)]
+#[tokio::test]
+async fn powershell_installer_files_preserve_arguments_session_and_uninstall_order() {
+    let server = Server::start(Vec::new()).await;
+    for engine in powershell_engines() {
+        let fixture = tempfile::tempdir().unwrap();
+        let registry = RegistryFixture::new(fixture.path());
+        let root = InstallStore::initialize(&fixture.path().join("root")).unwrap();
+        let recipe = manifest(
+            fixture.path(),
+            "script-file",
+            json!({
+                "version":"opaque+version", "url":server.url("/setup.ps1"), "hash":hash(b"abc"),
+                "pre_install":[
+                    "$script:RetainedInstallerValue = 'session-value'",
+                    "Set-Content -LiteralPath \"$dir/setup.ps1\" -Encoding UTF8 -Value 'param($value, $versionArg, $globalArg, $directoryArg) if ($value -ne $RetainedInstallerValue -or $versionArg -ne $version -or $globalArg -ne \"False\" -or $directoryArg -ne $dir) { throw \"arguments or retained scope lost\" }; [IO.File]::WriteAllText(\"$dir/before.txt\", \"before\")'",
+                    "Set-Content -LiteralPath \"$dir/remove.ps1\" -Encoding UTF8 -Value 'param($value) if ($value -ne \"opaque+version\") { throw \"uninstaller substitution\" }; [IO.File]::WriteAllText(\"$dir/removed.txt\", \"removed\")'"
+                ],
+                "installer":{"file":"setup.ps1", "args":["session-value", "$version", "$global", "$dir"],
+                    "script":"if (-not (Test-Path -LiteralPath \"$dir/before.txt\")) { throw 'file ordering' }"},
+                "post_install":"if (-not (Test-Path -LiteralPath \"$dir/setup.ps1\")) { throw 'PowerShell file was removed' }",
+                "uninstaller":{"file":"remove.ps1", "args":"$version", "script":"if (-not (Test-Path -LiteralPath \"$dir/removed.txt\")) { throw 'uninstaller ordering' }"}
+            }),
+        );
+        let mut runner = PortableInstaller::new(hook_options(&engine, &registry)).unwrap();
+        let result = runner
+            .install(&root, vec![recipe], &CancellationToken::new())
+            .await
+            .unwrap()
+            .pop()
+            .unwrap()
+            .result;
+        assert!(result.is_ok(), "{result:?}");
+        runner
+            .uninstall(&root, "script-file", false, &CancellationToken::new())
+            .await
+            .unwrap();
+        assert!(root.list().unwrap().is_empty());
     }
 }

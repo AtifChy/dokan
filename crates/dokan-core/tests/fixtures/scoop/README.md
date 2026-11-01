@@ -30,7 +30,9 @@ It pins extraction-slot selection, native-file-before-script ordering, argument
 substitution, generated script wrappers and independent dependency selection.
 These reference checks do not establish runtime support in dokan. Native extraction,
 ownership journals and strict conflict rejection are intentional implementation
-differences. External extractor fallback remains deferred.
+differences. Scalar installer arguments become one argument in dokan rather than
+characters when splatted to a PowerShell file by the pinned implementation.
+External extractor fallback remains deferred.
 
 `versions.ps1` and `update.ps1` additionally retain unmodified Compare-Version /
 SplitVersion and package-update function extents from that same revision.

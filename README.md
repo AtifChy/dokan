@@ -55,6 +55,12 @@ support, including a second LZMA library version required by its dependency grap
 Decoder internals remain upstream. Tests use small non-executable local format
 fixtures with compiler provenance and license notices.
 
+Installer and uninstaller files execute before their manifest scripts. Relative
+payload paths reject traversal and reparse points. Native files use the managed
+process runner and honor `keep`. PowerShell files run in the retained session.
+Arguments support scalar/list forms and literal directory, global and version
+substitutions. Execution boundaries are journaled without automatic replay.
+
 ```powershell
 cargo run -p dokan-cli -- inspect --manifest .\app.json --json
 ```

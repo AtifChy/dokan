@@ -1193,3 +1193,80 @@ async fn hook_order_rollback_persistence_and_original_environment_restoration() 
         );
     }
 }
+
+/// Update executes retained removal files and new installer files before their manifest scripts.
+#[cfg(windows)]
+#[tokio::test]
+async fn installer_files_run_in_old_and_new_update_generations() {
+    let engines: Vec<_> = ["powershell.exe", "pwsh.exe"]
+        .iter()
+        .filter_map(|name| {
+            std::env::split_paths(&std::env::var_os("PATH").unwrap())
+                .map(|p| p.join(name))
+                .find(|p| p.is_absolute() && p.is_file())
+        })
+        .collect();
+    assert!(!engines.is_empty());
+    for engine in engines {
+        let f = Fixture::new().await;
+        f.write("main", "app", Value::Null);
+        let report = f.directory.path().join("files.txt");
+        let literal = report.to_string_lossy().replace('\'', "''");
+        f.edit("main", "app", "pre_install", json!(format!(
+            "Set-Content -LiteralPath \"$dir/setup.ps1\" -Encoding UTF8 -Value 'param($v) Add-Content -LiteralPath ''{literal}'' -Value \"install-$v\"'\nSet-Content -LiteralPath \"$dir/remove.ps1\" -Encoding UTF8 -Value 'param($v) Add-Content -LiteralPath ''{literal}'' -Value \"remove-$v\"'"
+        )));
+        f.edit("main", "app", "installer", json!({"file":"setup.ps1", "args":"$version", "script":format!("Add-Content -LiteralPath '{literal}' -Value \"script-$version\"")}));
+        f.edit(
+            "main",
+            "app",
+            "uninstaller",
+            json!({"file":"remove.ps1", "args":"$version"}),
+        );
+        let mut options = InstallOptions::new(Architecture::X64);
+        options.powershell = Some(engine);
+        options.environment = std::env::vars_os().collect();
+        options.execution_policy = dokan_core::PowerShellExecutionPolicy::Bypass;
+        options.downloads.proxy = ProxyPolicy::Disabled;
+        let mut runner = PortableInstaller::new(options).unwrap();
+        let installed = runner
+            .install_requests(
+                &f.root,
+                f.repository(&["main"]),
+                vec![InstallRequest::Package("app".parse().unwrap())],
+                &CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(installed.failed_requests(), 0, "{installed:?}");
+        f.edit("main", "app", "version", json!("2.0"));
+        let updated = runner
+            .update_requests(
+                &f.root,
+                f.repository(&["main"]),
+                vec![UpdateRequest::Package("app".parse().unwrap())],
+                UpdateOptions::default(),
+                &CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(updated.failed_requests(), 0, "{updated:?}");
+        runner
+            .uninstall(&f.root, "app", false, &CancellationToken::new())
+            .await
+            .unwrap();
+        assert_eq!(
+            fs::read_to_string(report)
+                .unwrap()
+                .lines()
+                .collect::<Vec<_>>(),
+            [
+                "install-1.0",
+                "script-1.0",
+                "remove-1.0",
+                "install-2.0",
+                "script-2.0",
+                "remove-2.0"
+            ]
+        );
+    }
+}

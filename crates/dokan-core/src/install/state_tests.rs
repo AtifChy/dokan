@@ -767,6 +767,7 @@ fn recovery_preserves_conflicting_active_and_transaction_paths() {
             schema_version: STATE_SCHEMA,
             operation: Operation::Uninstall,
             purge: false,
+            hook: None,
             name: "other".to_owned(),
             generation: journal.generation.clone(),
         },
@@ -993,6 +994,7 @@ fn persistence_recovery_reconciles_partial_links_and_purge_without_deleting_save
         name: "saved".to_owned(),
         generation: installed.record.generation,
         purge: false,
+        hook: None,
     };
     owned::publish_json(&root.journal(), &journal, &root.work()).unwrap();
     assert!(
@@ -1061,6 +1063,7 @@ fn interrupted_preparation_cleanup_does_not_require_deleted_record_files() {
             name: record.name,
             generation: record.generation,
             purge: false,
+            hook: None,
         },
         &root.work(),
     )
@@ -1169,6 +1172,24 @@ fn lifecycle_script_boundaries_recover_after_abrupt_process_exit() {
         let phase = std::env::var(PHASE).unwrap();
         fs::create_dir_all(root.persist().join("hook")).unwrap();
         fs::write(root.persist().join("hook/count"), b"once").unwrap();
+        if phase == "installer-file" {
+            let manifest = LoadedManifest::from_slice(
+                "hook",
+                br#"{"version":"1","url":"https://example.test/tool.txt","installer":{"file":"setup.exe"}}"#,
+            )
+            .unwrap();
+            let (_lease, record, _) = root
+                .begin_lifecycle(
+                    lifecycle_stage(&root, &manifest),
+                    &manifest,
+                    PathBuf::from("source.json"),
+                    Architecture::X64,
+                )
+                .unwrap();
+            root.lifecycle_hook(&record, crate::HookPhase::Installer, true)
+                .unwrap();
+            std::process::exit(86);
+        }
         if phase == "integrations" {
             let manifest = LoadedManifest::from_slice(
                 "hook",
@@ -1216,6 +1237,7 @@ fn lifecycle_script_boundaries_recover_after_abrupt_process_exit() {
                 name: "hook".into(),
                 generation: installed.record.generation.clone(),
                 purge: false,
+                hook: None,
             };
             owned::replace_json(&root.journal(), &journal, &root.work()).unwrap();
             root.settle(&journal, |boundary| {
@@ -1234,6 +1256,7 @@ fn lifecycle_script_boundaries_recover_after_abrupt_process_exit() {
     let (_, module) = module_path!().split_once("::").unwrap();
     let test = format!("{module}::lifecycle_script_boundaries_recover_after_abrupt_process_exit");
     for phase in [
+        "installer-file",
         "integrations",
         "pre-removal",
         "native-removal",
@@ -1248,6 +1271,10 @@ fn lifecycle_script_boundaries_recover_after_abrupt_process_exit() {
             .unwrap();
         assert_eq!(output.status.code(), Some(86), "{phase}: {output:?}");
         let root = InstallStore::open(fixture.path()).unwrap();
+        if phase == "installer-file" {
+            let journal: Journal = owned::json(&root.journal(), RECORD_LIMIT).unwrap();
+            assert_eq!(journal.hook, Some((crate::HookPhase::Installer, true)));
+        }
         assert!(root.recover().unwrap());
         assert!(!root.recover().unwrap());
         assert_eq!(root.find("hook").unwrap().is_some(), phase == "pre-removal");

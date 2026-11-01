@@ -206,35 +206,12 @@ impl Source {
 }
 
 /// Identify unsupported fields from the selected architecture without evaluating recipe data.
-fn unsupported_fields(
-    loaded: &LoadedManifest,
-    plan: &InstallPlan<'_>,
-    dependencies: bool,
-) -> Vec<String> {
-    let manifest = loaded.manifest();
-    let root = &manifest.installation;
-    let overrides = manifest.architecture.get(&plan.architecture);
-    let mut fields: Vec<_> = [
-        ("depends", !dependencies && !plan.dependencies.is_empty()),
-        (
-            "installer",
-            overrides
-                .and_then(|fields| fields.installer.as_ref())
-                .or(root.installer.as_ref())
-                .is_some_and(|installer| installer.file.is_some() || installer.args.is_some()),
-        ),
-        (
-            "uninstaller",
-            overrides
-                .and_then(|fields| fields.uninstaller.as_ref())
-                .or(root.uninstaller.as_ref())
-                .is_some_and(|installer| installer.file.is_some() || installer.args.is_some()),
-        ),
-    ]
-    .into_iter()
-    .filter(|(_, required)| *required)
-    .map(|(field, _)| field.to_owned())
-    .collect();
+fn unsupported_fields(plan: &InstallPlan<'_>, dependencies: bool) -> Vec<String> {
+    let mut fields: Vec<_> = [("depends", !dependencies && !plan.dependencies.is_empty())]
+        .into_iter()
+        .filter(|(_, required)| *required)
+        .map(|(field, _)| field.to_owned())
+        .collect();
     fields.extend(plan.unknown_fields.iter().cloned());
     fields
 }
@@ -251,7 +228,7 @@ pub(super) fn supported(
         }
         .into());
     }
-    let fields = unsupported_fields(loaded, plan, dependencies);
+    let fields = unsupported_fields(plan, dependencies);
     if !fields.is_empty() {
         return Err(InstallError::UnsupportedFeatures { fields });
     }

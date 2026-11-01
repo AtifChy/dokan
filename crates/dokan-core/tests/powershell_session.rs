@@ -1357,3 +1357,57 @@ async fn diagnostic_frames_reject_wrong_ids_unknown_levels_and_incomplete_error_
         }
     }
 }
+
+/// Unsafe installer paths must fail before either PowerShell or native payload execution.
+#[tokio::test]
+async fn installer_files_reject_traversal_absolute_paths_and_reparse_points() {
+    for engine in engines() {
+        let root = TempDir::new().unwrap();
+        let payload = root.path().join("payload");
+        fs::create_dir(&payload).unwrap();
+        let outside = root.path().join("outside");
+        fs::create_dir(&outside).unwrap();
+        fs::write(outside.join("setup.ps1"), "throw 'unsafe file executed'").unwrap();
+        junction::create(&outside, payload.join("linked")).unwrap();
+        for file in [
+            "../outside/setup.ps1".to_owned(),
+            outside.join("setup.ps1").to_string_lossy().into_owned(),
+            "linked/setup.ps1".to_owned(),
+            "missing.ps1".to_owned(),
+            "x:stream.ps1".to_owned(),
+        ] {
+            let manifest = LoadedManifest::from_slice(
+                "fixture",
+                &serde_json::to_vec(&json!({"version":"1", "installer":{"file":file}})).unwrap(),
+            )
+            .unwrap();
+            let mut ctx = context(root.path(), Architecture::X64, false);
+            ctx.dir = payload.clone();
+            ctx.original_dir = payload.clone();
+            let mut session = PowerShellSession::start(
+                options(&engine, root.path()),
+                ctx,
+                &manifest,
+                &CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+            let error = session
+                .run(
+                    HookPhase::Installer,
+                    PhaseContext {
+                        dir: payload.clone(),
+                        environment: BTreeMap::new(),
+                    },
+                )
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(error.failure, SessionFailure::Script(_)),
+                "{file}: {error:?}"
+            );
+            assert!(!format!("{error:?}").contains("unsafe file executed"));
+        }
+        junction::delete(payload.join("linked")).unwrap();
+    }
+}

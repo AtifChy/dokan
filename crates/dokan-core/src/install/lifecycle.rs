@@ -235,9 +235,11 @@ pub(super) async fn start_session(
     session_options.show_hook_status = options.show_hook_status;
     let mut context = context(root, manifest, record, cmd, payload)?;
     context.config = options.powershell_config.clone();
-    crate::PowerShellSession::start(session_options, context, manifest, cancel)
+    let mut session = crate::PowerShellSession::start(session_options, context, manifest, cancel)
         .await
-        .map_err(|e| InstallError::PowerShell(Box::new(e)))
+        .map_err(|e| InstallError::PowerShell(Box::new(e)))?;
+    session.set_helper_handler(Some(crate::process_helper_handler(options.process_limits)));
+    Ok(session)
 }
 
 /// Make owned dependency commands available only to child workers, preserving the caller's PATH.
@@ -380,6 +382,7 @@ pub(super) async fn install(
                         options.architecture,
                         phase,
                     ) {
+                        root.lifecycle_hook(&record, phase, true)?;
                         let snapshot = session
                             .run(
                                 phase,
@@ -391,6 +394,7 @@ pub(super) async fn install(
                             .await
                             .map_err(|e| InstallError::PowerShell(Box::new(e)))?
                             .manifest;
+                        root.lifecycle_hook(&record, phase, false)?;
                         validate_effective(original, &snapshot, options)?;
                         effective = Some(snapshot);
                     }
@@ -428,6 +432,7 @@ pub(super) async fn install(
                     environment,
                 )?;
                 if has_phase(manifest, options.architecture, HookPhase::PostInstall) {
+                    root.lifecycle_hook(&record, HookPhase::PostInstall, true)?;
                     let snapshot = session
                         .run(
                             HookPhase::PostInstall,
@@ -439,6 +444,7 @@ pub(super) async fn install(
                         .await
                         .map_err(|e| InstallError::PowerShell(Box::new(e)))?
                         .manifest;
+                    root.lifecycle_hook(&record, HookPhase::PostInstall, false)?;
                     validate_integrated(manifest, &snapshot, options)?;
                     effective = Some(snapshot);
                 }
@@ -562,6 +568,7 @@ pub(super) async fn uninstall_in_batch(
                         options.architecture,
                         phase,
                     ) {
+                        root.lifecycle_hook(&installed.record, phase, true)?;
                         let snapshot = session
                             .run(
                                 phase,
@@ -573,6 +580,7 @@ pub(super) async fn uninstall_in_batch(
                             .await
                             .map_err(|e| InstallError::PowerShell(Box::new(e)))?
                             .manifest;
+                        root.lifecycle_hook(&installed.record, phase, false)?;
                         validate_integrated(&original, &snapshot, options)?;
                         effective = Some(snapshot);
                     }
@@ -584,6 +592,7 @@ pub(super) async fn uninstall_in_batch(
                 let manifest = effective.as_ref().unwrap_or(&original);
                 if has_phase(manifest, options.architecture, HookPhase::PostUninstall) {
                     let environment = removal_environment(root, &installed.record, options)?;
+                    root.lifecycle_hook(&installed.record, HookPhase::PostUninstall, true)?;
                     let snapshot = session
                         .run(
                             HookPhase::PostUninstall,
@@ -595,6 +604,7 @@ pub(super) async fn uninstall_in_batch(
                         .await
                         .map_err(|e| InstallError::PowerShell(Box::new(e)))?
                         .manifest;
+                    root.lifecycle_hook(&installed.record, HookPhase::PostUninstall, false)?;
                     validate_integrated(manifest, &snapshot, options)?;
                 }
                 if cancel.is_cancelled() {

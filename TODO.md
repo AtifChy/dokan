@@ -95,7 +95,7 @@ work. it is not implied by the parsing checkboxes above.
 | `persist` | File hard links, directory junctions, saved-data precedence, updates and uninstall/purge | Reset |
 | `env_add_path`, `env_set` | User env_set expansion, individually owned PATH entries and conditional registry undo | Global environment integration |
 | `extract_dir`, `extract_to`, `innosetup` | Effective inputs and bounded classic ZIP staging | ZIP64, broader backends and installation wiring |
-| `installer`, `uninstaller` | Script-only installation/removal with retained Scoop scope | Native files/arguments, substitutions and native exit handling |
+| `installer`, `uninstaller` | File-before-script execution, substitutions, keep, native supervision and retained PowerShell scope | Broader compatibility fixtures |
 | `pre_install`, `post_install`, `pre_uninstall`, `post_uninstall` | Ordered execution with native integrations, stored context and interruption recovery | Native helper dispatch and broader compatibility coverage |
 | `shortcuts`, `psmodule` | CLI user destinations, owned shell-link files and module junctions, per-package PSModulePath entries | Global integration policy |
 | `notes` | Ordered literal text and installation-time PowerShell expansion through captured output | Broader compatibility fixtures |
@@ -326,7 +326,7 @@ work. it is not implied by the parsing checkboxes above.
 - [x] Uninstall from the retained installed recipe with pre/uninstaller hooks before removal and post-uninstall before purge.
 - [x] Journal reversible install integrations, removal script boundaries and post-uninstall without automatic script replay.
 - [x] Test all hook phases, architecture fallback, retained scope, failure, cancellation, native rollback and abrupt exits on both PowerShell engines.
-- [ ] Execute native installer/uninstaller files and arguments with explicit substitutions and success codes.
+- [x] Execute installer/uninstaller files before scripts with scalar/list substitutions, keep and managed native exit handling. Retain PowerShell files in the session and journal execution without recovery replay.
 - [ ] Expand supported template variables at the correct phase.
 - [x] Document recovery limits for hooks that alter external state.
 - [ ] Retain required bucket execution assets and record source identity for uninstall.
