@@ -736,15 +736,12 @@ async fn updated_dependency_commands_and_environment_precede_dependent_hooks() {
         options.environment = std::env::vars_os().collect();
         options.user_environment =
             Some(dokan_core::UserEnvironment::at_key(registry.0.clone()).unwrap());
-        options.shim_launcher = Some(
-            std::env::current_exe()
-                .unwrap()
-                .parent()
-                .unwrap()
-                .parent()
-                .unwrap()
-                .join("dokan-shim.exe"),
-        );
+        options.shim_launcher = std::env::current_exe()
+            .unwrap()
+            .ancestors()
+            .skip(1)
+            .map(|directory| directory.join("dokan-shim.exe"))
+            .find(|candidate| candidate.is_file());
         let mut installer = PortableInstaller::new(options).unwrap();
         let report = installer
             .install_requests(

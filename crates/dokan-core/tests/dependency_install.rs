@@ -800,11 +800,11 @@ async fn dependency_hooks_use_owned_commands_and_environment_and_cannot_change_e
         let fixture = Fixture::new().await;
         let executable = std::env::current_exe().unwrap();
         let launcher = executable
-            .parent()
-            .unwrap()
-            .parent()
-            .unwrap()
-            .join("dokan-shim.exe");
+            .ancestors()
+            .skip(1)
+            .map(|directory| directory.join("dokan-shim.exe"))
+            .find(|candidate| candidate.is_file())
+            .expect("build the workspace to provide the native shim launcher");
         assert!(
             launcher.is_file(),
             "build the workspace to provide the native shim launcher"
@@ -947,6 +947,7 @@ impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for InventoryCount {
 
 #[tokio::test]
 async fn batch_uninstall_orders_diamond_and_shares_inventory_and_lease() {
+    use tracing::instrument::WithSubscriber;
     use tracing_subscriber::prelude::*;
     let fixture = Fixture::new().await;
     for (name, dependencies) in [
@@ -982,10 +983,10 @@ async fn batch_uninstall_orders_diamond_and_shares_inventory_and_lease() {
     })));
     let scans = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let subscriber = tracing_subscriber::registry().with(InventoryCount(scans.clone()));
-    let _subscriber = tracing::subscriber::set_default(subscriber);
     let names = ["shared", "right", "left", "app"].map(str::to_owned);
     let report = installer
         .uninstall_many(&fixture.root, &names, false, &CancellationToken::new())
+        .with_subscriber(subscriber)
         .await
         .unwrap();
     assert!(report.results.iter().all(|result| result.result.is_ok()));
@@ -1117,7 +1118,6 @@ async fn empty_and_precancelled_uninstall_batches_do_not_initialize_roots() {
 #[cfg(windows)]
 #[tokio::test]
 async fn batch_uninstall_hook_failure_keeps_dependency_and_allows_independent_removal() {
-    use tracing_subscriber::prelude::*;
     let engines: Vec<_> = ["powershell.exe", "pwsh.exe"]
         .iter()
         .filter_map(|name| {
@@ -1136,14 +1136,14 @@ async fn batch_uninstall_hook_failure_keeps_dependency_and_allows_independent_re
             "main",
             "app",
             "pre_uninstall",
-            json!("throw 'expected batch failure'"),
+            json!("$other = Get-Content -LiteralPath $env:DOKAN_BATCH_OTHER_RECORD -Raw | ConvertFrom-Json\n$other | Add-Member -NotePropertyName changed_by_hook -NotePropertyValue $true\n[IO.File]::WriteAllText($env:DOKAN_BATCH_OTHER_RECORD, (ConvertTo-Json -InputObject $other -Depth 32))\nthrow 'expected batch failure'"),
         );
         let mut options = InstallOptions::new(Architecture::X64);
         options.powershell = Some(engine);
         options.environment = std::env::vars_os().collect();
         options.downloads.proxy = ProxyPolicy::Disabled;
         options.cache = dokan_core::CacheMode::Bypass;
-        let mut installer = PortableInstaller::new(options).unwrap();
+        let mut installer = PortableInstaller::new(options.clone()).unwrap();
         assert_eq!(
             installer
                 .install_requests(
@@ -1157,10 +1157,17 @@ async fn batch_uninstall_hook_failure_keeps_dependency_and_allows_independent_re
                 .failed_requests(),
             0
         );
-        let scans = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let _subscriber = tracing::subscriber::set_default(
-            tracing_subscriber::registry().with(InventoryCount(scans.clone())),
-        );
+        let other = fixture.root.find("independent").unwrap().unwrap();
+        options.environment.push((
+            "DOKAN_BATCH_OTHER_RECORD".into(),
+            other
+                .payload
+                .parent()
+                .unwrap()
+                .join("install.json")
+                .into_os_string(),
+        ));
+        let installer = PortableInstaller::new(options).unwrap();
         let report = installer
             .uninstall_many(
                 &fixture.root,
@@ -1183,7 +1190,7 @@ async fn batch_uninstall_hook_failure_keeps_dependency_and_allows_independent_re
         assert!(report.results[2].result.is_ok());
         assert!(fixture.root.find("app").unwrap().is_some());
         assert!(fixture.root.find("dependency").unwrap().is_some());
-        assert!(scans.load(std::sync::atomic::Ordering::SeqCst) >= 2);
+        assert!(fixture.root.find("independent").unwrap().is_none());
     }
 }
 
