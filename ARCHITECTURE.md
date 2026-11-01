@@ -430,7 +430,7 @@ Bypassed checks count bytes but compute no digest or cache fingerprint.
 RustCrypto md-5/sha1 0.11.0 and sha2 0.11.1 share Digest 0.11, re-exported
 by each backend. Default alloc/OID features are disabled. The lockfile adds 11
 packages, including platform-specific entries, with no HTTP/TLS runtime. The
-workspace minimum is Rust 1.90. locked workspace tests pass on Rust 1.90.0 for
+workspace minimum is Rust 1.93 for native extraction dependencies. Earlier locked workspace tests passed on Rust 1.90.0 for
 x86_64-pc-windows-msvc. Other target builds and automated CI remain pending.
 
 Required capability markers identify shims, hooks, installers, and other future

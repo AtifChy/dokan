@@ -11,7 +11,7 @@ installation behavior. Keep this file as the single completion checklist.
 
 ## Workspace and existing behavior
 
-- [x] Rust 2024 workspace with declared minimum Rust version 1.90.
+- [x] Rust 2024 workspace with declared minimum Rust version 1.93 for native extraction dependencies.
 - [x] Separate `dokan-core` library and `dokan-cli` executable.
 - [x] Separate native `dokan-shim` launcher and shared sidecar data from the CLI and engine.
 - [x] Use directory-based `mod.rs` roots for modules with child files.

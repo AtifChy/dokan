@@ -5,7 +5,7 @@ members = ["crates/dokan-cli", "crates/dokan-core", "crates/dokan-shim"]
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.90"
+rust-version = "1.93"
 
 [workspace.dependencies]
 axum = { version = "0.8.9", default-features = false }

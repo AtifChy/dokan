@@ -6,7 +6,7 @@ in [AGENTS.md](AGENTS.md).
 
 ## Development environment
 
-The workspace declares Rust 1.90 or newer with edition 2024. All targets check
+The workspace declares Rust 1.93 or newer with edition 2024. Earlier targets checked
 on Rust 1.90.0, and locked workspace tests pass on Rust 1.99.1 for
 x86_64-pc-windows-msvc (2026-10-28). Windows is the
 primary runtime target. automated minimum-compiler and additional-target CI
@@ -18,10 +18,10 @@ cached. An initial dependency fetch requires network access. do not remove
 
 ```powershell
 cargo fmt --all --check
-cargo +1.90.0 check --workspace --all-targets --locked --offline
-cargo +1.90.0 build --workspace --release --locked --offline
+cargo +1.93.0 check --workspace --all-targets --locked --offline
+cargo +1.93.0 build --workspace --release --locked --offline
 cargo test --workspace --locked --offline
-cargo +1.90.0 test --workspace --locked --offline
+cargo +1.93.0 test --workspace --locked --offline
 cargo clippy -p dokan-core --all-targets --locked --offline -- -D warnings
 cargo clippy --workspace --all-targets --locked --offline -- -D warnings
 ```
