@@ -577,7 +577,9 @@ fn missing_roots_unsupported_options_and_help_do_not_initialize_state() {
     success(cli(&["--version".as_ref()]));
     let help = success(cli(&["install".as_ref(), "--help".as_ref()]));
     assert!(help.contains("PowerShell hooks"), "{help}");
-    assert!(help.contains("native EXE/COM shims"), "{help}");
+    assert!(help.contains("native and script shims"), "{help}");
+    assert!(help.contains("installer and uninstaller files"), "{help}");
+    assert!(help.contains("--powershell"), "{help}");
     assert!(help.contains("Install globally (pending)"), "{help}");
     assert!(
         help.contains("Skip automatic dependency installation (pending)"),

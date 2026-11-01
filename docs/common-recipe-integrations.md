@@ -84,3 +84,11 @@ The shim-directory PATH hint remains manual. Recipe PATH additions and module
 search paths are persisted for future processes. Open a new shell to pick them up.
 Global installation remains unsupported. Core tests use private HKCU keys, and
 binary shortcut tests redirect profile paths into owned temporary directories.
+
+Use the global `--powershell PATH` option to select an executable for install,
+package update and uninstall. It accepts an explicit path or a name on PATH.
+The default prefers pwsh.exe, then powershell.exe. Invalid explicit selections
+fail without falling back. Read-only commands do not start or validate an engine.
+The selected executable is also retained in PowerShell command shim sidecars.
+Native installer files, PowerShell installer files and external-command helpers
+use the same lifecycle options and existing output/error reporting.

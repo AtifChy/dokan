@@ -19,6 +19,7 @@ use crate::{
 pub(crate) fn update(
     path: Option<PathBuf>,
     args: UpdateArgs,
+    powershell: Option<PathBuf>,
     progress: &Progress,
 ) -> Result<(), CliError> {
     if args.global {
@@ -61,10 +62,10 @@ pub(crate) fn update(
             })
             .collect::<Result<Vec<_>, _>>()?
     };
+    let mut options = super::install::lifecycle_options(Architecture::X64, powershell)?;
     let path = crate::root::path(path)?;
     let root = InstallStore::open(&path)?;
     let store = crate::root::store(Some(path))?;
-    let mut options = super::install::lifecycle_options(Architecture::X64)?;
     options.cache = if args.no_cache {
         CacheMode::Bypass
     } else {

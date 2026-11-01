@@ -64,6 +64,7 @@ fn ordinary_root(path: &Path, create: bool) -> Result<(), CliError> {
 /// Select the CLI engine and process snapshot without moving global policy into the core.
 pub(super) fn lifecycle_options(
     architecture: dokan_core::Architecture,
+    powershell: Option<PathBuf>,
 ) -> Result<InstallOptions, CliError> {
     let mut options = InstallOptions::new(architecture);
     options.shim_launcher = std::env::current_exe()?
@@ -71,17 +72,16 @@ pub(super) fn lifecycle_options(
         .map(|path| path.join(SHIM_LAUNCHER_FILE));
     #[cfg(windows)]
     {
-        options.powershell = std::env::var_os("PATH").and_then(|path| {
-            ["pwsh.exe", "powershell.exe"].into_iter().find_map(|name| {
-                std::env::split_paths(&path)
-                    .map(|dir| dir.join(name))
-                    .find(|candidate| candidate.is_absolute() && candidate.is_file())
-            })
-        });
+        options.powershell =
+            super::powershell::select(powershell.as_deref(), std::env::var_os("PATH").as_deref())?;
         options.environment = std::env::vars_os().collect();
         options.user_environment = Some(dokan_core::UserEnvironment::current_user());
         options.integrations = super::integrations::user_targets();
         options.execution_policy = dokan_core::PowerShellExecutionPolicy::Bypass;
+    }
+    #[cfg(not(windows))]
+    if powershell.is_some() {
+        return Err(CliError::UnsupportedOption("--powershell requires Windows"));
     }
     Ok(options)
 }
@@ -90,6 +90,7 @@ pub(super) fn lifecycle_options(
 pub(crate) fn install(
     path: Option<PathBuf>,
     args: InstallArgs,
+    powershell: Option<PathBuf>,
     progress: &crate::progress::Progress,
 ) -> Result<(), CliError> {
     if args.global {
@@ -115,7 +116,7 @@ pub(crate) fn install(
         },
     };
 
-    let mut options = lifecycle_options(architecture)?;
+    let mut options = lifecycle_options(architecture, powershell)?;
     options.cache = if args.no_cache {
         CacheMode::Bypass
     } else {
@@ -370,14 +371,15 @@ pub(crate) fn install(
 pub(crate) fn uninstall(
     path: Option<PathBuf>,
     args: UninstallArgs,
+    powershell: Option<PathBuf>,
     progress: &crate::progress::Progress,
 ) -> Result<(), CliError> {
     if args.global {
         return Err(CliError::UnsupportedOption("--global"));
     }
 
+    let mut options = lifecycle_options(dokan_core::Architecture::X64, powershell)?;
     let root = root(path)?;
-    let mut options = lifecycle_options(dokan_core::Architecture::X64)?;
     options.show_hook_status = !progress.enabled();
     let session = progress.session();
     let names: Vec<_> = args

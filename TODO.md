@@ -344,7 +344,8 @@ work. it is not implied by the parsing checkboxes above.
 - [ ] Check in a pinned Scoop command/flag contract and test parser parity.
 - [ ] Register `cleanup`. CleanupArgs currently exists without a command variant.
 - [x] Wire registered/local recipe info/cat with accurate help.
-- [x] Describe supported install hooks, native shims, persistence and environment values accurately in help, and mark unsupported global/dependency flags as pending.
+- [x] Describe native extraction, installer/uninstaller files, script/native shims, external references and existing user integrations accurately in CLI help. Keep unsupported global/dependency flags explicit.
+- [x] Apply explicit `--powershell PATH` selection to install, update and uninstall without engine fallback. Test native and PowerShell installer files, script pipelines, batch/external wrappers and native Inno extraction through the CLI.
 - [ ] Extend info/cat compatibility to required installed-state and remote-source behavior.
 - [ ] Audit config read/set syntax. the current required ConfigAction blocks ordinary forms.
 - [ ] Audit all short/long flags, nested actions, positionals, and architecture aliases/case handling.
@@ -427,7 +428,7 @@ implemented, while release-discovery execution is not an installation prerequisi
 - [x] Workspace strict Clippy and formatting passed on 2026-10-26.
 - [x] Concurrent transfer limits, fairness, redirects, local failures, retention, and temporary ownership regressions.
 - [x] Most recent active validation: 533 workspace tests pass on Windows with Rust 1.99.1, plus the added locked-manifest batch regression, 2026-11-01. Formatting, strict Clippy and Rust 1.90.0 all-target checks pass. Includes owned artifacts, dependency-aware uninstall, cache maintenance, lifecycle and recovery coverage.
-- [x] Apply CLI discovery/portable workflows and keep future CLI additions guide-based.
+- [x] Apply CLI discovery/portable workflows and implement future CLI additions directly with tests and focused commits.
 - [x] Apply dependency-aware installation to the active CLI with unique dependency rows, reuse reporting, accurate new-install counts and per-request failure status.
 - [x] Test chains/diamonds, source conflicts, cycles, limits, retained dependency reuse, cancellation, offline caches, child PATH/environment, hook mutation rejection, removal protection and generation/crash recovery.
 - [ ] Extend parser tests with the pinned upstream contract and representative real recipes.

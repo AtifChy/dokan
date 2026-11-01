@@ -88,8 +88,8 @@ junctions in owned temporary roots without admin elevation. Download tests bind 
 proxy settings. they require local socket access but never contact upstream
 services. Tests do not modify the process proxy environment or user Scoop root.
 CLI binary tests cover source management, root selection, cached search and
-portable commands. Future CLI feature work remains guide-based for the user to
-apply. Runtime and signal features of Tokio are enabled by the CLI, and its
+portable commands. CLI feature work is applied directly in `dokan-cli` with relevant core
+integrations and runtime tests. Runtime and signal features of Tokio are enabled by the CLI, and its
 test dependencies provide local Git, ZIP and loopback fixtures.
 Core logging tests use scoped subscribers to verify source labels, caller context
 through blocking workers, INFO/DEBUG/TRACE filtering, WARN recovery and omission

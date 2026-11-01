@@ -47,11 +47,13 @@ fn run(cli: Cli, progress: &progress::Progress) -> Result<(), CliError> {
         Some(Command::Search { query, json }) => commands::search(cli.root, query, json),
         Some(Command::Info(args)) => commands::info(cli.root, args),
         Some(Command::Cat(args)) => commands::cat(cli.root, args),
-        Some(Command::Install(args)) => commands::install(cli.root, args, progress),
+        Some(Command::Install(args)) => commands::install(cli.root, args, cli.powershell, progress),
         Some(Command::List { query }) => commands::list(cli.root, query),
         Some(Command::Prefix(args)) => commands::prefix(cli.root, args),
-        Some(Command::Uninstall(args)) => commands::uninstall(cli.root, args, progress),
-        Some(Command::Update(args)) => commands::update(cli.root, args, progress),
+        Some(Command::Uninstall(args)) => {
+            commands::uninstall(cli.root, args, cli.powershell, progress)
+        }
+        Some(Command::Update(args)) => commands::update(cli.root, args, cli.powershell, progress),
         Some(Command::Inspect(args)) => inspect::run(args),
         Some(_) => Err(CliError::CommandNotImplemented),
     }

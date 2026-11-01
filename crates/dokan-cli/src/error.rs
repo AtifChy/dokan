@@ -26,6 +26,14 @@ pub(crate) enum CliError {
     #[error("unsupported option: {0}")]
     UnsupportedOption(&'static str),
 
+    #[cfg(windows)]
+    #[error("cannot use PowerShell executable '{}': {source}", dunce::simplified(path).display())]
+    PowerShellEngine {
+        path: std::path::PathBuf,
+        #[source]
+        source: io::Error,
+    },
+
     #[error("installed package names must be UTF-8")]
     NonTextPackageName,
 

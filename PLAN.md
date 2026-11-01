@@ -54,7 +54,7 @@ source reads across indexing/fallback, while Git diffs and file stamps select
 changed rows. Metadata and revision publish in one transaction. incompatible
 schema-1 caches rebuild as schema 2. Search does not validate installation recipes.
 CLI bucket/search/info/cat wiring and root precedence are implemented and tested.
-Future CLI additions remain guide-based for the user to apply. Unpublished bucket
+Apply future CLI additions directly with their relevant core integrations. Unpublished bucket
 clones and registry temporary files now use `temp/buckets`, with cooperative
 add cancellation and writer-locked orphan cleanup. The root uses apps, buckets,
 shims, persist, state, cache and temp, with search indexes under cache/search.
@@ -232,8 +232,9 @@ supply Rust diagnostic metadata. Custom Rust rendering is deferred until an
 installation lifecycle caller exists.
 All six script phases, persistence, user env_set, owned recipe PATH entries,
 shortcuts, modules and expanded notes are connected to installation and removal.
-The CLI supplies per-user destinations. Live raw events, native helper dispatch and native installer files
-remain pending.
+The CLI supplies per-user destinations and explicit PowerShell engine selection.
+Native installer files, script/external shims and managed external-command helpers
+are connected. Live raw events and journaled mutating helper dispatch remain pending.
 
 Implement in reviewable slices:
 

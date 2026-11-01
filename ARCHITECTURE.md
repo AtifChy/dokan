@@ -67,7 +67,7 @@ information and portable install/list/prefix/removal/update. Named/all updates
 refresh managed buckets and maintain indexes before explicit core execution.
 Bare update refreshes managed buckets. Other declared operations fail explicitly. CLI handlers select
 roots and render output, while core APIs receive explicit roots and recipes.
-Future CLI feature work remains guide-based for the user to apply.
+CLI feature work is applied directly in `dokan-cli` with focused runtime tests.
 
 CLI text output and typed error Display implementations use `dunce::simplified`
 only when formatting paths. Filesystem operations, installed records and JSON

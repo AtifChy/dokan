@@ -2,6 +2,8 @@ mod bucket;
 mod discover;
 mod install;
 mod integrations;
+#[cfg(windows)]
+mod powershell;
 mod sources;
 mod update;
 

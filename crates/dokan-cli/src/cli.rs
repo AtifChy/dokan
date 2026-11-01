@@ -39,6 +39,9 @@ pub(crate) struct Cli {
     /// dokan root (overrides DOKAN_ROOT. Default: %LOCALAPPDATA%\dokan)
     #[arg(long, global = true, value_name = "PATH")]
     pub root: Option<PathBuf>,
+    /// PowerShell executable for package scripts (default: pwsh.exe, then powershell.exe on PATH)
+    #[arg(long, global = true, value_name = "PATH")]
+    pub powershell: Option<PathBuf>,
     /// Print dokan's version
     #[arg(short, long, action = clap::ArgAction::Version)]
     version: Option<bool>,
@@ -92,7 +95,7 @@ pub(crate) enum Command {
     Info(InfoArgs),
     /// Install apps.
     #[command(
-        after_help = "Accepts local JSON files or registered bucket packages. Installs explicit dependencies before their dependents and reuses matching installed dependencies. Supports portable installs, PowerShell hooks, native EXE/COM shims, persistence, user environment values and PATH entries, Start Menu shortcuts, PowerShell modules, cookies and notes. Required unsupported features are rejected before download."
+        after_help = "Accepts local JSON files or registered bucket packages. Installs explicit dependencies before their dependents and reuses matching installed dependencies. Supports native archive extraction, installer and uninstaller files, PowerShell hooks, native and script shims, external command references, persistence, user environment values and PATH entries, Start Menu shortcuts, PowerShell modules, cookies and notes. Use --powershell PATH to select the script engine. Required unsupported features are rejected before download."
     )]
     Install(InstallArgs),
     /// List installed apps.
@@ -396,4 +399,23 @@ pub(crate) struct InspectArgs {
     /// Emit versioned, deterministic JSON
     #[arg(long)]
     pub json: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Accept engine selection on either side of each package lifecycle subcommand.
+    #[test]
+    fn powershell_selection_is_global_for_package_lifecycles() {
+        for command in ["install", "update", "uninstall"] {
+            for args in [
+                ["dokan", "--powershell", "C:/tools/pwsh.exe", command, "app"],
+                ["dokan", command, "app", "--powershell", "C:/tools/pwsh.exe"],
+            ] {
+                let cli = Cli::try_parse_from(args).unwrap();
+                assert_eq!(cli.powershell, Some(PathBuf::from("C:/tools/pwsh.exe")));
+            }
+        }
+    }
 }

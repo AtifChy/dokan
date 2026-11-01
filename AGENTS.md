@@ -10,9 +10,9 @@
   update the plan/architecture only when the direction or boundary changes.
 - Keep parsing/modeling, schema validation, and runtime execution distinct.
   Never mark a feature implemented merely because it has a type or CLI option.
-- CLI feature work is guide-based by default. Preserve runnable reference code
-  under ignored `work/` and let the user implement it in `dokan-cli`. Apply CLI
-  source/dependency changes only when the user explicitly asks to apply them.
+- Apply CLI feature work directly in `dokan-cli`, including relevant dependencies,
+  tests and documentation. Commit focused changes when requested. Ignored `work/`
+  references can inform implementation but do not replace active source changes.
 - Prioritize the core. Preserve Scoop subcommands/flags, but do not reproduce
   case-insensitive command names, /? help, or --% semantics.
 - Do not introduce a plan CLI command. Keep operation planning in the core.

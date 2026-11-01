@@ -76,8 +76,16 @@ executes scripts or downloads artifacts. The CLI also supports bucket management
 cached search, local/bucket `info` and `cat`, and portable `install`, `list`,
 `prefix`, `uninstall` and package `update`. Bare `update` refreshes managed buckets.
 Self-update and other declared commands return an explicit unsupported-operation
-error. There is no `plan` CLI command. Future CLI features remain guide-based so
-the user can apply them manually.
+error. There is no `plan` CLI command. CLI features are implemented directly in `dokan-cli` alongside the relevant core
+capabilities and regression tests.
+
+Select a PowerShell engine for installation, update and removal with
+`--powershell PATH`, for example `dokan install app --powershell C:\Tools\pwsh.exe`.
+An explicit path or executable name must resolve to an existing file before
+package work. Without this option, the CLI prefers `pwsh.exe` and then `powershell.exe` on PATH.
+A selected engine failure never triggers a retry with another engine. The same
+selection is retained by generated command wrappers for PowerShell scripts.
+Native extraction backends require no additional CLI switch.
 
 The [read-only table guide](docs/read-only-tables.md) retains the implementation
 reference for the active `tabled` renderer used by `list`, `bucket list` and
