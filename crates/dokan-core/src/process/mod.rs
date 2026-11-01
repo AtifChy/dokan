@@ -21,6 +21,10 @@ const MAX_TAIL_BYTES: usize = 1024 * 1024;
 pub struct ProcessCommand {
     pub executable: PathBuf,
     pub args: Vec<OsString>,
+    /// Literal Windows argument tail for explicitly selected legacy command-line handling.
+    pub raw_args: Option<OsString>,
+    /// Explicit successful native exit codes. Other exits retain their captured diagnostics.
+    pub success_codes: Vec<i32>,
     pub directory: PathBuf,
     pub environment: Vec<(OsString, OsString)>,
     pub hide_window: bool,
@@ -31,6 +35,8 @@ impl ProcessCommand {
         Self {
             executable,
             args: Vec::new(),
+            raw_args: None,
+            success_codes: vec![0],
             directory,
             environment: Vec::new(),
             hide_window: true,
@@ -180,6 +186,10 @@ pub async fn run_process(
 fn validate(command: &ProcessCommand, limits: ProcessLimits) -> Result<(), ProcessFailure> {
     let reason = if !command.executable.is_absolute() || !command.directory.is_absolute() {
         Some("executable and working directory must be absolute")
+    } else if command.raw_args.is_some() && !command.args.is_empty() {
+        Some("argument lists and literal argument tails cannot be combined")
+    } else if command.success_codes.is_empty() || command.success_codes.len() > 256 {
+        Some("provide between 1 and 256 accepted exit codes")
     } else if limits.timeout.is_zero() || limits.cleanup_timeout.is_zero() {
         Some("execution and cleanup timeouts must be positive")
     } else if limits.timeout > Duration::from_secs(24 * 60 * 60)

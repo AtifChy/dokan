@@ -2,6 +2,7 @@
 //! File invocation and an explicitly configured Scoop hook session.
 
 mod events;
+mod helpers;
 #[cfg(windows)]
 mod pipe;
 #[cfg(any(windows, test))]
@@ -14,6 +15,10 @@ use std::{ffi::OsString, path::PathBuf};
 pub use events::{
     HookObserver, HookPhase, PowerShellErrorRecord, PowerShellEvent, PowerShellEventKind,
     PowerShellEventStats, PowerShellMessageLevel, PowerShellPosition,
+};
+pub use helpers::{
+    PowerShellHelperAction, PowerShellHelperCall, PowerShellHelperError, PowerShellHelperFuture,
+    PowerShellHelperHandler, PowerShellHelperResult, process_helper_handler,
 };
 #[cfg(windows)]
 pub use session::{

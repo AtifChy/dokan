@@ -1,4 +1,4 @@
-use std::{io, process::Stdio};
+use std::{io, os::windows::process::CommandExt, process::Stdio};
 
 use process_wrap::tokio::{CommandWrap, CreationFlags, JobObject, KillOnDrop};
 use tokio::{
@@ -44,6 +44,9 @@ pub(super) async fn run(
     cancel: &CancellationToken,
 ) -> Result<ProcessOutput, ProcessError> {
     let mut command = Command::new(&request.executable);
+    if let Some(arguments) = &request.raw_args {
+        command.as_std_mut().raw_arg(arguments);
+    }
     command
         .args(&request.args)
         .current_dir(&request.directory)
@@ -172,7 +175,13 @@ pub(super) async fn run(
         "Managed process finished"
     );
     match output.status {
-        Some(status) if status.success() => Ok(output),
+        Some(status)
+            if status
+                .code()
+                .is_some_and(|code| request.success_codes.contains(&code)) =>
+        {
+            Ok(output)
+        }
         Some(status) => Err(ProcessError::new(ProcessFailure::Exit { status }, output)),
         None => Err(ProcessError::new(
             ProcessFailure::Wait(io::Error::other("process exit status is missing")),

@@ -34,6 +34,17 @@ function Write-DokanFrame($DokanFrame) {
     $script:DokanWriter.Flush()
 }
 
+# Native helper replies are correlated with the active phase and serviced one at a time.
+function Invoke-DokanHelper($Action) {
+    $script:DokanHelperId++
+    if ($script:DokanHelperId -gt 256) { throw 'Too many helper requests' }
+    Write-DokanFrame @{ type = 'helper'; id = $script:DokanActiveId; call_id = $script:DokanHelperId; action = $Action }
+    $DokanReply = Read-DokanFrame
+    if ($DokanReply.type -ne 'helper_reply' -or $DokanReply.id -ne $script:DokanActiveId -or $DokanReply.call_id -ne $script:DokanHelperId) { throw 'Invalid helper reply' }
+    if ($null -ne $DokanReply.error) { throw [string] $DokanReply.error }
+    return $DokanReply.value
+}
+
 # Limits leave room for worst-case JSON escaping inside a 64 KiB frame.
 function Limit-DokanText([string] $DokanText, [int] $DokanLimit) {
     if ($DokanText.Length -le $DokanLimit) { return $DokanText }
@@ -123,6 +134,7 @@ function Invoke-DokanOperation($DokanContext, $DokanSource) {
             [Environment]::SetEnvironmentVariable($DokanProperty.Name, $DokanProperty.Value, 'Process')
         }
         $script:DokanActiveId = $DokanRequest.id
+        $script:DokanHelperId = 0
         try {
             if ($DokanRequest.type -eq 'notes') {
                 if ($manifest.notes) {

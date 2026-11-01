@@ -62,8 +62,10 @@ pub use powershell::{
 };
 pub use powershell::{
     HookObserver, HookPhase, PowerShellError, PowerShellErrorRecord, PowerShellEvent,
-    PowerShellEventKind, PowerShellEventStats, PowerShellExecutionPolicy, PowerShellMessageLevel,
-    PowerShellPosition, PowerShellScript, run_powershell,
+    PowerShellEventKind, PowerShellEventStats, PowerShellExecutionPolicy, PowerShellHelperAction,
+    PowerShellHelperCall, PowerShellHelperError, PowerShellHelperFuture, PowerShellHelperHandler,
+    PowerShellHelperResult, PowerShellMessageLevel, PowerShellPosition, PowerShellScript,
+    process_helper_handler, run_powershell,
 };
 pub use process::{
     CapturedOutput, ProcessCommand, ProcessError, ProcessFailure, ProcessLimits, ProcessOutput,

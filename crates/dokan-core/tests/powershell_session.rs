@@ -37,6 +37,181 @@ fn engines() -> Vec<PathBuf> {
     engines
 }
 
+/// The helper launches only this test executable, never a user program or installed package.
+#[test]
+fn native_helper_process_fixture() {
+    if std::env::var("DOKAN_NATIVE_HELPER_FIXTURE").as_deref() != Ok("run") {
+        return;
+    }
+    std::io::Write::write_all(&mut std::io::stdout(), b"native-helper-bytes\xff").unwrap();
+    std::io::Write::write_all(&mut std::io::stderr(), b"native-helper-stderr\xfe").unwrap();
+    std::process::exit(23);
+}
+
+/// Compare actual managed helper completion and output with Scoop's explicit exit-code policy.
+#[tokio::test]
+async fn helper_requests_execute_during_hooks_and_preserve_native_bytes_and_exit_policy() {
+    for engine in engines() {
+        let root = TempDir::new().unwrap();
+        let mut settings = options(&engine, root.path());
+        settings.environment.push((
+            "DOKAN_NATIVE_HELPER_EXE".into(),
+            std::env::current_exe().unwrap().into_os_string(),
+        ));
+        settings
+            .environment
+            .push(("DOKAN_NATIVE_HELPER_FIXTURE".into(), "run".into()));
+        let source = json!({"version":"1", "post_install": [
+            "$accepted = Invoke-ExternalCommand $env:DOKAN_NATIVE_HELPER_EXE @('--exact', 'native_helper_process_fixture', '--nocapture', '--quiet') -ContinueExitCodes @{23='expected continuation'}",
+            "$rejected = Invoke-ExternalCommand $env:DOKAN_NATIVE_HELPER_EXE @('--exact', 'native_helper_process_fixture', '--nocapture', '--quiet')",
+            "$manifest | Add-Member -NotePropertyName helper_accepted -NotePropertyValue ([bool] $accepted)",
+            "$manifest | Add-Member -NotePropertyName helper_rejected -NotePropertyValue ([bool] $rejected)"
+        ]});
+        let manifest =
+            LoadedManifest::from_slice("fixture", &serde_json::to_vec(&source).unwrap()).unwrap();
+        let mut session = PowerShellSession::start(
+            settings,
+            context(root.path(), Architecture::X64, false),
+            &manifest,
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        session.set_helper_handler(Some(dokan_core::process_helper_handler(
+            dokan_core::ProcessLimits::default(),
+        )));
+        let result = session
+            .run(HookPhase::PostInstall, phase(root.path()))
+            .await
+            .unwrap();
+        assert_eq!(result.manifest.document()["helper_accepted"], true);
+        assert_eq!(result.manifest.document()["helper_rejected"], false);
+        let output = session.shutdown().await.unwrap();
+        assert!(
+            output
+                .stdout
+                .tail
+                .windows(b"native-helper-bytes\xff".len())
+                .any(|bytes| bytes == b"native-helper-bytes\xff")
+        );
+        assert!(
+            output
+                .stderr
+                .tail
+                .windows(b"native-helper-stderr\xfe".len())
+                .any(|bytes| bytes == b"native-helper-stderr\xfe")
+        );
+    }
+}
+
+#[tokio::test]
+async fn rejected_helper_cannot_be_caught_and_reported_as_success() {
+    for engine in engines() {
+        let root = TempDir::new().unwrap();
+        let source = json!({"version":"1", "post_install":"try { Invoke-DokanHelper @{kind='process'; executable='C:/none.exe'; directory=$dir; arguments=@(); raw_arguments=$null; environment=@{}; success_codes=@(0)} } catch { Write-Output 'caught' }"});
+        let manifest =
+            LoadedManifest::from_slice("fixture", &serde_json::to_vec(&source).unwrap()).unwrap();
+        let mut session = PowerShellSession::start(
+            options(&engine, root.path()),
+            context(root.path(), Architecture::X64, false),
+            &manifest,
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        let error = session
+            .run(HookPhase::PostInstall, phase(root.path()))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error.failure, SessionFailure::Helper(_)),
+            "{error:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn helper_ids_are_validated_before_the_dispatcher_can_execute() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    for engine in engines() {
+        let root = TempDir::new().unwrap();
+        let source = json!({"version":"1", "post_install":"Write-DokanFrame @{type='helper'; id=$script:DokanActiveId; call_id=2; action=@{kind='process'; executable='C:/none.exe'; directory=$dir; arguments=@(); raw_arguments=$null; environment=@{}; success_codes=@(0)}}; Read-DokanFrame"});
+        let manifest =
+            LoadedManifest::from_slice("fixture", &serde_json::to_vec(&source).unwrap()).unwrap();
+        let mut session = PowerShellSession::start(
+            options(&engine, root.path()),
+            context(root.path(), Architecture::X64, false),
+            &manifest,
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let observed = calls.clone();
+        session.set_helper_handler(Some(Arc::new(move |_| {
+            observed.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async { Ok(dokan_core::PowerShellHelperResult::Value(json!(true))) })
+        })));
+        let error = session
+            .run(HookPhase::PostInstall, phase(root.path()))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error.failure, SessionFailure::Protocol(_)),
+            "{error:?}"
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+    }
+}
+
+#[tokio::test]
+async fn helper_deadline_cancels_and_awaits_the_action_before_worker_teardown() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+    for engine in engines() {
+        let root = TempDir::new().unwrap();
+        let mut settings = options(&engine, root.path());
+        settings.phase_timeout = Duration::from_secs(2);
+        let source = json!({"version":"1", "post_install":"Invoke-DokanHelper @{kind='process'; executable='C:/none.exe'; directory=$dir; arguments=@(); raw_arguments=$null; environment=@{}; success_codes=@(0)}"});
+        let manifest =
+            LoadedManifest::from_slice("fixture", &serde_json::to_vec(&source).unwrap()).unwrap();
+        let mut session = PowerShellSession::start(
+            settings,
+            context(root.path(), Architecture::X64, false),
+            &manifest,
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        let finished = Arc::new(AtomicBool::new(false));
+        let observed = finished.clone();
+        session.set_helper_handler(Some(Arc::new(move |call| {
+            let finished = observed.clone();
+            Box::pin(async move {
+                call.cancel.cancelled().await;
+                finished.store(true, Ordering::SeqCst);
+                Err(dokan_core::PowerShellHelperError::Rejected(
+                    "cancelled".to_owned(),
+                ))
+            })
+        })));
+        let error = session
+            .run(HookPhase::PostInstall, phase(root.path()))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error.failure, SessionFailure::Timeout),
+            "{error:?}"
+        );
+        assert!(finished.load(Ordering::SeqCst));
+    }
+}
+
 fn options(engine: &Path, root: &Path) -> SessionOptions {
     let mut options = SessionOptions::new(engine.to_owned(), root.to_owned(), root.to_owned());
     options.environment = env::vars_os()

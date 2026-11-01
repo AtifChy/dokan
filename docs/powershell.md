@@ -3,8 +3,10 @@
 Status: managed subprocess supervision, explicit file invocation and a persistent
 hook session with a private control pipe and typed diagnostics are implemented.
 All six script phases, persistence, user env_set, recipe PATH additions, shortcuts,
-modules and expanded notes are connected to installation and removal. Native helper dispatch, live raw output events and native installer
-files/arguments remain pending.
+modules and expanded notes are connected to installation and removal. Typed helper
+RPC and an explicit managed process dispatcher are implemented for session callers.
+Journaled mutating integration helpers, live raw output events, native installer
+files/arguments and installer dispatcher wiring remain pending.
 [TODO.md](../TODO.md) owns completion status and [PLAN.md](../PLAN.md) owns order.
 
 ## Decisions
@@ -154,8 +156,11 @@ request IDs. Reject unknown messages, stale IDs, repeated completion and unexpec
 helper replies. Session failure never becomes successful execution.
 
 Implemented messages cover startup, run-phase, helper messages, captured error
-records, phase-complete, phase-failed and shutdown. Helper-call/reply RPC remains
-future work. Keep large manifest/context snapshots
+records, phase-complete, phase-failed, shutdown and helper-call/reply RPC.
+Helpers use monotonic phase-local call IDs and at most 256 calls per phase.
+Each action shares the phase deadline and receives a child cancellation token.
+Cancellation is signalled before bounded action cleanup is awaited.
+Keep large manifest/context snapshots
 in bounded files inside the owned workspace. Messages reference only filenames
 assigned by Rust. The parent opens its expected paths and rejects links, outside
 paths or oversized results instead of trusting a worker-supplied absolute path.
@@ -309,7 +314,20 @@ opened without following a final reparse point, checked through their live handl
 and rejected if directories, reparse points or hard links. Reads remain bounded
 if a file grows. The worker holds the temporary workspace until cleanup finishes.
 Process output/time limits cover the whole session, with an additional timeout
-on every phase exchange. Live raw output events and helper RPC are not implemented.
+on every phase exchange. Live raw output events remain pending.
+
+`set_helper_handler` supplies an explicit async runtime dispatcher. No dispatcher
+means helper actions fail the phase, even if the recipe catches their wire error.
+`process_helper_handler` uses the managed process runner and explicit request
+paths, environment and accepted exit codes. List arguments and a literal Windows
+argument tail are separate and cannot be combined. The bridge retains the pinned
+Scoop normalization and legacy quoting rules for `Invoke-ExternalCommand`.
+Completed native output tails are written into new private files and replayed as
+raw console bytes, preserving invalid UTF-8. Ordinary nonzero native exits retain
+Scoop's false/continuation-code helper behavior. Spawn, I/O and supervision errors
+retain typed Rust sources and fail the phase. `RunAs` requires existing elevation
+and never opens a UAC relaunch. Installer orchestration will supply this dispatcher
+when native installer files are enabled. No global handler or runtime is selected.
 
 ### Structured diagnostics for Rust callers
 

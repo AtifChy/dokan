@@ -66,6 +66,74 @@ function get_config($name, $default) {
     if ($null -eq $scoopConfig.$name -and $null -ne $default) { return $default }
     return $scoopConfig.$name
 }
+
+# Preserve the pinned native argument rules while delegating process ownership to Rust.
+function Invoke-ExternalCommand {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true, Position = 0)] [Alias('Path')] [string] $FilePath,
+        [Parameter(Position = 1)] [Alias('Args')] [string[]] $ArgumentList,
+        [switch] $RunAs,
+        [switch] $Quiet,
+        [Alias('Msg')] [string] $Activity,
+        [Alias('cec')] [hashtable] $ContinueExitCodes,
+        [Alias('Log')] [string] $LogPath
+    )
+    if ($RunAs) {
+        $DokanPrincipal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
+        if (-not $DokanPrincipal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { throw 'Run this operation from an elevated terminal' }
+    }
+    if ($Activity) { Write-Host "$Activity " -NoNewline }
+    $DokanRedirectToLog = $false
+    if ($LogPath) {
+        if ($FilePath -match '^msiexec(.exe)?$') { $ArgumentList += "/lwe `"$LogPath`"" }
+        else { $DokanRedirectToLog = $true }
+    }
+    $DokanArguments = @()
+    $DokanRawArguments = $null
+    if ($ArgumentList.Length -gt 0) {
+        $ArgumentList = $ArgumentList.ForEach({ $_ -replace '"' -split '(?<=(?<![:\w])[/-]\w+) | (?=[/-])' })
+        $DokanLegacy = $FilePath -match '^((cmd|cscript|find|sqlcmd|wscript|msiexec)(\.exe)?|.*\.(bat|cmd|js|vbs|wsf))$' -or ($ArgumentList -match '^/S$|^/D=[A-Z]:[\\/].*$').Length -eq 2
+        if (-not $DokanLegacy -and $PSVersionTable.PSVersion.Major -ge 6) { $DokanArguments = @($ArgumentList) }
+        else {
+            $DokanEscaped = switch -regex ($ArgumentList) {
+                '(?<!/D=)[A-Z]:[\\/].*' { $_ -replace '([A-Z]:[\\/].*)', '"$1"'; continue }
+                '/D=[A-Z]:[\\/].*' { $_; continue }
+                ' ' { "`"$_`""; continue }
+                default { $_; continue }
+            }
+            $DokanRawArguments = $DokanEscaped -join ' '
+        }
+    }
+    $DokanExecutable = if (Test-Path -LiteralPath $FilePath -PathType Leaf) { (Get-Item -LiteralPath $FilePath).FullName } else { (Get-Command -Name $FilePath -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source }
+    $DokanEnvironment = @{}
+    foreach ($DokanEntry in [Environment]::GetEnvironmentVariables('Process').GetEnumerator()) { $DokanEnvironment[[string] $DokanEntry.Key] = [string] $DokanEntry.Value }
+    $DokanCodes = @(0)
+    if ($ContinueExitCodes) { $DokanCodes += @($ContinueExitCodes.Keys | ForEach-Object { [int] $_ }) }
+    $DokanResult = Invoke-DokanHelper @{ kind = 'process'; executable = $DokanExecutable; directory = (Get-Location).ProviderPath; arguments = @($DokanArguments); raw_arguments = $DokanRawArguments; environment = $DokanEnvironment; success_codes = @($DokanCodes) }
+    $DokanStdout = [IO.File]::ReadAllBytes((Join-Path $script:DokanRoot $DokanResult.stdout_file))
+    $DokanStderr = [IO.File]::ReadAllBytes((Join-Path $script:DokanRoot $DokanResult.stderr_file))
+    if ($DokanRedirectToLog) {
+        $DokanLog = [IO.File]::Open($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($LogPath), [IO.FileMode]::Append, [IO.FileAccess]::Write)
+        try { $DokanLog.Write($DokanStdout, 0, $DokanStdout.Length); $DokanLog.Write($DokanStderr, 0, $DokanStderr.Length) } finally { $DokanLog.Dispose() }
+    } else {
+        [Console]::OpenStandardOutput().Write($DokanStdout, 0, $DokanStdout.Length)
+        [Console]::OpenStandardError().Write($DokanStderr, 0, $DokanStderr.Length)
+    }
+    if ($DokanResult.stdout_truncated -or $DokanResult.stderr_truncated) { warn 'Native process output was truncated' }
+    if ($DokanResult.exit_code -ne 0) {
+        if ($ContinueExitCodes -and $ContinueExitCodes.ContainsKey([int] $DokanResult.exit_code)) {
+            if ($Activity) { Write-Host 'Done.' -ForegroundColor DarkYellow }
+            warn $ContinueExitCodes[[int] $DokanResult.exit_code]
+            return $true
+        }
+        if ($Activity) { Write-Host 'Error.' -ForegroundColor DarkRed }
+        error "Exit code was $($DokanResult.exit_code)!"
+        return $false
+    }
+    if ($Activity) { Write-Host 'Done.' -ForegroundColor Green }
+    return $true
+}
 function coalesce($a, $b) {
     if ($a) { return $a }
     $b

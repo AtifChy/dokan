@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tempfile::TempDir;
 use tokio::{
-    io::AsyncReadExt,
+    io::{AsyncReadExt, AsyncWriteExt},
     net::windows::named_pipe::NamedPipeServer,
     sync::mpsc,
     task::JoinHandle,
@@ -31,6 +31,10 @@ const MANIFEST_FILE: &str = "manifest.json";
 const PHASE_FILE: &str = "phase.json";
 const ENVIRONMENT_FILE: &str = "environment.json";
 const EFFECTIVE_FILE: &str = "effective.json";
+const HELPER_FILE_PREFIX: &str = "helper";
+const HELPER_STDOUT: &str = "stdout";
+const HELPER_STDERR: &str = "stderr";
+const MAX_HELPER_CALLS: u64 = 256;
 const BRIDGE_FILE: &str = "bridge.ps1";
 const COMPAT_FILE: &str = "compat.ps1";
 const SNAPSHOT_LIMIT: u64 = MAX_MANIFEST_BYTES;
@@ -132,6 +136,8 @@ pub struct HookResult {
 
 #[derive(Debug, thiserror::Error)]
 pub enum SessionFailure {
+    #[error("PowerShell helper failed: {0}")]
+    Helper(#[source] Box<super::PowerShellHelperError>),
     #[error("invalid PowerShell session options: {0}")]
     Options(&'static str),
     #[error("PowerShell session I/O failed: {0}")]
@@ -206,6 +212,8 @@ type WorkerResult = Result<ProcessOutput, PowerShellError>;
 /// Await shutdown or a failed run for cleanup. Drop cancels and aborts as fallback.
 pub struct PowerShellSession {
     hook_observer: Option<crate::HookObserver>,
+    helper_handler: Option<super::PowerShellHelperHandler>,
+    helper_error: Option<super::PowerShellHelperError>,
     workspace: Arc<TempDir>,
     pipe: NamedPipeServer,
     worker: Option<JoinHandle<WorkerResult>>,
@@ -285,6 +293,8 @@ impl PowerShellSession {
         let (event_sender, event_receiver) = mpsc::channel(options.event_capacity);
         let mut session = Self {
             hook_observer: None,
+            helper_handler: None,
+            helper_error: None,
             workspace,
             pipe,
             worker: Some(worker),
@@ -337,6 +347,11 @@ impl PowerShellSession {
 
     pub fn event_stats(&self) -> PowerShellEventStats {
         self.event_stats
+    }
+
+    /// Select the caller-owned runtime action dispatcher without introducing global policy.
+    pub fn set_helper_handler(&mut self, handler: Option<super::PowerShellHelperHandler>) {
+        self.helper_handler = handler;
     }
 
     /// Run the selected manifest hook, including installer.script/uninstaller.script.
@@ -410,6 +425,9 @@ impl PowerShellSession {
                     "unexpected phase response or request ID",
                 ));
             }
+        }
+        if let Some(error) = self.helper_error.take() {
+            return Err(SessionFailure::Helper(Box::new(error)));
         }
         let bytes = guarded(
             &self.cancel,
@@ -601,12 +619,64 @@ impl PowerShellSession {
         .await?;
         let mut hook_running = false;
         let mut hook_finished = false;
+        let mut helper_calls = 0;
         loop {
             let (response, bytes) = guarded(&self.cancel, &self.exited, deadline, async {
                 Ok(protocol::read_counted::<protocol::Response>(&mut self.pipe).await?)
             })
             .await?;
             let (id, kind) = match response {
+                protocol::Response::Helper {
+                    id,
+                    call_id,
+                    action,
+                } => {
+                    let phase =
+                        phase.ok_or(SessionFailure::Protocol("helper outside an active phase"))?;
+                    if id != self.id
+                        || call_id != helper_calls + 1
+                        || helper_calls >= MAX_HELPER_CALLS
+                    {
+                        return Err(SessionFailure::Protocol(
+                            "invalid helper sequence or request count",
+                        ));
+                    }
+                    helper_calls = call_id;
+                    let outcome = self.dispatch_helper(phase, *action, deadline).await?;
+                    let (value, error) = match outcome {
+                        Ok(value) => (
+                            guarded(
+                                &self.cancel,
+                                &self.exited,
+                                deadline,
+                                self.helper_value(call_id, value),
+                            )
+                            .await?,
+                            None,
+                        ),
+                        Err(error) => {
+                            let text = error.to_string().chars().take(4096).collect::<String>();
+                            if self.helper_error.is_none() {
+                                self.helper_error = Some(error);
+                            }
+                            (Value::Null, Some(text))
+                        }
+                    };
+                    guarded(&self.cancel, &self.exited, deadline, async {
+                        Ok(protocol::write(
+                            &mut self.pipe,
+                            &protocol::Request::HelperReply {
+                                id,
+                                call_id,
+                                value,
+                                error,
+                            },
+                        )
+                        .await?)
+                    })
+                    .await?;
+                    continue;
+                }
                 protocol::Response::Hook { id, running } => {
                     let phase = phase.ok_or(SessionFailure::Protocol(
                         "hook status outside an active hook",
@@ -654,6 +724,9 @@ impl PowerShellSession {
                             bytes,
                         );
                     }
+                    if let Some(error) = self.helper_error.take() {
+                        return Err(SessionFailure::Helper(Box::new(error)));
+                    }
                     return Ok(protocol::Response::Failed { id, error });
                 }
                 response => return Ok(response),
@@ -668,6 +741,71 @@ impl PowerShellSession {
                 return Err(SessionFailure::EventLimit {
                     limit: self.max_event_bytes,
                 });
+            }
+        }
+    }
+
+    /// Cancel an active action at the phase deadline and await bounded native cleanup.
+    async fn dispatch_helper(
+        &self,
+        phase: HookPhase,
+        action: super::PowerShellHelperAction,
+        deadline: Instant,
+    ) -> Result<Result<super::PowerShellHelperResult, super::PowerShellHelperError>, SessionFailure>
+    {
+        let Some(handler) = &self.helper_handler else {
+            return Ok(Err(super::PowerShellHelperError::Rejected(
+                "no helper dispatcher was supplied".to_owned(),
+            )));
+        };
+        let cancel = self.cancel.child_token();
+        let future = handler(super::PowerShellHelperCall {
+            phase,
+            action,
+            cancel: cancel.clone(),
+        });
+        tokio::pin!(future);
+        let failure = tokio::select! {
+            outcome = &mut future => return Ok(outcome),
+            _ = self.cancel.cancelled() => SessionFailure::Cancelled,
+            _ = self.exited.cancelled() => SessionFailure::WorkerExited,
+            _ = tokio::time::sleep_until(deadline) => SessionFailure::Timeout,
+        };
+        cancel.cancel();
+        if timeout(self.cleanup_timeout, &mut future).await.is_err() {
+            tracing::warn!("Native helper cleanup exceeded the session deadline");
+        }
+        Err(failure)
+    }
+
+    /// Preserve native bytes in newly created private files rather than lossy control-frame strings.
+    async fn helper_value(
+        &self,
+        call_id: u64,
+        value: super::PowerShellHelperResult,
+    ) -> Result<Value, SessionFailure> {
+        match value {
+            super::PowerShellHelperResult::Value(value) => Ok(value),
+            super::PowerShellHelperResult::Process(output) => {
+                let stdout = format!("{HELPER_FILE_PREFIX}-{}-{call_id}.{HELPER_STDOUT}", self.id);
+                let stderr = format!("{HELPER_FILE_PREFIX}-{}-{call_id}.{HELPER_STDERR}", self.id);
+                for (name, bytes) in [
+                    (&stdout, &output.stdout.tail),
+                    (&stderr, &output.stderr.tail),
+                ] {
+                    let mut file = tokio::fs::OpenOptions::new()
+                        .write(true)
+                        .create_new(true)
+                        .open(self.workspace.path().join(name))
+                        .await?;
+                    file.write_all(bytes).await?;
+                }
+                let code = output.status.and_then(|status| status.code()).ok_or(
+                    SessionFailure::Protocol("helper process has no exit status"),
+                )?;
+                Ok(
+                    serde_json::json!({"exit_code":code,"stdout_file":stdout,"stderr_file":stderr,"stdout_truncated":output.stdout.truncated(),"stderr_truncated":output.stderr.truncated()}),
+                )
             }
         }
     }

@@ -301,6 +301,7 @@ work. it is not implied by the parsing checkboxes above.
 - [ ] Expose live raw stdout/stderr events alongside the existing final captures.
 - [x] Implement the private control pipe, bridge handshake and bounded context/manifest exchange.
 - [x] Reuse one PowerShell process across explicit hook phases with cancellation, timeout and failed-session handling.
+- [x] Service typed correlated helper calls during active hooks, sharing phase deadlines and bounded cancellation cleanup. Expose an explicit dispatcher and managed process helper with literal/list arguments and accepted exit-code policy.
 - [x] Preserve empty hook arrays so Scoop's truthiness fallback remains available during execution.
 - [x] Add stable generation paths and journaled current-link publication/removal.
 - [x] Add an operation lease and pre-install phase recovery without script replay.

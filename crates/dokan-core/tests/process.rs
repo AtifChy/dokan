@@ -143,6 +143,48 @@ async fn explicit_arguments_environment_and_directory_are_preserved() {
 }
 
 #[tokio::test]
+async fn nonzero_success_codes_and_literal_windows_arguments_are_explicit() {
+    let directory = TempDir::new().unwrap();
+    let mut command = request(directory.path(), "failure");
+    command.success_codes.push(23);
+    let output = run_process(&command, limits(), &CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(output.status.unwrap().code(), Some(23));
+    assert_eq!(output.stderr.tail, b"failure details\n");
+    let mut command = request(directory.path(), "report");
+    command
+        .environment
+        .push(("CUSTOM".into(), "literal".into()));
+    command.args.clear();
+    command.raw_args = Some(
+        format!("--exact {WORKER} --nocapture --quiet \"argument with spaces\" \"\" 日本語").into(),
+    );
+    let output = run_process(&command, limits(), &CancellationToken::new())
+        .await
+        .unwrap();
+    let text = String::from_utf8(output.stdout.tail).unwrap();
+    let report: serde_json::Value = serde_json::from_str(&text[text.find('{').unwrap()..]).unwrap();
+    let args = report["args"].as_array().unwrap();
+    assert_eq!(
+        &args[args.len() - 3..],
+        [
+            serde_json::json!("argument with spaces"),
+            serde_json::json!(""),
+            serde_json::json!("日本語")
+        ]
+    );
+    command.args.push("ambiguous".into());
+    assert!(matches!(
+        run_process(&command, limits(), &CancellationToken::new())
+            .await
+            .unwrap_err()
+            .failure,
+        ProcessFailure::Options { .. }
+    ));
+}
+
+#[tokio::test]
 async fn both_streams_are_drained_with_bounded_suffixes() {
     let directory = TempDir::new().unwrap();
     let command = request(directory.path(), "flood");

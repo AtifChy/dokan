@@ -11,15 +11,35 @@ pub(super) const MAX_FRAME_BYTES: usize = 64 * 1024;
 #[derive(Debug, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub(super) enum Request<'a> {
-    Run { id: u64, phase: &'a str },
-    Shutdown { id: u64 },
-    Environment { id: u64 },
-    Notes { id: u64 },
+    HelperReply {
+        id: u64,
+        call_id: u64,
+        value: serde_json::Value,
+        error: Option<String>,
+    },
+    Run {
+        id: u64,
+        phase: &'a str,
+    },
+    Shutdown {
+        id: u64,
+    },
+    Environment {
+        id: u64,
+    },
+    Notes {
+        id: u64,
+    },
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub(super) enum Response {
+    Helper {
+        id: u64,
+        call_id: u64,
+        action: Box<super::PowerShellHelperAction>,
+    },
     Hook {
         id: u64,
         running: bool,
