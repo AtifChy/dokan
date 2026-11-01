@@ -14,6 +14,7 @@ pub(super) enum Compression {
 pub(super) enum Format {
     File,
     Zip,
+    SevenZip,
     Tar(Compression),
     Stream(Compression),
 }
@@ -35,6 +36,9 @@ pub(super) fn classify(filename: &str) -> Result<Format, StagingError> {
     if name.ends_with(".zip") || name.ends_with(".nupkg") {
         return Ok(Format::Zip);
     }
+    if name.ends_with(".7z") {
+        return Ok(Format::SevenZip);
+    }
     for (suffix, compression) in [
         (".gz", Compression::Gzip),
         (".bz2", Compression::Bzip2),
@@ -45,7 +49,7 @@ pub(super) fn classify(filename: &str) -> Result<Format, StagingError> {
             return Ok(Format::Stream(compression));
         }
     }
-    if [".7z", ".rar", ".msi", ".cab"]
+    if [".rar", ".msi", ".cab"]
         .iter()
         .any(|suffix| name.ends_with(suffix))
     {

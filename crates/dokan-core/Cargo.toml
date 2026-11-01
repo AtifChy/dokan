@@ -25,6 +25,7 @@ regex = { workspace = true, features = ["perf", "std", "unicode-case", "unicode-
 reqwest = { workspace = true, features = ["http2", "native-tls", "system-proxy"] }
 serde.workspace = true
 serde_json = { workspace = true, features = ["raw_value"] }
+sevenz-rust2 = { workspace = true, features = ["bzip2", "deflate", "ppmd"] }
 sha1.workspace = true
 sha2.workspace = true
 tempfile.workspace = true
@@ -36,6 +37,7 @@ url = { workspace = true, features = ["serde"] }
 zip = { workspace = true, features = ["deflate-flate2-zlib-rs"] }
 
 [dev-dependencies]
+sevenz-rust2 = { workspace = true, features = ["compress"] }
 lzma-rust2 = { workspace = true, features = ["encoder"] }
 axum = { workspace = true, features = ["http1", "tokio"] }
 tokio = { workspace = true, features = ["net", "rt-multi-thread", "sync"] }

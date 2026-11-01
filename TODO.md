@@ -247,7 +247,8 @@ work. it is not implied by the parsing checkboxes above.
 - [x] Reject file/directory/case collisions, missing wrappers and duplicate output names before creating a stage. create files without overwriting.
 - [x] Bound input/expanded bytes, classic ZIP directory allocation, entry/node counts, path bytes and depth across a package.
 - [x] Classify compound TAR suffixes and compressed streams explicitly without treating recognized unsupported archives as plain files.
-- [ ] Add remaining native archive backends: 7z, CAB, MSI and Inno Setup.
+- [x] Stage native 7z solid/independent blocks and encoded headers using the unmodified upstream decoder, with path/count/output checks and checksum completion.
+- [ ] Add remaining native archive backends: CAB, MSI and Inno Setup.
 - [x] Expose synchronous cache/staging APIs for caller-bounded blocking workers. never spawn extraction on network pollers implicitly.
 - [x] Attempt owned TempDir cleanup on errors, token cancellation and owner drop. preserve input/cache/active installation paths.
 

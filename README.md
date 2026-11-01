@@ -25,6 +25,14 @@ uses libbz2-rs and `lzma-rust2` supplies native XZ decoding. `zstd` uses bundled
 zstd C code and the existing native C build toolchain. Only tests enable the
 XZ encoder. No extractor executable or PATH discovery is involved.
 
+Native 7z staging uses unmodified `sevenz-rust2` with COPY, LZMA/LZMA2,
+BZip2, Deflate and PPMd decoding, including supported filters and encoded headers.
+It uses one payload decoder thread and consumes all solid members before final
+layout admission. Dokan checks paths, entry counts and decoded output, while
+header allocation and dictionary policy remain upstream. Encryption, anti-items,
+links and special entries are rejected. The crate is Apache-2.0 licensed and
+uses native Rust decoders. Production disables its encoder and utility features.
+
 ```powershell
 cargo run -p dokan-cli -- inspect --manifest .\app.json --json
 ```

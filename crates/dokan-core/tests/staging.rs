@@ -58,6 +58,113 @@ fn clean(parent: &Path) {
     assert_eq!(fs::read_dir(parent).unwrap().count(), 0);
 }
 
+/// Create native 7z fixtures with an encoded header and optional solid payload blocks.
+fn seven_zip(entries: &[(&str, &[u8])], solid: bool) -> Vec<u8> {
+    use sevenz_rust2::{ArchiveEntry, ArchiveWriter, SourceReader};
+    let mut writer = ArchiveWriter::new(Cursor::new(Vec::new())).unwrap();
+    if solid {
+        writer
+            .push_archive_entries(
+                entries
+                    .iter()
+                    .map(|(name, _)| ArchiveEntry::new_file(name))
+                    .collect(),
+                entries
+                    .iter()
+                    .map(|(_, bytes)| SourceReader::new(Cursor::new(*bytes)))
+                    .collect(),
+            )
+            .unwrap();
+    } else {
+        for (name, bytes) in entries {
+            writer
+                .push_archive_entry(ArchiveEntry::new_file(name), Some(Cursor::new(*bytes)))
+                .unwrap();
+        }
+    }
+    writer.finish().unwrap().into_inner()
+}
+
+#[test]
+fn seven_zip_solid_and_independent_blocks_preserve_unicode_and_extraction_slots() {
+    for solid in [false, true] {
+        let parent = tempfile::tempdir().unwrap();
+        let bytes = seven_zip(
+            &[
+                ("wrapper/工具.exe", b"payload"),
+                ("outside.txt", b"ignored"),
+            ],
+            solid,
+        );
+        let mut doc = document(&["plain.txt", "archive.7z"]);
+        doc["extract_dir"] = json!("wrapper");
+        doc["extract_to"] = json!("bin");
+        let stage = run(
+            doc,
+            &[b"plain".to_vec(), bytes],
+            parent.path(),
+            StagingLimits::default(),
+            &CancellationToken::new(),
+        )
+        .unwrap();
+        assert_eq!(
+            fs::read(stage.path().join("bin/工具.exe")).unwrap(),
+            b"payload"
+        );
+        assert!(!stage.path().join("outside.txt").exists());
+        assert_eq!(stage.report().archives, 1);
+    }
+}
+
+#[test]
+fn seven_zip_checks_skipped_paths_corruption_and_solid_decoded_work() {
+    let parent = tempfile::tempdir().unwrap();
+    let mut doc = document(&["archive.7z"]);
+    doc["extract_dir"] = json!("wrapper");
+    let bytes = seven_zip(&[("wrapper/good", b"safe"), ("../escape", b"bad")], true);
+    assert!(matches!(
+        run(
+            doc.clone(),
+            &[bytes],
+            parent.path(),
+            StagingLimits::default(),
+            &CancellationToken::new()
+        ),
+        Err(StagingError::UnsafePath { .. })
+    ));
+    let bytes = seven_zip(
+        &[("wrapper/good", b"safe"), ("outside", &[b'x'; 4096])],
+        true,
+    );
+    let limits = StagingLimits {
+        max_total_bytes: 16,
+        ..StagingLimits::default()
+    };
+    assert!(matches!(
+        run(
+            doc.clone(),
+            std::slice::from_ref(&bytes),
+            parent.path(),
+            limits,
+            &CancellationToken::new()
+        ),
+        Err(StagingError::Limit { .. })
+    ));
+    let mut corrupt = bytes;
+    corrupt[32] ^= 255;
+    assert!(
+        run(
+            doc,
+            &[corrupt],
+            parent.path(),
+            StagingLimits::default(),
+            &CancellationToken::new()
+        )
+        .is_err()
+    );
+    clean(parent.path());
+}
+
 /// Build deterministic TAR data without invoking an archiver or using local files.
 fn tar_archive() -> Vec<u8> {
     let mut builder = tar::Builder::new(Vec::new());
@@ -884,7 +991,7 @@ fn input_counts_extraction_counts_innosetup_and_other_archive_formats_are_explic
         ),
         Err(StagingError::InputCount { .. })
     ));
-    for name in ["app.7z", "app.msi", "app.rar"] {
+    for name in ["app.msi", "app.rar"] {
         assert!(matches!(
             run(
                 document(&[name]),

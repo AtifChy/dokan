@@ -7,6 +7,7 @@ mod native;
 mod output;
 mod path;
 mod selection;
+mod seven_zip;
 
 use std::{
     fs::{self, File, OpenOptions},
@@ -101,6 +102,8 @@ impl StagedPackage {
 
 #[derive(Debug, thiserror::Error)]
 pub enum StagingError {
+    #[error("7z decoding failed: {0}")]
+    SevenZip(#[source] sevenz_rust2::Error),
     #[error("staging cancelled")]
     Cancelled,
     #[error("staging input count {actual} differs from planned count {expected}")]
@@ -454,15 +457,19 @@ fn stage_inner(
                 entries,
             });
         } else if !matches!(format, format::Format::File) {
-            let decoded = native::prepare(
-                file,
-                plan.downloads[index].source.filename(),
-                format,
-                parent,
-                &mut budget,
-                &limits,
-                cancel,
-            )?;
+            let decoded = if matches!(format, format::Format::SevenZip) {
+                seven_zip::prepare(file, parent, &mut budget, &limits, cancel)?
+            } else {
+                native::prepare(
+                    file,
+                    plan.downloads[index].source.filename(),
+                    format,
+                    parent,
+                    &mut budget,
+                    &limits,
+                    cancel,
+                )?
+            };
             let entries = selection::prepare(
                 decoded.entries.into_iter().map(Ok),
                 index,
