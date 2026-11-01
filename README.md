@@ -44,6 +44,17 @@ unsafe paths fail staging. No Windows Installer actions or custom actions execut
 These MIT-licensed Rust libraries add compound-file, encoding and LZX support.
 Metadata read budgets apply during parsing. No extractor executable is required.
 
+Inno Setup extraction uses the unmodified `inno` crate's streaming API. It extracts
+embedded user-file payloads without running setup or Pascal code, including shared
+payload locations. Default extraction selects `{app}`. Relative `extract_dir`
+values select below `{app}`, while leading constants such as `{tmp}` select that
+explicit virtual directory. Every streamed file reaches its checksum boundary.
+Encrypted/split payloads, external slices, missing locations and unsafe paths fail
+explicitly. The MIT/Apache-2.0 crate adds format parsing, codepage and checksum
+support, including a second LZMA library version required by its dependency graph.
+Decoder internals remain upstream. Tests use small non-executable local format
+fixtures with compiler provenance and license notices.
+
 ```powershell
 cargo run -p dokan-cli -- inspect --manifest .\app.json --json
 ```

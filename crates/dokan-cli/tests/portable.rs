@@ -470,7 +470,7 @@ async fn cli_reports_recipe_blockers_by_operand_and_keeps_manifest_paths_in_debu
         &recipes,
         "bat",
         json!({
-            "version":"1", "url":url, "bin":"bat.exe", "innosetup":true,
+            "version":"1", "url":url, "bin":"bat.exe", "custom_required_action":true,
             "post_install":"throw 'private-hook'", "shortcuts":[["tool.exe", "Tool"]], "persist":["config", "themes"],
             "env_set":{"BAT_CONFIG_DIR":"$dir"}
         }),
@@ -495,7 +495,7 @@ async fn cli_reports_recipe_blockers_by_operand_and_keeps_manifest_paths_in_debu
         assert!(output.stdout.is_empty());
         assert_eq!(
             String::from_utf8(output.stderr).unwrap().trim(),
-            format!("{label}: unsupported features: innosetup")
+            format!("{label}: unsupported features: custom_required_action")
         );
     }
     let output = cli(&[
@@ -512,8 +512,8 @@ async fn cli_reports_recipe_blockers_by_operand_and_keeps_manifest_paths_in_debu
             .lines()
             .collect::<Vec<_>>(),
         [
-            "bat: unsupported features: innosetup",
-            "main/bat: unsupported features: innosetup",
+            "bat: unsupported features: custom_required_action",
+            "main/bat: unsupported features: custom_required_action",
         ]
     );
     let output = Command::new(env!("CARGO_BIN_EXE_dokan"))

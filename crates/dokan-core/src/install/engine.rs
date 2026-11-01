@@ -230,7 +230,6 @@ fn unsupported_fields(
                 .or(root.uninstaller.as_ref())
                 .is_some_and(|installer| installer.file.is_some() || installer.args.is_some()),
         ),
-        ("innosetup", plan.extraction.innosetup),
     ]
     .into_iter()
     .filter(|(_, required)| *required)
@@ -268,6 +267,7 @@ pub(super) fn supported(
                 | RequiredCapability::UninstallHooks
                 | RequiredCapability::Installer
                 | RequiredCapability::Uninstaller
+                | RequiredCapability::InnoSetupExtraction
         )
     }) {
         return Err(InstallError::Unsupported {

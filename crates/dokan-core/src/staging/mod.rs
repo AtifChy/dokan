@@ -4,6 +4,7 @@
 mod cabinet;
 mod envelope;
 mod format;
+mod inno;
 mod msi;
 mod native;
 mod output;
@@ -104,6 +105,8 @@ impl StagedPackage {
 
 #[derive(Debug, thiserror::Error)]
 pub enum StagingError {
+    #[error("Inno decoding failed: {0}")]
+    Inno(#[source] ::inno::error::InnoError),
     #[error("7z decoding failed: {0}")]
     SevenZip(#[source] sevenz_rust2::Error),
     #[error("staging cancelled")]
@@ -120,8 +123,6 @@ pub enum StagingError {
     UnsupportedArchive { filename: String },
     #[error("unsupported ZIP: {reason}")]
     UnsupportedZip { reason: &'static str },
-    #[error("Inno Setup extraction is not supported")]
-    InnoSetup,
     #[error("{field} has {actual} values but only {archives} extracted archives")]
     ExtractionCount {
         field: &'static str,
@@ -334,13 +335,22 @@ fn stage_inner(
             resource: "input artifacts",
         });
     }
-    if plan.extraction.innosetup {
-        return Err(StagingError::InnoSetup);
-    }
     let formats = plan
         .downloads
         .iter()
-        .map(|artifact| format::classify(artifact.source.filename()))
+        .map(|artifact| {
+            if plan.extraction.innosetup
+                && artifact
+                    .source
+                    .filename()
+                    .to_ascii_lowercase()
+                    .ends_with(".exe")
+            {
+                Ok(format::Format::Inno)
+            } else {
+                format::classify(artifact.source.filename())
+            }
+        })
         .collect::<Result<Vec<_>, _>>()?;
     let archives = formats
         .iter()
@@ -478,6 +488,8 @@ fn stage_inner(
                 seven_zip::prepare(file, parent, &mut budget, &limits, cancel)?
             } else if matches!(format, format::Format::Cabinet) {
                 cabinet::prepare(file, parent, &mut budget, &limits, cancel)?
+            } else if matches!(format, format::Format::Inno) {
+                inno::prepare(file, parent, &mut budget, &limits, cancel)?
             } else if matches!(format, format::Format::Msi) {
                 msi::prepare(
                     file,
@@ -499,10 +511,24 @@ fn stage_inner(
                     cancel,
                 )?
             };
+            let extraction = plan.extraction.for_archive(archive_index);
+            let inno_wrapper = match extraction.extract_dir {
+                Some(value) if value.starts_with('{') => value.to_owned(),
+                Some(value) => format!("{{app}}/{value}"),
+                None => "{app}".to_owned(),
+            };
+            let extraction = if matches!(format, format::Format::Inno) {
+                ArchiveExtraction {
+                    extract_dir: Some(&inno_wrapper),
+                    extract_to: extraction.extract_to,
+                }
+            } else {
+                extraction
+            };
             let entries = selection::prepare(
                 decoded.entries.into_iter().map(Ok),
                 index,
-                plan.extraction.for_archive(archive_index),
+                extraction,
                 &mut paths,
                 &mut budget,
                 &limits,

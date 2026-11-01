@@ -5,6 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+inno = { workspace = true, features = ["extract"] }
 cab.workspace = true
 msi.workspace = true
 bzip2 = { workspace = true, features = ["default"] }
@@ -39,6 +40,7 @@ url = { workspace = true, features = ["serde"] }
 zip = { workspace = true, features = ["deflate-flate2-zlib-rs"] }
 
 [dev-dependencies]
+crc32fast.workspace = true
 sevenz-rust2 = { workspace = true, features = ["compress"] }
 lzma-rust2 = { workspace = true, features = ["encoder"] }
 axum = { workspace = true, features = ["http1", "tokio"] }

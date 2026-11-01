@@ -122,6 +122,7 @@ impl<'a> Sink<'a> {
         Ok(())
     }
 
+    /// Transfer the private spool after all members have reached their checksum boundaries.
     pub fn finish(self) -> native::Decoded {
         self.decoded
     }

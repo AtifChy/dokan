@@ -83,6 +83,44 @@ fn zip() -> Vec<u8> {
     writer.finish().unwrap().into_inner()
 }
 
+/// Drive the new extractor through verified transfer, activation, offline cache reuse and removal.
+#[tokio::test]
+async fn inno_recipes_install_and_reinstall_offline_without_powershell_or_setup_execution() {
+    let bytes = hex::decode(
+        include_str!("fixtures/inno/solid.hex")
+            .split_whitespace()
+            .collect::<String>(),
+    )
+    .unwrap();
+    let server = Server::start(bytes.clone()).await;
+    let fixture = tempfile::tempdir().unwrap();
+    let root = InstallStore::initialize(&fixture.path().join("root")).unwrap();
+    let recipe = manifest(
+        fixture.path(),
+        "inno",
+        json!({"version":"1", "url":format!("{}#/setup.exe", server.url("/app.zip")), "hash":hash(&bytes), "innosetup":true, "extract_dir":"bin"}),
+    );
+    let mut runner = installer(CacheMode::Use);
+    let report = runner
+        .install(&root, vec![recipe.clone()], &CancellationToken::new())
+        .await
+        .unwrap();
+    assert!(report[0].result.is_ok(), "{:?}", report[0].result);
+    let package = root.find("inno").unwrap().unwrap();
+    assert_eq!(
+        fs::read(package.prefix.join("tool.txt")).unwrap(),
+        b"dokan-inno-payload\n"
+    );
+    root.uninstall("inno").unwrap();
+    drop(server);
+    let report = runner
+        .install(&root, vec![recipe], &CancellationToken::new())
+        .await
+        .unwrap();
+    assert!(report[0].result.is_ok(), "{:?}", report[0].result);
+    root.uninstall("inno").unwrap();
+}
+
 /// Send cookies only to the original origin and reject malformed values without contacting a server.
 #[tokio::test]
 async fn recipe_cookies_follow_same_origin_redirects_and_drop_across_origins() {

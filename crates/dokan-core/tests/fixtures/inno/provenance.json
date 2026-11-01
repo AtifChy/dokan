@@ -1,0 +1,21 @@
+{
+  "compiler_url": "https://github.com/jrsoftware/issrc/releases/download/is-6_2_2/innosetup-6.2.2.exe",
+  "compiler_sha256": "8117d10d00a2ad33a1390978ea3872861c330e087914410a6377b22c4c5b8563",
+  "fixtures": [
+    {
+      "name": "stored",
+      "decoded_bytes": 23091,
+      "sha256": "161dfca4dd4bbc90f8cea7c914306247379aa3524757fdc5acb8bd5f140e0274"
+    },
+    {
+      "name": "solid",
+      "decoded_bytes": 23146,
+      "sha256": "84de72ff020355917440816e57b6b06ce02c5a6c5147def380c5c9abeb665680"
+    },
+    {
+      "name": "unsafe",
+      "decoded_bytes": 23098,
+      "sha256": "3c18dbeb342a68fc266b69bc1c2aa68db195cb4b3fba70986b4c35f49bac9dfb"
+    }
+  ]
+}

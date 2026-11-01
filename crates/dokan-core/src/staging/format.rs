@@ -17,6 +17,7 @@ pub(super) enum Format {
     SevenZip,
     Cabinet,
     Msi,
+    Inno,
     Tar(Compression),
     Stream(Compression),
 }

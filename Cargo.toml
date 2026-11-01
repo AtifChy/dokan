@@ -8,6 +8,8 @@ edition = "2024"
 rust-version = "1.93"
 
 [workspace.dependencies]
+crc32fast = "1.5.3"
+inno = { version = "0.7.2", default-features = false }
 cab = { version = "0.6", default-features = false }
 msi = { version = "0.10", default-features = false }
 bzip2 = { version = "0.6", default-features = false }

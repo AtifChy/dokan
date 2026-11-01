@@ -58,6 +58,109 @@ fn clean(parent: &Path) {
     assert_eq!(fs::read_dir(parent).unwrap().count(), 0);
 }
 
+/// Decode non-executable format fixtures whose provenance and generator are stored beside them.
+fn inno_fixture(kind: &str) -> Vec<u8> {
+    let text = match kind {
+        "stored" => include_str!("fixtures/inno/stored.hex"),
+        "solid" => include_str!("fixtures/inno/solid.hex"),
+        "unsafe" => include_str!("fixtures/inno/unsafe.hex"),
+        _ => unreachable!("known fixture"),
+    };
+    hex::decode(text.split_whitespace().collect::<String>()).unwrap()
+}
+
+#[test]
+fn native_inno_preserves_shared_payloads_and_maps_app_and_explicit_constants() {
+    for kind in ["stored", "solid"] {
+        for (wrapper, outputs) in [
+            (None, vec!["bin/tool.txt", "shared/copy.txt"]),
+            (Some("bin"), vec!["tool.txt"]),
+            (Some("{tmp}"), vec!["outside.txt"]),
+        ] {
+            let parent = tempfile::tempdir().unwrap();
+            let mut doc = document(&["plain.txt", "setup.exe"]);
+            doc["innosetup"] = json!(true);
+            doc["extract_dir"] = wrapper.map_or(json!([]), |name| json!(name));
+            doc["extract_to"] = json!("dest");
+            let stage = run(
+                doc,
+                &[b"plain".to_vec(), inno_fixture(kind)],
+                parent.path(),
+                StagingLimits::default(),
+                &CancellationToken::new(),
+            )
+            .unwrap();
+            for output in &outputs {
+                assert_eq!(
+                    fs::read(stage.path().join("dest").join(output)).unwrap(),
+                    b"dokan-inno-payload\n",
+                    "{kind} {wrapper:?}"
+                );
+            }
+            assert_eq!(stage.report().files, outputs.len() + 1);
+            assert_eq!(stage.report().archives, 1);
+        }
+    }
+}
+
+#[test]
+fn inno_unsafe_paths_checksums_slices_and_decoded_budgets_fail_without_output() {
+    let parent = tempfile::tempdir().unwrap();
+    let mut doc = document(&["setup.exe"]);
+    doc["innosetup"] = json!(true);
+    assert!(matches!(
+        run(
+            doc.clone(),
+            &[inno_fixture("unsafe")],
+            parent.path(),
+            StagingLimits::default(),
+            &CancellationToken::new()
+        ),
+        Err(StagingError::UnsafePath { .. })
+    ));
+    let mut corrupt = inno_fixture("stored");
+    corrupt[132] ^= 255;
+    assert!(
+        run(
+            doc.clone(),
+            &[corrupt],
+            parent.path(),
+            StagingLimits::default(),
+            &CancellationToken::new()
+        )
+        .is_err()
+    );
+    let mut split = inno_fixture("stored");
+    split[100..104].fill(0);
+    let crc = crc32fast::hash(&split[64..104]);
+    split[104..108].copy_from_slice(&crc.to_le_bytes());
+    assert!(matches!(
+        run(
+            doc.clone(),
+            &[split],
+            parent.path(),
+            StagingLimits::default(),
+            &CancellationToken::new()
+        ),
+        Err(StagingError::UnsupportedArchive { .. })
+    ));
+    let limits = StagingLimits {
+        max_total_bytes: 40,
+        ..StagingLimits::default()
+    };
+    assert!(matches!(
+        run(
+            doc,
+            &[inno_fixture("solid")],
+            parent.path(),
+            limits,
+            &CancellationToken::new()
+        ),
+        Err(StagingError::Limit { .. })
+    ));
+    clean(parent.path());
+}
+
 /// Build a cabinet in memory using only deterministic synthetic member bytes.
 fn cabinet_bytes(entries: &[(&str, &[u8])]) -> Vec<u8> {
     let mut builder = cab::CabinetBuilder::new();
@@ -1222,7 +1325,7 @@ fn input_counts_extraction_counts_innosetup_and_other_archive_formats_are_explic
             StagingLimits::default(),
             &CancellationToken::new()
         ),
-        Err(StagingError::InnoSetup)
+        Err(StagingError::Inno(_))
     ));
     let mut doc = document(&["app.exe"]);
     doc["extract_dir"] = json!("wrapper");
