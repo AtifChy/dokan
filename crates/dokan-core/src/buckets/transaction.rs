@@ -12,11 +12,11 @@ use tempfile::TempDir;
 
 use super::{
     BucketError, BucketLimits, BucketRecord, BucketSource, CHECKOUT_DIR as CHECKOUT, checked_name,
-    git, io_error, storage, work,
+    io_error, storage, work,
 };
 use crate::{
     CancellationToken,
-    layout::{BUCKETS_DIR, STATE_DIR, TEMP_DIR},
+    layout::{BUCKETS_DIR, STATE_DIR},
 };
 
 const DIRECTORY: &str = "bucket-transactions";
@@ -112,17 +112,6 @@ fn inventory(
     Ok(entries)
 }
 
-/// Reject links and enforce workspace budgets even when no candidate needs publication.
-pub(super) fn inspect(
-    root: &Path,
-    name: &str,
-    value: BucketLimits,
-    cancel: &CancellationToken,
-) -> Result<(), BucketError> {
-    inventory(&root.join(BUCKETS_DIR).join(name), &limits(value), cancel)?;
-    Ok(())
-}
-
 /// Keep copied and independently verified fingerprints byte-for-byte compatible with journals.
 fn hash_entry(hash: &mut Sha256, relative: &Path, meta: &fs::Metadata) {
     let name = relative.as_os_str().as_encoded_bytes();
@@ -194,125 +183,6 @@ fn limits(value: BucketLimits) -> Limits {
         entries: value.max_workspace_entries.min(1_100_000),
         depth: value.max_workspace_depth.min(64),
     }
-}
-
-/// Copy a complete private Git repository without hard links or out-of-tree object storage.
-pub(super) fn prepare(
-    root: &Path,
-    name: &str,
-    value: BucketLimits,
-    cancel: &CancellationToken,
-) -> Result<(TempDir, String), BucketError> {
-    let started = Instant::now();
-    let source = root.join(BUCKETS_DIR).join(name);
-    git::clean(name, &source)?;
-    let budget = limits(value);
-    let directory = tempfile::Builder::new()
-        .prefix(work::ADD_PREFIX)
-        .rand_bytes(work::RANDOM_LENGTH)
-        .tempdir_in(root.join(TEMP_DIR).join(BUCKETS_DIR))
-        .map_err(|e| io_error("prepare bucket refresh", root, e))?;
-    let destination = directory.path().join(CHECKOUT);
-    fs::create_dir(&destination)
-        .map_err(|e| io_error("create bucket candidate", &destination, e))?;
-    let mut copied = 0u64;
-    let mut hash = Sha256::new();
-    let entries = inventory(&source, &budget, cancel)?;
-    let count = entries.len();
-    for relative in entries {
-        super::check_cancelled(cancel)?;
-        let input = source.join(&relative);
-        let output = destination.join(&relative);
-        let meta =
-            storage::metadata(&input)?.ok_or_else(|| failure(&input, "workspace changed"))?;
-        hash_entry(&mut hash, &relative, &meta);
-        if relative.as_os_str().is_empty() {
-            continue;
-        }
-        if meta.is_dir() {
-            fs::create_dir(&output)
-                .map_err(|e| io_error("create candidate directory", &output, e))?;
-        } else {
-            let count = copy_file(
-                &input,
-                &output,
-                budget.bytes.saturating_sub(copied),
-                cancel,
-                &mut hash,
-            )?;
-            if count != meta.len() {
-                return Err(failure(&source, "checkout changed during preparation"));
-            }
-            copied = copied.saturating_add(count);
-            if copied > budget.bytes {
-                return Err(failure(&source, "workspace byte limit exceeded"));
-            }
-            fs::set_permissions(&output, meta.permissions())
-                .map_err(|e| io_error("preserve candidate permissions", &output, e))?;
-        }
-    }
-    let initial = hex::encode(hash.finalize());
-    if fingerprint(&destination, &budget, cancel)? != initial
-        || fingerprint(&source, &budget, cancel)? != initial
-    {
-        return Err(failure(&source, "checkout changed during preparation"));
-    }
-    git::clean(name, &destination)?;
-    tracing::debug!(
-        bucket = name,
-        elapsed_ms = started.elapsed().as_secs_f64() * 1000.0,
-        entries = count,
-        bytes = copied,
-        "Bucket refresh prepared"
-    );
-    Ok((directory, initial))
-}
-
-/// Bound actual copied bytes and observe cancellation between fixed-size chunks.
-fn copy_file(
-    input: &Path,
-    output: &Path,
-    remaining: u64,
-    cancel: &CancellationToken,
-    hash: &mut Sha256,
-) -> Result<u64, BucketError> {
-    let mut reader = File::open(input).map_err(|e| io_error("read candidate source", input, e))?;
-    let mut writer =
-        File::create_new(output).map_err(|e| io_error("create candidate file", output, e))?;
-    let mut buffer = [0u8; 65536];
-    let mut copied = 0u64;
-    loop {
-        super::check_cancelled(cancel)?;
-        let n = reader
-            .read(&mut buffer)
-            .map_err(|e| io_error("read candidate source", input, e))?;
-        if n == 0 {
-            return Ok(copied);
-        }
-        copied = copied.saturating_add(n as u64);
-        if copied > remaining {
-            return Err(failure(input, "workspace byte limit exceeded"));
-        }
-        writer
-            .write_all(&buffer[..n])
-            .map_err(|e| io_error("copy candidate file", output, e))?;
-        hash.update(&buffer[..n]);
-    }
-}
-
-/// Return the verified active fingerprint for journal publication without rereading its bytes.
-pub(super) fn revalidate(
-    root: &Path,
-    name: &str,
-    expected: &str,
-    value: BucketLimits,
-) -> Result<String, BucketError> {
-    let path = root.join(BUCKETS_DIR).join(name);
-    let actual = digest(&path, &limits(value))?;
-    if actual != expected {
-        return Err(failure(&path, "checkout changed during refresh"));
-    }
-    Ok(actual)
 }
 
 /// Replace synced transaction metadata through the existing private temporary namespace.
@@ -536,7 +406,6 @@ pub(super) fn publish(
     after: Option<BucketRecord>,
     candidate: Option<TempDir>,
     budget: BucketLimits,
-    expected: Option<&str>,
 ) -> Result<(), BucketError> {
     let started = Instant::now();
     let record = after
@@ -569,10 +438,7 @@ pub(super) fn publish(
         .transpose()?;
     let old_digest = before
         .as_ref()
-        .map(|_| match expected {
-            Some(expected) => revalidate(&lease.root, &name, expected, budget),
-            None => digest(&active, &limits(budget)),
-        })
+        .map(|_| digest(&active, &limits(budget)))
         .transpose()?;
     let mut intent = Intent {
         schema: 1,

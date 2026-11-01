@@ -1,4 +1,28 @@
-# Local bucket sync measurements
+# In-place bucket sync measurements
+
+Current refresh fetches and fast-forwards active repositories with git2. It does
+not stage copies, fingerprint checkout contents or journal directory replacement.
+## In-place results
+
+Measured on Windows with Rust 1.99.1 in release mode on 2026-11-01, while other
+workspace checks were running. Same fixture and three-sample median method as
+below. Timed work includes fetch, Git validation/checkout and registry saves,
+without search-index reconciliation. Source creation and final fixture cleanup
+are outside the timed region.
+
+| Fixture | Workers | Unchanged | Changed |
+| --- | ---: | ---: | ---: |
+| Small files | 1 | 0.096 s | 0.319 s |
+| Small files | 4 | 0.132 s | 0.128 s |
+| Large object | 1 | 0.086 s | 0.202 s |
+| Large object | 4 | 0.031 s | 0.086 s |
+
+The earlier staged four-worker changed medians were 9.009 s for small files and
+0.882 s for the large-object fixture. These were separate runs, not a controlled
+side-by-side comparison. Network behavior and real bucket latency remain
+unmeasured. Four workers is retained as policy, not established as optimal.
+
+## Historical staged measurements
 
 The ignored `sync_disk_benchmark` test measures the disk portion of refreshing
 four managed buckets with one or four workers. Every source and root is an owned
@@ -16,7 +40,7 @@ The small-file fixture has 500 files of 8 KiB each, with identical payloads to
 emphasize filesystem entry costs. The large-object fixture has one deterministic,
 incompressible 8 MiB file. Both also contain the changed manifest and Git metadata.
 
-## Results
+### Historical results
 
 Measured on Windows with Rust 1.99.1 in release mode on 2026-10-29. The baseline
 uses `6ffd126` with the same benchmark test added. The optimized run uses the
@@ -52,19 +76,17 @@ fetch. The timings do not establish a new concurrency optimum, and four remains
 the existing bounded default. Tests assert work avoidance and recovery behavior,
 without wall-clock thresholds.
 
-## Diagnosing real runs
+## Diagnosing current runs
 
-Enable debug logging to distinguish remote checking, preparation, fetch/checkout,
-publication and cleanup. Events include `elapsed_ms` and bucket context, with
-entry/byte/reference counts where applicable. Fingerprint timings include their
-metadata inventory. Preparation includes copying and both verification reads.
-Publication excludes subsequent settlement and cleanup, which have separate events.
+Enable debug logging to see fetch/checkout elapsed time and transfer progress.
+Add/remove operations still report transaction and cleanup timings. Refresh no
+longer reports remote-probe, copy, fingerprint or directory-publication phases.
 
 ```powershell
 $env:RUST_LOG = "warn,dokan_core::buckets=debug"
 dokan update
 ```
 
-Connection waits can still delay cancellation until libgit2 invokes a callback.
-Source refresh continues with explicit search-cache reconciliation even when the
-Git revision is unchanged, allowing missing or corrupt indexes to be repaired.
+Connection waits can delay cancellation until libgit2 invokes a callback.
+Source refresh still reconciles search indexes after successful Git updates,
+including unchanged repositories, allowing missing or corrupt indexes to repair.

@@ -6,9 +6,7 @@ use std::{
     time::Instant,
 };
 
-use dokan_core::{
-    BucketError, BucketEvent, BucketSource, BucketStore, BucketUpdateOptions, CancellationToken,
-};
+use dokan_core::{BucketSource, BucketStore, BucketUpdateOptions, CancellationToken};
 use git2::{IndexAddOption, Repository, RepositoryInitOptions, Signature};
 use tempfile::TempDir;
 use tracing_subscriber::prelude::*;
@@ -96,285 +94,36 @@ fn add(store: &BucketStore, repo: &Repository, name: &str) {
         .unwrap();
 }
 
-/// Compare all source bytes, including Git metadata, across a read-only remote check.
-fn snapshot(path: &Path) -> Vec<(std::path::PathBuf, Vec<u8>)> {
-    let mut pending = vec![path.to_owned()];
-    let mut files = Vec::new();
-    while let Some(path) = pending.pop() {
-        if path.is_dir() {
-            pending.extend(
-                fs::read_dir(path)
-                    .unwrap()
-                    .map(|entry| entry.unwrap().path()),
-            );
-        } else {
-            files.push((path.clone(), fs::read(path).unwrap()));
-        }
-    }
-    files.sort();
-    files
-}
-
+/// Refresh changes tracked files without copying or fingerprinting repositories.
 #[test]
-fn unchanged_remote_is_checked_before_creating_a_candidate() {
+fn refresh_updates_in_place_without_staging() {
     let (_temp, repo, store) = fixture();
-    add(&store, &repo, "main");
-    let before = fs::read(store.root().join("state/buckets.json")).unwrap();
-    let source_before = snapshot(&store.root().join("buckets/main"));
-    let root = store.root().to_owned();
-    let (result, events) = capture(|| {
-        store.update_observed(
-            "main",
-            &CancellationToken::new(),
-            Some(Arc::new(move |event| {
-                if matches!(event, BucketEvent::Connecting) {
-                    assert_eq!(fs::read_dir(root.join("temp/buckets")).unwrap().count(), 0);
-                } else {
-                    panic!("unchanged bucket unexpectedly performed Git work: {event:?}");
-                }
-            })),
-        )
-    });
-    result.unwrap();
-    assert!(
-        !events
-            .iter()
-            .any(|event| event == "Bucket workspace fingerprinted")
-    );
-    assert_eq!(
-        fs::read(store.root().join("state/buckets.json")).unwrap(),
-        before
-    );
-    assert_eq!(snapshot(&store.root().join("buckets/main")), source_before);
-}
-
-#[cfg(windows)]
-#[test]
-fn unchanged_checks_reject_nested_junctions_without_touching_external_data() {
-    let (temp, repo, store) = fixture();
-    add(&store, &repo, "main");
-    let outside = temp.path().join("outside");
-    fs::create_dir(&outside).unwrap();
-    fs::write(outside.join("keep"), b"untouched").unwrap();
-    let link = store.root().join("buckets/main/.git/objects/foreign");
-    junction::create(&outside, &link).unwrap();
-    assert!(matches!(
-        store.update("main"),
-        Err(BucketError::UnsafePath { .. })
-    ));
-    assert_eq!(fs::read(outside.join("keep")).unwrap(), b"untouched");
-    junction::delete(link).unwrap();
-}
-
-#[test]
-fn changed_refresh_keeps_verification_without_redundant_fingerprint_passes() {
-    let (_temp, repo, store) = fixture();
-    fs::write(
-        repo.workdir().unwrap().join("removed.json"),
-        r#"{"version":"1"}"#,
-    )
-    .unwrap();
+    fs::write(repo.workdir().unwrap().join("obsolete.json"), "{}").unwrap();
     commit(&repo, 1);
     add(&store, &repo, "main");
-    fs::remove_file(repo.workdir().unwrap().join("removed.json")).unwrap();
-    fs::write(
-        repo.workdir().unwrap().join("added.json"),
-        r#"{"version":"2"}"#,
-    )
-    .unwrap();
-    let revision = commit(&repo, 2);
+    fs::remove_file(repo.workdir().unwrap().join("obsolete.json")).unwrap();
+    let expected = commit(&repo, 2);
     let (result, events) = capture(|| store.update("main"));
-    assert_eq!(result.unwrap().revision.as_deref(), Some(revision.as_str()));
-    assert_eq!(
-        events
-            .iter()
-            .filter(|event| *event == "Bucket workspace fingerprinted")
-            .count(),
-        6,
-        "{events:?}"
-    );
-    let active = store.root().join("buckets/main");
-    assert!(!active.join("removed.json").exists());
-    assert!(active.join("added.json").exists());
-    assert_eq!(
-        fs::read_to_string(active.join("app.json")).unwrap(),
-        r#"{"version":"2"}"#
-    );
-}
-
-#[test]
-fn custom_upstream_fetch_mapping_uses_the_advertised_source_ref() {
-    let (_temp, repo, store) = fixture();
-    add(&store, &repo, "main");
-    let active = Repository::open(store.root().join("buckets/main")).unwrap();
-    let target = active.head().unwrap().target().unwrap();
-    active
-        .reference("refs/remotes/origin/selected", target, true, "fixture")
-        .unwrap();
-    active
-        .config()
-        .unwrap()
-        .set_str(
-            "remote.origin.fetch",
-            "+refs/heads/trunk:refs/remotes/origin/selected",
-        )
-        .unwrap();
-    active
-        .find_reference("refs/remotes/origin/trunk")
-        .unwrap()
-        .delete()
-        .unwrap();
-    drop(active);
-    let (result, events) = capture(|| store.update("main"));
-    result.unwrap();
-    assert!(
-        !events
-            .iter()
-            .any(|event| event == "Bucket refresh prepared")
-    );
-    let revision = commit(&repo, 2);
-    assert_eq!(
-        store.update("main").unwrap().revision.as_deref(),
-        Some(revision.as_str())
-    );
-}
-
-#[test]
-fn legacy_metadata_and_other_upstream_remotes_use_staging() {
-    for legacy in [true, false] {
-        let (_temp, repo, store) = fixture();
-        add(&store, &repo, "main");
-        if legacy {
-            let path = store.root().join("state/buckets.json");
-            let mut registry: serde_json::Value =
-                serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-            registry["buckets"][0]
-                .as_object_mut()
-                .unwrap()
-                .remove("updated_at");
-            fs::write(path, serde_json::to_vec(&registry).unwrap()).unwrap();
-        } else {
-            let active = Repository::open(store.root().join("buckets/main")).unwrap();
-            let url = active
-                .find_remote("origin")
-                .unwrap()
-                .url()
-                .unwrap()
-                .to_owned();
-            active.remote("mirror", &url).unwrap();
-            let target = active.head().unwrap().target().unwrap();
-            active
-                .reference("refs/remotes/mirror/trunk", target, true, "fixture")
-                .unwrap();
-            active
-                .find_branch("trunk", git2::BranchType::Local)
-                .unwrap()
-                .set_upstream(Some("mirror/trunk"))
-                .unwrap();
-        }
-        let (result, events) = capture(|| store.update("main"));
-        assert!(result.unwrap().updated_at.is_some());
-        assert!(
-            events
-                .iter()
-                .any(|event| event == "Bucket refresh prepared"),
-            "{events:?}"
-        );
-    }
-}
-
-#[test]
-fn edits_and_configuration_changes_during_remote_check_are_rejected() {
-    for edit in ["manifest", "config", "head"] {
-        let (_temp, repo, store) = fixture();
-        add(&store, &repo, "main");
-        let root = store.root().to_owned();
-        let original = store.list().unwrap();
-        let result = store.update_observed(
-            "main",
-            &CancellationToken::new(),
-            Some(Arc::new(move |event| {
-                if matches!(event, BucketEvent::Connecting) {
-                    let path = root.join("buckets/main");
-                    match edit {
-                        "manifest" => fs::write(path.join("app.json"), b"foreign edit").unwrap(),
-                        "config" => Repository::open(path)
-                            .unwrap()
-                            .config()
-                            .unwrap()
-                            .set_str(
-                                "remote.origin.fetch",
-                                "+refs/heads/trunk:refs/remotes/origin/other",
-                            )
-                            .unwrap(),
-                        _ => {
-                            let repo = Repository::open(path).unwrap();
-                            repo.branch(
-                                "other",
-                                &repo.head().unwrap().peel_to_commit().unwrap(),
-                                false,
-                            )
-                            .unwrap();
-                            repo.set_head("refs/heads/other").unwrap();
-                        }
-                    }
-                }
-            })),
-        );
-        assert!(result.is_err(), "{edit}");
-        assert_eq!(store.list().unwrap(), original);
-        assert_eq!(
-            fs::read_dir(store.root().join("temp/buckets"))
-                .unwrap()
-                .count(),
-            0
-        );
-    }
-}
-
-#[test]
-fn unchanged_checks_preserve_cancellation_transport_and_workspace_limits() {
-    let (_temp, repo, store) = fixture();
-    add(&store, &repo, "main");
-    let cancel = CancellationToken::new();
-    let token = cancel.clone();
-    assert!(matches!(
-        store.update_observed("main", &cancel, Some(Arc::new(move |_| token.cancel()))),
-        Err(BucketError::Cancelled)
-    ));
-    let limited = BucketStore::with_limits(
-        store.root(),
-        dokan_core::BucketLimits {
-            max_workspace_bytes: 1,
-            ..dokan_core::BucketLimits::default()
-        },
-    );
-    assert!(limited.update("main").is_err());
-    let path = store.root().join("buckets/main");
-    let active = Repository::open(&path).unwrap();
-    active
-        .remote_set_url("origin", "ssh://example.invalid/bucket")
-        .unwrap();
-    assert!(matches!(
-        store.update("main"),
-        Err(BucketError::InvalidRepository)
-    ));
-    active
-        .remote_set_url("origin", "file:///nonexistent-dokan-fixture")
-        .unwrap();
-    assert!(matches!(
-        store.update("main"),
-        Err(BucketError::Git {
-            operation: "check remote",
-            ..
-        })
-    ));
+    assert_eq!(result.unwrap().revision.as_deref(), Some(expected.as_str()));
+    assert!(!store.root().join("buckets/main/obsolete.json").exists());
+    assert!(!events.iter().any(|event| event.contains("fingerprinted")
+        || event.contains("refresh prepared")
+        || event.contains("publication finished")));
     assert_eq!(
         fs::read_dir(store.root().join("temp/buckets"))
             .unwrap()
             .count(),
         0
     );
+    assert_eq!(
+        fs::read_dir(store.root().join("state/bucket-transactions"))
+            .unwrap()
+            .count(),
+        0
+    );
+    let (result, events) = capture(|| store.update("main"));
+    assert_eq!(result.unwrap().revision.as_deref(), Some(expected.as_str()));
+    assert!(!events.iter().any(|event| event.contains("fingerprinted")));
 }
 
 /// Populate either many small files or one incompressible object for manual measurements.

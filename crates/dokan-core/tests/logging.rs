@@ -174,9 +174,7 @@ fn git_bucket_logs_transfer_checkout_and_refresh_phases_without_source_paths() {
     }
     assert!(text.contains("Git transfer complete:"), "{text}");
     for phase in [
-        "Bucket remote checked",
         "Bucket workspace fingerprinted",
-        "Bucket refresh prepared",
         "Bucket fetch and checkout finished",
         "Bucket publication finished",
         "Bucket private tree cleaned",

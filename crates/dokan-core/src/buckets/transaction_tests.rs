@@ -3,6 +3,7 @@ use std::process::{Command, Output};
 use git2::{IndexAddOption, Repository, RepositoryInitOptions, Signature};
 
 use super::{super::BucketStore, *};
+use crate::buckets::git;
 
 fn commit(repo: &Repository, version: &str) -> String {
     fs::write(
@@ -68,6 +69,54 @@ fn child(store: &BucketStore, repo: &Repository, mode: &str, boundary: &str) -> 
         .unwrap()
 }
 
+/// Construct a legacy replacement journal to keep pre-upgrade recovery covered.
+fn legacy_update(store: &BucketStore) -> Result<(), BucketError> {
+    let lease = storage::writer(store.root())?;
+    let mut registry = storage::read(&lease.root)?;
+    let before = registry.buckets[0].clone();
+    let candidate = tempfile::Builder::new()
+        .prefix(work::ADD_PREFIX)
+        .rand_bytes(work::RANDOM_LENGTH)
+        .tempdir_in(&lease.temp)
+        .unwrap();
+    let source = lease.root.join(BUCKETS_DIR).join("main");
+    let destination = candidate.path().join(CHECKOUT);
+    for relative in inventory(
+        &source,
+        &limits(BucketLimits::default()),
+        &CancellationToken::new(),
+    )? {
+        let input = source.join(&relative);
+        let output = destination.join(&relative);
+        if input.is_dir() {
+            fs::create_dir_all(output).unwrap();
+        } else {
+            fs::copy(input, output).unwrap();
+        }
+    }
+    git::update(
+        "main",
+        &destination.canonicalize().unwrap(),
+        BucketLimits::default(),
+        &CancellationToken::new(),
+        None,
+    )?;
+    let (revision, updated_at) = git::head_metadata("main", &destination.canonicalize().unwrap())?;
+    let after = BucketRecord {
+        revision: Some(revision),
+        updated_at: Some(updated_at),
+        ..before.clone()
+    };
+    publish(
+        &lease,
+        &mut registry,
+        Some(before),
+        Some(after),
+        Some(candidate),
+        BucketLimits::default(),
+    )
+}
+
 #[test]
 fn crash_child() {
     let Some(root) = std::env::var_os("DOKAN_BUCKET_TEST_ROOT") else {
@@ -86,11 +135,11 @@ fn crash_child() {
                 .unwrap();
         }
         "update" => {
-            store.update("main").unwrap();
+            legacy_update(&store).unwrap();
         }
         "failed-update" => {
             assert!(matches!(
-                store.update("main"),
+                legacy_update(&store),
                 Err(BucketError::Io {
                     operation: "injected bucket failure",
                     ..
@@ -262,93 +311,6 @@ fn foreign_checkout_edits_and_corrupt_intent_are_preserved() {
     assert_eq!(fs::read(&active).unwrap(), b"foreign edit");
 }
 
-#[test]
-fn staged_refresh_revalidates_edits_and_bounds_workspace_copy() {
-    let (_temp, repo, store) = fixture();
-    add(&store, &repo);
-    let (candidate, expected) = prepare(
-        &store.root().canonicalize().unwrap(),
-        "main",
-        BucketLimits::default(),
-        &CancellationToken::new(),
-    )
-    .unwrap();
-    fs::write(store.root().join("buckets/main/app.json"), b"foreign edit").unwrap();
-    assert!(revalidate(store.root(), "main", &expected, BucketLimits::default()).is_err());
-    assert_ne!(
-        fs::read(candidate.path().join(CHECKOUT).join("app.json")).unwrap(),
-        b"foreign edit"
-    );
-    drop(candidate);
-    fs::write(
-        store.root().join("buckets/main/app.json"),
-        br#"{"version":"1"}"#,
-    )
-    .unwrap();
-    let limited = BucketStore::with_limits(
-        store.root(),
-        BucketLimits {
-            max_workspace_bytes: 1,
-            ..BucketLimits::default()
-        },
-    );
-    commit(&repo, "2");
-    assert!(limited.update("main").is_err());
-    assert_eq!(
-        store.list().unwrap()[0].revision,
-        Some(
-            git::head_metadata(
-                "main",
-                &store.root().join("buckets/main").canonicalize().unwrap()
-            )
-            .unwrap()
-            .0
-        )
-    );
-}
-
-/// The journal must retain the captured source identity rather than accepting a later edit.
-#[test]
-fn publication_reuses_only_a_matching_final_active_fingerprint() {
-    let (_temp, repo, store) = fixture();
-    add(&store, &repo);
-    let lease = storage::writer(store.root()).unwrap();
-    let mut registry = storage::read(&lease.root).unwrap();
-    let before = registry.buckets[0].clone();
-    let budget = BucketLimits::default();
-    let (candidate, expected) =
-        prepare(&lease.root, "main", budget, &CancellationToken::new()).unwrap();
-    commit(&repo, "2");
-    let checkout = candidate.path().join(CHECKOUT);
-    git::update("main", &checkout, budget, &CancellationToken::new(), None).unwrap();
-    let (revision, updated_at) = git::head_metadata("main", &checkout).unwrap();
-    let after = BucketRecord {
-        revision: Some(revision),
-        updated_at: Some(updated_at),
-        ..before.clone()
-    };
-    fs::write(lease.root.join("buckets/main/app.json"), b"foreign edit").unwrap();
-    assert!(
-        publish(
-            &lease,
-            &mut registry,
-            Some(before.clone()),
-            Some(after),
-            Some(candidate),
-            budget,
-            Some(&expected)
-        )
-        .is_err()
-    );
-    assert_eq!(registry.buckets, [before]);
-    assert!(!parent(store.root()).join("main.json").exists());
-    assert_eq!(
-        fs::read(lease.root.join("buckets/main/app.json")).unwrap(),
-        b"foreign edit"
-    );
-}
-
-#[cfg(windows)]
 #[test]
 fn locked_retirement_preserves_commit_and_allows_unrelated_mutations() {
     use std::os::windows::fs::OpenOptionsExt;

@@ -44,7 +44,7 @@ registry replacement. New HTTPS clones are depth 1, with incremental refresh
 retaining connecting history. Local clones remain full-depth. Live TLS/proxy
 compatibility and representative clone benchmarks remain pending.
 Batch refresh uses bounded blocking workers under one writer lease and serialized
-registry publication. All CLI refresh paths use four workers and index successful
+registry metadata saves after in-place git2 updates. All CLI refresh paths use four workers and index successful
 sources sequentially afterward. Ordered results, unavailable sources and joined
 cancellation preserve package lookup and publication boundaries. The concurrency
 default remains unmeasured.
@@ -58,7 +58,7 @@ Future CLI additions remain guide-based for the user to apply. Unpublished bucke
 clones and registry temporary files now use `temp/buckets`, with cooperative
 add cancellation and writer-locked orphan cleanup. The root uses apps, buckets,
 shims, persist, state, cache and temp, with search indexes under cache/search.
-Bucket publication/removal and staged refresh use registry-committed journals
+Bucket add/removal use registry-committed journals
 with process-crash rollback and retryable cleanup. Cache quota/quarantine cleanup, installation/global configuration and
 additional source forms remain pending. Complete one callable operation before
 expanding policy controls. Artifact verification remains independent at current

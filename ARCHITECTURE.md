@@ -87,20 +87,16 @@ checkout transaction. Pre-commit failures restore the old state, and committed
 transactions finish cleanup. External local buckets are
 registered by reference and their source files are preserved on removal. Git
 tree/transfer budgets and dirty/history checks protect managed operations.
-`update_many_observed` holds one writer lease while bounded scoped threads check
-advertised origin refs before preparing independent private copies. A clean bucket
-with matching HEAD/registration metadata and one unambiguous upstream fetch mapping
-can finish without staging or full-content fingerprint passes. The coordinator
-rechecks local state after that remote check. Metadata-only inventories still enforce
-workspace budgets and reject links. Unsupported mappings and metadata repair use
-the staged path. The coordinator revalidates
-each active checkout, swaps directory names and saves its registry entry serially.
-Failed saves retain the previous in-memory entry and attempt journaled rollback.
-Named per-bucket results retain input order. Started/progress callbacks can overlap,
-and completion follows registry publication. Single-bucket APIs use the same path
-with one worker. Thread startup failures precede dispatch, and worker panics become
-contextual per-bucket failures. Cancellation stops dispatch and joins active workers,
-finishing publication that has already crossed the checkout commit boundary.
+`update_many_observed` holds one writer lease while bounded scoped threads fetch
+and fast-forward active repositories in place. git2 handles object integrity,
+checkout changes and tracked-file deletion. No refresh copies, fingerprints or
+checkout publication journals are created. The coordinator saves HEAD metadata
+serially, restoring its in-memory registry entry on save failure without undoing
+Git changes. A later clean refresh repairs stale metadata. Results retain input
+order and independent failures. Cancellation stops dispatch and joins active
+workers. Once checkout starts, branch advancement and the registry-save attempt
+finish before returning. Checkout errors or abrupt exit can leave partial changes
+and dirty state, which is reported without automatic reset.
 One CLI source-refresh routine uses four workers for bare/package update and bucket
 update, then reconciles available indexes sequentially, including local indexes in
 all-source selections. Optional typed cache observations bracket actual reconciliation
@@ -108,14 +104,9 @@ and distinguish its publication result from fallback scans. Warm checks are sile
 so the separate indexing phase appears only for real work. Failed Git sources retain their ordered unavailable
 entries for package resolution. Waiting index rows do not tick. Core concurrency
 is caller-selected and independent of per-bucket budgets, with no performance
-claim. Refresh staging hashes Git metadata and payload bytes as it copies them,
-using independent files. Candidate and source verification remain separate reads.
-Publication computes the candidate fingerprint before final active revalidation,
-then reuses that verified active fingerprint in the unchanged journal format.
-Recovery retains its ownership checks. Changed refreshes incur an extra remote
-connection. Debug timings distinguish remote checks, preparation, fetch/checkout,
-publication and cleanup. Caller workspace budgets default to 1 GiB, 1,100,000 entries
-and depth 64. Entry/depth limits also have hard ceilings at those defaults.
+claim. Transfer and fetched-tree metadata budgets remain enforced. Refresh relies
+on Git for content integrity, without whole-workspace content verification.
+Workspace budgets remain relevant to add/remove transactions and recovery.
 Unpublished clone and registry temporary files live under `temp/buckets` on the
 same filesystem as their destinations. Bucket add accepts an explicit cancellation
 token. The CLI registers Ctrl+C before starting the blocking worker and awaits
@@ -150,7 +141,7 @@ successes and keeps output failures distinct.
 | `crates/dokan-core/src/buckets/storage.rs` | Bounded schema-1 registry, checked storage paths, writer leases and atomic replacement |
 | `crates/dokan-core/src/layout.rs` | Shared top-level names for apps, buckets, shims, persist, state, cache and temp |
 | `crates/dokan-core/src/buckets/work.rs` | Private same-filesystem temporary storage and bounded recovery of unpublished clone/registry work |
-| `crates/dokan-core/src/buckets/transaction.rs` | Checkout fingerprints, staged refresh copies, registry commit decisions and resumable bucket rollback/cleanup |
+| `crates/dokan-core/src/buckets/transaction.rs` | Add/remove checkout fingerprints, registry commit decisions and resumable bucket rollback/cleanup |
 | `crates/dokan-core/src/catalog/mod.rs` | Bounded nested discovery, path selection, query compilation and direct metadata search |
 | `crates/dokan-core/src/catalog/metadata.rs` | Borrowed JSON projection, shared source-read budget, owned cache fields and common result matching |
 | `crates/dokan-core/src/catalog/persistent.rs` | redb transactions, shared row decoding, Git/local reconciliation, recovery/fallback and cache cleanup |

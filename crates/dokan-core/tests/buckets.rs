@@ -520,8 +520,10 @@ fn batch_registry_save_failure_restores_the_entry_before_later_publication() {
         .unwrap();
     assert!(matches!(
         results[0].result,
-        Err(BucketError::Rollback { ref operation, .. })
-            if matches!(operation.as_ref(), BucketError::Io { operation: "replace registry", .. })
+        Err(BucketError::Io {
+            operation: "replace registry",
+            ..
+        })
     ));
     assert!(results[1].result.is_ok());
     store.recover().unwrap();
@@ -536,7 +538,7 @@ fn batch_registry_save_failure_restores_the_entry_before_later_publication() {
             .target()
             .unwrap()
             .to_string(),
-        previous
+        revision
     );
     store.update("first").unwrap();
     assert_eq!(

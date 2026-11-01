@@ -4,11 +4,7 @@ use std::{
     collections::HashSet,
     num::NonZeroUsize,
     panic::{AssertUnwindSafe, catch_unwind},
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-        mpsc,
-    },
+    sync::{Arc, mpsc},
     thread,
     time::Instant,
 };
@@ -148,14 +144,8 @@ impl BucketStore {
                                     let observer = notify.map(|notify| {
                                         let notify = Arc::clone(notify);
                                         let name = name.clone();
-                                        let connecting = AtomicBool::new(false);
+
                                         Arc::new(move |event| {
-                                            // A probe followed by fetch still starts one logical connection phase.
-                                            if matches!(event, BucketEvent::Connecting)
-                                                && connecting.swap(true, Ordering::Relaxed)
-                                            {
-                                                return;
-                                            }
                                             notify(BucketBatchEvent::Progress {
                                                 index,
                                                 name: &name,
@@ -211,9 +201,7 @@ impl BucketStore {
                     break;
                 };
                 active -= 1;
-                let result = result.and_then(|prepared| {
-                    publish(&lease, &mut registry, prepared, self.limits, cancel)
-                });
+                let result = result.and_then(|prepared| publish(&lease, &mut registry, prepared));
                 results[index] = Some(complete(
                     index,
                     names[index].clone(),
@@ -255,18 +243,9 @@ impl BucketStore {
 /// Each worker owns its Git handles and returns metadata without touching the shared registry.
 struct Refreshed {
     record: BucketRecord,
-    preparation: Preparation,
 }
 
-enum Preparation {
-    Unchanged(git::RemoteCheck),
-    Staged {
-        candidate: tempfile::TempDir,
-        expected: String,
-    },
-}
-
-/// Skip private preparation for verified remote hits, staging all other refreshes.
+/// Fetch and fast-forward the active checkout, leaving Git changes in place on errors.
 fn refresh(
     name: &str,
     record: Option<&BucketRecord>,
@@ -285,16 +264,7 @@ fn refresh(
             name: name.to_owned(),
         });
     }
-    transaction::inspect(root, name, limits, cancel)?;
     let checkout = root.join(crate::layout::BUCKETS_DIR).join(name);
-    if let Some(checked) = git::check_remote(name, &checkout, record, cancel, notify.as_ref())? {
-        return Ok(Refreshed {
-            record: record.clone(),
-            preparation: Preparation::Unchanged(checked),
-        });
-    }
-    let (candidate, expected) = transaction::prepare(root, name, limits, cancel)?;
-    let checkout = candidate.path().join(super::CHECKOUT_DIR);
     let started = Instant::now();
     let result = git::update(name, &checkout, limits, cancel, notify.as_ref());
     tracing::debug!(
@@ -311,10 +281,6 @@ fn refresh(
             updated_at: Some(updated_at),
             ..record.clone()
         },
-        preparation: Preparation::Staged {
-            candidate,
-            expected,
-        },
     })
 }
 
@@ -323,47 +289,15 @@ fn publish(
     lease: &storage::Writer,
     registry: &mut storage::Registry,
     prepared: Refreshed,
-    limits: super::BucketLimits,
-    cancel: &CancellationToken,
 ) -> Result<BucketRecord, BucketError> {
-    let Refreshed {
-        record,
-        preparation,
-    } = prepared;
-    let _span = tracing::debug_span!("bucket_publish", bucket = %record.name).entered();
+    let record = prepared.record;
     let index = find(registry, &record.name)?;
     let previous = registry.buckets[index].clone();
-    match preparation {
-        Preparation::Unchanged(checked) => {
-            super::check_cancelled(cancel)?;
-            transaction::inspect(&lease.root, &record.name, limits, cancel)?;
-            git::confirm_remote(
-                &record.name,
-                &lease
-                    .root
-                    .join(crate::layout::BUCKETS_DIR)
-                    .join(&record.name),
-                &checked,
-            )?;
-            super::check_cancelled(cancel)?;
-        }
-        Preparation::Staged {
-            candidate,
-            expected,
-        } => {
-            if previous != record {
-                transaction::publish(
-                    lease,
-                    registry,
-                    Some(previous),
-                    Some(record.clone()),
-                    Some(candidate),
-                    limits,
-                    Some(&expected),
-                )?;
-            } else {
-                transaction::revalidate(&lease.root, &record.name, &expected, limits)?;
-            }
+    if previous != record {
+        registry.buckets[index] = record.clone();
+        if let Err(error) = storage::save(lease, registry) {
+            registry.buckets[index] = previous;
+            return Err(error);
         }
     }
     tracing::info!(bucket = %record.name, "Bucket updated");

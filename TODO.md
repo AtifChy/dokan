@@ -155,11 +155,11 @@ work. it is not implied by the parsing checkboxes above.
 - [x] Cancel bucket add through explicit tokens and CLI Ctrl+C, awaiting the blocking worker before returning.
 - [x] Observe and cancel bucket refresh through fetch/tree validation, finishing bounded checkout/head/registry publication once started. Preserve failed registration availability explicitly.
 - [x] Refresh buckets with configurable bounded core workers under one writer lease and serialized registry publication. Use four workers across CLI refresh paths, retain ordered results and unavailable sources, index sequentially and join active work on cancellation.
-- [x] Skip staging for verified unchanged remote revisions. Hash during private copies and reuse final active validation in journals, retaining recovery checks, workspace limits, single connection notifications and conditional indexing. Add phase timings and reproducible local one/four-worker measurements.
+- [x] Refresh managed buckets in place through git2, removing refresh copies, content fingerprints and checkout journals. Preserve bounded workers, Git checks and repairable registry metadata.
 - [x] Recover abandoned unpublished clone/registry work under the writer lease with bounded containment checks.
 - [x] Publish installation metadata from temp/install and recover abandoned metadata files only under both installation leases.
 - [x] Test abrupt exits during transfer/checkout/validation, cancellation, reader/busy-writer behavior and temporary-path junctions.
-- [x] Recover interrupted bucket publication/removal and stale registry revisions through registry-committed journals, staged refresh copies and retryable rollback/cleanup.
+- [x] Recover interrupted bucket publication/removal and stale registry revisions for add/remove through registry-committed journals and retryable rollback/cleanup.
 - [x] Test abrupt exits during bucket publication, registry commit, rollback and cleanup, preserving foreign edits and allowing unrelated work during locked committed cleanup.
 - [x] Request depth-1 HTTPS clones, keep local clones full-depth and preserve incremental refresh/history checks.
 - [x] Validate shallow multi-commit/no-op refresh and preservation of dirty/local/rewritten history with an isolated smart HTTP fixture.
@@ -407,7 +407,7 @@ implemented, while release-discovery execution is not an installation prerequisi
 - [x] Streaming vectors, chunk boundaries, mismatch, read failure, bypass, and size-limit regressions.
 - [x] Workspace strict Clippy and formatting passed on 2026-10-26.
 - [x] Concurrent transfer limits, fairness, redirects, local failures, retention, and temporary ownership regressions.
-- [x] Most recent active workspace test run: 512 passing tests on Windows on Rust 1.99.1 and Rust 1.90.0, including bucket transactions, staged refreshes, live workspace leases, repeated recovery interruptions, dependency execution/reuse, package updates, native integrations, foreign edits, CLI workflows and both PowerShell engines, 2026-10-28. Workspace strict Clippy, formatting and minimum Rust 1.90.0 all-target checks also pass.
+- [x] Most recent active workspace test run: 517 passing tests on Windows with Rust 1.99.1, 2026-11-01. Includes in-place Git refresh, registry repair, legacy journal recovery and core/CLI lifecycle coverage. Workspace strict Clippy, formatting and Rust 1.90.0 all-target checks pass.
 - [x] Apply CLI discovery/portable workflows and keep future CLI additions guide-based.
 - [x] Apply dependency-aware installation to the active CLI with unique dependency rows, reuse reporting, accurate new-install counts and per-request failure status.
 - [x] Test chains/diamonds, source conflicts, cycles, limits, retained dependency reuse, cancellation, offline caches, child PATH/environment, hook mutation rejection, removal protection and generation/crash recovery.

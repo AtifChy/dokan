@@ -33,7 +33,7 @@ combined pipeline and core bucket lifecycle/storage. Layout tests assert the
 seven top-level directories, initialization order and rejection of redirected
 shared parents. Bucket regressions cover real abrupt clone exits, callback
 cancellation and writer-locked temporary recovery. Additional bucket regressions
-cover journaled publication/removal, staged refreshes, crashes
+cover journaled add/removal, in-place refreshes, crashes
 during rollback/cleanup, ordinary I/O failures and locked committed cleanup.
 Workspace ownership tests cover live cross-process leases, corrupt claims, links
 and repeated abrupt exits during orphan cleanup. Bucket tests construct local
