@@ -930,6 +930,10 @@ async fn dependency_hooks_use_owned_commands_and_environment_and_cannot_change_e
 /// Count dependency inventories without a process-global tracing subscriber.
 struct InventoryCount(Arc<std::sync::atomic::AtomicUsize>);
 impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for InventoryCount {
+    fn max_level_hint(&self) -> Option<tracing::level_filters::LevelFilter> {
+        Some(tracing::level_filters::LevelFilter::DEBUG)
+    }
+
     fn on_event(&self, event: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
         struct Visitor<'a>(&'a std::sync::atomic::AtomicUsize);
         impl tracing::field::Visit for Visitor<'_> {
