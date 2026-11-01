@@ -5,6 +5,13 @@ Clap CLI in `dokan-cli` and a standalone native launcher in `dokan-shim`.
 
 ## Current functionality
 
+Native ZIP staging supports classic and ZIP64 single-disk archives using Stored
+or Deflate compression, including Unicode names. Windows ordinal case collisions
+are rejected before output. Encryption, split archives, self-extracting wrappers
+and other formats remain unsupported. ZIP64 directory counts and metadata are
+bounded before index allocation. Unicode alias checks use Windows globalization
+bindings, adding no dependency packages.
+
 ```powershell
 cargo run -p dokan-cli -- inspect --manifest .\app.json --json
 ```

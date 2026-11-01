@@ -239,7 +239,8 @@ work. it is not implied by the parsing checkboxes above.
 - [x] Share archive layout admission and bounded output primitives independently of backend decoding.
 
 - [x] Implement blocking classic ZIP Stored/Deflate and plain-file staging into owned temporary directories.
-- [ ] Support ZIP64, encrypted/multipart/SFX archives, Unicode names and additional archive formats explicitly.
+- [x] Support bounded single-disk ZIP64 metadata and Unicode paths with Windows ordinal case-collision checks.
+- [ ] Support encrypted/multipart/SFX archives and additional archive formats explicitly.
 - [x] Apply extract_dir/extract_to in archive order, including blank slots. plain files consume no slot.
 - [x] Reject traversal, absolute/drive/UNC paths, alternate streams, device names, ZIP links/special files and existing reparse-point roots within the private-root contract.
 - [x] Reject file/directory/case collisions, missing wrappers and duplicate output names before creating a stage. create files without overwriting.

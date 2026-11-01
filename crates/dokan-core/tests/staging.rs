@@ -164,7 +164,7 @@ fn unsafe_names_are_rejected_before_output_including_excluded_entries() {
         "stream.txt:ads",
         "bad?.txt",
         "bad\0name",
-        "café.txt",
+        "COM¹.txt",
     ] {
         let parent = tempfile::tempdir().unwrap();
         let bytes = archive(
@@ -208,6 +208,96 @@ fn separators_are_normalized_and_percent_sequences_stay_literal() {
         fs::read(staged.path().join("%2e%2e/literal")).unwrap(),
         b"literal"
     );
+}
+
+/// ZIP64 end records can describe small fixture payloads without allocating multi-gigabyte files.
+fn zip64(bytes: Vec<u8>) -> Vec<u8> {
+    let end = bytes.len() - 22;
+    let old = &bytes[end..];
+    let mut result = bytes[..end].to_vec();
+    result.extend_from_slice(b"PK\x06\x06");
+    result.extend_from_slice(&44u64.to_le_bytes());
+    result.extend_from_slice(&45u16.to_le_bytes());
+    result.extend_from_slice(&45u16.to_le_bytes());
+    result.extend_from_slice(&[0; 8]);
+    let count = u64::from(u16::from_le_bytes(old[10..12].try_into().unwrap()));
+    result.extend_from_slice(&count.to_le_bytes());
+    result.extend_from_slice(&count.to_le_bytes());
+    result.extend_from_slice(
+        &u64::from(u32::from_le_bytes(old[12..16].try_into().unwrap())).to_le_bytes(),
+    );
+    result.extend_from_slice(
+        &u64::from(u32::from_le_bytes(old[16..20].try_into().unwrap())).to_le_bytes(),
+    );
+    result.extend_from_slice(b"PK\x06\x07");
+    result.extend_from_slice(&0u32.to_le_bytes());
+    result.extend_from_slice(&(end as u64).to_le_bytes());
+    result.extend_from_slice(&1u32.to_le_bytes());
+    let start = result.len();
+    result.extend_from_slice(old);
+    result[start + 8..start + 20].fill(255);
+    result
+}
+
+#[test]
+fn zip64_end_records_and_unicode_names_preserve_payloads_and_enforce_limits() {
+    let parent = tempfile::tempdir().unwrap();
+    let bytes = zip64(archive(
+        &[("Données/工具.exe", b"unicode")],
+        CompressionMethod::Deflated,
+    ));
+    let mut doc = document(&["unicode.zip"]);
+    doc["extract_dir"] = json!("données");
+    let staged = run(
+        doc.clone(),
+        std::slice::from_ref(&bytes),
+        parent.path(),
+        StagingLimits::default(),
+        &CancellationToken::new(),
+    )
+    .unwrap();
+    assert_eq!(
+        fs::read(staged.path().join("工具.exe")).unwrap(),
+        b"unicode"
+    );
+    drop(staged);
+    let mut malicious = bytes;
+    let record = malicious
+        .windows(4)
+        .position(|value| value == b"PK\x06\x06")
+        .unwrap();
+    malicious[record + 24..record + 40].fill(255);
+    assert!(matches!(
+        run(
+            doc,
+            &[malicious],
+            parent.path(),
+            StagingLimits::default(),
+            &CancellationToken::new()
+        ),
+        Err(StagingError::Limit { .. })
+    ));
+    clean(parent.path());
+}
+
+#[test]
+fn unicode_case_aliases_are_rejected_before_output() {
+    let parent = tempfile::tempdir().unwrap();
+    let bytes = archive(
+        &[("Étage/a", b"first"), ("étage/b", b"second")],
+        CompressionMethod::Stored,
+    );
+    assert!(matches!(
+        run(
+            document(&["unicode.zip"]),
+            &[bytes],
+            parent.path(),
+            StagingLimits::default(),
+            &CancellationToken::new()
+        ),
+        Err(StagingError::Collision { .. })
+    ));
+    clean(parent.path());
 }
 
 #[test]

@@ -1,10 +1,11 @@
 //! Windows-safe relative names, independent of the build host's path parser.
-//! Initial policy is ASCII, with both ZIP separator spellings accepted.
+//! Unicode names retain their spelling and both archive separators are accepted.
 
 use std::{collections::BTreeMap, path::PathBuf};
 
 use super::{StagingError, StagingLimits};
 
+/// Reject Windows namespace aliases and paths outside the private output tree.
 pub(super) fn components(
     value: &str,
     directory: bool,
@@ -14,8 +15,8 @@ pub(super) fn components(
         name: value.to_owned(),
         reason,
     };
-    if value.len() > limits.max_path_bytes || !value.is_ascii() {
-        return Err(invalid("path must be ASCII and within the byte limit"));
+    if value.len() > limits.max_path_bytes {
+        return Err(invalid("path byte limit exceeded"));
     }
     let value = value.replace('\\', "/");
     let value = if directory {
@@ -49,8 +50,12 @@ pub(super) fn components(
         if matches!(
             stem.as_str(),
             "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
-        ) || numbered.is_some_and(|n| n.len() == 1 && matches!(n.as_bytes()[0], b'1'..=b'9'))
-        {
+        ) || numbered.is_some_and(|n| {
+            matches!(
+                n,
+                "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+            )
+        }) {
             return Err(invalid("Windows device names are not allowed"));
         }
         result.push(part.to_owned());
@@ -69,6 +74,26 @@ pub(super) fn relative(parts: &[String]) -> PathBuf {
 pub(super) struct Paths {
     // Key is case-folded; original spelling catches directory aliases as well.
     nodes: BTreeMap<String, (String, bool)>,
+    has_unicode: bool,
+}
+
+/// Compare Unicode aliases using Windows ordinal rules without normalizing the stored name.
+pub(super) fn same_name(left: &str, right: &str) -> bool {
+    if left.is_ascii() && right.is_ascii() {
+        return left.eq_ignore_ascii_case(right);
+    }
+    #[cfg(windows)]
+    {
+        use windows::Win32::Globalization::{CSTR_EQUAL, CompareStringOrdinal};
+        let left: Vec<_> = left.encode_utf16().collect();
+        let right: Vec<_> = right.encode_utf16().collect();
+        // SAFETY: Both slices remain alive for the call and carry their exact lengths.
+        unsafe { CompareStringOrdinal(&left, &right, true) == CSTR_EQUAL }
+    }
+    #[cfg(not(windows))]
+    {
+        left.to_uppercase() == right.to_uppercase()
+    }
 }
 
 impl Paths {
@@ -86,7 +111,16 @@ impl Paths {
             spelling.push_str(part);
             let key = spelling.to_ascii_lowercase();
             let is_dir = index + 1 < parts.len() || directory;
-            if let Some((previous, previous_dir)) = self.nodes.get(&key) {
+            let existing = self.nodes.get(&key).or_else(|| {
+                (!spelling.is_ascii() || self.has_unicode)
+                    .then(|| {
+                        self.nodes
+                            .values()
+                            .find(|(previous, _)| same_name(previous, &spelling))
+                    })
+                    .flatten()
+            });
+            if let Some((previous, previous_dir)) = existing {
                 if previous != &spelling || !previous_dir || !is_dir {
                     return Err(StagingError::Collision { name: spelling });
                 }
@@ -96,6 +130,7 @@ impl Paths {
                         resource: "filesystem nodes",
                     });
                 }
+                self.has_unicode |= !spelling.is_ascii();
                 self.nodes.insert(key, (spelling.clone(), is_dir));
             }
         }

@@ -1,8 +1,7 @@
-//! Bound classic ZIP metadata before the library allocates its directory index.
+//! Bound classic and ZIP64 metadata before the library allocates its directory index.
 //! zip 9 has no public entry/allocation limit. This small envelope guard does
 //! not decompress or extract; the zip crate performs full archive validation.
-//! ZIP64, split archives, prepended executables and ambiguous end records are
-//! explicitly unsupported in this first slice.
+//! Split archives, prepended executables and ambiguous end records are rejected.
 
 use std::{
     fs::File,
@@ -19,10 +18,11 @@ pub(super) struct Envelope {
 
 fn invalid() -> StagingError {
     StagingError::UnsupportedZip {
-        reason: "requires an unambiguous, single-disk classic ZIP without ZIP64 or a prepended executable",
+        reason: "requires an unambiguous, single-disk ZIP without a prepended executable",
     }
 }
 
+/// Bound end records and central headers before the ZIP library allocates its index.
 pub(super) fn inspect(file: &mut File, limits: &StagingLimits) -> Result<Envelope, StagingError> {
     let size = file.seek(SeekFrom::End(0)).map_err(StagingError::Input)?;
     let tail_len = size.min(22 + 65_536) as usize;
@@ -45,23 +45,73 @@ pub(super) fn inspect(file: &mut File, limits: &StagingLimits) -> Result<Envelop
         || u16_at(4) != 0
         || u16_at(6) != 0
         || u16_at(8) != u16_at(10)
-        || u16_at(10) == u16::MAX
-        || u32_at(12) == u32::MAX
-        || u32_at(16) == u32::MAX
-        || (position >= 20 && &tail[position - 20..position - 16] == b"PK\x06\x07")
     {
         return Err(invalid());
     }
-    let entries = usize::from(u16_at(10));
-    let metadata_bytes = u64::from(u32_at(12));
-    let central_start = u64::from(u32_at(16));
-    let end_position = size - tail_len as u64 + position as u64;
+    let mut entries = u64::from(u16_at(10));
+    let mut metadata_bytes = u64::from(u32_at(12));
+    let mut central_start = u64::from(u32_at(16));
+    let mut extra_metadata = 0;
+    let mut end_position = size - tail_len as u64 + position as u64;
+    if position >= 20 && &tail[position - 20..position - 16] == b"PK\x06\x07" {
+        let locator = &tail[position - 20..position];
+        let disk = u32::from_le_bytes(locator[4..8].try_into().unwrap());
+        let offset = u64::from_le_bytes(locator[8..16].try_into().unwrap());
+        let disks = u32::from_le_bytes(locator[16..20].try_into().unwrap());
+        if disk != 0
+            || disks != 1
+            || offset
+                .checked_add(56)
+                .is_none_or(|end| end > end_position - 20)
+        {
+            return Err(invalid());
+        }
+        file.seek(SeekFrom::Start(offset))
+            .map_err(StagingError::Input)?;
+        let mut record = [0; 56];
+        file.read_exact(&mut record).map_err(StagingError::Input)?;
+        let u32_at = |index| u32::from_le_bytes(record[index..index + 4].try_into().unwrap());
+        let u64_at = |index| u64::from_le_bytes(record[index..index + 8].try_into().unwrap());
+        let record_size = u64_at(4);
+        if &record[..4] != b"PK\x06\x06"
+            || record_size < 44
+            || record_size > limits.max_metadata_bytes
+            || offset
+                .checked_add(12)
+                .and_then(|value| value.checked_add(record_size))
+                != Some(end_position - 20)
+            || u32_at(16) != 0
+            || u32_at(20) != 0
+            || u64_at(24) != u64_at(32)
+            || (entries != u64::from(u16::MAX) && entries != u64_at(32))
+            || (metadata_bytes != u64::from(u32::MAX) && metadata_bytes != u64_at(40))
+            || (central_start != u64::from(u32::MAX) && central_start != u64_at(48))
+        {
+            return Err(invalid());
+        }
+        entries = u64_at(32);
+        metadata_bytes = u64_at(40);
+        extra_metadata = record_size + 32;
+        central_start = u64_at(48);
+        end_position = offset;
+    } else if entries == u64::from(u16::MAX)
+        || metadata_bytes == u64::from(u32::MAX)
+        || central_start == u64::from(u32::MAX)
+    {
+        return Err(invalid());
+    }
+    let entries = usize::try_from(entries).map_err(|_| StagingError::Limit {
+        resource: "archive entries",
+    })?;
     if entries > limits.max_entries {
         return Err(StagingError::Limit {
             resource: "archive entries",
         });
     }
-    if metadata_bytes > limits.max_metadata_bytes {
+    if metadata_bytes
+        .checked_add(extra_metadata)
+        .is_none_or(|bytes| bytes > limits.max_metadata_bytes)
+    {
         return Err(StagingError::Limit {
             resource: "ZIP directory bytes",
         });
@@ -82,7 +132,7 @@ pub(super) fn inspect(file: &mut File, limits: &StagingLimits) -> Result<Envelop
         let mut header = [0; 46];
         file.read_exact(&mut header).map_err(StagingError::Input)?;
         let u16_at = |offset| u16::from_le_bytes([header[offset], header[offset + 1]]);
-        if &header[..4] != b"PK\x01\x02" || u16_at(34) != 0 || u16_at(6) > 20 {
+        if &header[..4] != b"PK\x01\x02" || u16_at(34) != 0 || u16_at(6) > 45 {
             return Err(invalid());
         }
         let variable = u64::from(u16_at(28)) + u64::from(u16_at(30)) + u64::from(u16_at(32));
@@ -104,7 +154,7 @@ pub(super) fn inspect(file: &mut File, limits: &StagingLimits) -> Result<Envelop
     }
     Ok(Envelope {
         entries,
-        metadata_bytes,
+        metadata_bytes: metadata_bytes + extra_metadata,
         central_start,
     })
 }

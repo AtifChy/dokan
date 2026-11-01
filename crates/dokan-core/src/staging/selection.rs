@@ -2,10 +2,6 @@
 use super::*;
 
 /// Validate every source path and compose extraction slots into one collision-checked layout.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "shared archive admission budgets"
-)]
 pub(super) fn prepare(
     entries: impl IntoIterator<Item = Result<(usize, String, bool, u64), StagingError>>,
     artifact: usize,
@@ -46,7 +42,7 @@ pub(super) fn prepare(
                     || !parts
                         .iter()
                         .zip(wrapper)
-                        .all(|(a, b)| a.eq_ignore_ascii_case(b))
+                        .all(|(a, b)| path::same_name(a, b))
                 {
                     continue;
                 }
@@ -85,7 +81,7 @@ pub(super) fn prepare(
             index,
             relative: relative(&output),
             directory,
-            size: size,
+            size,
         });
     }
     if !wrapper_found {
