@@ -90,9 +90,31 @@ pub struct DownloadedArtifact {
     path: TempPath,
     filename: String,
     verification: VerificationOutcome,
+    pub(crate) owned_file: Option<std::fs::File>,
+    pub(crate) expected: Option<crate::ExpectedDigest>,
 }
 
 impl DownloadedArtifact {
+    /// Consume an internal protected transfer without reopening its pathname.
+    pub(crate) fn into_owned(self) -> Option<crate::owned_artifact::OwnedArtifact> {
+        Some(crate::owned_artifact::OwnedArtifact {
+            file: self.owned_file?,
+            guard: None,
+            temporary: Some(self.path),
+            expected: self.expected,
+            verification: self.verification,
+        })
+    }
+    /// Temporarily lend cleanup ownership to the independently verifying cache-copy API.
+    pub(crate) fn cache_copy(path: TempPath, verification: VerificationOutcome) -> Self {
+        Self {
+            path,
+            filename: String::new(),
+            verification,
+            owned_file: None,
+            expected: None,
+        }
+    }
     pub fn path(&self) -> &Path {
         &self.path
     }
@@ -182,6 +204,7 @@ pub struct Downloader {
     client: Client,
     options: DownloadOptions,
     observer: Option<DownloadObserver>,
+    pub(crate) owned_inputs: bool,
 }
 
 impl Downloader {
@@ -241,6 +264,7 @@ impl Downloader {
             client,
             options,
             observer: None,
+            owned_inputs: false,
         })
     }
 }

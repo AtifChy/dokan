@@ -736,3 +736,15 @@ cargo test --workspace --locked --offline
 cargo fmt --all --check
 cargo clippy -p dokan-core --all-targets --locked --offline -- -D warnings
 ```
+
+The internal installer retains verified artifact owners through cache publication
+and staging. Same-filesystem publication moves the owned file without copying its
+payload. Cross-filesystem publication makes one independently verified streamed
+copy. Cached readers are verified once. Internal staging checks proof identity and
+byte limits while retaining all archive and extraction checks. Public file-based
+staging and borrowed cache publication keep independent verification. Windows
+internal handles exclude concurrent writes while allowing rename/delete. Other
+platforms retain the private-directory and stable-input requirement.
+
+See [owned artifact measurements](docs/artifact-ownership-performance.md) for the
+copy/verification accounting and the local publication benchmark.

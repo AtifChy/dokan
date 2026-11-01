@@ -176,6 +176,8 @@ work. it is not implied by the parsing checkboxes above.
 
 - [x] Maintain search indexes without materializing package matches, retaining diagnostics, validation and fallback.
 
+- [x] Retain owned verified artifact handles through publication and staging, move same-filesystem downloads into cache and verify cross-filesystem fallback copies. Preserve independent public API verification.
+
 ## Internal operation planning
 
 - [x] Build partial typed previews from resolved local sources, dependencies, and explicit architecture.

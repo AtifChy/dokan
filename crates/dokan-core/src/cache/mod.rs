@@ -84,9 +84,21 @@ pub struct CachedArtifact {
     file: File,
     filename: String,
     verification: VerificationOutcome,
+    expected: Option<ExpectedDigest>,
+    guard: Option<std::sync::Arc<File>>,
 }
 
 impl CachedArtifact {
+    /// Retain the verified reader and its requirement for internal staging.
+    pub(crate) fn into_owned(self) -> crate::owned_artifact::OwnedArtifact {
+        crate::owned_artifact::OwnedArtifact {
+            file: self.file,
+            guard: self.guard,
+            temporary: None,
+            expected: self.expected,
+            verification: self.verification,
+        }
+    }
     pub fn reader(&mut self) -> &mut File {
         &mut self.file
     }
@@ -154,6 +166,8 @@ pub enum CacheError {
 
     #[error("cache recovery scan limit must be positive")]
     InvalidRecoveryLimit,
+    #[error("artifact ownership registry is unavailable")]
+    OwnershipUnavailable,
 }
 
 /// Shared leases allow concurrent users/publishers, including other processes.
@@ -163,6 +177,7 @@ pub struct ArtifactCache {
     directory: PathBuf,
     options: CacheOptions,
     _lease: File,
+    protected: std::sync::Mutex<std::collections::HashMap<String, std::sync::Weak<File>>>,
 }
 
 impl ArtifactCache {
@@ -175,6 +190,7 @@ impl ArtifactCache {
             directory,
             options,
             _lease: guard,
+            protected: Default::default(),
         })
     }
 
@@ -195,20 +211,45 @@ impl ArtifactCache {
             tracing::debug!("Artifact cache refresh requested");
             return Ok(CacheLookup::Miss);
         }
-        self.checked_lookup(artifact, &key)
+        self.checked_lookup(artifact, &key, false)
     }
 
     fn checked_lookup(
         &self,
         artifact: &ArtifactPlan<'_>,
         key: &CacheKey,
+        protected: bool,
     ) -> Result<CacheLookup, CacheError> {
         storage::directory(&self.directory)?;
         let path = self.directory.join(key.to_string());
-        let Some(mut file) = entry_file(&path)? else {
+        let mut guard = if protected {
+            self.protected
+                .lock()
+                .map_err(|_| CacheError::OwnershipUnavailable)?
+                .get(&key.to_string())
+                .and_then(std::sync::Weak::upgrade)
+        } else {
+            None
+        };
+        let Some(mut file) = (if protected && guard.is_none() {
+            storage::protected_file(&path)?
+        } else {
+            entry_file(&path)?
+        }) else {
             tracing::debug!("Artifact cache miss");
             return Ok(CacheLookup::Miss);
         };
+        if let Some(owner) = &guard
+            && !crate::owned_artifact::same_file(owner, &file)
+                .map_err(|error| io_error("compare artifact identity", &path, error))?
+        {
+            drop(file);
+            let Some(protected) = storage::protected_file(&path)? else {
+                return Ok(CacheLookup::Miss);
+            };
+            file = protected;
+            guard = None;
+        }
         let verification = verify_reader(
             &mut file,
             &artifact.verification,
@@ -225,7 +266,133 @@ impl ArtifactCache {
             file,
             filename: artifact.source.filename().to_owned(),
             verification,
+            expected: artifact.verification.expected_digest().cloned(),
+            guard,
         }))
+    }
+
+    /// Verify a protected cache reader once for use by the owned install pipeline.
+    pub(crate) fn lookup_owned(
+        &self,
+        artifact: &ArtifactPlan<'_>,
+        mode: CacheMode,
+    ) -> Result<CacheLookup, CacheError> {
+        let key = match cache_key(artifact, mode) {
+            Ok(key) => key,
+            Err(reason) => return Ok(CacheLookup::Bypassed(reason)),
+        };
+        if mode == CacheMode::Refresh {
+            return Ok(CacheLookup::Miss);
+        }
+        self.checked_lookup(artifact, &key, true)
+    }
+
+    /// Publish the same verified file without copying, preserving input on cache failure.
+    pub(crate) fn publish_owned(
+        &self,
+        artifact: &ArtifactPlan<'_>,
+        input: &mut crate::owned_artifact::OwnedArtifact,
+        mode: CacheMode,
+    ) -> Result<CachePublication, CacheError> {
+        self.publish_owned_using(artifact, input, mode, |path, destination| {
+            path.persist_noclobber(destination)
+                .map_err(|error| (error.error, error.path))
+        })
+    }
+
+    /// Keep the cross-filesystem fallback testable without requiring a second disk.
+    fn publish_owned_using(
+        &self,
+        artifact: &ArtifactPlan<'_>,
+        input: &mut crate::owned_artifact::OwnedArtifact,
+        mode: CacheMode,
+        publish: impl FnOnce(tempfile::TempPath, &Path) -> Result<(), (io::Error, tempfile::TempPath)>,
+    ) -> Result<CachePublication, CacheError> {
+        let key = match cache_key(artifact, mode) {
+            Ok(key) => key,
+            Err(reason) => return Ok(CachePublication::Bypassed(reason)),
+        };
+        if !input.matches(&artifact.verification)
+            || input
+                .file
+                .metadata()
+                .map_err(|error| io_error("inspect owned artifact", &self.directory, error))?
+                .len()
+                != input.verification.bytes_processed()
+        {
+            return Err(CacheError::DownloadProvenance {
+                reason: "owned artifact requirement changed",
+            });
+        }
+        if let CacheLookup::Hit(hit) = self.checked_lookup(artifact, &key, true)? {
+            *input = hit.into_owned();
+            return Ok(CachePublication::AlreadyPresent);
+        }
+        let Some(path) = input.temporary.take() else {
+            return Err(CacheError::DownloadProvenance {
+                reason: "cache publication requires temporary ownership",
+            });
+        };
+        if input.verification.bytes_processed() > self.options.max_artifact_bytes {
+            input.temporary = Some(path);
+            return Err(CacheError::Integrity {
+                key: key.to_string(),
+                source: VerificationError::SizeLimitExceeded {
+                    limit: self.options.max_artifact_bytes,
+                },
+            });
+        }
+        match publish(path, &self.directory.join(key.to_string())) {
+            Ok(()) => {
+                // Keep the original write-exclusion handle alive behind independent readers.
+                let reader = regular_file(&self.directory.join(key.to_string()))?;
+                let guard = std::sync::Arc::new(std::mem::replace(&mut input.file, reader));
+                let mut protected = self
+                    .protected
+                    .lock()
+                    .map_err(|_| CacheError::OwnershipUnavailable)?;
+                protected.insert(key.to_string(), std::sync::Arc::downgrade(&guard));
+                input.guard = Some(guard);
+                tracing::debug!(
+                    bytes_copied = 0u64,
+                    bytes_hashed = 0u64,
+                    "Owned artifact published by move"
+                );
+                Ok(CachePublication::Published)
+            }
+            Err((error, path)) => {
+                let cross_device = error.kind() == io::ErrorKind::CrossesDevices;
+                input.temporary = Some(path);
+                if error.kind() == io::ErrorKind::AlreadyExists
+                    && let CacheLookup::Hit(hit) = self.checked_lookup(artifact, &key, true)?
+                {
+                    *input = hit.into_owned();
+                    return Ok(CachePublication::AlreadyPresent);
+                }
+                if !cross_device {
+                    return Err(io_error("publish owned artifact", &self.directory, error));
+                }
+                let download = DownloadedArtifact::cache_copy(
+                    input
+                        .temporary
+                        .take()
+                        .ok_or(CacheError::DownloadProvenance {
+                            reason: "missing temporary artifact",
+                        })?,
+                    input.verification.clone(),
+                );
+                let result = self.publish(artifact, &download, mode);
+                if matches!(result, Ok(CachePublication::Published)) {
+                    tracing::debug!(
+                        bytes_copied = input.verification.bytes_processed(),
+                        bytes_hashed = input.verification.bytes_processed(),
+                        "Owned artifact published by verified copy"
+                    );
+                }
+                input.temporary = Some(download.into_temp_path());
+                result
+            }
+        }
     }
 
     /// Copy into an owned same-directory temporary file, verify those bytes,
@@ -250,7 +417,10 @@ impl ArtifactCache {
                 });
             }
         }
-        if matches!(self.checked_lookup(artifact, &key)?, CacheLookup::Hit(_)) {
+        if matches!(
+            self.checked_lookup(artifact, &key, false)?,
+            CacheLookup::Hit(_)
+        ) {
             return Ok(CachePublication::AlreadyPresent);
         }
 
@@ -309,7 +479,7 @@ impl ArtifactCache {
                 } = error;
                 drop(file); // clean our losing partial, never the winner
                 if source.kind() == io::ErrorKind::AlreadyExists {
-                    return match self.checked_lookup(artifact, &key)? {
+                    return match self.checked_lookup(artifact, &key, false)? {
                         CacheLookup::Hit(_) => Ok(CachePublication::AlreadyPresent),
                         _ => Err(io_error("publish (winner disappeared)", &path, source)),
                     };
@@ -394,3 +564,6 @@ fn cache_key(artifact: &ArtifactPlan<'_>, mode: CacheMode) -> Result<CacheKey, C
         ArtifactVerification::Unverified { reason } => Err(CacheBypassReason::Unverified(*reason)),
     }
 }
+
+#[cfg(test)]
+mod owned_tests;

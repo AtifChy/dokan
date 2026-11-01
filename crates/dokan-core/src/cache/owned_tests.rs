@@ -1,0 +1,288 @@
+use super::*;
+use crate::{
+    Architecture, CancellationToken, LoadedManifest, StagingLimits, owned_artifact::OwnedArtifact,
+};
+
+/// Create a protected artifact with the same proof/ownership contract as internal transfers.
+fn input(root: &Path, bytes: &[u8], requirement: &ArtifactVerification) -> OwnedArtifact {
+    let temp = tempfile::Builder::new()
+        .make_in(root, |path| {
+            let mut options = std::fs::OpenOptions::new();
+            options.read(true).write(true).create_new(true);
+            crate::owned_artifact::protect(&mut options);
+            options.open(path)
+        })
+        .unwrap();
+    let (mut file, path) = temp.into_parts();
+    file.write_all(bytes).unwrap();
+    let mut verifier = ArtifactVerifier::new(requirement, bytes.len() as u64);
+    verifier.update(bytes).unwrap();
+    OwnedArtifact {
+        file,
+        guard: None,
+        temporary: Some(path),
+        expected: requirement.expected_digest().cloned(),
+        verification: verifier.finish().unwrap(),
+    }
+}
+fn manifest() -> LoadedManifest {
+    LoadedManifest::from_slice("app", br#"{"version":"1","url":"https://example.invalid/app.exe","hash":"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"}"#).unwrap()
+}
+
+#[test]
+fn move_publication_retains_reader_and_existing_winner() {
+    let root = tempfile::tempdir().unwrap();
+    let cache = ArtifactCache::open(root.path(), CacheOptions::default()).unwrap();
+    let manifest = manifest();
+    let plan = manifest.plan(Architecture::X64).unwrap();
+    let artifact = &plan.downloads[0];
+    let mut first = input(root.path(), b"abc", &artifact.verification);
+    let old = first.temporary.as_ref().unwrap().to_path_buf();
+    assert!(matches!(
+        cache
+            .publish_owned(artifact, &mut first, CacheMode::Use)
+            .unwrap(),
+        CachePublication::Published
+    ));
+    assert!(!old.exists());
+    assert!(first.temporary.is_none());
+    let mut second = input(root.path(), b"abc", &artifact.verification);
+    assert!(matches!(
+        cache
+            .publish_owned(artifact, &mut second, CacheMode::Use)
+            .unwrap(),
+        CachePublication::AlreadyPresent
+    ));
+    let staged = crate::staging::stage_owned(
+        &plan,
+        vec![second],
+        root.path(),
+        StagingLimits::default(),
+        &CancellationToken::new(),
+    )
+    .unwrap();
+    drop(staged);
+    assert!(matches!(
+        cache.lookup(artifact, CacheMode::Use).unwrap(),
+        CacheLookup::Hit(_)
+    ));
+}
+
+#[test]
+fn cross_device_copy_and_cache_failure_preserve_original_owner() {
+    let root = tempfile::tempdir().unwrap();
+    let cache = ArtifactCache::open(root.path(), CacheOptions::default()).unwrap();
+    let manifest = manifest();
+    let plan = manifest.plan(Architecture::X64).unwrap();
+    let artifact = &plan.downloads[0];
+    let mut owned = input(root.path(), b"abc", &artifact.verification);
+    let original = owned.temporary.as_ref().unwrap().to_path_buf();
+    assert!(
+        cache
+            .publish_owned_using(artifact, &mut owned, CacheMode::Use, |path, _| Err((
+                io::Error::from(io::ErrorKind::PermissionDenied),
+                path
+            )))
+            .is_err()
+    );
+    assert!(original.exists());
+    assert!(matches!(
+        cache
+            .publish_owned_using(artifact, &mut owned, CacheMode::Use, |path, _| Err((
+                io::Error::from(io::ErrorKind::CrossesDevices),
+                path
+            )))
+            .unwrap(),
+        CachePublication::Published
+    ));
+    assert!(original.exists());
+    drop(owned);
+    assert!(!original.exists());
+    assert!(matches!(
+        cache.lookup(artifact, CacheMode::Use).unwrap(),
+        CacheLookup::Hit(_)
+    ));
+}
+
+#[test]
+fn owned_staging_rejects_changed_identity_length_and_cancellation() {
+    let root = tempfile::tempdir().unwrap();
+    let manifest = manifest();
+    let plan = manifest.plan(Architecture::X64).unwrap();
+    let mut owned = input(root.path(), b"abc", &plan.downloads[0].verification);
+    owned.expected = None;
+    assert!(
+        crate::staging::stage_owned(
+            &plan,
+            vec![owned],
+            root.path(),
+            StagingLimits::default(),
+            &CancellationToken::new()
+        )
+        .is_err()
+    );
+    let owned = input(root.path(), b"abc", &plan.downloads[0].verification);
+    owned.file.set_len(2).unwrap();
+    assert!(
+        crate::staging::stage_owned(
+            &plan,
+            vec![owned],
+            root.path(),
+            StagingLimits::default(),
+            &CancellationToken::new()
+        )
+        .is_err()
+    );
+    let owned = input(root.path(), b"abc", &plan.downloads[0].verification);
+    let old = owned.temporary.as_ref().unwrap().to_path_buf();
+    let cancel = CancellationToken::new();
+    cancel.cancel();
+    assert!(
+        crate::staging::stage_owned(
+            &plan,
+            vec![owned],
+            root.path(),
+            StagingLimits::default(),
+            &cancel
+        )
+        .is_err()
+    );
+    assert!(!old.exists());
+}
+
+#[cfg(windows)]
+#[test]
+fn protected_inputs_exclude_external_writers() {
+    let root = tempfile::tempdir().unwrap();
+    let manifest = manifest();
+    let plan = manifest.plan(Architecture::X64).unwrap();
+    let owned = input(root.path(), b"abc", &plan.downloads[0].verification);
+    assert!(
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(owned.temporary.as_ref().unwrap())
+            .is_err()
+    );
+}
+
+/// Compare moving and copying the same verified payload without timing thresholds.
+#[test]
+#[ignore = "local release artifact publication benchmark"]
+fn owned_publication_benchmark() {
+    let bytes = vec![7; 16 * 1024 * 1024];
+    use sha2::Digest;
+    let hash = hex::encode(sha2::Sha256::digest(&bytes));
+    let manifest = LoadedManifest::from_slice("app", &serde_json::to_vec(&serde_json::json!({"version":"1", "url":"https://example.invalid/app.exe", "hash":hash})).unwrap()).unwrap();
+    let plan = manifest.plan(Architecture::X64).unwrap();
+    for copy in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let cache = ArtifactCache::open(root.path(), CacheOptions::default()).unwrap();
+        let mut owned = input(root.path(), &bytes, &plan.downloads[0].verification);
+        let started = std::time::Instant::now();
+        if copy {
+            cache
+                .publish_owned_using(&plan.downloads[0], &mut owned, CacheMode::Use, |path, _| {
+                    Err((io::Error::from(io::ErrorKind::CrossesDevices), path))
+                })
+                .unwrap();
+        } else {
+            cache
+                .publish_owned(&plan.downloads[0], &mut owned, CacheMode::Use)
+                .unwrap();
+        }
+        println!(
+            "copy={copy}, elapsed={:?}, payload_bytes={}",
+            started.elapsed(),
+            bytes.len()
+        );
+    }
+}
+
+#[test]
+fn publication_race_winner_is_verified_and_original_is_discarded() {
+    let root = tempfile::tempdir().unwrap();
+    let cache = ArtifactCache::open(root.path(), CacheOptions::default()).unwrap();
+    let manifest = manifest();
+    let plan = manifest.plan(Architecture::X64).unwrap();
+    let artifact = &plan.downloads[0];
+    let mut owned = input(root.path(), b"abc", &artifact.verification);
+    let original = owned.temporary.as_ref().unwrap().to_path_buf();
+    let result = cache
+        .publish_owned_using(artifact, &mut owned, CacheMode::Use, |path, destination| {
+            std::fs::write(destination, b"abc").unwrap();
+            Err((io::Error::from(io::ErrorKind::AlreadyExists), path))
+        })
+        .unwrap();
+    assert!(matches!(result, CachePublication::AlreadyPresent));
+    assert!(!original.exists());
+    assert!(owned.temporary.is_none());
+}
+
+#[test]
+fn cache_limits_retain_download_and_unverified_inputs_bypass_publication() {
+    let root = tempfile::tempdir().unwrap();
+    let cache = ArtifactCache::open(
+        root.path(),
+        CacheOptions {
+            max_artifact_bytes: 2,
+        },
+    )
+    .unwrap();
+    let manifest = manifest();
+    let plan = manifest.plan(Architecture::X64).unwrap();
+    let mut owned = input(root.path(), b"abc", &plan.downloads[0].verification);
+    assert!(
+        cache
+            .publish_owned(&plan.downloads[0], &mut owned, CacheMode::Use)
+            .is_err()
+    );
+    assert!(owned.temporary.as_ref().unwrap().exists());
+    let skipped = manifest
+        .plan_with_policy(Architecture::X64, crate::VerificationPolicy::Skip)
+        .unwrap();
+    let mut owned = input(root.path(), b"abc", &skipped.downloads[0].verification);
+    assert!(matches!(
+        cache
+            .publish_owned(&skipped.downloads[0], &mut owned, CacheMode::Use)
+            .unwrap(),
+        CachePublication::Bypassed(_)
+    ));
+    assert!(
+        crate::staging::stage_owned(
+            &skipped,
+            vec![owned],
+            root.path(),
+            StagingLimits::default(),
+            &CancellationToken::new()
+        )
+        .is_ok()
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn stale_owner_registry_does_not_weaken_replaced_entry_protection() {
+    let root = tempfile::tempdir().unwrap();
+    let first_cache = ArtifactCache::open(root.path(), CacheOptions::default()).unwrap();
+    let other_cache = ArtifactCache::open(root.path(), CacheOptions::default()).unwrap();
+    let manifest = manifest();
+    let plan = manifest.plan(Architecture::X64).unwrap();
+    let artifact = &plan.downloads[0];
+    let key = CacheKey::from_requirement(&artifact.verification).unwrap();
+    let mut original = input(root.path(), b"abc", &artifact.verification);
+    first_cache
+        .publish_owned(artifact, &mut original, CacheMode::Use)
+        .unwrap();
+    other_cache.remove(&key).unwrap();
+    let mut replacement = input(root.path(), b"abc", &artifact.verification);
+    other_cache
+        .publish_owned(artifact, &mut replacement, CacheMode::Use)
+        .unwrap();
+    drop(replacement);
+    let CacheLookup::Hit(hit) = first_cache.lookup_owned(artifact, CacheMode::Use).unwrap() else {
+        panic!("expected replacement entry");
+    };
+    let path = root.path().join("artifacts").join(key.to_string());
+    assert!(std::fs::OpenOptions::new().write(true).open(path).is_err());
+    drop(hit);
+}

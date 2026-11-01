@@ -597,11 +597,12 @@ checked during input verification and copying. Normal error/unwind/drop attempts
 cleanup of owned staging data. Abrupt-exit staging cleanup is still pending.
 
 Cache and staging perform blocking work and require caller-bounded workers.
-portable activation is a journaled single-writer operation. Staging revalidation adds
-another input hash/read pass to preserve its standalone API contract. Avoiding
-that pass needs an ownership/provenance contract and measurements, not a trusted
-metadata flag. Inputs must remain stable. held handles do not prevent arbitrary
-external writers. These APIs do not run hooks, activate packages or update state.
+Portable activation is a journaled single-writer operation. Public staging verifies
+arbitrary File inputs independently. Internal install staging consumes owned
+verified inputs and checks their requirement/length without another digest pass.
+Windows protected handles exclude concurrent writers. Public inputs and inputs
+on other platforms retain the stable-byte contract. These APIs do not run hooks,
+activate packages or update state.
 
 ## Portable executor and authoritative state
 
@@ -796,8 +797,8 @@ are deferred until release. No installation data is deleted automatically.
 PortableInstaller accepts explicit paths or already captured LoadedManifest values.
 A captured-recipe caller can consume LoadedPackage::into_parts and move its
 recipe through install_loaded without rereading it. The CLI uses install_recipes
-to retain explicit bucket context as well. One Input enum owns either the CachedArtifact
-reader or DownloadedArtifact cleanup guard. Borrowed plans live through transfers,
+to retain explicit bucket context as well. Input variants retain cached readers,
+download owners or owned verified artifacts through publication and staging. Borrowed plans live through transfers,
 then manifests move into the awaited blocking stage/state phase. Cache publication
 constructs one plan per package. Cache errors preserve usable downloads. All
 transfer outcomes settle before independent packages stage and activate.
@@ -842,3 +843,15 @@ There is no CI or measured performance baseline for this active implementation
 yet. Workspace strict Clippy passes. The existing
 named-field test checks an authored fixture/list against a documented upstream
 revision. it does not automatically discover changes to upstream schema.json.
+
+## Internal artifact ownership
+
+The install pipeline carries an internal owned artifact with its retained file,
+verification requirement, outcome and temporary cleanup guard. Internal transfers
+keep their handles, and cache lookup verifies protected readers once. Cache
+publication consumes temporary-path ownership on a successful no-overwrite move,
+retains the original input on errors and streams a verified copy across filesystems.
+Internal staging checks the exact digest/bypass policy and byte length before
+reusing the proof. Public File-based staging retains its independent digest pass.
+Windows uses read/delete sharing to exclude concurrent writers. Other platforms
+retain the existing stable-input assumption.

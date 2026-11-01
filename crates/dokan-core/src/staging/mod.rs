@@ -264,6 +264,65 @@ pub fn stage_package(
     limits: StagingLimits,
     cancel: &CancellationToken,
 ) -> Result<StagedPackage, StagingError> {
+    stage_inner(plan, inputs, parent, limits, cancel, None)
+}
+
+/// Stage internal verified owners while retaining cleanup guards until extraction settles.
+pub(crate) fn stage_owned(
+    plan: &InstallPlan<'_>,
+    inputs: Vec<crate::owned_artifact::OwnedArtifact>,
+    parent: &Path,
+    limits: StagingLimits,
+    cancel: &CancellationToken,
+) -> Result<StagedPackage, StagingError> {
+    if inputs.len() != plan.downloads.len() {
+        return Err(StagingError::InputCount {
+            actual: inputs.len(),
+            expected: plan.downloads.len(),
+        });
+    }
+    let mut owners = Vec::new();
+    let mut guards = Vec::new();
+    let mut proofs = Vec::new();
+    let mut files = Vec::new();
+    for (input, artifact) in inputs.into_iter().zip(&plan.downloads) {
+        if !input.matches(&artifact.verification)
+            || input.file.metadata().map_err(StagingError::Input)?.len()
+                != input.verification.bytes_processed()
+        {
+            return Err(StagingError::Input(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "owned artifact requirement or length changed",
+            )));
+        }
+        owners.push(input.temporary);
+        guards.push(input.guard);
+        proofs.push(input.verification);
+        files.push(input.file);
+    }
+    tracing::debug!(
+        bytes_reused = proofs
+            .iter()
+            .map(crate::VerificationOutcome::bytes_processed)
+            .sum::<u64>(),
+        bytes_hashed = 0u64,
+        "Staging retained artifact proofs"
+    );
+    let result = stage_inner(plan, files, parent, limits, cancel, Some(&proofs));
+    drop(owners);
+    drop(guards);
+    result
+}
+
+/// Share all extraction validation between arbitrary files and owned verified inputs.
+fn stage_inner(
+    plan: &InstallPlan<'_>,
+    inputs: Vec<File>,
+    parent: &Path,
+    limits: StagingLimits,
+    cancel: &CancellationToken,
+    proofs: Option<&[crate::VerificationOutcome]>,
+) -> Result<StagedPackage, StagingError> {
     let _span = tracing::info_span!("package_stage", package = %plan.name).entered();
     tracing::info!(artifacts = inputs.len(), "Staging package");
     check_cancel(cancel)?;
@@ -325,14 +384,18 @@ pub fn stage_package(
             "total input bytes",
         )?;
         file.seek(SeekFrom::Start(0)).map_err(StagingError::Input)?;
-        let result = verify_reader(
-            &mut CancellableReader {
-                file: &mut file,
-                cancel,
-            },
-            &plan.downloads[index].verification,
-            limits.max_input_bytes,
-        );
+        let result = if let Some(proofs) = proofs {
+            Ok(proofs[index].clone())
+        } else {
+            verify_reader(
+                &mut CancellableReader {
+                    file: &mut file,
+                    cancel,
+                },
+                &plan.downloads[index].verification,
+                limits.max_input_bytes,
+            )
+        };
         check_cancel(cancel)?;
         let outcome = result.map_err(|source| StagingError::Verification {
             artifact: index,

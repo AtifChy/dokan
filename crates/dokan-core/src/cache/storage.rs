@@ -135,3 +135,24 @@ pub(super) fn regular_file(path: &Path) -> Result<File, CacheError> {
     entry_file(path)?
         .ok_or_else(|| io_error("open file", path, io::Error::from(io::ErrorKind::NotFound)))
 }
+
+/// Open cache data with write exclusion before verifying its retained handle.
+pub(super) fn protected_file(path: &Path) -> Result<Option<File>, CacheError> {
+    let Some(meta) = metadata(path)? else {
+        return Ok(None);
+    };
+    if !meta.is_file() {
+        return Err(CacheError::UnsafePath {
+            path: path.to_owned(),
+            reason: "expected ordinary file",
+        });
+    }
+    let mut options = OpenOptions::new();
+    options.read(true);
+    crate::owned_artifact::protect(&mut options);
+    match options.open(path) {
+        Ok(file) => Ok(Some(file)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(io_error("open protected artifact", path, error)),
+    }
+}

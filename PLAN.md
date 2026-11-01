@@ -61,8 +61,9 @@ shims, persist, state, cache and temp, with search indexes under cache/search.
 Bucket add/removal use registry-committed journals
 with process-crash rollback and retryable cleanup. Cache quota/quarantine cleanup, installation/global configuration and
 additional source forms remain pending. Complete one callable operation before
-expanding policy controls. Artifact verification remains independent at current
-API boundaries until an owned-file contract can justify avoiding extra passes.
+expanding policy controls. Public artifact APIs verify independently. The internal
+installer carries owned verified files through cache publication and staging to
+avoid repeated digest passes and same-filesystem cache copies.
 
 Tasks: define a dokan-owned root and configuration precedence. resolve explicit
 local files and bucket/package identities. register/read local buckets. define

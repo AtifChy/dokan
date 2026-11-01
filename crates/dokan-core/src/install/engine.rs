@@ -1,4 +1,4 @@
-use std::{fs::File, path::PathBuf};
+use std::path::PathBuf;
 
 use tracing::Instrument;
 
@@ -7,7 +7,7 @@ use crate::{
     Architecture, ArtifactCache, CacheError, CacheKey, CacheLookup, CacheMode, CacheOptions,
     CachedArtifact, CancellationToken, DownloadError, DownloadOptions, DownloadRequest,
     DownloadSetupError, DownloadedArtifact, Downloader, InstallPlan, LoadedManifest,
-    RequiredCapability, StagingError, StagingLimits, VerificationPolicy, stage_package,
+    RequiredCapability, StagingError, StagingLimits, VerificationPolicy,
 };
 
 #[derive(Debug, Clone)]
@@ -177,6 +177,7 @@ struct Pending {
 enum Input {
     Cached(CachedArtifact),
     Downloaded(DownloadedArtifact),
+    Owned(crate::owned_artifact::OwnedArtifact),
 }
 
 pub(super) enum Source {
@@ -286,7 +287,8 @@ impl PortableInstaller {
                 reason: "portable v1 supports at most 64 packages/artifacts, 20,000 nodes and 32 path levels",
             });
         }
-        let downloader = Downloader::new(options.downloads.clone())?;
+        let mut downloader = Downloader::new(options.downloads.clone())?;
+        downloader.owned_inputs = true;
         Ok(Self {
             options,
             downloader,
@@ -751,7 +753,7 @@ impl PortableInstaller {
                         .plan_with_policy(item.architecture, options.verification)
                         .map_err(|error| InstallError::Manifest(Box::new(error)))?;
                     for (index, artifact) in plan.downloads.iter().enumerate() {
-                        match cache.lookup(artifact, options.cache) {
+                        match cache.lookup_owned(artifact, options.cache) {
                             Ok(CacheLookup::Hit(hit)) => {
                                 item.inputs[index] = Some(Input::Cached(hit))
                             }
@@ -900,13 +902,14 @@ impl PortableInstaller {
                         .loaded
                         .plan_with_policy(item.architecture, options.verification)
                         .map_err(|error| InstallError::Manifest(Box::new(error)))?;
-                    for (artifact, input) in plan.downloads.iter().zip(&item.inputs) {
-                        if let Some(Input::Downloaded(download)) = input
-                            && let Err(error) = cache.publish(artifact, download, options.cache)
-                        {
-                            item.notices.push(format!(
-                                "cache publication failed. Retaining download for staging: {error}"
-                            ));
+                    for (artifact, input) in plan.downloads.iter().zip(&mut item.inputs) {
+                        if matches!(input, Some(Input::Downloaded(_))) {
+                            let Some(Input::Downloaded(download)) = input.take() else { return Err(InstallError::InputState("missing download")); };
+                            let mut owned = download.into_owned().ok_or(InstallError::InputState("missing owned download"))?;
+                            if let Err(error) = cache.publish_owned(artifact, &mut owned, options.cache) {
+                                item.notices.push(format!("cache publication failed. Retaining download for staging: {error}"));
+                            }
+                            *input = Some(Input::Owned(owned));
                         }
                     }
                 }
@@ -1036,28 +1039,16 @@ impl PortableInstaller {
                     }
                     // Consume the actual cache reader instead of reopening its
                     // path. Download guards stay alive through stage completion.
-                    let mut downloads = Vec::new();
-                    let files: Vec<File> = item
-                        .inputs
-                        .into_iter()
-                        .map(|input| {
-                            match input
-                                .ok_or(InstallError::InputState("missing successful artifact"))?
-                            {
-                                Input::Cached(hit) => Ok(hit.into_file()),
-                                Input::Downloaded(download) => {
-                                    let file = super::fs::file(download.path())?;
-                                    downloads.push(download);
-                                    Ok(file)
-                                }
-                            }
-                        })
-                        .collect::<Result<_, InstallError>>()?;
+                    let files = item.inputs.into_iter().map(|input| match input.ok_or(InstallError::InputState("missing successful artifact"))? {
+                        Input::Cached(hit) => Ok(hit.into_owned()),
+                        Input::Downloaded(download) => download.into_owned().ok_or(InstallError::InputState("missing owned download")),
+                        Input::Owned(owned) => Ok(owned),
+                    }).collect::<Result<Vec<_>, InstallError>>()?;
                     let plan = item
                         .loaded
                         .plan_with_policy(options.architecture, options.verification)
                         .map_err(|error| InstallError::Manifest(Box::new(error)))?;
-                    let stage = stage_package(&plan, files, work.path(), options.staging, &cancel)
+                    let stage = crate::staging::stage_owned(&plan, files, work.path(), options.staging, &cancel)
                         .map_err(|error| InstallError::Stage(Box::new(error)))?;
                     // Empty hook arrays still need Scoop's runtime truthiness fallback.
                     let needs_lifecycle = item.loaded.manifest().persist.is_some()

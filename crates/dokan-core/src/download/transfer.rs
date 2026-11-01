@@ -173,10 +173,22 @@ impl Downloader {
         // than opening files in the async network poller. No user basename is
         // used as a write destination; every attempt gets a unique private name.
         let root = directory.to_owned();
+        let owned = self.owned_inputs;
         let temp = tokio::task::spawn_blocking(move || {
-            tempfile::Builder::new()
-                .prefix(DOWNLOAD_PREFIX)
-                .tempfile_in(root)
+            if owned {
+                tempfile::Builder::new()
+                    .prefix(DOWNLOAD_PREFIX)
+                    .make_in(root, |path| {
+                        let mut options = std::fs::OpenOptions::new();
+                        options.read(true).write(true).create_new(true);
+                        crate::owned_artifact::protect(&mut options);
+                        options.open(path)
+                    })
+            } else {
+                tempfile::Builder::new()
+                    .prefix(DOWNLOAD_PREFIX)
+                    .tempfile_in(root)
+            }
         })
         .await
         .map_err(DownloadError::Worker)?
@@ -208,7 +220,13 @@ impl Downloader {
         // after cancellation or network failure. This avoids detached async file
         // writes racing Windows removal during orderly token cancellation.
         let flush = file.flush().await;
-        drop(file.into_std().await);
+        let file = file.into_std().await;
+        let owned_file = if owned {
+            Some(file)
+        } else {
+            drop(file);
+            None
+        };
 
         transfer?;
         flush.map_err(|source| DownloadError::File {
@@ -230,6 +248,8 @@ impl Downloader {
             path,
             filename: job.request.artifact.source.filename().to_owned(),
             verification,
+            owned_file,
+            expected: job.request.artifact.verification.expected_digest().cloned(),
         }))
     }
 

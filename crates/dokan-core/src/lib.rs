@@ -8,6 +8,7 @@ mod error;
 mod install;
 mod layout;
 pub mod manifest;
+mod owned_artifact;
 mod package;
 mod plan;
 mod powershell;
