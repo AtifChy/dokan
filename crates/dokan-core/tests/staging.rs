@@ -1,6 +1,6 @@
 use std::{
     fs::{self, File},
-    io::{Cursor, Seek, SeekFrom, Write},
+    io::{self, Cursor, Seek, SeekFrom, Write},
     path::Path,
 };
 
@@ -56,6 +56,181 @@ fn run(
 
 fn clean(parent: &Path) {
     assert_eq!(fs::read_dir(parent).unwrap().count(), 0);
+}
+
+/// Build deterministic TAR data without invoking an archiver or using local files.
+fn tar_archive() -> Vec<u8> {
+    let mut builder = tar::Builder::new(Vec::new());
+    for (name, bytes) in [
+        ("./wrapper/a.txt", b"payload".as_slice()),
+        ("outside.txt", b"ignored".as_slice()),
+    ] {
+        let mut header = tar::Header::new_gnu();
+        header.set_size(bytes.len() as u64);
+        header.set_mode(0o644);
+        header.set_cksum();
+        builder.append_data(&mut header, name, bytes).unwrap();
+    }
+    builder.into_inner().unwrap()
+}
+
+/// Encode the same bytes with every supported standalone compressor for decoder regressions.
+fn compressed(body: &[u8]) -> Vec<(&'static str, Vec<u8>)> {
+    let mut gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    gzip.write_all(body).unwrap();
+    let mut bzip = bzip2::write::BzEncoder::new(Vec::new(), bzip2::Compression::fast());
+    bzip.write_all(body).unwrap();
+    let mut xz =
+        lzma_rust2::XzWriter::new(Vec::new(), lzma_rust2::XzOptions::with_preset(0)).unwrap();
+    xz.write_all(body).unwrap();
+    vec![
+        ("gz", gzip.finish().unwrap()),
+        ("bz2", bzip.finish().unwrap()),
+        ("xz", xz.finish().unwrap()),
+        ("zst", zstd::stream::encode_all(body, 1).unwrap()),
+    ]
+}
+
+#[test]
+fn tar_and_compressed_tar_use_archive_slots_and_validate_excluded_entries() {
+    let tar = tar_archive();
+    let mut cases = vec![("app.tar".to_owned(), tar.clone())];
+    cases.extend(
+        compressed(&tar)
+            .into_iter()
+            .map(|(suffix, data)| (format!("app.tar.{suffix}"), data)),
+    );
+    for (name, body) in cases {
+        let parent = tempfile::tempdir().unwrap();
+        let mut doc = document(&["plain.txt", &name]);
+        doc["extract_dir"] = json!("wrapper");
+        doc["extract_to"] = json!("dest");
+        let stage = run(
+            doc,
+            &[b"plain".to_vec(), body],
+            parent.path(),
+            StagingLimits::default(),
+            &CancellationToken::new(),
+        )
+        .unwrap();
+        assert_eq!(
+            fs::read(stage.path().join("dest/a.txt")).unwrap(),
+            b"payload",
+            "{name}"
+        );
+        assert_eq!(stage.report().archives, 1);
+        assert!(!stage.path().join("outside.txt").exists());
+    }
+}
+
+#[test]
+fn compressed_streams_finish_checksums_and_enforce_decoded_budgets() {
+    for (suffix, body) in compressed(b"payload") {
+        let parent = tempfile::tempdir().unwrap();
+        let name = format!("payload.txt.{suffix}");
+        let stage = run(
+            document(&[&name]),
+            std::slice::from_ref(&body),
+            parent.path(),
+            StagingLimits::default(),
+            &CancellationToken::new(),
+        )
+        .unwrap();
+        assert_eq!(
+            fs::read(stage.path().join("payload.txt")).unwrap(),
+            b"payload"
+        );
+        drop(stage);
+        let mut broken = body;
+        broken.truncate(broken.len() - 1);
+        assert!(
+            run(
+                document(&[&name]),
+                &[broken],
+                parent.path(),
+                StagingLimits::default(),
+                &CancellationToken::new()
+            )
+            .is_err(),
+            "{suffix}"
+        );
+        clean(parent.path());
+    }
+    let parent = tempfile::tempdir().unwrap();
+    let (_, bytes) = compressed(&[b'x'; 4096]).remove(0);
+    let limits = StagingLimits {
+        max_total_bytes: 16,
+        max_metadata_bytes: 16,
+        ..StagingLimits::default()
+    };
+    assert!(matches!(
+        run(
+            document(&["bomb.gz"]),
+            &[bytes],
+            parent.path(),
+            limits,
+            &CancellationToken::new()
+        ),
+        Err(StagingError::Limit { .. })
+    ));
+    clean(parent.path());
+}
+
+#[test]
+fn tar_links_and_oversized_extension_records_are_rejected_without_output() {
+    for kind in [
+        tar::EntryType::Symlink,
+        tar::EntryType::Link,
+        tar::EntryType::Fifo,
+    ] {
+        let parent = tempfile::tempdir().unwrap();
+        let mut builder = tar::Builder::new(Vec::new());
+        let mut header = tar::Header::new_gnu();
+        header.set_entry_type(kind);
+        header.set_size(0);
+        header.set_mode(0o644);
+        header.set_link_name("outside").unwrap();
+        header.set_cksum();
+        builder
+            .append_data(&mut header, "bad", io::empty())
+            .unwrap();
+        assert!(matches!(
+            run(
+                document(&["bad.tar"]),
+                &[builder.into_inner().unwrap()],
+                parent.path(),
+                StagingLimits::default(),
+                &CancellationToken::new()
+            ),
+            Err(StagingError::UnsupportedArchive { .. })
+        ));
+        clean(parent.path());
+    }
+    let parent = tempfile::tempdir().unwrap();
+    let mut builder = tar::Builder::new(Vec::new());
+    let mut header = tar::Header::new_gnu();
+    header.set_entry_type(tar::EntryType::GNULongName);
+    header.set_size(1024);
+    header.set_mode(0o644);
+    header.set_cksum();
+    builder
+        .append_data(&mut header, "././@LongLink", &[b'x'; 1024][..])
+        .unwrap();
+    let limits = StagingLimits {
+        max_metadata_bytes: 512,
+        ..StagingLimits::default()
+    };
+    assert!(matches!(
+        run(
+            document(&["metadata.tar"]),
+            &[builder.into_inner().unwrap()],
+            parent.path(),
+            limits,
+            &CancellationToken::new()
+        ),
+        Err(StagingError::Limit { .. })
+    ));
+    clean(parent.path());
 }
 
 #[test]
@@ -709,7 +884,7 @@ fn input_counts_extraction_counts_innosetup_and_other_archive_formats_are_explic
         ),
         Err(StagingError::InputCount { .. })
     ));
-    for name in ["app.7z", "app.tar.gz", "app.msi", "app.rar"] {
+    for name in ["app.7z", "app.msi", "app.rar"] {
         assert!(matches!(
             run(
                 document(&[name]),

@@ -5,6 +5,11 @@ edition.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+bzip2 = { workspace = true, features = ["default"] }
+flate2 = { workspace = true, features = ["zlib-rs"] }
+lzma-rust2 = { workspace = true, features = ["std", "xz"] }
+tar.workspace = true
+zstd.workspace = true
 bytesize.workspace = true
 dokan-shim = { path = "../dokan-shim" }
 dunce.workspace = true
@@ -31,6 +36,7 @@ url = { workspace = true, features = ["serde"] }
 zip = { workspace = true, features = ["deflate-flate2-zlib-rs"] }
 
 [dev-dependencies]
+lzma-rust2 = { workspace = true, features = ["encoder"] }
 axum = { workspace = true, features = ["http1", "tokio"] }
 tokio = { workspace = true, features = ["net", "rt-multi-thread", "sync"] }
 tracing-subscriber = { workspace = true, features = ["fmt"] }

@@ -1,0 +1,57 @@
+//! Explicit filename classification prevents unsupported archives becoming plain payloads.
+use super::StagingError;
+
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Compression {
+    None,
+    Gzip,
+    Bzip2,
+    Xz,
+    Zstd,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Format {
+    File,
+    Zip,
+    Tar(Compression),
+    Stream(Compression),
+}
+
+/// Match compound suffixes before single-stream compression and plain files.
+pub(super) fn classify(filename: &str) -> Result<Format, StagingError> {
+    let name = filename.to_ascii_lowercase();
+    for (suffixes, compression) in [
+        (&[".tar.gz", ".tgz"][..], Compression::Gzip),
+        (&[".tar.bz2", ".tbz2", ".tbz"][..], Compression::Bzip2),
+        (&[".tar.xz", ".txz"][..], Compression::Xz),
+        (&[".tar.zst", ".tzst"][..], Compression::Zstd),
+        (&[".tar"][..], Compression::None),
+    ] {
+        if suffixes.iter().any(|suffix| name.ends_with(suffix)) {
+            return Ok(Format::Tar(compression));
+        }
+    }
+    if name.ends_with(".zip") || name.ends_with(".nupkg") {
+        return Ok(Format::Zip);
+    }
+    for (suffix, compression) in [
+        (".gz", Compression::Gzip),
+        (".bz2", Compression::Bzip2),
+        (".xz", Compression::Xz),
+        (".zst", Compression::Zstd),
+    ] {
+        if name.ends_with(suffix) {
+            return Ok(Format::Stream(compression));
+        }
+    }
+    if [".7z", ".rar", ".msi", ".cab"]
+        .iter()
+        .any(|suffix| name.ends_with(suffix))
+    {
+        return Err(StagingError::UnsupportedArchive {
+            filename: filename.to_owned(),
+        });
+    }
+    Ok(Format::File)
+}

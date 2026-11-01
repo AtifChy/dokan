@@ -8,9 +8,22 @@ Clap CLI in `dokan-cli` and a standalone native launcher in `dokan-shim`.
 Native ZIP staging supports classic and ZIP64 single-disk archives using Stored
 or Deflate compression, including Unicode names. Windows ordinal case collisions
 are rejected before output. Encryption, split archives, self-extracting wrappers
-and other formats remain unsupported. ZIP64 directory counts and metadata are
+remain unsupported. ZIP64 directory counts and metadata are
 bounded before index allocation. Unicode alias checks use Windows globalization
 bindings, adding no dependency packages.
+
+Native staging also supports TAR, tar.gz/tgz, tar.bz2/tbz/tbz2, tar.xz/txz,
+tar.zst/tzst and standalone gzip, bzip2, xz and zstd streams. TAR links, sparse
+files, global PAX records and conflicting PAX size overrides are rejected.
+Decoded streams use owned temporary files before final path admission, so TAR
+staging requires temporary disk space for the decoded archive and final output.
+The total decoded-byte budget covers skipped data and compression trailers are
+consumed before acceptance. XZ dictionary and Zstd window budgets default to
+128 MiB per decoder. They do not claim a total process memory cap.
+`tar` parses headers, `flate2` reuses the existing Rust zlib backend, `bzip2`
+uses libbz2-rs and `lzma-rust2` supplies native XZ decoding. `zstd` uses bundled
+zstd C code and the existing native C build toolchain. Only tests enable the
+XZ encoder. No extractor executable or PATH discovery is involved.
 
 ```powershell
 cargo run -p dokan-cli -- inspect --manifest .\app.json --json

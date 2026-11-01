@@ -2,6 +2,8 @@
 //! No activation, installation state, script execution or integration effects.
 
 mod envelope;
+mod format;
+mod native;
 mod output;
 mod path;
 mod selection;
@@ -32,6 +34,8 @@ const STAGING_PREFIX: &str = ".dokan-stage-";
 #[derive(Debug, Clone, Copy)]
 pub struct StagingLimits {
     pub max_artifacts: usize,
+    /// Maximum XZ dictionary and Zstd window memory per decoder in KiB.
+    pub max_decoder_memory_kib: u32,
     pub max_input_bytes: u64,
     pub max_total_input_bytes: u64,
     pub max_metadata_bytes: u64,
@@ -50,6 +54,7 @@ impl Default for StagingLimits {
     fn default() -> Self {
         Self {
             max_artifacts: 64,
+            max_decoder_memory_kib: 128 * 1024,
             max_input_bytes: 4 * 1024 * 1024 * 1024,
             max_total_input_bytes: 16 * 1024 * 1024 * 1024,
             max_metadata_bytes: 16 * 1024 * 1024,
@@ -155,6 +160,7 @@ struct Entry {
 enum Content {
     File(File),
     Zip(ZipArchive<File>),
+    Indexed { file: File, offsets: Vec<u64> },
 }
 
 struct Prepared {
@@ -166,6 +172,7 @@ struct Prepared {
 #[derive(Default)]
 struct Budget {
     input: u64,
+    decoded: u64,
     metadata: u64,
     entries: usize,
     path_bytes: usize,
@@ -222,24 +229,6 @@ fn directory(path: &Path) -> Result<(), StagingError> {
     }
 
     Ok(())
-}
-
-fn is_zip(filename: &str) -> Result<bool, StagingError> {
-    let name = filename.to_ascii_lowercase();
-    if name.ends_with(".zip") {
-        return Ok(true);
-    }
-    if [
-        ".7z", ".rar", ".tar", ".gz", ".tgz", ".bz2", ".xz", ".zst", ".msi", ".cab", ".nupkg",
-    ]
-    .iter()
-    .any(|ext| name.ends_with(ext))
-    {
-        return Err(StagingError::UnsupportedArchive {
-            filename: filename.to_owned(),
-        });
-    }
-    Ok(false)
 }
 
 struct CancellableReader<'a> {
@@ -346,9 +335,12 @@ fn stage_inner(
     let formats = plan
         .downloads
         .iter()
-        .map(|artifact| is_zip(artifact.source.filename()))
+        .map(|artifact| format::classify(artifact.source.filename()))
         .collect::<Result<Vec<_>, _>>()?;
-    let archives = formats.iter().filter(|&&zip| zip).count();
+    let archives = formats
+        .iter()
+        .filter(|format| !matches!(format, format::Format::File))
+        .count();
     for (field, actual) in [
         ("extract_dir", plan.extraction.extract_dir.len()),
         ("extract_to", plan.extraction.extract_to.len()),
@@ -366,7 +358,7 @@ fn stage_inner(
     let mut budget = Budget::default();
     let mut unverified = Vec::new();
     let mut archive_index = 0;
-    for (index, (mut file, &zip)) in inputs.into_iter().zip(&formats).enumerate() {
+    for (index, (mut file, &format)) in inputs.into_iter().zip(&formats).enumerate() {
         check_cancel(cancel)?;
         let metadata = file.metadata().map_err(StagingError::Input)?;
         if !metadata.is_file() {
@@ -408,7 +400,7 @@ fn stage_inner(
             unverified.push((index, reason))
         }
         file.seek(SeekFrom::Start(0)).map_err(StagingError::Input)?;
-        if zip {
+        if matches!(format, format::Format::Zip) {
             let envelope = envelope::inspect(&mut file, &limits)?;
             add(
                 &mut budget.metadata,
@@ -459,6 +451,34 @@ fn stage_inner(
             prepared.push(Prepared {
                 index,
                 content: Content::Zip(archive),
+                entries,
+            });
+        } else if !matches!(format, format::Format::File) {
+            let decoded = native::prepare(
+                file,
+                plan.downloads[index].source.filename(),
+                format,
+                parent,
+                &mut budget,
+                &limits,
+                cancel,
+            )?;
+            let entries = selection::prepare(
+                decoded.entries.into_iter().map(Ok),
+                index,
+                plan.extraction.for_archive(archive_index),
+                &mut paths,
+                &mut budget,
+                &limits,
+                cancel,
+            )?;
+            archive_index += 1;
+            prepared.push(Prepared {
+                index,
+                content: Content::Indexed {
+                    file: decoded.file,
+                    offsets: decoded.offsets,
+                },
                 entries,
             });
         } else {
@@ -541,6 +561,20 @@ fn stage_inner(
                     &limits,
                     cancel,
                 )?,
+                Content::Indexed { file, offsets } => {
+                    file.seek(SeekFrom::Start(offsets[entry.index]))
+                        .map_err(StagingError::Input)?;
+                    copy_entry(
+                        &mut file.take(entry.size),
+                        &mut output,
+                        &entry,
+                        prepared.index,
+                        &destination,
+                        &mut report,
+                        &limits,
+                        cancel,
+                    )?;
+                }
                 Content::Zip(archive) => {
                     let mut input =
                         archive
