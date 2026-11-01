@@ -1,0 +1,24 @@
+{
+  "excerpt_sha256": "48df4d18f68d933c96af479a1b329c2ef9b2e1150d14a121b37fd55b2dc19305",
+  "revision": "e6aa3b366bdee8ed138c1e0f7b85192ebdd35d0f",
+  "repository": "https://github.com/ScoopInstaller/Scoop",
+  "independent_source_lf_sha256": "9db0d8effa0f7fac004f8112aba84236e7b0674d1f9d7258e7b25fda9663c977",
+  "files": [
+    {
+      "functions": [
+        "Invoke-ExternalCommand",
+        "shim",
+        "substitute"
+      ],
+      "source": "lib/core.ps1",
+      "source_lf_sha256": "b9e3d44ed444fba9f8e4934d5631ad6b1f1c2b573001955564c42c54756c3679"
+    },
+    {
+      "functions": [
+        "Invoke-Extraction"
+      ],
+      "source": "lib/decompress.ps1",
+      "source_lf_sha256": "a85272a35ff53d4b5c2736beb57225717e2284f6987235ab3f21548b677999dc"
+    }
+  ]
+}

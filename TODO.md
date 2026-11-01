@@ -279,6 +279,8 @@ work. it is not implied by the parsing checkboxes above.
 
 ## Application integration and script compatibility
 
+- [x] Pin remaining installation selection/order, argument substitution, script-wrapper and independent-mode contracts with inert upstream integrations. These reference fixtures do not imply dokan runtime support.
+
 - [x] Record the PowerShell subprocess architecture and process-wrap dependency choice in [docs/powershell.md](docs/powershell.md).
 - [x] Implement the bounded Tokio/process-wrap subprocess runner with explicit commands and managed-job cleanup.
 - [x] Launch explicitly selected powershell.exe/pwsh.exe for caller-owned .ps1 files with fixed engine flags and literal arguments.

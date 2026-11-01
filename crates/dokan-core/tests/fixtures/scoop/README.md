@@ -21,6 +21,17 @@ stderr and failures. No user Scoop installation or remote service is used.
 This establishes parity for the tested subset. It does not test the full Scoop
 installer, native installer files, dependency execution or integration helpers.
 
+`install-reference.ps1` retains the upstream extraction selector, command helper,
+shim writer and literal substitution functions from the same revision.
+`independent.ps1` retains its dependency-expansion branch. Source hashes are in
+`install-provenance.json`. The install-contract driver substitutes inert extraction,
+process and integration functions and writes only in its supplied temporary root.
+It pins extraction-slot selection, native-file-before-script ordering, argument
+substitution, generated script wrappers and independent dependency selection.
+These reference checks do not establish runtime support in dokan. Native extraction,
+ownership journals and strict conflict rejection are intentional implementation
+differences. External extractor fallback remains deferred.
+
 `versions.ps1` and `update.ps1` additionally retain unmodified Compare-Version /
 SplitVersion and package-update function extents from that same revision.
 `updates-provenance.json` records their normalized source and excerpt hashes.
