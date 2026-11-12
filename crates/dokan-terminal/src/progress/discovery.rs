@@ -105,7 +105,7 @@ impl Progress {
     }
 
     /// Replace the live group with finalized history, preserving row and diagnostic order.
-    pub(crate) fn resolve_discovery_total(&self, total: usize) {
+    pub fn resolve_discovery_total(&self, total: usize) {
         let discovery = self
             .inner
             .rows

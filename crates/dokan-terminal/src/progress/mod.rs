@@ -22,8 +22,8 @@ use dokan_core::{
 };
 use indicatif::{MultiProgress, ProgressBar, ProgressDrawTarget, ProgressStyle};
 use layout::RowLayout;
-pub(crate) use summary::{BatchAction, BucketChange, Outcome, update_wording};
-pub(crate) use writer::ProgressWriter;
+pub use summary::{BatchAction, BucketChange, Outcome, update_wording};
+pub use writer::ProgressWriter;
 
 const REFRESH_HZ: u8 = 10;
 const TICK_INTERVAL: Duration = Duration::from_millis(100);
@@ -44,7 +44,7 @@ const TIME_WIDTH: usize = 6;
 const GAUGE_SLOT: usize = BAR_WIDTH + 2;
 
 #[derive(Clone)]
-pub(crate) struct Progress {
+pub struct Progress {
     inner: Arc<Inner>,
 }
 
@@ -358,12 +358,12 @@ impl Progress {
     }
 
     /// Select the coordinated terminal path without changing redirected output.
-    pub(crate) fn enabled(&self) -> bool {
+    pub fn enabled(&self) -> bool {
         self.inner.enabled
     }
 
     /// Retain one terminal reporting error until the caller finishes its mutations.
-    pub(crate) fn take_output_error(&self) -> Option<io::Error> {
+    pub fn take_output_error(&self) -> Option<io::Error> {
         self.inner
             .output
             .lock()
@@ -372,7 +372,7 @@ impl Progress {
     }
 
     /// Write a persistent terminal record above the current active row.
-    pub(crate) fn message(&self, text: &str) {
+    pub fn message(&self, text: &str) {
         if self.inner.enabled {
             self.inner
                 .output
@@ -383,12 +383,12 @@ impl Progress {
     }
 
     /// Put dim error details beneath completed rows with dim red prefixes.
-    pub(crate) fn error(&self, text: &str) {
+    pub fn error(&self, text: &str) {
         self.detail(text, false);
     }
 
     /// Keep dim warning details beneath the result without marking it as a failure.
-    pub(crate) fn warning(&self, text: &str) {
+    pub fn warning(&self, text: &str) {
         self.detail(&format!("warning: {text}"), true);
     }
 
@@ -436,7 +436,7 @@ impl Progress {
     }
 
     /// Capture original operands for contextual reports from a borrowed recipe result.
-    pub(crate) fn register_operand(&self, path: &Path, label: &str) {
+    pub fn register_operand(&self, path: &Path, label: &str) {
         if self.inner.enabled {
             self.inner
                 .rows
@@ -448,7 +448,7 @@ impl Progress {
     }
 
     /// Avoid replaying an outcome already delivered by the package observer.
-    pub(crate) fn was_reported(&self, path: &Path) -> bool {
+    pub fn was_reported(&self, path: &Path) -> bool {
         self.inner
             .rows
             .lock()
@@ -458,7 +458,7 @@ impl Progress {
     }
 
     /// Determine the shared label column before a mutation batch starts.
-    pub(crate) fn register_labels<'a>(&self, names: impl IntoIterator<Item = &'a str>) {
+    pub fn register_labels<'a>(&self, names: impl IntoIterator<Item = &'a str>) {
         if !self.inner.enabled {
             return;
         }
@@ -475,7 +475,7 @@ impl Progress {
     }
 
     /// Start one package or bucket operation using the shared row layout.
-    pub(crate) fn operation(&self, name: &str, status: &str) {
+    pub fn operation(&self, name: &str, status: &str) {
         if self.inner.enabled {
             let mut rows = self
                 .inner
@@ -487,7 +487,7 @@ impl Progress {
     }
 
     /// Update real operation boundaries without replacing the active spinner.
-    pub(crate) fn operation_status(&self, name: &str, status: &str) {
+    pub fn operation_status(&self, name: &str, status: &str) {
         if !self.inner.enabled {
             return;
         }
@@ -515,7 +515,7 @@ impl Progress {
     }
 
     /// Resume indexing, creating a result row for targets cancelled before dispatch.
-    pub(crate) fn resume_operation(&self, name: &str, status: &str) {
+    pub fn resume_operation(&self, name: &str, status: &str) {
         if !self.inner.enabled {
             return;
         }
@@ -535,7 +535,7 @@ impl Progress {
     }
 
     /// Commit one mutation result without conflating a missing reason with success.
-    pub(crate) fn finish_operation(&self, name: &str, ok: bool) {
+    pub fn finish_operation(&self, name: &str, ok: bool) {
         if !self.inner.enabled {
             return;
         }
@@ -552,7 +552,7 @@ impl Progress {
     }
 
     /// Remove a transient index status without adding a second persistent bucket result.
-    pub(crate) fn discard_operation(&self, name: &str) {
+    pub fn discard_operation(&self, name: &str) {
         let mut rows = self
             .inner
             .rows
@@ -734,7 +734,7 @@ impl Progress {
 
     /// Draw only on interactive stderr, independently of diagnostic filtering.
     /// Colors follow console's stderr spec, liking NO_COLOR and CLICOLOR rules.
-    pub(crate) fn new() -> Result<Self, indicatif::style::TemplateError> {
+    pub fn new() -> Result<Self, indicatif::style::TemplateError> {
         let target = || ProgressDrawTarget::stderr_with_hz(REFRESH_HZ);
         let enabled =
             io::stderr().is_terminal() && io::stdout().is_terminal() && !target().is_hidden();
@@ -745,7 +745,7 @@ impl Progress {
     }
 
     /// Keep quiet commands free of progress callbacks and routine notices.
-    pub(crate) fn quiet() -> Result<Self, indicatif::style::TemplateError> {
+    pub fn quiet() -> Result<Self, indicatif::style::TemplateError> {
         Self::with_flags(ProgressDrawTarget::hidden, false, false, || 80)
     }
 
@@ -783,7 +783,7 @@ impl Progress {
     }
 
     /// Avoid progress callbacks entirely for redirected stderr or unsupported terminals.
-    pub(crate) fn observer(&self) -> Option<DownloadObserver> {
+    pub fn observer(&self) -> Option<DownloadObserver> {
         self.inner.enabled.then(|| {
             let progress = self.clone();
             Arc::new(move |event: DownloadEvent<'_>| progress.update(event)) as DownloadObserver
@@ -791,15 +791,12 @@ impl Progress {
     }
 
     /// Number ordinary installation phases from the first step.
-    pub(crate) fn phase_observer(&self) -> Option<InstallPhaseObserver> {
+    pub fn phase_observer(&self) -> Option<InstallPhaseObserver> {
         self.phase_observer_after(0)
     }
 
     /// Continue package numbering once update discovery has found work to perform.
-    pub(crate) fn phase_observer_after(
-        &self,
-        preceding_steps: usize,
-    ) -> Option<InstallPhaseObserver> {
+    pub fn phase_observer_after(&self, preceding_steps: usize) -> Option<InstallPhaseObserver> {
         self.inner.enabled.then(|| {
             let progress = self.clone();
             Arc::new(move |phase| match phase {
@@ -829,7 +826,7 @@ impl Progress {
     }
 
     /// Receive per-package identity and outcomes without rendering text in the core.
-    pub(crate) fn package_observer(&self) -> Option<InstallPackageObserver> {
+    pub fn package_observer(&self) -> Option<InstallPackageObserver> {
         self.inner.enabled.then(|| {
             let progress = self.clone();
             Arc::new(move |event: InstallPackageEvent<'_>| progress.on_package(event))
@@ -838,7 +835,7 @@ impl Progress {
     }
 
     /// Route bucket clone observations to one terminal row keyed by bucket name.
-    pub(crate) fn bucket_observer(&self, name: &str) -> Option<BucketObserver> {
+    pub fn bucket_observer(&self, name: &str) -> Option<BucketObserver> {
         self.inner.enabled.then(|| {
             let progress = self.clone();
             let name = sanitize(name);
@@ -847,7 +844,7 @@ impl Progress {
     }
 
     /// Keep each bucket's phase gauge on its existing operation row until Git work settles.
-    pub(crate) fn refresh_batch_observer(&self) -> Option<BucketBatchObserver> {
+    pub fn refresh_batch_observer(&self) -> Option<BucketBatchObserver> {
         self.inner.enabled.then(|| {
             let progress = self.clone();
             Arc::new(move |event: BucketBatchEvent<'_>| match event {
@@ -862,7 +859,7 @@ impl Progress {
     }
 
     /// Commit a clone row after the caller learned clone success or failure.
-    pub(crate) fn finish_bucket(&self, name: &str, ok: bool) {
+    pub fn finish_bucket(&self, name: &str, ok: bool) {
         let mut rows = self
             .inner
             .rows
@@ -1074,12 +1071,12 @@ impl Progress {
     }
 
     /// Print persistent headings without changing machine-readable command output.
-    pub(crate) fn step(&self, index: usize, total: usize, label: &str) {
+    pub fn step(&self, index: usize, total: usize, label: &str) {
         self.step_with_total(index, &total.to_string(), label);
     }
 
     /// Keep discovery numbered before the remaining work and total are known.
-    pub(crate) fn step_unknown_total(&self, index: usize, label: &str) {
+    pub fn step_unknown_total(&self, index: usize, label: &str) {
         self.discovery_step(index, label);
     }
 
@@ -1119,12 +1116,12 @@ impl Progress {
     }
 
     /// Buffer each tracing record before writing above the active progress rows.
-    pub(crate) fn writer(&self) -> ProgressWriter {
+    pub fn writer(&self) -> ProgressWriter {
         ProgressWriter::new(self.inner.multi.clone())
     }
 
     /// Clear abandoned rows so committed labels stay aligned across commands.
-    pub(crate) fn session(&self) -> Session {
+    pub fn session(&self) -> Session {
         self.clear();
         self.inner
             .output
@@ -1589,14 +1586,14 @@ fn hook_label(phase: dokan_core::HookPhase) -> &'static str {
     }
 }
 
-pub(crate) struct Session {
+pub struct Session {
     progress: Progress,
     started: Instant,
 }
 
 impl Session {
     /// Print persistent outcome lines only on interactive stderr.
-    pub(crate) fn finish_with(self, outcome: Outcome<'_>) {
+    pub fn finish_with(self, outcome: Outcome<'_>) {
         self.progress.clear();
         if self.progress.inner.enabled {
             let palette = self.progress.inner.palette;

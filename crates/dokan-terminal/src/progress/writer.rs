@@ -4,7 +4,7 @@ use indicatif::MultiProgress;
 use tracing_subscriber::fmt::MakeWriter;
 
 #[derive(Clone)]
-pub(crate) struct ProgressWriter {
+pub struct ProgressWriter {
     multi: MultiProgress,
 }
 
@@ -23,7 +23,7 @@ impl<'a> MakeWriter<'a> for ProgressWriter {
     }
 }
 
-pub(crate) struct LogWriter<W: Write> {
+pub struct LogWriter<W: Write> {
     multi: MultiProgress,
     output: W,
     buffer: Vec<u8>,

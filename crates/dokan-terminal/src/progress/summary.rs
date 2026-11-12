@@ -6,7 +6,7 @@ use super::{Palette, sanitize};
 
 /// Batch actions select wording and units without encoding presentation in callers.
 #[derive(Clone, Copy)]
-pub(crate) enum BatchAction {
+pub enum BatchAction {
     Install,
     Remove,
     UpdateBuckets,
@@ -27,14 +27,14 @@ impl BatchAction {
 
 /// Single-bucket changes keep their subject visible on both success and failure.
 #[derive(Clone, Copy)]
-pub(crate) enum BucketChange {
+pub enum BucketChange {
     Add,
     Remove,
 }
 
 /// Final outcomes borrow names and receive actual counts from completed command work.
 #[derive(Clone, Copy)]
-pub(crate) enum Outcome<'a> {
+pub enum Outcome<'a> {
     Update {
         updated: usize,
         installed: usize,
@@ -190,7 +190,7 @@ impl Outcome<'_> {
 }
 
 /// Summarize only work that happened, omitting zero counts and unchanged packages.
-pub(crate) fn update_wording(updated: usize, installed: usize, failed: usize) -> String {
+pub fn update_wording(updated: usize, installed: usize, failed: usize) -> String {
     let plural = |count: usize, one: &'static str, many: &'static str| {
         if count == 1 { one } else { many }
     };

@@ -480,10 +480,10 @@ dependencies = [
  "clap",
  "console",
  "dokan-core",
+ "dokan-terminal",
  "dunce",
  "git2",
  "hex",
- "indicatif",
  "jiff",
  "junction",
  "serde_json",
@@ -552,6 +552,20 @@ dependencies = [
  "serde_json",
  "tempfile",
  "windows",
+]
+
+[[package]]
+name = "dokan-terminal"
+version = "0.1.0"
+dependencies = [
+ "console",
+ "dokan-core",
+ "git2",
+ "indicatif",
+ "serde_json",
+ "tempfile",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]

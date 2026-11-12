@@ -3,7 +3,7 @@ use std::io;
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum CliError {
     #[error("invalid progress template: {0}")]
-    Progress(#[from] indicatif::style::TemplateError),
+    Progress(#[from] dokan_terminal::ProgressError),
 
     #[error(transparent)]
     Logging(#[from] crate::logging::LoggingError),

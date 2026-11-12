@@ -375,10 +375,11 @@ target. Initial/final events are delivered separately. Transfer callbacks must r
 promptly and must not panic. Dropping a batch future can stop notifications early,
 so renderers must clean up their own transient state.
 
-`indicatif` is a CLI-only dependency with `unicode-width` enabled for terminal
-alignment. Its default features are disabled, including WebAssembly timing.
-The core has no new dependencies. `in_memory` is enabled only in CLI tests to
-verify terminal redraws through vt100. Rayon and async adapters are disabled.
+`dokan-terminal` owns the indicatif renderer, summaries, output wrapping and
+coordinated tracing writer. `indicatif` enables `unicode-width` for terminal
+alignment and disables default features, including WebAssembly timing. Its
+`in_memory` feature is test-only for deterministic renderer checks. The core has
+no terminal dependencies. Rayon and async adapters are disabled.
 
 `ArtifactCache` stores checked artifacts by algorithm and expected digest under an
 explicit private root. Hits are reverified and returned as rewound read-only

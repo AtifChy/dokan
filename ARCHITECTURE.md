@@ -31,7 +31,7 @@ flowchart LR
     Shims --> Launcher[dokan-shim: standalone launcher]
 ```
 
-The workspace contains three crates. `dokan-core` provides local bucket lookup,
+The workspace contains four crates. `dokan-core` provides local bucket lookup,
 explicit dependency resolution, partial installation previews, and bounded native
 HTTP(S) batch transfers into disposable temporary files. Transfer callers provide
 a Tokio runtime. the core does not initialize one implicitly. Explicit blocking
@@ -62,6 +62,12 @@ streams remain raw bounded captures, rather than parsed control data.
 PowerShell owns helper prefixes, colors and stream behavior. Rust events supply
 diagnostic metadata alongside bounded raw console captures. Custom Rust rendering
 is deferred until the installation lifecycle has a caller.
+`dokan-terminal` owns the CLI's terminal presentation: progress rows, download and
+bucket event adapters, captured-output wrapping, summaries and coordinated tracing
+writes. It depends on `dokan-core` for typed operation events and has no dependency
+on CLI command definitions. `dokan-cli` retains command orchestration, argument
+handling, source selection, exit status and logging subscriber configuration.
+
 `dokan-cli` runs inspection, bucket management, cached search, local/bucket
 information and portable install/list/prefix/removal/update. Named/all updates
 refresh managed buckets and maintain indexes before explicit core execution.
@@ -183,7 +189,7 @@ successes and keeps output failures distinct.
 | `crates/dokan-cli/src/commands/bucket.rs` | Bucket lifecycle and derived-index maintenance |
 | `crates/dokan-cli/src/commands/discover.rs` | Cached search and registered/local recipe info/cat |
 | `crates/dokan-cli/src/commands/install.rs` | Portable core callers, runtime/cancellation and output |
-| `crates/dokan-cli/src/progress/` | CLI-only indicatif package rows, aligned committed columns, command cleanup guard and coordinated tracing writer |
+| `crates/dokan-terminal/src/progress/` | Terminal progress rendering, output wrapping, summaries and core observer adapters |
 | `crates/dokan-cli/src/main.rs` | Dispatch and exit handling |
 | `crates/dokan-core/src/install/engine.rs` | Owned recipe/artifact orchestration through bounded network and blocking phases |
 | `crates/dokan-core/src/install/graph.rs` | Explicit request binding, retained dependencies, bounded graph scheduling and per-request/package outcomes |

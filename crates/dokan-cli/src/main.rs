@@ -12,9 +12,9 @@ mod commands;
 mod error;
 mod inspect;
 mod logging;
-mod progress;
 mod root;
 mod table;
+pub(crate) use dokan_terminal as progress;
 
 /// Render unreported errors and preserve failure status after per-package reporting.
 fn main() -> ExitCode {
