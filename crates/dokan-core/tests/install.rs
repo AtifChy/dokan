@@ -315,7 +315,10 @@ async fn notes_shortcuts_and_modules_install_and_remove_with_owned_state() {
             .unwrap();
         let output =
             String::from_utf8_lossy(&installed.script_output.as_ref().unwrap().stdout.tail);
-        assert!(output.contains("package=common value=retained"), "{output}");
+        assert!(
+            output.contains("note: package=common value=retained"),
+            "{output}"
+        );
         assert!(output.contains(&format!(
             "prefix={}",
             dunce::simplified(&installed.prefix).display()

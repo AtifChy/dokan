@@ -1236,6 +1236,40 @@ fn installation_errors_keep_source_context_without_repeating_bare_names() {
     }
 }
 
+/// Preflight install failures still get a committed cross row before their diagnostic.
+#[test]
+fn preflight_install_failure_has_a_progress_row() {
+    let (progress, term) = progress();
+    let session = progress.session();
+    progress.step(1, 1, "Preparing packages");
+    progress.register_suggestion("bat", "feature: helper");
+    progress.failed_install("bat", "error: bat: 'bat' is already installed");
+    session.finish_with(Outcome::Install {
+        installed: 0,
+        reused: 0,
+        failed: 1,
+    });
+
+    let text = term.contents();
+    let preparing = text.find("[1/1] Preparing packages").unwrap();
+    let row = text.find("✘ bat").unwrap();
+    let detail = text.find("error: bat: 'bat' is already installed").unwrap();
+    assert!(preparing < row && row < detail, "{text}");
+    assert!(!text.contains("suggest:"), "{text}");
+    assert!(text.contains("Failed to install 1 package in "), "{text}");
+}
+
+/// Suggestion labels use the required lowercase spelling.
+#[test]
+fn suggestion_label_is_lowercase() {
+    let (progress, term) = progress();
+    let session = progress.session();
+    progress.suggestion("feature: helper");
+    session.finish_with(Outcome::Sources);
+
+    assert!(term.contents().contains("suggest: feature: helper"));
+}
+
 /// Reporting failures do not stop subsequent work or produce a successful summary.
 #[test]
 fn output_failure_is_retained_until_mutations_finish() {

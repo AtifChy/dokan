@@ -138,7 +138,8 @@ function Invoke-DokanOperation($DokanContext, $DokanSource) {
         try {
             if ($DokanRequest.type -eq 'notes') {
                 if ($manifest.notes) {
-                    Write-Output $ExecutionContext.InvokeCommand.ExpandString(($manifest.notes -join "`r`n"))
+                    $DokanNotes = $ExecutionContext.InvokeCommand.ExpandString(($manifest.notes -join "`r`n"))
+                    Write-Output "note: $DokanNotes"
                 }
                 Write-DokanFrame @{ type = 'complete'
                     id = $DokanRequest.id }

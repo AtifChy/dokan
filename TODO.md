@@ -91,7 +91,7 @@ work. it is not implied by the parsing checkboxes above.
 | `cookie` | String-valued source map and validated cookie-pair request headers | Broader value forms beyond unquoted ASCII cookie-octets |
 | `url`, `hash` | Parsed sources, digests, bounded transfers and checked-only caching | Broader sources/names and CLI transfer execution |
 | `architecture` | Typed branches and inspection fallback | Host detection, explicit selection, emulation/fallback policy |
-| `depends`, `suggest` | Install/update closure execution, installed source/architecture reuse and removal protection. suggestion groups | Hold reconciliation, implicit helpers, suggestion presentation |
+| `depends`, `suggest` | Install/update closure execution, installed source/architecture reuse and removal protection. Suggestion groups render after successful installs | Hold reconciliation, implicit helpers |
 | `bin` | Owned native, batch and PowerShell aliases, fixed arguments and external references | Shim management commands and conflict backup/restore |
 | `persist` | File hard links, directory junctions, saved-data precedence, updates and uninstall/purge | Reset |
 | `env_add_path`, `env_set` | User env_set expansion, individually owned PATH entries and conditional registry undo | Global environment integration |

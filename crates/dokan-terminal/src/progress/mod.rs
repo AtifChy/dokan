@@ -76,6 +76,7 @@ struct Rows {
     /// Waiting rows are formatted once after the complete announcement pass.
     fetch_ready: bool,
     fetch: HashMap<String, FetchRow>,
+    suggestions: HashMap<String, String>,
     install: HashMap<String, ProgressBar>,
     operation_versions: HashMap<String, String>,
     active_package: Option<String>,
@@ -303,6 +304,53 @@ impl Progress {
         self.detail(text, false);
     }
 
+    /// Retain manifest suggestions until the matching package reports a successful install.
+    pub fn register_suggestion(&self, name: &str, suggestion: &str) {
+        if self.inner.enabled {
+            self.inner
+                .rows
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .suggestions
+                .insert(sanitize(name), sanitize(suggestion));
+        }
+    }
+
+    /// Show recipe suggestions above the error in subdued yellow when colors are enabled.
+    fn suggestion(&self, text: &str) {
+        if !self.inner.enabled {
+            return;
+        }
+        {
+            let mut rows = self
+                .inner
+                .rows
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            self.preserve_finished(&mut rows);
+        }
+        let text = self.inner.palette.wrap(
+            Style::new().yellow().dim(),
+            &format!("suggest: {}", sanitize(text)),
+        );
+        let columns = self.block_columns();
+        self.inner
+            .output
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .raw(
+                &self.inner.multi,
+                text.as_bytes(),
+                true,
+                output::BlockStyle {
+                    colors: self.inner.palette.colors,
+                    succeeded: true,
+                    dim_text: false,
+                },
+                columns,
+            );
+    }
+
     /// Keep dim warning details beneath the result without marking it as a failure.
     pub fn warning(&self, text: &str) {
         self.detail(&format!("warning: {text}"), true);
@@ -467,6 +515,13 @@ impl Progress {
         );
     }
 
+    /// Commit a preflight install failure row before placing its diagnostic beneath it.
+    pub fn failed_install(&self, name: &str, detail: &str) {
+        self.operation(name, "installing");
+        self.finish_operation(name, false);
+        self.error(detail);
+    }
+
     /// Remove a transient index status without adding a second persistent bucket result.
     pub fn discard_operation(&self, name: &str) {
         let mut rows = self
@@ -585,6 +640,16 @@ impl Progress {
 
     /// Keep output, integrity notices and cache warnings beside their package result.
     fn package_report(&self, package: &dokan_core::InstalledPackage) {
+        let suggestion = self
+            .inner
+            .rows
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .suggestions
+            .remove(&package.record.name);
+        if let Some(suggestion) = suggestion {
+            self.suggestion(&suggestion);
+        }
         if let Some(output) = &package.script_output {
             self.process_output(output, true);
         }
@@ -896,6 +961,7 @@ impl Progress {
         rows.active_package = None;
         rows.operands.clear();
         rows.reported.clear();
+        rows.suggestions.clear();
     }
 }
 

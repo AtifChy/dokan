@@ -149,6 +149,16 @@ pub(crate) fn install(
                 if let Ok(canonical) = recipe.path.canonicalize() {
                     progress.register_operand(&canonical, &app.display().to_string());
                 }
+                if let Some(suggestions) = &recipe.manifest.manifest().suggest {
+                    let suggestion = suggestions
+                        .iter()
+                        .map(|(name, packages)| {
+                            format!("{name}: {}", packages.as_slice().join(", "))
+                        })
+                        .collect::<Vec<_>>()
+                        .join("; ");
+                    progress.register_suggestion(recipe.manifest.name(), &suggestion);
+                }
                 labels.push(app);
                 recipes.push(dokan_core::InstallRecipe {
                     path: recipe.path,
@@ -160,9 +170,15 @@ pub(crate) fn install(
         }
     }
     if recipes.is_empty() {
+        if progress.enabled() && !rejected.is_empty() {
+            progress.step(1, 1, "Preparing packages");
+        }
         for (app, error) in &rejected {
             if progress.enabled() {
-                progress.error(&format!("error: {}: {error}", app.display()));
+                progress.failed_install(
+                    &app.display().to_string(),
+                    &format!("error: {}: {error}", app.display()),
+                );
             } else {
                 eprintln!("{}: {error}", app.display());
             }
@@ -250,6 +266,9 @@ pub(crate) fn install(
             return Err(error);
         }
     };
+    if !results.requests.is_empty() && results.requests.iter().all(Result::is_err) {
+        progress.step(1, 1, "Preparing packages");
+    }
 
     // Finish authorized work before reporting output (including broken pipes).
     let mut stdout = io::stdout();
@@ -288,7 +307,10 @@ pub(crate) fn install(
     let report = (|| -> io::Result<()> {
         for (app, error) in rejected {
             if progress.enabled() {
-                progress.error(&format!("error: {}: {error}", app.display()));
+                progress.failed_install(
+                    &app.display().to_string(),
+                    &format!("error: {}: {error}", app.display()),
+                );
             } else {
                 writeln!(stderr, "{}: {error}", app.display())?;
             }
@@ -296,7 +318,10 @@ pub(crate) fn install(
         for (label, request) in labels.iter().zip(results.requests) {
             if let Err(error) = request {
                 if progress.enabled() {
-                    progress.error(&format!("error: {}: {error}", label.display()));
+                    progress.failed_install(
+                        &label.display().to_string(),
+                        &format!("error: {}: {error}", label.display()),
+                    );
                 } else {
                     writeln!(stderr, "{}: {error}", label.display())?;
                 }
