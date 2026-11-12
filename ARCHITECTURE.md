@@ -189,7 +189,9 @@ successes and keeps output failures distinct.
 | `crates/dokan-cli/src/commands/bucket.rs` | Bucket lifecycle and derived-index maintenance |
 | `crates/dokan-cli/src/commands/discover.rs` | Cached search and registered/local recipe info/cat |
 | `crates/dokan-cli/src/commands/install.rs` | Portable core callers, runtime/cancellation and output |
-| `crates/dokan-terminal/src/progress/` | Terminal progress rendering, output wrapping, summaries and core observer adapters |
+| `crates/dokan-terminal/src/progress/` | Shared terminal state, session lifecycle, layout/output coordination and summaries |
+| `crates/dokan-terminal/src/progress/packages.rs` | Download rows and package lifecycle event adapters |
+| `crates/dokan-terminal/src/progress/buckets.rs` | Bucket clone rows and synchronization event adapters |
 | `crates/dokan-cli/src/main.rs` | Dispatch and exit handling |
 | `crates/dokan-core/src/install/engine.rs` | Owned recipe/artifact orchestration through bounded network and blocking phases |
 | `crates/dokan-core/src/install/graph.rs` | Explicit request binding, retained dependencies, bounded graph scheduling and per-request/package outcomes |
