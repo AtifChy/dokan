@@ -610,6 +610,12 @@ features disabled. PowerShell retains its own recipe console formatting, and the
 forwards bounded raw output once per package. Open a new shell for persisted environment
 changes. Existing parent shells cannot be updated by a child executable.
 
+For an existing PowerShell shell, dot-source `scripts/dokan-refreshenv.ps1` and call
+`Refresh-DokanEnvironment` to import current registry values into that session. This
+opt-in helper overlays persistent variables without removing session-only variables;
+it rebuilds `PATH` from machine and user registry values and retains process-only
+PATH entries. A new shell remains the simplest way to receive environment changes.
+
 Installation runs pre-install and installer scripts before native integrations,
 then post-install with current, shims, environment and persistence available.
 Each operation retains one PowerShell session and the final validated recipe.
