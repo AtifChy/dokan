@@ -2,7 +2,7 @@ use std::{
     env::consts,
     ffi::OsStr,
     fs,
-    io::{self, Write},
+    io::{self, IsTerminal, Write},
     path::{Path, PathBuf},
 };
 
@@ -101,6 +101,8 @@ pub(crate) fn install(
     }
 
     let path = crate::root::path(path)?;
+    #[cfg(windows)]
+    let shims_directory = path.join("shims");
     // Default is this binary's target, not a claim of host/emulation detection.
     let architecture = match args.arch {
         Some(architecture) => architecture.into(),
@@ -117,6 +119,8 @@ pub(crate) fn install(
     };
 
     let mut options = lifecycle_options(architecture, powershell)?;
+    #[cfg(windows)]
+    let environment_target = options.user_environment.clone();
     options.cache = if args.no_cache {
         CacheMode::Bypass
     } else {
@@ -254,6 +258,23 @@ pub(crate) fn install(
     // Preserve actual outcome counts before reporting moves the request lists.
     let installed = results.installed_count();
     let reused = results.reused_count();
+    #[cfg(windows)]
+    if std::io::stdin().is_terminal()
+        && installed + reused > 0
+        && let Some(environment) = environment_target
+    {
+        match shims_directory.canonicalize() {
+            Ok(shims) => {
+                let shims = dunce::simplified(&shims).to_string_lossy().into_owned();
+                if let Err(error) = environment.add_paths("PATH", vec![shims]) {
+                    eprintln!("warning: could not add the dokan shims directory to PATH: {error}");
+                }
+            }
+            Err(error) => {
+                eprintln!("warning: could not resolve the dokan shims directory: {error}");
+            }
+        }
+    }
     let mut package_labels = std::collections::HashMap::new();
     for (label, request) in labels.iter().zip(&results.requests) {
         if let Ok(index) = request {

@@ -317,7 +317,7 @@ work. it is not implied by the parsing checkboxes above.
 - [x] Expand user env_set in PowerShell scope and apply/remove registry values with conditional ownership undo.
 - [x] Apply/remove user recipe PATH entries with individual ownership, preserving preexisting paths, other packages and later edits.
 - [x] Provide an opt-in PowerShell `Refresh-DokanEnvironment` helper for importing persisted environment changes into the calling shell while retaining session-only variables and process-only PATH entries.
-- [ ] Persist the selected dokan root's shims directory in the user PATH with ownership-safe lifecycle handling.
+- [x] Add the selected root's shims directory to user PATH after successful interactive installs, preserving existing values and broadcasting the Windows environment-change notification. Keep the root entry after package uninstall so other commands remain available; noninteractive installs leave the registry unchanged.
 - [ ] Add global environment integration.
 - [x] Create/remove owned shortcut files in an explicit Start Menu directory and module junctions in an explicit module directory, with per-package PSModulePath ownership.
 - [x] Capture expanded notes after post-install in the retained PowerShell scope for both installation and update.

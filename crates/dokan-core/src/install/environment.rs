@@ -102,6 +102,19 @@ impl UserEnvironment {
         }
         Ok(Self { key })
     }
+    /// Add entries to an explicit environment path list and notify Windows listeners.
+    pub fn add_paths(&self, name: &str, paths: Vec<String>) -> Result<(), StateError> {
+        if !["PATH", "PSModulePath"]
+            .iter()
+            .any(|allowed| name.eq_ignore_ascii_case(allowed))
+        {
+            return Err(invalid(Path::new(name), "unsupported path-list variable"));
+        }
+        let Some(change) = self.prepare_paths(name, paths)? else {
+            return Ok(());
+        };
+        self.apply(&[change])
+    }
     /// Match Windows registry key identity independently of spelling case.
     pub(super) fn same_key(&self, other: &Self) -> bool {
         self.key.eq_ignore_ascii_case(&other.key)
@@ -596,6 +609,16 @@ mod tests {
         assert_eq!(
             key.get_value::<String, _>("PATH").unwrap(),
             r"%USERPROFILE%\bin;C:\Existing;C:\Foreign"
+        );
+        target
+            .add_paths("PATH", vec![r"C:\Dokan\shims".to_owned()])
+            .unwrap();
+        target
+            .add_paths("PATH", vec![r"c:/dokan/shims/".to_owned()])
+            .unwrap();
+        assert_eq!(
+            key.get_value::<String, _>("PATH").unwrap(),
+            r"C:\Dokan\shims;%USERPROFILE%\bin;C:\Existing;C:\Foreign"
         );
         RegKey::predef(HKEY_CURRENT_USER)
             .delete_subkey_all(&path)

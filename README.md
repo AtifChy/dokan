@@ -637,6 +637,14 @@ Build both executables and keep `dokan.exe` and `dokan-shim.exe` together:
 cargo build --workspace --release --locked
 ```
 
+On Windows, a successful interactive install adds the selected root's `shims`
+directory to the current user's persistent `PATH`, matching Scoop's shim behavior.
+The change is idempotent and broadcasts the standard environment-change
+notification. It is retained after package uninstall so other commands under that
+root remain available. Use `Refresh-DokanEnvironment` in an existing PowerShell
+shell or open a new shell to pick up the change. Noninteractive installs leave the
+registry unchanged.
+
 The CLI finds the launcher beside itself. Core callers supply its absolute path
 through `InstallOptions::shim_launcher`. The launcher depends on Serde/JSON and
 narrow Windows bindings, without Clap, Tokio, Git or the package engine. Existing
