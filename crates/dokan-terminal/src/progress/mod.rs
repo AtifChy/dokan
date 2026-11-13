@@ -344,7 +344,7 @@ impl Progress {
                 true,
                 output::BlockStyle {
                     colors: self.inner.palette.colors,
-                    succeeded: true,
+                    prefix: output::PrefixStyle::Suggestion,
                     dim_text: false,
                 },
                 columns,
@@ -371,7 +371,11 @@ impl Progress {
         }
         let style = output::BlockStyle {
             colors: self.inner.palette.colors,
-            succeeded,
+            prefix: if succeeded {
+                output::PrefixStyle::Success
+            } else {
+                output::PrefixStyle::Failure
+            },
             dim_text: true,
         };
         let columns = self.block_columns();
@@ -595,7 +599,11 @@ impl Progress {
             .unwrap_or_else(|error| error.into_inner());
         let style = output::BlockStyle {
             colors: self.inner.palette.colors,
-            succeeded,
+            prefix: if succeeded {
+                output::PrefixStyle::Success
+            } else {
+                output::PrefixStyle::Failure
+            },
             dim_text: succeeded,
         };
         writer.raw(

@@ -7,11 +7,19 @@ use indicatif::MultiProgress;
 
 pub(super) const PREFIX_COLUMNS: usize = 4;
 
+/// Color the block prefix independently from any styling embedded in its text.
+#[derive(Clone, Copy)]
+pub(super) enum PrefixStyle {
+    Success,
+    Failure,
+    Suggestion,
+}
+
 /// Keep decorative prefixes subdued while making failure diagnostics fully readable.
 #[derive(Clone, Copy)]
 pub(super) struct BlockStyle {
     pub colors: bool,
-    pub succeeded: bool,
+    pub prefix: PrefixStyle,
     pub dim_text: bool,
 }
 
@@ -218,10 +226,10 @@ fn write_block(output: &mut impl Write, bytes: &[u8], style: BlockStyle) -> io::
     for line in bytes.split_inclusive(|byte| *byte == b'\n') {
         output.write_all(b"  ")?;
         if style.colors {
-            output.write_all(if style.succeeded {
-                b"\x1b[2m"
-            } else {
-                b"\x1b[2;31m"
+            output.write_all(match style.prefix {
+                PrefixStyle::Success => b"\x1b[2m",
+                PrefixStyle::Failure => b"\x1b[2;31m",
+                PrefixStyle::Suggestion => b"\x1b[2;33m",
             })?;
         }
         output.write_all("│".as_bytes())?;
@@ -300,23 +308,23 @@ mod tests {
                 Ok(())
             }
         }
-        for (colors, succeeded, dim_text, expected) in [
-            (false, true, true, "  │ alpha\n  │ beta\n"),
+        for (colors, prefix, dim_text, expected) in [
+            (false, PrefixStyle::Success, true, "  │ alpha\n  │ beta\n"),
             (
                 true,
-                true,
+                PrefixStyle::Success,
                 true,
                 "  \x1b[2m│\x1b[0m \x1b[2malpha\n\x1b[0m  \x1b[2m│\x1b[0m \x1b[2mbeta\x1b[0m\n",
             ),
             (
                 true,
-                false,
+                PrefixStyle::Failure,
                 false,
                 "  \x1b[2;31m│\x1b[0m alpha\n\x1b[0m  \x1b[2;31m│\x1b[0m beta\x1b[0m\n",
             ),
             (
                 true,
-                false,
+                PrefixStyle::Failure,
                 true,
                 "  \x1b[2;31m│\x1b[0m \x1b[2malpha\n\x1b[0m  \x1b[2;31m│\x1b[0m \x1b[2mbeta\x1b[0m\n",
             ),
@@ -333,7 +341,7 @@ mod tests {
                 false,
                 BlockStyle {
                     colors,
-                    succeeded,
+                    prefix,
                     dim_text,
                 },
                 5,
@@ -362,7 +370,7 @@ mod tests {
                 input,
                 BlockStyle {
                     colors: false,
-                    succeeded: true,
+                    prefix: PrefixStyle::Success,
                     dim_text: true,
                 },
             )
@@ -375,7 +383,7 @@ mod tests {
             b"one\r\n\xff",
             BlockStyle {
                 colors: true,
-                succeeded: true,
+                prefix: PrefixStyle::Success,
                 dim_text: true,
             },
         )
@@ -387,7 +395,7 @@ mod tests {
             b"denied\n",
             BlockStyle {
                 colors: true,
-                succeeded: false,
+                prefix: PrefixStyle::Failure,
                 dim_text: false,
             },
         )
@@ -399,7 +407,7 @@ mod tests {
             b"error: not installed",
             BlockStyle {
                 colors: true,
-                succeeded: false,
+                prefix: PrefixStyle::Failure,
                 dim_text: true,
             },
         )
@@ -407,6 +415,22 @@ mod tests {
         assert_eq!(
             error,
             b"  \x1b[2;31m\xe2\x94\x82\x1b[0m \x1b[2merror: not installed\x1b[0m\n"
+        );
+
+        let mut suggestion = Vec::new();
+        write_block(
+            &mut suggestion,
+            b"suggest: feature: helper",
+            BlockStyle {
+                colors: true,
+                prefix: PrefixStyle::Suggestion,
+                dim_text: false,
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            suggestion,
+            b"  \x1b[2;33m\xe2\x94\x82\x1b[0m suggest: feature: helper\x1b[0m\n"
         );
     }
 }
