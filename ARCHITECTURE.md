@@ -96,7 +96,10 @@ tree/transfer budgets and dirty/history checks protect managed operations.
 `update_many_observed` holds one writer lease while bounded scoped threads fetch
 and fast-forward active repositories in place. git2 handles object integrity,
 checkout changes and tracked-file deletion. No refresh copies, fingerprints or
-checkout publication journals are created. The coordinator saves HEAD metadata
+checkout publication journals are created. Repository-state checks and the
+pre-fetch upstream read precede transfer, and the working-tree clean scan follows
+it, so buckets in one batch reach the network together instead of queueing behind
+each other's scans. The coordinator saves HEAD metadata
 serially, restoring its in-memory registry entry on save failure without undoing
 Git changes. A later clean refresh repairs stale metadata. Results retain input
 order and independent failures. Cancellation stops dispatch and joins active

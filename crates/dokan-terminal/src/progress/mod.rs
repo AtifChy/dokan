@@ -79,6 +79,8 @@ struct Rows {
     suggestions: HashMap<String, String>,
     install: HashMap<String, ProgressBar>,
     operation_versions: HashMap<String, String>,
+    /// Git finish time per bucket, frozen while indexing waits for its result row
+    operation_elapsed: HashMap<String, Duration>,
     active_package: Option<String>,
     operands: HashMap<PathBuf, String>,
     reported: HashSet<PathBuf>,
@@ -468,17 +470,20 @@ impl Progress {
     }
 
     /// Pause completed Git work without retaining a ticker while indexing waits.
+    /// The duration is frozen here, because the row settles after the whole batch.
     fn pause_operation(&self, name: &str, status: &str) {
-        let rows = self
+        let mut rows = self
             .inner
             .rows
             .lock()
             .unwrap_or_else(|error| error.into_inner());
         let name = sanitize(name);
         if let Some(bar) = rows.install.get(&name) {
+            let elapsed = bar.elapsed();
             bar.disable_steady_tick();
             bar.set_style(self.inner.waiting_style.clone());
             self.update_operation(&rows, &name, status);
+            rows.operation_elapsed.insert(name, elapsed);
         }
     }
 
@@ -535,6 +540,7 @@ impl Progress {
             .unwrap_or_else(|error| error.into_inner());
         let name = sanitize(name);
         rows.operation_versions.remove(&name);
+        rows.operation_elapsed.remove(&name);
         if let Some(bar) = rows.install.remove(&name) {
             bar.disable_steady_tick();
             bar.finish_and_clear();
@@ -966,6 +972,7 @@ impl Progress {
         rows.max_label = 0;
         rows.fetch_ready = false;
         rows.operation_versions.clear();
+        rows.operation_elapsed.clear();
         rows.active_package = None;
         rows.operands.clear();
         rows.reported.clear();

@@ -160,12 +160,15 @@ Four is an initial bounded default, not a measured optimum. Workers fetch and
 fast-forward active checkouts directly through git2. Git handles object integrity
 and tracked-file additions, modifications and deletions. Refresh creates no private
 checkout copies, content fingerprints, directory-swap journals or retired trees.
-Dirty, detached and divergent checkouts remain errors. Transfer and fetched-tree
+Dirty, detached and divergent checkouts remain errors. Cheap repository-state checks
+precede transfer, and the working-tree scan follows it, so concurrent buckets reach
+the network together instead of queueing behind each other's scans. A dirty bucket
+may therefore fetch before it is rejected. Transfer and fetched-tree
 metadata limits still apply. Registry metadata is saved after Git succeeds.
 A failed registry save leaves the checkout updated and reports failure. A later
 successful refresh repairs metadata from HEAD. Interrupted checkout may leave a
 dirty repository requiring manual attention. No automatic reset discards edits.
-Debug logs report fetch/checkout timings. See the
+Debug logs report fetch, worktree-scan and checkout timings. See the
 [local sync measurements](docs/bucket-sync-performance.md).
 
 New HTTPS clones request depth 1. Local-file clones retain full history because
@@ -287,7 +290,7 @@ Bucket synchronization uses one live row per bucket, with gauges for Git phases
 that report object or file totals. Gauges reset for receiving, indexing, delta
 resolution and checkout. Connection, preparation, validation and unknown totals
 use spinners. Narrow terminals retain the existing compact text layout, and
-settled rows keep only their final result and elapsed time.
+settled rows keep only their final result and the time that bucket took to finish.
 
 Downloads use one aligned indicatif row per package, with a gauge for known
 totals and accepted byte counts for unknown totals. Package announcements collect

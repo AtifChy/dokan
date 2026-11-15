@@ -50,6 +50,7 @@ installation behavior. Keep this file as the single completion checklist.
 - [x] Number update discovery and conditional search indexing from phases actually reached, then continue package work only when needed. Omit idle package phases while preserving checks and failure reporting.
 - [x] Keep discovery headings editable and resolve earlier question marks to the final total, preserving ordered bucket rows, diagnostics, clipped viewports and interruption cleanup.
 - [x] Show phase-specific bucket-sync gauges on each existing parallel refresh row, retaining spinners for unknown totals and preserving compact layouts and final discovery history.
+- [x] Report each bucket's own finish time in settled refresh rows instead of the batch duration, keeping batch-end commits and package row timing.
 - [x] Render list, bucket list and known buckets with rounded terminal tables and uncolored ASCII tables with headers when redirected. Preserve natural redirected widths, Unicode values and empty-result behavior.
 - [x] Ignore build output and scratch/staging files.
 - [x] Initial Conventional Commit.
@@ -156,6 +157,7 @@ work. it is not implied by the parsing checkboxes above.
 - [x] Cancel bucket add through explicit tokens and CLI Ctrl+C, awaiting the blocking worker before returning.
 - [x] Observe and cancel bucket refresh through fetch/tree validation, finishing bounded checkout/head/registry publication once started. Preserve failed registration availability explicitly.
 - [x] Refresh buckets with configurable bounded core workers under one writer lease and serialized registry publication. Use four workers across CLI refresh paths, retain ordered results and unavailable sources, index sequentially and join active work on cancellation.
+- [x] Scan the working tree after transfer instead of before it, so concurrent refresh workers reach the network together, and report ignored directories without recursing into them while retaining untracked, edited and local-commit protection.
 - [x] Refresh managed buckets in place through git2, removing refresh copies, content fingerprints and checkout journals. Preserve bounded workers, Git checks and repairable registry metadata.
 - [x] Recover abandoned unpublished clone/registry work under the writer lease with bounded containment checks.
 - [x] Publish installation metadata from temp/install and recover abandoned metadata files only under both installation leases.

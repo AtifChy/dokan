@@ -954,6 +954,47 @@ fn dirty_and_locally_committed_checkouts_are_preserved() {
     assert_eq!(store.list().unwrap().len(), 1);
 }
 
+/// Transfer runs before the working-tree scan, so a dirty refresh still fetches and then
+/// rejects the checkout without moving HEAD or rewriting local edits.
+#[test]
+fn dirty_refresh_fetches_before_rejecting_and_preserves_the_checkout() {
+    let fixture = TempDir::new().unwrap();
+    let repo = upstream(&fixture.path().join("upstream"));
+    let first = commit(&repo, "1");
+    let store = BucketStore::new(fixture.path().join("dokan"));
+    let record = store
+        .add(
+            "main",
+            BucketSource::Git {
+                repository: repo.workdir().unwrap().to_owned(),
+            },
+        )
+        .unwrap();
+    let checkout = store.path(&record);
+    fs::write(checkout.join("bucket/app.json"), "local edit").unwrap();
+    let second = commit(&repo, "2");
+
+    assert!(matches!(
+        store.update("main"),
+        Err(BucketError::Dirty { .. })
+    ));
+
+    let opened = Repository::open(&checkout).unwrap();
+    assert!(
+        opened.revparse_single(&second).is_ok(),
+        "the fetched upstream commit must exist before the dirty rejection"
+    );
+    assert_eq!(
+        opened.head().unwrap().target().unwrap().to_string(),
+        first,
+        "a rejected refresh must not move HEAD"
+    );
+    assert_eq!(
+        fs::read_to_string(checkout.join("bucket/app.json")).unwrap(),
+        "local edit"
+    );
+}
+
 #[test]
 fn rewritten_remote_history_does_not_replace_a_managed_checkout() {
     let fixture = TempDir::new().unwrap();

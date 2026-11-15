@@ -411,6 +411,60 @@ fn parallel_refresh_rows_wait_for_indexing_and_retain_all_results() {
     );
 }
 
+/// A settled row reports the bucket's own Git finish time, not the batch duration.
+#[test]
+fn settled_refresh_rows_keep_each_bucket_finish_time() {
+    let (progress, term) = progress_with_size(40, 120);
+    let session = progress.session();
+    let observer = progress.refresh_batch_observer().unwrap();
+    for (index, name) in ["early", "late"].into_iter().enumerate() {
+        observer(BucketBatchEvent::Started { index, name });
+    }
+    let success = Ok(dokan_core::BucketRecord {
+        name: "early".into(),
+        source: dokan_core::BucketSource::Git {
+            repository: "fixture".into(),
+        },
+        revision: Some("abc".into()),
+        updated_at: None,
+    });
+    observer(BucketBatchEvent::Completed {
+        index: 0,
+        name: "early",
+        result: &success,
+    });
+    // The batch keeps running after the first bucket finishes.
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    observer(BucketBatchEvent::Completed {
+        index: 1,
+        name: "late",
+        result: &success,
+    });
+    // The CLI settles every row once the whole batch returns.
+    for name in ["early", "late"] {
+        progress.resume_operation(name, "indexing");
+        progress.finish_operation(name, true);
+    }
+    session.finish_with(Outcome::Batch {
+        action: BatchAction::UpdateBuckets,
+        succeeded: 2,
+        failed: 0,
+    });
+    let text = term.contents();
+    let settled_time = |name: &str| {
+        text.lines()
+            .find(|line| line.contains(name))
+            .and_then(|line| line.split_whitespace().last())
+            .unwrap_or_default()
+            .to_owned()
+    };
+    assert_ne!(
+        settled_time("early"),
+        settled_time("late"),
+        "each row must keep its own finish time: {text}"
+    );
+}
+
 /// Update rows retain version transitions while unchanged packages stay out of the summary.
 #[test]
 fn update_progress_distinguishes_replacement_unchanged_and_blocked_work() {

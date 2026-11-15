@@ -2,6 +2,29 @@
 
 Current refresh fetches and fast-forwards active repositories with git2. It does
 not stage copies, fingerprint checkout contents or journal directory replacement.
+Repository-state checks run before transfer. The working-tree clean scan runs after
+it, and its cost grows with checkout size, so a bucket with a large checkout no
+longer delays the transfer of the others in the same batch.
+
+## Refresh start alignment
+
+Measured on Windows in release mode on 2026-11-15 with four Git buckets (main,
+extras, nerd-fonts, versions) on a copied root. Debug logs supplied these timings
+rather than the harness used below. The copied root has stale index stat data, so
+every scan re-hashes file contents. An ordinary checkout keeps valid stat data,
+where a scan measured 0.1-0.5 s per bucket.
+
+| Run | Last fetch start | Batch wall time |
+| --- | ---: | ---: |
+| Warm, scan before transfer | +3.6 s | not recorded |
+| Stale stat data, scan before transfer | +27.0 s | not recorded |
+| Warm, scan after transfer | +0.002 s | 4.7 s |
+| Stale stat data, scan after transfer | +0.09 s | 38.2 s |
+
+Fetches now start together at the beginning of the batch instead of queueing
+behind earlier buckets' scans. The stale-stat rows show the trade: four concurrent
+content re-hash scans can outlast the transfers they overlap, and the batch ends
+with the slowest scan and checkout.
 ## In-place results
 
 Measured on Windows with Rust 1.99.1 in release mode on 2026-11-01, while other

@@ -339,28 +339,53 @@ fn upstream(repo: &Repository) -> Result<git2::Reference<'_>, git2::Error> {
         .into_reference())
 }
 
-fn check_clean(bucket: &str, repo: &Repository) -> Result<(), BucketError> {
-    let mut options = StatusOptions::new();
-    options
-        .include_untracked(true)
-        .recurse_untracked_dirs(true)
-        .include_ignored(true)
-        .recurse_ignored_dirs(true);
-
+/// Reject a checkout whose repository is mid-operation or detached before any transfer starts.
+fn check_repository(bucket: &str, repo: &Repository) -> Result<(), BucketError> {
     if repo.state() != RepositoryState::Clean
         || repo.head_detached().map_err(|source| BucketError::Git {
             bucket: bucket.to_owned(),
             operation: "read HEAD",
             source,
         })?
-        || !repo
-            .statuses(Some(&mut options))
-            .map_err(|source| BucketError::Git {
-                bucket: bucket.to_owned(),
-                operation: "check local changes",
-                source,
-            })?
-            .is_empty()
+    {
+        return Err(BucketError::Dirty {
+            name: bucket.to_owned(),
+        });
+    }
+    Ok(())
+}
+
+/// Read the upstream commit a local-commit check must compare against.
+/// Fetch moves the upstream ref, so refresh captures this before transferring.
+fn upstream_id(bucket: &str, repo: &Repository) -> Result<git2::Oid, BucketError> {
+    upstream(repo)
+        .and_then(|reference| reference.peel_to_commit())
+        .map(|commit| commit.id())
+        .map_err(|source| BucketError::Git {
+            bucket: bucket.to_owned(),
+            operation: "read upstream",
+            source,
+        })
+}
+
+/// Reject local edits, stray files or local commits before the checkout is advanced.
+/// Ignored paths are still reported, but ignored directories are listed without
+/// walking their contents, so a stray ignored tree stays visible at low cost.
+fn check_worktree(bucket: &str, repo: &Repository, baseline: git2::Oid) -> Result<(), BucketError> {
+    let mut options = StatusOptions::new();
+    options
+        .include_untracked(true)
+        .recurse_untracked_dirs(true)
+        .include_ignored(true);
+
+    if !repo
+        .statuses(Some(&mut options))
+        .map_err(|source| BucketError::Git {
+            bucket: bucket.to_owned(),
+            operation: "check local changes",
+            source,
+        })?
+        .is_empty()
     {
         return Err(BucketError::Dirty {
             name: bucket.to_owned(),
@@ -369,21 +394,14 @@ fn check_clean(bucket: &str, repo: &Repository) -> Result<(), BucketError> {
 
     let head = repo
         .head()
-        .and_then(|h| h.peel_to_commit())
+        .and_then(|head| head.peel_to_commit())
         .map_err(|source| BucketError::Git {
             bucket: bucket.to_owned(),
             operation: "read HEAD",
             source,
         })?;
-    let upstream = upstream(repo)
-        .and_then(|r| r.peel_to_commit())
-        .map_err(|source| BucketError::Git {
-            bucket: bucket.to_owned(),
-            operation: "read upstream",
-            source,
-        })?;
     let (ahead, _) = repo
-        .graph_ahead_behind(head.id(), upstream.id())
+        .graph_ahead_behind(head.id(), baseline)
         .map_err(|source| BucketError::Git {
             bucket: bucket.to_owned(),
             operation: "compare history",
@@ -399,7 +417,9 @@ fn check_clean(bucket: &str, repo: &Repository) -> Result<(), BucketError> {
 }
 
 pub(super) fn clean(bucket: &str, checkout: &Path) -> Result<(), BucketError> {
-    check_clean(bucket, &open(bucket, checkout)?)
+    let repo = open(bucket, checkout)?;
+    check_repository(bucket, &repo)?;
+    check_worktree(bucket, &repo, upstream_id(bucket, &repo)?)
 }
 
 /// Apply the same transport restrictions to advertisements and staged fetches.
@@ -433,9 +453,10 @@ pub(super) fn update(
     cancel: &CancellationToken,
     notify: Option<&BucketObserver>,
 ) -> Result<(), BucketError> {
-    tracing::debug!("Checking local bucket changes");
     let repo = open(bucket, checkout)?;
-    check_clean(bucket, &repo)?;
+    check_repository(bucket, &repo)?;
+    // Keep the pre-fetch upstream so local commits stay detectable after fetch moves the ref.
+    let baseline = upstream_id(bucket, &repo)?;
     if let Some(notify) = notify {
         notify(BucketEvent::Connecting);
     }
@@ -454,6 +475,16 @@ pub(super) fn update(
             .map_err(|source| clone_error(bucket, "fetch", source, cancel))?;
         tracing::info!("Bucket fetch complete");
     }
+
+    // Working-tree scans grow with checkout size, so they follow the transfer phase
+    // instead of delaying this bucket's fetch behind other buckets' scans.
+    tracing::debug!("Checking local bucket changes");
+    let checked = Instant::now();
+    check_worktree(bucket, &repo, baseline)?;
+    tracing::debug!(
+        elapsed_ms = checked.elapsed().as_secs_f64() * 1000.0,
+        "Bucket worktree checked"
+    );
 
     let upstream = upstream(&repo).map_err(|source| BucketError::Git {
         bucket: bucket.to_owned(),
@@ -651,6 +682,12 @@ mod tests {
         .unwrap()
     }
 
+    /// Apply the same repository and working-tree checks an ordinary update or removal runs.
+    fn check_fixture_clean(name: &str, repo: &Repository) -> Result<(), BucketError> {
+        check_repository(name, repo)?;
+        check_worktree(name, repo, upstream_id(name, repo)?)
+    }
+
     #[test]
     fn shallow_checkout_without_parent_objects_still_protects_local_edits_and_commits() {
         use std::io::Write;
@@ -695,7 +732,7 @@ mod tests {
             .unwrap();
         assert!(repo.is_shallow());
         assert!(repo.find_commit(parent).is_err());
-        check_clean("main", &repo).unwrap();
+        check_fixture_clean("main", &repo).unwrap();
         source
             .reference("refs/heads/main", tip, true, "fixture")
             .unwrap();
@@ -711,14 +748,68 @@ mod tests {
         assert!(repo.find_commit(parent).is_err());
         std::fs::write(checkout.join("keep"), b"local data").unwrap();
         assert!(matches!(
-            check_clean("main", &repo),
+            check_fixture_clean("main", &repo),
             Err(BucketError::Dirty { .. })
         ));
         std::fs::remove_file(checkout.join("keep")).unwrap();
         let local = commit_fixture(&repo, "local");
         // Missing ancestors must never make a local commit appear clean.
-        assert!(check_clean("main", &repo).is_err());
+        assert!(check_fixture_clean("main", &repo).is_err());
         assert_eq!(repo.head().unwrap().target(), Some(local));
+    }
+
+    /// Ignored strays must still block a refresh even though ignored directories
+    /// are reported without walking their contents.
+    #[test]
+    fn ignored_paths_still_reject_a_refresh() {
+        let fixture = tempfile::tempdir().unwrap();
+        let repo = Repository::init(fixture.path().join("checkout")).unwrap();
+        commit_fixture(&repo, "1");
+        let root = repo.workdir().unwrap();
+        std::fs::write(root.join(".gitignore"), "ignored.txt\ncache/\n").unwrap();
+        let mut index = repo.index().unwrap();
+        index
+            .add_all(["*"], git2::IndexAddOption::DEFAULT, None)
+            .unwrap();
+        index.write().unwrap();
+        let tree = repo.find_tree(index.write_tree().unwrap()).unwrap();
+        let parent = repo.head().unwrap().peel_to_commit().unwrap();
+        let signature =
+            git2::Signature::new("Fixture", "fixture@example.invalid", &git2::Time::new(1, 0))
+                .unwrap();
+        let tip = repo
+            .commit(
+                Some("HEAD"),
+                &signature,
+                &signature,
+                "ignore",
+                &tree,
+                &[&parent],
+            )
+            .unwrap();
+        repo.reference("refs/remotes/origin/main", tip, true, "fixture")
+            .unwrap();
+        repo.remote("origin", root.to_str().unwrap()).unwrap();
+        repo.find_branch("main", BranchType::Local)
+            .unwrap()
+            .set_upstream(Some("origin/main"))
+            .unwrap();
+        check_fixture_clean("main", &repo).unwrap();
+
+        std::fs::write(root.join("ignored.txt"), "stray").unwrap();
+        assert!(matches!(
+            check_fixture_clean("main", &repo),
+            Err(BucketError::Dirty { .. })
+        ));
+        std::fs::remove_file(root.join("ignored.txt")).unwrap();
+        std::fs::create_dir_all(root.join("cache")).unwrap();
+        std::fs::write(root.join("cache/entry"), "stray").unwrap();
+        assert!(matches!(
+            check_fixture_clean("main", &repo),
+            Err(BucketError::Dirty { .. })
+        ));
+        std::fs::remove_dir_all(root.join("cache")).unwrap();
+        check_fixture_clean("main", &repo).unwrap();
     }
 
     #[test]
