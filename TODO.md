@@ -50,7 +50,8 @@ installation behavior. Keep this file as the single completion checklist.
 - [x] Number update discovery and conditional search indexing from phases actually reached, then continue package work only when needed. Omit idle package phases while preserving checks and failure reporting.
 - [x] Keep discovery headings editable and resolve earlier question marks to the final total, preserving ordered bucket rows, diagnostics, clipped viewports and interruption cleanup.
 - [x] Show phase-specific bucket-sync gauges on each existing parallel refresh row, retaining spinners for unknown totals and preserving compact layouts and final discovery history.
-- [x] Report each bucket's own finish time in settled refresh rows instead of the batch duration, keeping batch-end commits and package row timing.
+- [x] Commit each refresh row as its bucket finishes, in completion order, with that bucket's own time and its `error: name: reason` line directly beneath a failed row.
+- [x] Stop update, bucket update, install and uninstall after Ctrl+C, report one `error: operation cancelled`, keep partial counts with bucket failures counted separately from packages, and exit nonzero without starting later phases.
 - [x] Render list, bucket list and known buckets with rounded terminal tables and uncolored ASCII tables with headers when redirected. Preserve natural redirected widths, Unicode values and empty-result behavior.
 - [x] Ignore build output and scratch/staging files.
 - [x] Initial Conventional Commit.

@@ -159,7 +159,10 @@ async fn active_cli_refreshes_then_updates_named_all_and_wildcard_with_truthful_
     assert!(!output.status.success());
     let text = String::from_utf8(output.stdout).unwrap();
     assert!(text.contains("Updated good 1 -> 2"), "{text}");
-    assert!(text.contains("Updated 1 package (4 failed)"), "{text}");
+    assert!(
+        text.contains("Updated 1 package (3 failed, 1 bucket failed)"),
+        "{text}"
+    );
     assert!(String::from_utf8_lossy(&output.stderr).contains("unavailable"));
     let installed = InstallStore::open(&root).unwrap();
     assert_eq!(installed.find("app").unwrap().unwrap().record.version, "2");
@@ -462,7 +465,7 @@ fn bucket_refresh_batches_share_plain_quiet_and_selected_behavior() {
     assert!(!output.status.success());
     assert_eq!(
         String::from_utf8(output.stdout).unwrap(),
-        "Failed to update 1 package\n"
+        "Everything is up to date (1 bucket failed)\n"
     );
     assert!(String::from_utf8_lossy(&output.stderr).contains("second"));
     assert_eq!(

@@ -26,7 +26,7 @@ use dokan_core::{
 use indicatif::{MultiProgress, ProgressBar, ProgressDrawTarget, ProgressStyle};
 use layout::RowLayout;
 use packages::FetchRow;
-pub use summary::{BatchAction, BucketChange, Outcome, update_wording};
+pub use summary::{BatchAction, BucketChange, Outcome, batch_wording, update_wording};
 pub use writer::ProgressWriter;
 
 const REFRESH_HZ: u8 = 10;
@@ -79,8 +79,6 @@ struct Rows {
     suggestions: HashMap<String, String>,
     install: HashMap<String, ProgressBar>,
     operation_versions: HashMap<String, String>,
-    /// Git finish time per bucket, frozen while indexing waits for its result row
-    operation_elapsed: HashMap<String, Duration>,
     active_package: Option<String>,
     operands: HashMap<PathBuf, String>,
     reported: HashSet<PathBuf>,
@@ -469,26 +467,11 @@ impl Progress {
         self.update_operation(&rows, &sanitize(name), status);
     }
 
-    /// Pause completed Git work without retaining a ticker while indexing waits.
-    /// The duration is frozen here, because the row settles after the whole batch.
-    fn pause_operation(&self, name: &str, status: &str) {
-        let mut rows = self
-            .inner
-            .rows
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        let name = sanitize(name);
-        if let Some(bar) = rows.install.get(&name) {
-            let elapsed = bar.elapsed();
-            bar.disable_steady_tick();
-            bar.set_style(self.inner.waiting_style.clone());
-            self.update_operation(&rows, &name, status);
-            rows.operation_elapsed.insert(name, elapsed);
-        }
-    }
-
-    /// Resume indexing, creating a result row for targets cancelled before dispatch.
-    pub fn resume_operation(&self, name: &str, status: &str) {
+    /// Commit a refreshed bucket row as soon as its Git work settles, then place
+    /// the full error beneath it. Cancellation keeps the failure mark without a
+    /// reason because the run reports it once. Targets cancelled before dispatch
+    /// never announced a row, so they receive their final row here.
+    fn settle_bucket_row(&self, name: &str, failed: bool, error: Option<String>) {
         if !self.inner.enabled {
             return;
         }
@@ -498,12 +481,16 @@ impl Progress {
             .lock()
             .unwrap_or_else(|error| error.into_inner());
         let name = sanitize(name);
-        if let Some(bar) = rows.install.get(&name) {
-            bar.set_style(self.inner.active_style.clone());
-            bar.enable_steady_tick(TICK_INTERVAL);
-            self.update_operation(&rows, &name, status);
-        } else {
+        if !rows.install.contains_key(&name) {
+            let status = if failed { "failed" } else { "updated" };
             self.start_operation(&mut rows, &name, "", status);
+        }
+        let outcome = if failed { Err(None) } else { Ok(()) };
+        self.settle_install(&mut rows, &name, outcome);
+        self.preserve_finished(&mut rows);
+        drop(rows);
+        if let Some(error) = error {
+            self.error(&format!("error: {name}: {error}"));
         }
     }
 
@@ -540,7 +527,6 @@ impl Progress {
             .unwrap_or_else(|error| error.into_inner());
         let name = sanitize(name);
         rows.operation_versions.remove(&name);
-        rows.operation_elapsed.remove(&name);
         if let Some(bar) = rows.install.remove(&name) {
             bar.disable_steady_tick();
             bar.finish_and_clear();
@@ -630,6 +616,10 @@ impl Progress {
 
     /// Preserve available failure output before rendering the contextual error once.
     fn operation_error(&self, operand: Option<&str>, error: &dokan_core::InstallError) {
+        if matches!(error, dokan_core::InstallError::Cancelled) {
+            // Cancellation is reported once for the whole run, so no row detail repeats it.
+            return;
+        }
         if let Some(output) = error.output() {
             self.process_output(output, false);
         }
@@ -797,7 +787,8 @@ impl Progress {
         })
     }
 
-    /// Keep each bucket's phase gauge on its existing operation row until Git work settles.
+    /// Keep each bucket's phase gauge on its existing row, committing the row when
+    /// that bucket's Git work settles.
     pub fn refresh_batch_observer(&self) -> Option<BucketBatchObserver> {
         self.inner.enabled.then(|| {
             let progress = self.clone();
@@ -806,8 +797,16 @@ impl Progress {
                 BucketBatchEvent::Progress { name, event, .. } => {
                     progress.refresh_operation(name, event);
                 }
-                BucketBatchEvent::Completed { name, result, .. } => progress
-                    .pause_operation(name, if result.is_ok() { "updated" } else { "failed" }),
+                BucketBatchEvent::Completed { name, result, .. } => {
+                    // Cancellation is reported once for the whole run, so the row stays bare.
+                    let failed = result.is_err();
+                    let error = result
+                        .as_ref()
+                        .err()
+                        .filter(|error| !matches!(error, dokan_core::BucketError::Cancelled))
+                        .map(ToString::to_string);
+                    progress.settle_bucket_row(name, failed, error)
+                }
             }) as BucketBatchObserver
         })
     }
@@ -972,7 +971,6 @@ impl Progress {
         rows.max_label = 0;
         rows.fetch_ready = false;
         rows.operation_versions.clear();
-        rows.operation_elapsed.clear();
         rows.active_package = None;
         rows.operands.clear();
         rows.reported.clear();

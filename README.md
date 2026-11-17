@@ -289,8 +289,10 @@ contains each heading, result and diagnostic once, with no remaining `?` totals.
 Bucket synchronization uses one live row per bucket, with gauges for Git phases
 that report object or file totals. Gauges reset for receiving, indexing, delta
 resolution and checkout. Connection, preparation, validation and unknown totals
-use spinners. Narrow terminals retain the existing compact text layout, and
-settled rows keep only their final result and the time that bucket took to finish.
+use spinners. Narrow terminals retain the existing compact text layout. Each row
+commits as soon as its bucket finishes, in completion order, and keeps only its
+final result and the time that bucket took. A failed bucket keeps a bare red
+cross, with its full `error: name: reason` line printed directly beneath it.
 
 Downloads use one aligned indicatif row per package, with a gauge for known
 totals and accepted byte counts for unknown totals. Package announcements collect
@@ -348,6 +350,17 @@ appear. Bucket additions/removals name the bucket. Elapsed time always uses
 seconds to one decimal place. Singular/plural wording follows the counts.
 Failure summaries retain a nonzero exit status and do not repeat failed-package
 lists or print automatic retry commands.
+
+Ctrl+C stops the remaining phases: no index work, update discovery or package
+resolution starts after cancellation. Cancelled rows keep their cross, with a
+short reason for packages and none for buckets, while the run explains the
+interruption once as `error: operation cancelled` instead of repeating a line per
+target. The final summary keeps the partial counts for the phase that ran, such as
+`Updated 2 of 4 buckets in 2.1s (2 failed)`, and the command exits nonzero. Bucket
+refresh failures are counted separately from packages, so
+`Updated 1 package (3 failed, 1 bucket failed)` never relabels a bucket as a
+package. Indexing stops between buckets; a scan already in progress finishes
+before cancellation is observed.
 
 Completion calls `finish_with_message` on the original ProgressBar. Finished
 handles remain owned while concurrent downloads or diagnostic redraws continue,

@@ -303,6 +303,17 @@ pub(crate) fn install(
                 .push(label.display().to_string());
         }
     }
+    // Ctrl-C settles remaining work as cancelled, so explain it once instead of per item.
+    let cancelled = results
+        .requests
+        .iter()
+        .any(|request| matches!(request, Err(dokan_core::InstallError::Cancelled)))
+        || results.packages.iter().any(|package| {
+            package
+                .outcome
+                .error()
+                .is_some_and(|error| matches!(error, dokan_core::InstallError::Cancelled))
+        });
 
     let report = (|| -> io::Result<()> {
         for (app, error) in rejected {
@@ -316,7 +327,9 @@ pub(crate) fn install(
             }
         }
         for (label, request) in labels.iter().zip(results.requests) {
-            if let Err(error) = request {
+            if let Err(error) = request
+                && !matches!(error, dokan_core::InstallError::Cancelled)
+            {
                 if progress.enabled() {
                     progress.failed_install(
                         &label.display().to_string(),
@@ -387,13 +400,16 @@ pub(crate) fn install(
                         manifest = %dunce::simplified(&result.manifest).display(),
                         "Installation failed"
                     );
-                    for operand in operands {
-                        writeln!(stderr, "{operand}: {error}")?;
+                    if !matches!(error, dokan_core::InstallError::Cancelled) {
+                        for operand in operands {
+                            writeln!(stderr, "{operand}: {error}")?;
+                        }
                     }
                 }
             }
         }
 
+        super::report_cancelled(progress, cancelled)?;
         Ok(())
     })();
 
@@ -495,6 +511,13 @@ pub(crate) fn uninstall(
         .filter(|(_, result)| result.is_err())
         .count();
     let removed = outcomes.len() - failures;
+    // Ctrl-C settles remaining removals as cancelled, so explain it once instead of per item.
+    let cancelled = outcomes.iter().any(|(_, result)| {
+        matches!(
+            result,
+            Err(CliError::Install(dokan_core::InstallError::Cancelled))
+        )
+    });
     let report = (|| -> io::Result<()> {
         for (app, result) in outcomes {
             if progress.enabled() {
@@ -506,6 +529,10 @@ pub(crate) fn uninstall(
                         ))
                     ))
                     && let Err(error) = result
+                    && !matches!(
+                        error,
+                        CliError::Install(dokan_core::InstallError::Cancelled)
+                    )
                 {
                     progress.error(&format!("error: {}: {error}", app.display()));
                 }
@@ -522,9 +549,11 @@ pub(crate) fn uninstall(
                     }
                     writeln!(stdout, "Uninstalled {}", app.display())?;
                 }
+                Err(CliError::Install(dokan_core::InstallError::Cancelled)) => (),
                 Err(error) => writeln!(stderr, "{}: {error}", app.display())?,
             }
         }
+        super::report_cancelled(progress, cancelled)?;
         Ok(())
     })();
 

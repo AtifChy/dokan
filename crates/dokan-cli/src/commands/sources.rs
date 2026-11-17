@@ -53,6 +53,7 @@ pub(super) struct SourceRefresh {
 
 /// Sync selected managed sources, then reconcile every selected available index in registration order.
 /// No selected name means all registrations, including local metadata without touching its source.
+/// Cancellation stops the batch and skips remaining index work.
 pub(super) fn refresh(
     store: &BucketStore,
     selected: Option<&str>,
@@ -114,29 +115,31 @@ pub(super) fn refresh(
     }));
     let mut repository = LocalRepository::new();
     for outcome in &mut results {
+        // Rows commit with their Git result, so only a late index registration
+        // failure still needs a diagnostic here.
+        let mut late_failure = false;
         if let Ok(record) = &outcome.result
             && let Err(error) = repository.add_bucket(&outcome.name, store.path(record))
         {
             outcome.result = Err(error.into());
+            late_failure = true;
         }
         if outcome.result.is_err() {
             repository.add_unavailable_bucket(&outcome.name)?;
         }
-        if outcome.managed {
-            progress.resume_operation(
-                &outcome.name,
-                if outcome.result.is_ok() {
-                    "updated"
-                } else {
-                    "failed"
-                },
-            );
-            progress.finish_operation(&outcome.name, outcome.result.is_ok());
-        }
-        if let Err(error) = &outcome.result {
+        if late_failure && let Err(error) = &outcome.result {
             progress.error(&format!("error: {}: {error}", outcome.name));
         }
     }
+    // Cancellation stops the run before any search index work starts.
+    if cancel.is_cancelled() {
+        return Ok(SourceRefresh {
+            repository,
+            results,
+            steps: steps.load(Ordering::SeqCst),
+        });
+    }
+
     let started = Arc::new(AtomicBool::new(false));
     let observer: SearchCacheObserver = {
         let (steps, progress) = (steps.clone(), progress.clone());
@@ -156,6 +159,9 @@ pub(super) fn refresh(
     for outcome in &mut results {
         if outcome.result.is_err() {
             continue;
+        }
+        if cancel.is_cancelled() {
+            break;
         }
         outcome.index = Some(
             store

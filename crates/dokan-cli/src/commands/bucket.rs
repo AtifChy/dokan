@@ -276,6 +276,13 @@ pub(super) fn refresh_with_output(
     })??;
 
     progress.resolve_discovery_total(outcomes.steps);
+    // Only actual cancellations suppress per-bucket details in favour of one line.
+    let cancelled = outcomes.results.iter().any(|outcome| {
+        matches!(
+            outcome.result.as_ref().err(),
+            Some(dokan_core::BucketError::Cancelled)
+        )
+    });
     let failures = outcomes
         .results
         .iter()
@@ -318,10 +325,14 @@ pub(super) fn refresh_with_output(
                     }
                 }
                 Err(error) => {
-                    writeln!(io::stderr().lock(), "error: {error}")?;
+                    if !matches!(error, dokan_core::BucketError::Cancelled) {
+                        writeln!(io::stderr().lock(), "error: {error}")?;
+                    }
                 }
             }
         }
+
+        super::report_cancelled(progress, cancelled)?;
 
         if local_only && !progress.enabled() {
             writeln!(out, "Source refresh finished")?;

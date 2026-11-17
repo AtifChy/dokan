@@ -39,6 +39,7 @@ pub enum Outcome<'a> {
         updated: usize,
         installed: usize,
         failed: usize,
+        buckets_failed: usize,
     },
     Install {
         installed: usize,
@@ -64,7 +65,11 @@ impl Outcome<'_> {
     /// Reporting failures must not turn completed operations into a success footer.
     pub(super) fn reporting_failed(self) -> Self {
         match self {
-            Self::Update { failed: 0, .. } => Self::Failed(BatchAction::UpdatePackages),
+            Self::Update {
+                failed: 0,
+                buckets_failed: 0,
+                ..
+            } => Self::Failed(BatchAction::UpdatePackages),
             Self::Install { failed: 0, .. } => Self::Failed(BatchAction::Install),
             Self::Batch {
                 action, failed: 0, ..
@@ -86,14 +91,15 @@ impl Outcome<'_> {
             updated,
             installed,
             failed,
+            buckets_failed,
         } = self
         {
-            let style = if failed > 0 {
+            let style = if failed > 0 || buckets_failed > 0 {
                 Style::new().red()
             } else {
                 Style::new().green()
             };
-            let wording = update_wording(updated, installed, failed);
+            let wording = update_wording(updated, installed, failed, buckets_failed);
             return format!(
                 "{} {}",
                 palette.wrap(style, &wording),
@@ -128,20 +134,12 @@ impl Outcome<'_> {
                 succeeded,
                 failed,
             } => {
-                let (past, verb, noun) = action.words();
-                let total = succeeded + failed;
-                let subject = format!("{noun}{}", if total == 1 { "" } else { "s" });
-                if failed == 0 {
-                    (format!("{past} {succeeded} {subject}"), false, None)
-                } else if succeeded == 0 {
-                    (format!("Failed to {verb} {failed} {subject}"), true, None)
-                } else {
-                    (
-                        format!("{past} {succeeded} of {total} {subject}"),
-                        true,
-                        Some(failed),
-                    )
-                }
+                let failed_any = failed > 0;
+                (
+                    batch_wording(action, succeeded, failed),
+                    failed_any,
+                    (failed_any && succeeded > 0).then_some(failed),
+                )
             }
             Self::Bucket {
                 change,
@@ -189,8 +187,27 @@ impl Outcome<'_> {
     }
 }
 
+/// Plain batch wording shared by interactive summaries and redirected output.
+pub fn batch_wording(action: BatchAction, succeeded: usize, failed: usize) -> String {
+    let (past, verb, noun) = action.words();
+    let total = succeeded + failed;
+    let subject = format!("{noun}{}", if total == 1 { "" } else { "s" });
+    if failed == 0 {
+        format!("{past} {succeeded} {subject}")
+    } else if succeeded == 0 {
+        format!("Failed to {verb} {failed} {subject}")
+    } else {
+        format!("{past} {succeeded} of {total} {subject}")
+    }
+}
+
 /// Summarize only work that happened, omitting zero counts and unchanged packages.
-pub fn update_wording(updated: usize, installed: usize, failed: usize) -> String {
+pub fn update_wording(
+    updated: usize,
+    installed: usize,
+    failed: usize,
+    buckets_failed: usize,
+) -> String {
     let plural = |count: usize, one: &'static str, many: &'static str| {
         if count == 1 { one } else { many }
     };
@@ -205,12 +222,12 @@ pub fn update_wording(updated: usize, installed: usize, failed: usize) -> String
             plural(installed, "dependency", "dependencies")
         )
     } else if failed > 0 {
-        return format!(
+        format!(
             "Failed to update {failed} {}",
             plural(failed, "package", "packages")
-        );
+        )
     } else {
-        return "Everything is up to date".to_owned();
+        "Everything is up to date".to_owned()
     };
     let mut notes = Vec::new();
     if updated > 0 && installed > 0 {
@@ -219,8 +236,15 @@ pub fn update_wording(updated: usize, installed: usize, failed: usize) -> String
             plural(installed, "dependency", "dependencies")
         ));
     }
-    if failed > 0 {
+    if failed > 0 && (updated > 0 || installed > 0) {
         notes.push(format!("{failed} failed"));
+    }
+    // Bucket refreshes run before package work and keep their own noun in the summary.
+    if buckets_failed > 0 {
+        notes.push(format!(
+            "{buckets_failed} {} failed",
+            plural(buckets_failed, "bucket", "buckets")
+        ));
     }
     if !notes.is_empty() {
         wording = format!("{wording} ({})", notes.join(", "));
@@ -362,6 +386,7 @@ mod tests {
                     updated: 2,
                     installed: 0,
                     failed: 0,
+                    buckets_failed: 0,
                 },
                 "Updated 2 packages in 2.4s",
             ),
@@ -370,6 +395,7 @@ mod tests {
                     updated: 2,
                     installed: 1,
                     failed: 0,
+                    buckets_failed: 0,
                 },
                 "Updated 2 packages (1 new dependency) in 2.4s",
             ),
@@ -378,6 +404,7 @@ mod tests {
                     updated: 2,
                     installed: 1,
                     failed: 1,
+                    buckets_failed: 0,
                 },
                 "Updated 2 packages (1 new dependency, 1 failed) in 2.4s",
             ),
@@ -386,6 +413,7 @@ mod tests {
                     updated: 2,
                     installed: 0,
                     failed: 1,
+                    buckets_failed: 0,
                 },
                 "Updated 2 packages (1 failed) in 2.4s",
             ),
@@ -394,6 +422,7 @@ mod tests {
                     updated: 0,
                     installed: 1,
                     failed: 0,
+                    buckets_failed: 0,
                 },
                 "Installed 1 dependency in 2.4s",
             ),
@@ -402,6 +431,7 @@ mod tests {
                     updated: 0,
                     installed: 0,
                     failed: 1,
+                    buckets_failed: 0,
                 },
                 "Failed to update 1 package in 2.4s",
             ),
@@ -410,6 +440,7 @@ mod tests {
                     updated: 0,
                     installed: 0,
                     failed: 2,
+                    buckets_failed: 0,
                 },
                 "Failed to update 2 packages in 2.4s",
             ),
@@ -418,8 +449,36 @@ mod tests {
                     updated: 0,
                     installed: 0,
                     failed: 0,
+                    buckets_failed: 0,
                 },
                 "Everything is up to date in 2.4s",
+            ),
+            (
+                Outcome::Update {
+                    updated: 1,
+                    installed: 0,
+                    failed: 0,
+                    buckets_failed: 2,
+                },
+                "Updated 1 package (2 buckets failed) in 2.4s",
+            ),
+            (
+                Outcome::Update {
+                    updated: 1,
+                    installed: 0,
+                    failed: 1,
+                    buckets_failed: 1,
+                },
+                "Updated 1 package (1 failed, 1 bucket failed) in 2.4s",
+            ),
+            (
+                Outcome::Update {
+                    updated: 0,
+                    installed: 0,
+                    failed: 0,
+                    buckets_failed: 1,
+                },
+                "Everything is up to date (1 bucket failed) in 2.4s",
             ),
             (
                 Outcome::Failed(BatchAction::Install),
@@ -464,6 +523,23 @@ mod tests {
         assert_eq!(
             outcome.reporting_failed().line(palette, Duration::ZERO),
             "Failed to add bucket 'extras' in 0.0s"
+        );
+    }
+
+    /// Redirected output shares batch wording with the interactive summary.
+    #[test]
+    fn batch_wording_matches_summary_text() {
+        assert_eq!(
+            batch_wording(BatchAction::UpdateBuckets, 2, 2),
+            "Updated 2 of 4 buckets"
+        );
+        assert_eq!(
+            batch_wording(BatchAction::Install, 0, 1),
+            "Failed to install 1 package"
+        );
+        assert_eq!(
+            batch_wording(BatchAction::Remove, 3, 0),
+            "Removed 3 packages"
         );
     }
 

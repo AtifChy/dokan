@@ -418,11 +418,6 @@ impl Progress {
         let max_label = rows.max_label;
         if let Some(bar) = rows.install.remove(key) {
             let version = rows.operation_versions.remove(key).unwrap_or_default();
-            // Bucket rows freeze their Git finish time, package rows measure to now.
-            let elapsed = rows
-                .operation_elapsed
-                .remove(key)
-                .unwrap_or_else(|| bar.elapsed());
             let line = match outcome {
                 Err(reason) => failure_line(palette, self.layout(max_label), key, &version, reason),
                 Ok(()) => success_line(
@@ -431,7 +426,7 @@ impl Progress {
                     key,
                     &version,
                     None,
-                    Some(Instant::now() - elapsed),
+                    Some(Instant::now() - bar.elapsed()),
                 ),
             };
             bar.disable_steady_tick();

@@ -210,6 +210,7 @@ fn discovery_headings_acquire_totals_in_place_with_ordered_results_and_logs() {
             updated: usize::from(total == 5),
             installed: 0,
             failed: 0,
+            buckets_failed: 0,
         });
         let text = term.contents();
         assert!(!text.contains("/?]"), "{text}");
@@ -277,6 +278,7 @@ fn discovery_taller_than_the_viewport_preserves_all_final_rows() {
         updated: 0,
         installed: 0,
         failed: 0,
+        buckets_failed: 0,
     });
     let text = term.contents();
     assert_eq!(text.matches("[1/2] Syncing buckets").count(), 1, "{text}");
@@ -323,6 +325,7 @@ fn discovery_commit_retains_reporting_errors() {
         updated: 0,
         installed: 0,
         failed: 0,
+        buckets_failed: 0,
     });
     assert_eq!(
         progress.take_output_error().unwrap().kind(),
@@ -331,9 +334,10 @@ fn discovery_commit_retains_reporting_errors() {
     assert!(!term.contents().contains("Everything is up to date"));
 }
 
-/// Concurrent refresh rows pause independently and keep each final record and diagnostic once.
+/// Concurrent refresh rows commit independently, in completion order, and keep each
+/// final record and diagnostic once.
 #[test]
-fn parallel_refresh_rows_wait_for_indexing_and_retain_all_results() {
+fn parallel_refresh_rows_commit_as_each_bucket_finishes() {
     let (progress, term) = progress_with_size(40, 120);
     let session = progress.session();
     let observer = progress.refresh_batch_observer().unwrap();
@@ -346,7 +350,7 @@ fn parallel_refresh_rows_wait_for_indexing_and_retain_all_results() {
             event: BucketEvent::Connecting,
         });
     }
-    assert_eq!(progress.inner.rows.lock().unwrap().install.len(), 3);
+    assert_eq!(rows(&progress).install.len(), 3);
     let success = Ok(dokan_core::BucketRecord {
         name: "first".into(),
         source: dokan_core::BucketSource::Git {
@@ -360,32 +364,31 @@ fn parallel_refresh_rows_wait_for_indexing_and_retain_all_results() {
         name: "first",
         result: &success,
     });
-    let failed = Err(dokan_core::BucketError::Cancelled);
+    // The finished bucket leaves the live region while the others keep running.
+    {
+        let rows = rows(&progress);
+        assert!(!rows.install.contains_key("first"));
+        assert!(rows.install.contains_key("second"));
+        assert!(rows.install.contains_key("third"));
+    }
+    assert!(
+        term.contents().contains("✔ first"),
+        "the first row must commit before the batch ends: {}",
+        term.contents()
+    );
+    let failed = Err(dokan_core::BucketError::Dirty {
+        name: "second".to_owned(),
+    });
     observer(BucketBatchEvent::Completed {
         index: 1,
         name: "second",
         result: &failed,
     });
-    {
-        let rows = progress.inner.rows.lock().unwrap();
-        assert!(rows.install["first"].message().contains("updated"));
-        assert!(rows.install["second"].message().contains("failed"));
-        assert!(rows.install["third"].message().contains("connecting"));
-        assert!(rows.finished.is_empty());
-    }
-    progress.resume_operation("first", "indexing");
-    progress.finish_operation("first", true);
-    progress.warning("first cache warning");
-    progress.resume_operation("second", "failed");
-    progress.finish_operation("second", false);
-    progress.error("error: second: bucket operation cancelled");
     observer(BucketBatchEvent::Completed {
         index: 2,
         name: "third",
         result: &success,
     });
-    progress.resume_operation("third", "indexing");
-    progress.finish_operation("third", true);
     session.finish_with(Outcome::Batch {
         action: BatchAction::UpdateBuckets,
         succeeded: 2,
@@ -395,14 +398,23 @@ fn parallel_refresh_rows_wait_for_indexing_and_retain_all_results() {
     for label in ["first", "second", "third"] {
         assert!(text.contains(label), "{text}");
     }
-    assert_eq!(text.matches("first cache warning").count(), 1, "{text}");
     assert_eq!(text.matches("error: second:").count(), 1, "{text}");
     assert_eq!(
         text.matches("Updated 2 of 3 buckets in ").count(),
         1,
         "{text}"
     );
-    assert!(!text.contains("waiting for index"), "{text}");
+    let first = text.find("✔ first").unwrap();
+    let failed_row = text.find("✘ second").unwrap();
+    let error = text.find("error: second:").unwrap();
+    let third_row = text.find("✔ third").unwrap();
+    assert!(
+        first < failed_row,
+        "rows commit in completion order: {text}"
+    );
+    // The failure detail stays between its own row and the next committed row.
+    assert!(failed_row < error && error < third_row, "{text}");
+    assert!(rows(&progress).install.is_empty());
     assert!(
         Progress::quiet()
             .unwrap()
@@ -411,9 +423,9 @@ fn parallel_refresh_rows_wait_for_indexing_and_retain_all_results() {
     );
 }
 
-/// A settled row reports the bucket's own Git finish time, not the batch duration.
+/// A committed row keeps the time measured up to its own completion.
 #[test]
-fn settled_refresh_rows_keep_each_bucket_finish_time() {
+fn refresh_rows_keep_the_time_each_bucket_finished() {
     let (progress, term) = progress_with_size(40, 120);
     let session = progress.session();
     let observer = progress.refresh_batch_observer().unwrap();
@@ -440,11 +452,6 @@ fn settled_refresh_rows_keep_each_bucket_finish_time() {
         name: "late",
         result: &success,
     });
-    // The CLI settles every row once the whole batch returns.
-    for name in ["early", "late"] {
-        progress.resume_operation(name, "indexing");
-        progress.finish_operation(name, true);
-    }
     session.finish_with(Outcome::Batch {
         action: BatchAction::UpdateBuckets,
         succeeded: 2,
@@ -463,6 +470,29 @@ fn settled_refresh_rows_keep_each_bucket_finish_time() {
         settled_time("late"),
         "each row must keep its own finish time: {text}"
     );
+}
+
+/// A target cancelled before dispatch still receives one bare final row.
+#[test]
+fn cancelled_refresh_targets_still_commit_a_row() {
+    let (progress, term) = progress_with_size(40, 120);
+    let session = progress.session();
+    let observer = progress.refresh_batch_observer().unwrap();
+    let cancelled = Err(dokan_core::BucketError::Cancelled);
+    observer(BucketBatchEvent::Completed {
+        index: 0,
+        name: "queued",
+        result: &cancelled,
+    });
+    session.finish_with(Outcome::Batch {
+        action: BatchAction::UpdateBuckets,
+        succeeded: 0,
+        failed: 1,
+    });
+    let text = term.contents();
+    assert!(text.contains("✘ queued"), "{text}");
+    // The run reports cancellation once, so the row keeps no per-target reason.
+    assert!(!text.contains("error:"), "{text}");
 }
 
 /// Update rows retain version transitions while unchanged packages stay out of the summary.
@@ -507,6 +537,7 @@ fn update_progress_distinguishes_replacement_unchanged_and_blocked_work() {
         updated: 1,
         installed: 0,
         failed: 1,
+        buckets_failed: 0,
     });
     let text = term.contents();
     assert!(text.contains("1 -> 2"), "{text}");
@@ -1257,6 +1288,33 @@ fn borrowed_failure_report_uses_operand_and_commits_once() {
         "{text}"
     );
     assert!(!text.contains("Done in"), "{text}");
+}
+
+/// A cancelled package report keeps a bare row and leaves the run-wide line to the CLI.
+#[test]
+fn cancelled_package_report_commits_a_row_without_repeating_the_reason() {
+    let (progress, term) = progress();
+    let session = progress.session();
+    let manifest = Path::new("private/bucket/app.json");
+    progress.register_operand(manifest, "main/app");
+    let observe = progress.package_observer().unwrap();
+    observe(InstallPackageEvent::Installing { name: "app" });
+    let result = Err(dokan_core::InstallError::Cancelled);
+    observe(InstallPackageEvent::Report {
+        manifest,
+        result: &result,
+    });
+    session.finish_with(Outcome::Update {
+        updated: 0,
+        installed: 0,
+        failed: 1,
+        buckets_failed: 0,
+    });
+    let text = term.contents();
+    assert!(text.contains("✘ app"), "{text}");
+    assert!(text.contains("cancelled"), "{text}");
+    assert!(!text.contains("error:"), "{text}");
+    assert!(text.contains("Failed to update 1 package"), "{text}");
 }
 
 /// Typed package errors omit redundant bare names while retaining qualified source operands.

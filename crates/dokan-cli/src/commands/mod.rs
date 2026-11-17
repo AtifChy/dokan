@@ -46,3 +46,25 @@ fn warnings(notices: Vec<String>) -> Result<(), io::Error> {
     }
     Ok(())
 }
+
+/// Keep one diagnostic path for interactive and redirected runs.
+pub(super) fn diagnostic(progress: &crate::progress::Progress, text: &str) -> io::Result<()> {
+    if progress.enabled() {
+        progress.error(text);
+        Ok(())
+    } else {
+        writeln!(io::stderr().lock(), "{text}")
+    }
+}
+
+/// Report one interruption line when Ctrl-C cancelled work in this run.
+pub(super) fn report_cancelled(
+    progress: &crate::progress::Progress,
+    cancelled: bool,
+) -> io::Result<()> {
+    if cancelled {
+        diagnostic(progress, "error: operation cancelled")
+    } else {
+        Ok(())
+    }
+}
