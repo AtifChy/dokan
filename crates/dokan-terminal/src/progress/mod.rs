@@ -616,12 +616,12 @@ impl Progress {
 
     /// Preserve available failure output before rendering the contextual error once.
     fn operation_error(&self, operand: Option<&str>, error: &dokan_core::InstallError) {
-        if matches!(error, dokan_core::InstallError::Cancelled) {
-            // Cancellation is reported once for the whole run, so no row detail repeats it.
-            return;
-        }
         if let Some(output) = error.output() {
             self.process_output(output, false);
+        }
+        if error.is_cancelled() {
+            // Cancellation is reported once for the whole run, so no row detail repeats it.
+            return;
         }
         let redundant_operand = match error {
             dokan_core::InstallError::State(

@@ -1299,7 +1299,10 @@ fn cancelled_package_report_commits_a_row_without_repeating_the_reason() {
     progress.register_operand(manifest, "main/app");
     let observe = progress.package_observer().unwrap();
     observe(InstallPackageEvent::Installing { name: "app" });
-    let result = Err(dokan_core::InstallError::Cancelled);
+    let result = Err(dokan_core::InstallError::Download {
+        artifact: 0,
+        source: dokan_core::DownloadError::Cancelled,
+    });
     observe(InstallPackageEvent::Report {
         manifest,
         result: &result,

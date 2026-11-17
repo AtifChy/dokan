@@ -180,6 +180,37 @@ async fn active_cli_refreshes_then_updates_named_all_and_wildcard_with_truthful_
     server.abort();
 }
 
+/// An unavailable external local source remains a failure even when no package failed.
+#[test]
+fn update_all_reports_unavailable_local_bucket_sources() {
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path().join("root");
+    let source = fixture.path().join("local");
+    fs::create_dir(&source).unwrap();
+    BucketStore::new(&root)
+        .add(
+            "local",
+            BucketSource::Local {
+                path: source.clone(),
+            },
+        )
+        .unwrap();
+    InstallStore::initialize(&root).unwrap();
+    fs::remove_dir(&source).unwrap();
+
+    let output = cli(&root, &["update".as_ref(), "--all".as_ref()]);
+    assert!(!output.status.success());
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap(),
+        "Everything is up to date (1 bucket failed)\n"
+    );
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("local:"),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
 /// Quiet update preserves both sessions' recipe output on failure and on success.
 #[cfg(windows)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

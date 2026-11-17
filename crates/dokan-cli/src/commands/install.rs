@@ -307,12 +307,12 @@ pub(crate) fn install(
     let cancelled = results
         .requests
         .iter()
-        .any(|request| matches!(request, Err(dokan_core::InstallError::Cancelled)))
+        .any(|request| request.as_ref().is_err_and(|error| error.is_cancelled()))
         || results.packages.iter().any(|package| {
             package
                 .outcome
                 .error()
-                .is_some_and(|error| matches!(error, dokan_core::InstallError::Cancelled))
+                .is_some_and(dokan_core::InstallError::is_cancelled)
         });
 
     let report = (|| -> io::Result<()> {
@@ -328,7 +328,7 @@ pub(crate) fn install(
         }
         for (label, request) in labels.iter().zip(results.requests) {
             if let Err(error) = request
-                && !matches!(error, dokan_core::InstallError::Cancelled)
+                && !error.is_cancelled()
             {
                 if progress.enabled() {
                     progress.failed_install(
@@ -400,7 +400,7 @@ pub(crate) fn install(
                         manifest = %dunce::simplified(&result.manifest).display(),
                         "Installation failed"
                     );
-                    if !matches!(error, dokan_core::InstallError::Cancelled) {
+                    if !error.is_cancelled() {
                         for operand in operands {
                             writeln!(stderr, "{operand}: {error}")?;
                         }
@@ -515,7 +515,7 @@ pub(crate) fn uninstall(
     let cancelled = outcomes.iter().any(|(_, result)| {
         matches!(
             result,
-            Err(CliError::Install(dokan_core::InstallError::Cancelled))
+            Err(CliError::Install(error)) if error.is_cancelled()
         )
     });
     let report = (|| -> io::Result<()> {
@@ -529,10 +529,7 @@ pub(crate) fn uninstall(
                         ))
                     ))
                     && let Err(error) = result
-                    && !matches!(
-                        error,
-                        CliError::Install(dokan_core::InstallError::Cancelled)
-                    )
+                    && !matches!(&error, CliError::Install(error) if error.is_cancelled())
                 {
                     progress.error(&format!("error: {}: {error}", app.display()));
                 }
@@ -549,7 +546,7 @@ pub(crate) fn uninstall(
                     }
                     writeln!(stdout, "Uninstalled {}", app.display())?;
                 }
-                Err(CliError::Install(dokan_core::InstallError::Cancelled)) => (),
+                Err(CliError::Install(error)) if error.is_cancelled() => (),
                 Err(error) => writeln!(stderr, "{}: {error}", app.display())?,
             }
         }

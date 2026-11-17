@@ -121,6 +121,20 @@ pub struct PackageInstallResult {
 }
 
 impl InstallError {
+    /// Identify cancellation even when it is wrapped with transfer or lifecycle context.
+    pub fn is_cancelled(&self) -> bool {
+        match self {
+            Self::Cancelled => true,
+            Self::Download { source, .. } => matches!(source, DownloadError::Cancelled),
+            Self::LifecycleOutput { source, .. } => source.is_cancelled(),
+            #[cfg(windows)]
+            Self::PowerShell(error) => {
+                matches!(&error.failure, crate::SessionFailure::Cancelled)
+            }
+            _ => false,
+        }
+    }
+
     /// Preserve bounded recipe output alongside both script errors and later native failures.
     pub fn output(&self) -> Option<&crate::ProcessOutput> {
         match self {

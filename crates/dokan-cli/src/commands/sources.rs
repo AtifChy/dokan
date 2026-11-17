@@ -49,6 +49,7 @@ pub(super) struct SourceRefresh {
     pub repository: LocalRepository,
     pub results: Vec<SourceResult>,
     pub steps: usize,
+    pub cancelled: bool,
 }
 
 /// Sync selected managed sources, then reconcile every selected available index in registration order.
@@ -137,6 +138,7 @@ pub(super) fn refresh(
             repository,
             results,
             steps: steps.load(Ordering::SeqCst),
+            cancelled: true,
         });
     }
 
@@ -187,5 +189,6 @@ pub(super) fn refresh(
         repository,
         results,
         steps: steps.load(Ordering::SeqCst),
+        cancelled: cancel.is_cancelled(),
     })
 }

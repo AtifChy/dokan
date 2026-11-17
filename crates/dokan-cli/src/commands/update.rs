@@ -101,10 +101,11 @@ pub(crate) fn update(
             let repository = refreshed.repository;
             let refreshes = refreshed.results;
             let steps = refreshed.steps;
+            let refresh_cancelled = refreshed.cancelled;
             // Cancellation stops before update discovery or package work starts.
-            if cancel.is_cancelled() {
+            if refresh_cancelled || cancel.is_cancelled() {
                 progress.resolve_discovery_total(steps);
-                return Ok::<_, CliError>((None, refreshes));
+                return Ok::<_, CliError>((None, refreshes, refresh_cancelled));
             }
             let discovery_steps = steps + 1;
             let mut installer = PortableInstaller::new(options)?;
@@ -129,26 +130,26 @@ pub(crate) fn update(
                 // Cancellation during discovery still summarizes the buckets it finished.
                 Err(dokan_core::InstallError::Cancelled) => {
                     progress.resolve_discovery_total(discovery_steps);
-                    return Ok::<_, CliError>((None, refreshes));
+                    return Ok::<_, CliError>((None, refreshes, true));
                 }
                 Err(error) => return Err(error.into()),
             };
             progress.resolve_discovery_total(discovery_steps);
-            Ok((Some(report), refreshes))
+            Ok((Some(report), refreshes, refresh_cancelled))
         }
         .await;
         signal.abort();
         let _ = signal.await;
         outcome
     });
-    let (report, refreshes) = match result {
+    let (report, refreshes, refresh_cancelled) = match result {
         Ok(value) => value,
         Err(error) => {
             session.finish_with(Outcome::Failed(BatchAction::UpdatePackages));
             return Err(error);
         }
     };
-    let counts = UpdateCounts::new(report.as_ref(), &refreshes);
+    let counts = UpdateCounts::new(report.as_ref(), &refreshes, refresh_cancelled);
     // The token also catches cancellation during discovery, before any result exists.
     let cancelled = counts.cancelled || cancel.is_cancelled();
     let output = (|| -> io::Result<()> {
@@ -161,14 +162,14 @@ pub(crate) fn update(
             for notice in outcome.warnings() {
                 writeln!(stderr, "warning: {notice}")?;
             }
-            if !outcome.managed {
-                continue;
-            }
             // Cancellation is reported once for the whole run, not per bucket.
             if let Err(error) = &outcome.result
                 && !matches!(error, dokan_core::BucketError::Cancelled)
             {
                 writeln!(stderr, "error: {}: {error}", outcome.name)?;
+            }
+            if !outcome.managed {
+                continue;
             }
         }
         let Some(report) = report else {
@@ -181,7 +182,7 @@ pub(crate) fn update(
         for result in report.requests {
             // One global cancellation line replaces per-request duplicates.
             if let Err(error) = result
-                && !matches!(error, dokan_core::InstallError::Cancelled)
+                && !error.is_cancelled()
             {
                 writeln!(stderr, "error: {error}")?;
             }
@@ -203,7 +204,7 @@ pub(crate) fn update(
                         }
                     }
                     // Cancellation is reported once for the whole run, not per package.
-                    if !matches!(error, dokan_core::InstallError::Cancelled) {
+                    if !error.is_cancelled() {
                         writeln!(stderr, "{}: {error}", package.name)?;
                     }
                     (None, false)
@@ -285,26 +286,36 @@ struct UpdateCounts {
 
 impl UpdateCounts {
     /// Derive counts from what actually ran, including bucket-only runs stopped by Ctrl-C.
-    fn new(report: Option<&UpdateBatchReport>, refreshes: &[SourceResult]) -> Self {
+    fn new(
+        report: Option<&UpdateBatchReport>,
+        refreshes: &[SourceResult],
+        refresh_cancelled: bool,
+    ) -> Self {
         let managed = || refreshes.iter().filter(|outcome| outcome.managed);
         let updated_buckets = managed().filter(|outcome| outcome.result.is_ok()).count();
-        let bucket_failures = managed().filter(|outcome| outcome.result.is_err()).count();
-        let mut cancelled = refreshes.iter().any(|outcome| {
-            matches!(
-                outcome.result.as_ref().err(),
-                Some(dokan_core::BucketError::Cancelled)
-            )
-        });
+        // Local registrations are not synchronized, but a missing/unreadable source
+        // still makes package lookup incomplete and must affect the command result.
+        let bucket_failures = refreshes
+            .iter()
+            .filter(|outcome| outcome.result.is_err())
+            .count();
+        let mut cancelled = refresh_cancelled
+            || refreshes.iter().any(|outcome| {
+                matches!(
+                    outcome.result.as_ref().err(),
+                    Some(dokan_core::BucketError::Cancelled)
+                )
+            });
         let (updated, installed, failed) = report.map_or((0, 0, 0), |report| {
             cancelled |= report
                 .requests
                 .iter()
-                .any(|request| matches!(request, Err(dokan_core::InstallError::Cancelled)))
+                .any(|request| request.as_ref().is_err_and(|error| error.is_cancelled()))
                 || report.packages.iter().any(|package| {
                     package
                         .outcome
                         .error()
-                        .is_some_and(|error| matches!(error, dokan_core::InstallError::Cancelled))
+                        .is_some_and(dokan_core::InstallError::is_cancelled)
                 });
             (
                 report.updated_count(),
@@ -392,7 +403,7 @@ mod tests {
             refreshed("extras", Err(BucketError::Cancelled)),
             refreshed("main", Err(BucketError::Cancelled)),
         ];
-        let counts = UpdateCounts::new(None, &refreshes);
+        let counts = UpdateCounts::new(None, &refreshes, false);
         assert!(counts.cancelled);
         assert_eq!(counts.wording(), "Updated 2 of 4 buckets");
         assert!(matches!(
@@ -403,6 +414,15 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    /// Cancellation after successful bucket sync is retained when indexing stops early.
+    #[test]
+    fn cancelled_indexing_marks_an_otherwise_successful_refresh() {
+        let refreshes = [refreshed("main", Ok(())), refreshed("extras", Ok(()))];
+        let counts = UpdateCounts::new(None, &refreshes, true);
+        assert!(counts.cancelled);
+        assert_eq!(counts.wording(), "Updated 2 buckets");
     }
 
     /// Package runs keep package wording and note bucket failures with their own noun.
@@ -421,7 +441,7 @@ mod tests {
             requests: vec![Err(InstallError::Unsupported { reason: "fixture" })],
             packages: Vec::new(),
         };
-        let counts = UpdateCounts::new(Some(&report), &refreshes);
+        let counts = UpdateCounts::new(Some(&report), &refreshes, false);
         assert!(!counts.cancelled);
         assert_eq!(
             counts.wording(),
@@ -441,10 +461,13 @@ mod tests {
     #[test]
     fn cancelled_package_requests_set_the_cancellation_flag() {
         let report = UpdateBatchReport {
-            requests: vec![Err(InstallError::Cancelled)],
+            requests: vec![Err(InstallError::Download {
+                artifact: 0,
+                source: dokan_core::DownloadError::Cancelled,
+            })],
             packages: Vec::new(),
         };
-        let counts = UpdateCounts::new(Some(&report), &[]);
+        let counts = UpdateCounts::new(Some(&report), &[], false);
         assert!(counts.cancelled);
         assert!(counts.package_phase);
         assert_eq!(counts.wording(), "Failed to update 1 package");

@@ -258,8 +258,8 @@ pub(super) fn refresh_with_output(
         .enable_all()
         .build()?;
     let worker_progress = progress.clone();
-    let outcomes = runtime.block_on(async move {
-        let cancel = CancellationToken::new();
+    let cancel = CancellationToken::new();
+    let outcomes = runtime.block_on(async {
         let token = cancel.clone();
         let signal = tokio::spawn(async move {
             if tokio::signal::ctrl_c().await.is_ok() {
@@ -277,12 +277,13 @@ pub(super) fn refresh_with_output(
 
     progress.resolve_discovery_total(outcomes.steps);
     // Only actual cancellations suppress per-bucket details in favour of one line.
-    let cancelled = outcomes.results.iter().any(|outcome| {
-        matches!(
-            outcome.result.as_ref().err(),
-            Some(dokan_core::BucketError::Cancelled)
-        )
-    });
+    let cancelled = outcomes.cancelled
+        || outcomes.results.iter().any(|outcome| {
+            matches!(
+                outcome.result.as_ref().err(),
+                Some(dokan_core::BucketError::Cancelled)
+            )
+        });
     let failures = outcomes
         .results
         .iter()
@@ -363,10 +364,12 @@ pub(super) fn refresh_with_output(
     });
     complete(
         report,
-        (failures > 0).then_some(if progress.enabled() {
+        (failures > 0 || cancelled).then_some(if progress.enabled() {
             CliError::Partial { count: failures }
-        } else {
+        } else if failures > 0 {
             CliError::BucketRefreshFailed
+        } else {
+            CliError::Partial { count: 0 }
         }),
     )
 }
