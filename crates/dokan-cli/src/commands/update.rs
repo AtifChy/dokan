@@ -45,7 +45,13 @@ pub(crate) fn update(
             }
             .into());
         }
-        return super::bucket::refresh_with_output(path, None, progress, args.quiet);
+        return super::bucket::refresh_with_output(
+            path,
+            None,
+            progress,
+            args.quiet,
+            "Cancelling update",
+        );
     }
     let requests = if args.all || wildcard {
         vec![UpdateRequest::All]
@@ -86,9 +92,11 @@ pub(crate) fn update(
     let cancel = CancellationToken::new();
     let result = runtime.block_on(async {
         let token = cancel.clone();
+        let cancellation_progress = progress.clone();
         let signal = tokio::spawn(async move {
             if tokio::signal::ctrl_c().await.is_ok() {
                 token.cancel();
+                let _ = super::cancellation_notice(&cancellation_progress, "Cancelling update");
             }
         });
         let outcome = async {
@@ -168,8 +176,7 @@ pub(crate) fn update(
             }
         }
         let Some(report) = report else {
-            super::report_cancelled(progress, cancelled)?;
-            if !progress.enabled() {
+            if !progress.enabled() && !cancelled {
                 writeln!(stdout, "{}", counts.wording())?;
             }
             return Ok(());
@@ -249,17 +256,20 @@ pub(crate) fn update(
                 }
             }
         }
-        super::report_cancelled(progress, cancelled)?;
-        if !progress.enabled() {
+        if !progress.enabled() && !cancelled {
             writeln!(stdout, "{}", counts.wording())?;
         }
         Ok(())
     })();
-    session.finish_with(if output.is_ok() {
-        counts.outcome()
+    if cancelled {
+        session.finish_cancelled();
     } else {
-        Outcome::Failed(BatchAction::UpdatePackages)
-    });
+        session.finish_with(if output.is_ok() {
+            counts.outcome()
+        } else {
+            Outcome::Failed(BatchAction::UpdatePackages)
+        });
+    }
     let output = output.and_then(|()| progress.take_output_error().map_or(Ok(()), Err));
     let failures = counts.failed + counts.bucket_failures;
     super::complete(

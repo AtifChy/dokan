@@ -68,3 +68,17 @@ pub(super) fn report_cancelled(
         Ok(())
     }
 }
+
+/// Acknowledge cancellation immediately in the active output mode.
+pub(super) fn cancellation_notice(
+    progress: &crate::progress::Progress,
+    heading: &str,
+) -> io::Result<()> {
+    if progress.enabled() {
+        progress.live_mark_batches_cancelling();
+        progress.heading(heading);
+        Ok(())
+    } else {
+        writeln!(io::stderr().lock(), "error: operation cancelled")
+    }
+}

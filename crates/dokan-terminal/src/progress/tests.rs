@@ -64,6 +64,65 @@ fn live_results_append_while_other_rows_keep_updating() {
     }
 }
 
+/// Cancellation commits only started rows and does not add a completion footer.
+#[test]
+fn cancelled_rows_are_distinct_and_sessions_skip_the_footer() {
+    let (progress, term) = progress();
+    let session = progress.session();
+    progress.heading("Syncing buckets");
+    progress.live_start(0, "main", "connecting");
+    progress.heading("Cancelling update");
+    progress.live_mark_batches_cancelling();
+    assert!(
+        rows(&progress).live[&live::LiveId::Batch(0)]
+            .bar
+            .message()
+            .contains("cancelling")
+    );
+    progress.live_cancelled(0);
+    progress.live_cancelled(1);
+    session.finish_cancelled();
+
+    let text = term.contents();
+    assert!(text.contains(":: Syncing buckets…"), "{text}");
+    assert!(text.contains(":: Cancelling update…"), "{text}");
+    assert!(text.contains("− main"), "{text}");
+    assert!(text.contains("cancelled"), "{text}");
+    assert!(!text.contains("extras"), "{text}");
+    assert!(!text.contains("Updated"), "{text}");
+}
+
+/// Errors remain in history when multiple bucket workers fail in sequence.
+#[test]
+fn multiple_live_failures_survive_later_phases() {
+    let (progress, term) = progress();
+    let session = progress.session();
+    progress.heading("Syncing buckets");
+    for (index, (name, reason)) in [
+        (0, ("main", "error: main: local changes")),
+        (1, ("extras", "error: extras: fetch failed")),
+    ] {
+        progress.live_start(index, name, "connecting");
+        progress.live_finish(index, name, Err(Some(reason)));
+    }
+    progress.heading("Checking for updates");
+    session.finish_with(Outcome::Batch {
+        action: BatchAction::UpdateBuckets,
+        succeeded: 0,
+        failed: 2,
+    });
+
+    let text = term.contents();
+    for marker in [
+        "✘ main",
+        "error: main: local changes",
+        "✘ extras",
+        "error: extras: fetch failed",
+    ] {
+        assert!(text.contains(marker), "{text}");
+    }
+}
+
 /// A clipped live display still commits every finalized heading and result to terminal history.
 #[test]
 fn live_rows_taller_than_the_viewport_preserve_all_final_rows() {

@@ -325,7 +325,7 @@ Long words split to fit. Authored line breaks and indentation are retained,
 with CRLF preserved and soft wraps using the authored line ending. Non-UTF8 lines
 remain unchanged and unwrapped. Empty captures add nothing, and redirected output
 and stdout/stderr destinations are preserved.
-Contextual operation errors use the same dim red prefixes with dim text,
+Contextual operation errors use red prefixes with normal-brightness text,
 directly beneath their failed row, including packages that are not installed.
 Operation details start with `error:`. Installation errors retain qualified bucket
 or file operands where needed, without repeating bare package names already
@@ -349,13 +349,15 @@ seconds to one decimal place. Singular/plural wording follows the counts.
 Failure summaries retain a nonzero exit status and do not repeat failed-package
 lists or print automatic retry commands.
 
-Ctrl+C stops the remaining phases: no index work, update discovery or package
-resolution starts after cancellation. Cancelled rows keep their cross, with a
-short reason for packages and none for buckets, while the run explains the
-interruption once as `error: operation cancelled` instead of repeating a line per
-target. The final summary keeps the partial counts for the phase that ran, such as
-`Updated 2 of 4 buckets in 2.1s (2 failed)`, and the command exits nonzero. Bucket
-refresh failures are counted separately from packages, so
+Ctrl+C is acknowledged immediately as `:: Cancelling update…` before active work
+has to finish. In redirected output it prints `error: operation cancelled`.
+No index work, update discovery or package resolution starts after cancellation.
+Completed bucket results and genuine errors remain visible; started buckets that
+stop change to `cancelling` immediately, then are marked `− name cancelled`,
+while targets that never started get no row.
+Cancellation adds no result summary or repeated error line, and the command exits
+nonzero. Ordinary operation headings end in an ellipsis to show that the phase is
+in progress. Bucket refresh failures are counted separately from packages, so
 `Updated 1 package (3 failed, 1 bucket failed)` never relabels a bucket as a
 package. Indexing stops between buckets; a scan already in progress finishes
 before cancellation is observed.

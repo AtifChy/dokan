@@ -73,6 +73,23 @@ impl Progress {
         self.live_update_key(&LiveId::Named(id.to_owned()), status, counts);
     }
 
+    /// Mark every active bucket-batch row while cancellation is being handled.
+    pub fn live_mark_batches_cancelling(&self) {
+        if !self.enabled() {
+            return;
+        }
+        let rows = self
+            .inner
+            .rows
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        for (id, row) in &rows.live {
+            if matches!(id, LiveId::Batch(_)) {
+                self.draw_live(row, rows.max_label, "cancelling", None);
+            }
+        }
+    }
+
     /// Update a row identified by the shared transient-row key.
     pub(super) fn live_update_key(&self, id: &LiveId, status: &str, counts: Option<(u64, u64)>) {
         if !self.enabled() {
@@ -135,6 +152,41 @@ impl Progress {
         self.live_finish_key(LiveId::Named(id.to_owned()), label, result);
     }
 
+    /// Commit a cancelled row only when the operation actually started.
+    pub fn live_cancelled(&self, id: usize) {
+        self.live_cancelled_key(&LiveId::Batch(id));
+    }
+
+    /// Remove an active row and leave a distinct cancellation record in history.
+    fn live_cancelled_key(&self, id: &LiveId) {
+        if !self.enabled() {
+            return;
+        }
+        let mut rows = self
+            .inner
+            .rows
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let Some(row) = rows.live.remove(id) else {
+            return;
+        };
+        self.remove_live_bar(&row.bar);
+        let line = format!(
+            "  {} {}",
+            self.inner.palette.dim("−"),
+            self.layout(rows.max_label).line(
+                self.inner.palette,
+                &row.label,
+                &row.version,
+                None,
+                &self.inner.palette.dim("cancelled"),
+                None,
+            )
+        );
+        drop(rows);
+        self.message(&line);
+    }
+
     /// Complete one row and append its result record.
     fn live_finish_key(&self, id: LiveId, label: &str, result: Result<(), Option<&str>>) {
         if !self.enabled() {
@@ -182,7 +234,7 @@ impl Progress {
                 output::BlockStyle {
                     colors: palette.colors,
                     prefix: output::PrefixStyle::Failure,
-                    dim_text: true,
+                    dim_text: false,
                 },
                 self.block_columns(rows.max_label),
             ));

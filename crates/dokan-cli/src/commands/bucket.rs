@@ -238,7 +238,7 @@ pub(crate) fn refresh(
     name: Option<String>,
     progress: &crate::progress::Progress,
 ) -> Result<(), CliError> {
-    refresh_with_output(root, name, progress, false)
+    refresh_with_output(root, name, progress, false, "Cancelling bucket refresh")
 }
 
 /// Share bucket-only refresh and quiet update without changing the active command grammar.
@@ -247,6 +247,7 @@ pub(super) fn refresh_with_output(
     name: Option<String>,
     progress: &crate::progress::Progress,
     quiet: bool,
+    cancelling: &'static str,
 ) -> Result<(), CliError> {
     let store = store(root)?;
     let session = progress.session();
@@ -260,9 +261,11 @@ pub(super) fn refresh_with_output(
     let cancel = CancellationToken::new();
     let outcomes = runtime.block_on(async {
         let token = cancel.clone();
+        let cancellation_progress = progress.clone();
         let signal = tokio::spawn(async move {
             if tokio::signal::ctrl_c().await.is_ok() {
                 token.cancel();
+                let _ = super::cancellation_notice(&cancellation_progress, cancelling);
             }
         });
         let result = tokio::task::spawn_blocking(move || {
@@ -274,7 +277,7 @@ pub(super) fn refresh_with_output(
         result
     })??;
 
-    // Only actual cancellations suppress per-bucket details in favour of one line.
+    // Cancellation rows identify interrupted work, so no batch-wide error is needed.
     let cancelled = outcomes.cancelled
         || outcomes.results.iter().any(|outcome| {
             matches!(
@@ -285,7 +288,13 @@ pub(super) fn refresh_with_output(
     let failures = outcomes
         .results
         .iter()
-        .filter(|outcome| outcome.managed && outcome.result.is_err())
+        .filter(|outcome| {
+            outcome.managed
+                && outcome
+                    .result
+                    .as_ref()
+                    .is_err_and(|error| !matches!(error, dokan_core::BucketError::Cancelled))
+        })
         .count();
     let updated = outcomes
         .results
@@ -297,7 +306,7 @@ pub(super) fn refresh_with_output(
     let mut out = io::stdout();
 
     let report = (|| -> Result<(), CliError> {
-        if empty && !quiet && !progress.enabled() {
+        if empty && !cancelled && !quiet && !progress.enabled() {
             writeln!(out, "No managed buckets to refresh")?;
         }
 
@@ -331,30 +340,32 @@ pub(super) fn refresh_with_output(
             }
         }
 
-        super::report_cancelled(progress, cancelled)?;
-
-        if local_only && !progress.enabled() {
+        if local_only && !cancelled && !progress.enabled() {
             writeln!(out, "Source refresh finished")?;
-        } else if quiet {
+        } else if quiet && !cancelled {
             writeln!(out, "Updated {updated} buckets, {failures} failed")?;
         }
 
         Ok(())
     })();
 
-    session.finish_with(if report.is_ok() && local_only {
-        Outcome::Sources
-    } else if report.is_ok() && empty {
-        Outcome::NoBuckets
-    } else if report.is_ok() {
-        Outcome::Batch {
-            action: BatchAction::UpdateBuckets,
-            succeeded: updated,
-            failed: failures,
-        }
+    if cancelled {
+        session.finish_cancelled();
     } else {
-        Outcome::Failed(BatchAction::UpdateBuckets)
-    });
+        session.finish_with(if report.is_ok() && local_only {
+            Outcome::Sources
+        } else if report.is_ok() && empty {
+            Outcome::NoBuckets
+        } else if report.is_ok() {
+            Outcome::Batch {
+                action: BatchAction::UpdateBuckets,
+                succeeded: updated,
+                failed: failures,
+            }
+        } else {
+            Outcome::Failed(BatchAction::UpdateBuckets)
+        });
+    }
     let report = report.and_then(|()| {
         progress
             .take_output_error()

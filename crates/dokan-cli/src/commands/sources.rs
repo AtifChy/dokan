@@ -226,8 +226,8 @@ fn sync_observer(progress: &Progress) -> Option<BucketBatchObserver> {
                 result,
             } => match result {
                 Ok(_) => progress.live_finish(index, name, Ok(())),
-                // The command reports cancellation once for the whole batch.
-                Err(BucketError::Cancelled) => progress.live_finish(index, name, Err(None)),
+                // Only started operations receive a cancellation record.
+                Err(BucketError::Cancelled) => progress.live_cancelled(index),
                 Err(error) => {
                     let detail = format!("error: {name}: {error}");
                     progress.live_finish(index, name, Err(Some(&detail)));

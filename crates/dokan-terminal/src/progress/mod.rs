@@ -295,7 +295,7 @@ impl Progress {
         }
     }
 
-    /// Put dim error details beneath completed rows with dim red prefixes.
+    /// Put readable error details beneath completed rows with red prefixes.
     pub fn error(&self, text: &str) {
         self.detail(text, false);
     }
@@ -372,7 +372,7 @@ impl Progress {
             } else {
                 output::PrefixStyle::Failure
             },
-            dim_text: true,
+            dim_text: succeeded,
         };
         let columns = self.detail_columns();
         self.inner
@@ -682,13 +682,13 @@ impl Progress {
         self.preserve_finished(&mut rows);
     }
 
-    /// Append a phase heading without promising which later phases will run.
+    /// Append an in-progress phase heading without promising which later phases will run.
     pub fn heading(&self, label: &str) {
         if self.inner.enabled {
             self.write_heading(&format!(
                 "{} {}",
                 self.inner.palette.wrap(Style::new().cyan(), "::"),
-                self.inner.palette.bold(label)
+                self.inner.palette.bold(&format!("{label}…"))
             ));
         }
     }
@@ -787,6 +787,11 @@ pub struct Session {
 }
 
 impl Session {
+    /// Clear transient rows without adding a misleading completion summary.
+    pub fn finish_cancelled(self) {
+        self.progress.clear();
+    }
+
     /// Print persistent outcome lines only on interactive stderr.
     pub fn finish_with(self, outcome: Outcome<'_>) {
         self.progress.clear();
