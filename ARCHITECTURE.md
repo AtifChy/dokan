@@ -193,8 +193,9 @@ successes and keeps output failures distinct.
 | `crates/dokan-cli/src/commands/discover.rs` | Cached search and registered/local recipe info/cat |
 | `crates/dokan-cli/src/commands/install.rs` | Portable core callers, runtime/cancellation and output |
 | `crates/dokan-terminal/src/progress/` | Shared terminal state, session lifecycle, layout/output coordination and summaries |
+| `crates/dokan-terminal/src/progress/live.rs` | Shared named/batch-keyed live rows and append-only result records |
 | `crates/dokan-terminal/src/progress/packages.rs` | Download rows and package lifecycle event adapters |
-| `crates/dokan-terminal/src/progress/buckets.rs` | Bucket clone rows and synchronization event adapters |
+| `crates/dokan-terminal/src/progress/buckets.rs` | Bucket clone rows and phase display |
 | `crates/dokan-cli/src/main.rs` | Dispatch and exit handling |
 | `crates/dokan-core/src/install/engine.rs` | Owned recipe/artifact orchestration through bounded network and blocking phases |
 | `crates/dokan-core/src/install/graph.rs` | Explicit request binding, retained dependencies, bounded graph scheduling and per-request/package outcomes |
@@ -260,8 +261,8 @@ show_hook_status options in installation/session configuration default to true,
 preserving compatibility framing. The interactive CLI disables only this helper
 framing at its source. Authored scripts and output are never filtered by matching text.
 
-The CLI owns indicatif styles, MultiProgress, package-keyed rows and their cleanup
-guard. Read-only commands frame nothing. All supported mutations use one coordinated
+The terminal crate owns indicatif styles, MultiProgress, a shared named/batch-keyed
+live-row store, and its cleanup guard. Read-only commands frame nothing. All supported mutations use one coordinated
 display and summary, including uninstall, bucket removal/refresh and bare update.
 Install prints the elapsed-time outcome
 and the three core phase notifications. Bucket add prints a Connecting to bucket
@@ -285,8 +286,9 @@ Only packages with active transfers tick, pausing between queued artifacts, and
 the current sequential install row ticks. Cache-only rows commit at the installing
 boundary. Failures retain their cross mark even without a short reason.
 Install rows commit live per package as the sequential
-installing loop reports. The palette styles through the console crate (green
-checks, red cross marks, cyan numbering, gauges and spinners) and applies colors
+installing loop reports. Package operations and refresh/index work use the same
+live-row API, with command-specific event adapters. The palette styles through the
+console crate (green checks, red cross marks, cyan `::` phase markers, gauges and spinners) and applies colors
 only on interactive stderr, honoring NO_COLOR and CLICOLOR detection.
 Only interactive stdout and stderr with a supported draw target enable observers.
 Redirecting either stream preserves the existing plain transcript and stream destinations.
@@ -294,15 +296,14 @@ Diagnostic filtering still
 controls only tracing output, and neither the core nor its subscriber controls
 progress visibility. Tracing records are buffered and written within the same
 MultiProgress suspend lock so redraws do not overwrite diagnostics, including
-when progress is hidden. Committed rows keep their handles until a heading or
-stop detaches the native draw target before release, avoiding zombie redraws.
-Update discovery holds its headings, settled rows and diagnostic previews in one
-editable group until the total is known. Resolution clears that live group and
-commits it once in logical order with the final totals. This preserves complete
-history even when the live group exceeds terminal height. Package work resolves
-the total from preceding source phases plus its three work phases. Discovery-only
-completion and interruption resolve to the phases actually reached, including
-conditional indexing. Reporting errors remain retained until authorized work finishes.
+when progress is hidden. Install and clone rows keep completed handles until a
+heading or cleanup detaches the native draw target before release.
+The CLI's source refresh adapter maps typed bucket progress into transient rows
+keyed by batch index. On completion the display removes the row and appends one
+result record, including any failure detail, above the other live rows. This
+keeps completed results in scrollback even when some live rows were clipped.
+Refresh and update prefix headings with `::` for phases that actually start.
+Reporting errors remain retained until authorized work finishes.
 The guard clears only unfinished rows. Failure outcomes never print a success
 message. Structured CLI outcomes format action/count summaries and named
 bucket results with compact elapsed seconds, without repeated package lists or

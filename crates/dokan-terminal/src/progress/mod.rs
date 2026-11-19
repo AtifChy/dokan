@@ -1,6 +1,6 @@
 mod buckets;
-mod discovery;
 mod layout;
+mod live;
 mod output;
 mod packages;
 mod summary;
@@ -19,9 +19,8 @@ use std::{
 use buckets::BucketRow;
 use console::Style;
 use dokan_core::{
-    BucketBatchEvent, BucketBatchObserver, BucketEvent, BucketObserver, DownloadEvent,
-    DownloadObserver, DownloadState, InstallPackageEvent, InstallPackageObserver, InstallPhase,
-    InstallPhaseObserver,
+    BucketEvent, BucketObserver, DownloadEvent, DownloadObserver, DownloadState,
+    InstallPackageEvent, InstallPackageObserver, InstallPhase, InstallPhaseObserver,
 };
 use indicatif::{MultiProgress, ProgressBar, ProgressDrawTarget, ProgressStyle};
 use layout::RowLayout;
@@ -67,8 +66,7 @@ struct Inner {
 
 #[derive(Default)]
 struct Rows {
-    /// Discovery stays editable until the update's total is known.
-    discovery: Option<discovery::Discovery>,
+    live: HashMap<live::LiveId, live::LiveRow>,
     /// Resolved package labels in batch order, reused for install rows.
     labels: Vec<(String, String)>,
     /// Batch-wide label column so committed rows share aligned columns.
@@ -77,8 +75,6 @@ struct Rows {
     fetch_ready: bool,
     fetch: HashMap<String, FetchRow>,
     suggestions: HashMap<String, String>,
-    install: HashMap<String, ProgressBar>,
-    operation_versions: HashMap<String, String>,
     active_package: Option<String>,
     operands: HashMap<PathBuf, String>,
     reported: HashSet<PathBuf>,
@@ -225,7 +221,7 @@ fn success_line(
     name: &str,
     version: &str,
     size: Option<&str>,
-    started: Option<Instant>,
+    elapsed: Option<Duration>,
 ) -> String {
     format!(
         "  {} {}",
@@ -236,7 +232,7 @@ fn success_line(
             version,
             None,
             &palette.dim(size.unwrap_or("")),
-            started.map(|started| started.elapsed())
+            elapsed
         )
     )
 }
@@ -333,7 +329,7 @@ impl Progress {
             Style::new().yellow().dim(),
             &format!("suggest: {}", sanitize(text)),
         );
-        let columns = self.block_columns();
+        let columns = self.detail_columns();
         self.inner
             .output
             .lock()
@@ -378,10 +374,7 @@ impl Progress {
             },
             dim_text: true,
         };
-        let columns = self.block_columns();
-        if self.discovery_detail(text, style, columns) {
-            return;
-        }
+        let columns = self.detail_columns();
         self.inner
             .output
             .lock()
@@ -389,14 +382,19 @@ impl Progress {
             .raw(&self.inner.multi, text.as_bytes(), true, style, columns);
     }
 
-    /// Keep output text within the completed row's content columns.
-    fn block_columns(&self) -> usize {
+    /// Read the shared label width for details written outside row updates.
+    fn detail_columns(&self) -> usize {
         let max_label = self
             .inner
             .rows
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .max_label;
+        self.block_columns(max_label)
+    }
+
+    /// Keep output text within the completed row's content columns.
+    fn block_columns(&self, max_label: usize) -> usize {
         let columns = max_label.max(LABEL_WIDTH) + GAUGE_SLOT + SIZE_WIDTH;
         columns
             .min((self.inner.width)().saturating_sub(output::PREFIX_COLUMNS))
@@ -442,139 +440,10 @@ impl Progress {
         }
     }
 
-    /// Start one package or bucket operation using the shared row layout.
-    pub fn operation(&self, name: &str, status: &str) {
-        if self.inner.enabled {
-            let mut rows = self
-                .inner
-                .rows
-                .lock()
-                .unwrap_or_else(|error| error.into_inner());
-            self.start_operation(&mut rows, &sanitize(name), "", status);
-        }
-    }
-
-    /// Update real operation boundaries without replacing the active spinner.
-    pub fn operation_status(&self, name: &str, status: &str) {
-        if !self.inner.enabled {
-            return;
-        }
-        let rows = self
-            .inner
-            .rows
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        self.update_operation(&rows, &sanitize(name), status);
-    }
-
-    /// Commit a refreshed bucket row as soon as its Git work settles, then place
-    /// the full error beneath it. Cancellation keeps the failure mark without a
-    /// reason because the run reports it once. Targets cancelled before dispatch
-    /// never announced a row, so they receive their final row here.
-    fn settle_bucket_row(&self, name: &str, failed: bool, error: Option<String>) {
-        if !self.inner.enabled {
-            return;
-        }
-        let mut rows = self
-            .inner
-            .rows
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        let name = sanitize(name);
-        if !rows.install.contains_key(&name) {
-            let status = if failed { "failed" } else { "updated" };
-            self.start_operation(&mut rows, &name, "", status);
-        }
-        let outcome = if failed { Err(None) } else { Ok(()) };
-        self.settle_install(&mut rows, &name, outcome);
-        self.preserve_finished(&mut rows);
-        drop(rows);
-        if let Some(error) = error {
-            self.error(&format!("error: {name}: {error}"));
-        }
-    }
-
-    /// Commit one mutation result without conflating a missing reason with success.
-    pub fn finish_operation(&self, name: &str, ok: bool) {
-        if !self.inner.enabled {
-            return;
-        }
-        let mut rows = self
-            .inner
-            .rows
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        self.settle_install(
-            &mut rows,
-            &sanitize(name),
-            if ok { Ok(()) } else { Err(None) },
-        );
-    }
-
     /// Commit a preflight install failure row before placing its diagnostic beneath it.
     pub fn failed_install(&self, name: &str, detail: &str) {
-        self.operation(name, "installing");
-        self.finish_operation(name, false);
-        self.error(detail);
-    }
-
-    /// Remove a transient index status without adding a second persistent bucket result.
-    pub fn discard_operation(&self, name: &str) {
-        let mut rows = self
-            .inner
-            .rows
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        let name = sanitize(name);
-        rows.operation_versions.remove(&name);
-        if let Some(bar) = rows.install.remove(&name) {
-            bar.disable_steady_tick();
-            bar.finish_and_clear();
-            self.inner.multi.remove(&bar);
-        }
-    }
-
-    /// Keep prior completed records in history before starting the next active row.
-    fn start_operation(&self, rows: &mut Rows, name: &str, version: &str, status: &str) {
-        if rows.install.is_empty() {
-            self.preserve_finished(rows);
-        }
-        rows.max_label = rows.max_label.max(label_width(name, version));
-        rows.operation_versions
-            .insert(name.to_owned(), version.to_owned());
-        rows.install.insert(name.to_owned(), self.new_bar());
-        self.update_operation(rows, name, status);
-    }
-
-    /// Script names and operation statuses occupy the shared detail column.
-    fn update_operation(&self, rows: &Rows, name: &str, status: &str) {
-        self.update_operation_gauge(rows, name, status, None);
-    }
-
-    /// Render known phase counts through the same gauge layout used by bucket clones.
-    fn update_operation_gauge(
-        &self,
-        rows: &Rows,
-        name: &str,
-        status: &str,
-        gauge: Option<(u64, u64)>,
-    ) {
-        if let Some(bar) = rows.install.get(name) {
-            let version = rows
-                .operation_versions
-                .get(name)
-                .map(String::as_str)
-                .unwrap_or("");
-            let line = self.layout(rows.max_label).line(
-                self.inner.palette,
-                name,
-                version,
-                gauge,
-                &self.inner.palette.dim(status),
-                None,
-            );
-            bar.set_message(line);
-        }
+        self.live_start_named(name, name, "", "installing");
+        self.live_finish_named(name, name, Err(Some(detail)));
     }
 
     /// Show captured script text without hiding authored messages or blank lines.
@@ -583,7 +452,7 @@ impl Progress {
         if output.stdout.tail.is_empty() && output.stderr.tail.is_empty() && !truncated {
             return;
         }
-        let columns = self.block_columns();
+        let columns = self.detail_columns();
         let mut writer = self
             .inner
             .output
@@ -734,37 +603,20 @@ impl Progress {
         })
     }
 
-    /// Number ordinary installation phases from the first step.
+    /// Show package phases with a consistent marker instead of speculative totals.
     pub fn phase_observer(&self) -> Option<InstallPhaseObserver> {
-        self.phase_observer_after(0)
-    }
-
-    /// Continue package numbering once update discovery has found work to perform.
-    pub fn phase_observer_after(&self, preceding_steps: usize) -> Option<InstallPhaseObserver> {
         self.inner.enabled.then(|| {
             let progress = self.clone();
-            Arc::new(move |phase| match phase {
-                InstallPhase::Preparing => {
-                    progress.resolve_discovery_total(preceding_steps + 3);
-                    progress.step(
-                        preceding_steps + 1,
-                        preceding_steps + 3,
-                        "Preparing packages",
-                    );
-                }
-                InstallPhase::Fetching => progress.step(
-                    preceding_steps + 2,
-                    preceding_steps + 3,
-                    "Fetching packages",
-                ),
-                InstallPhase::Installing => {
-                    progress.commit_cached();
-                    progress.step(
-                        preceding_steps + 3,
-                        preceding_steps + 3,
-                        "Installing packages",
-                    );
-                }
+            Arc::new(move |phase| {
+                let label = match phase {
+                    InstallPhase::Preparing => "Preparing packages",
+                    InstallPhase::Fetching => "Fetching packages",
+                    InstallPhase::Installing => {
+                        progress.commit_cached();
+                        "Installing packages"
+                    }
+                };
+                progress.heading(label);
             }) as InstallPhaseObserver
         })
     }
@@ -784,30 +636,6 @@ impl Progress {
             let progress = self.clone();
             let name = sanitize(name);
             Arc::new(move |event: BucketEvent| progress.on_bucket(&name, event)) as BucketObserver
-        })
-    }
-
-    /// Keep each bucket's phase gauge on its existing row, committing the row when
-    /// that bucket's Git work settles.
-    pub fn refresh_batch_observer(&self) -> Option<BucketBatchObserver> {
-        self.inner.enabled.then(|| {
-            let progress = self.clone();
-            Arc::new(move |event: BucketBatchEvent<'_>| match event {
-                BucketBatchEvent::Started { name, .. } => progress.operation(name, "updating"),
-                BucketBatchEvent::Progress { name, event, .. } => {
-                    progress.refresh_operation(name, event);
-                }
-                BucketBatchEvent::Completed { name, result, .. } => {
-                    // Cancellation is reported once for the whole run, so the row stays bare.
-                    let failed = result.is_err();
-                    let error = result
-                        .as_ref()
-                        .err()
-                        .filter(|error| !matches!(error, dokan_core::BucketError::Cancelled))
-                        .map(ToString::to_string);
-                    progress.settle_bucket_row(name, failed, error)
-                }
-            }) as BucketBatchObserver
         })
     }
 
@@ -840,7 +668,7 @@ impl Progress {
                 name,
                 "",
                 Some(&size),
-                Some(row.started),
+                Some(row.started.elapsed()),
             )
         } else {
             failure_line(self.inner.palette, self.layout(width), name, "", None)
@@ -854,36 +682,15 @@ impl Progress {
         self.preserve_finished(&mut rows);
     }
 
-    /// Print persistent headings without changing machine-readable command output.
-    pub fn step(&self, index: usize, total: usize, label: &str) {
-        self.step_with_total(index, &total.to_string(), label);
-    }
-
-    /// Keep discovery numbered before the remaining work and total are known.
-    pub fn step_unknown_total(&self, index: usize, label: &str) {
-        self.discovery_step(index, label);
-    }
-
-    /// Share heading styling for known totals and update discovery's unknown total.
-    fn step_with_total(&self, index: usize, total: &str, label: &str) {
+    /// Append a phase heading without promising which later phases will run.
+    pub fn heading(&self, label: &str) {
         if self.inner.enabled {
-            let heading = self.step_text(index, total, label);
-            self.write_heading(&heading);
+            self.write_heading(&format!(
+                "{} {}",
+                self.inner.palette.wrap(Style::new().cyan(), "::"),
+                self.inner.palette.bold(label)
+            ));
         }
-    }
-
-    /// Keep editable and committed headings identical apart from their total.
-    fn step_text(&self, index: usize, total: &str, label: &str) -> String {
-        let palette = self.inner.palette;
-        format!(
-            "{bracket}{index}{slash}{total}{close} {label}",
-            bracket = palette.bold("["),
-            index = palette.wrap(Style::new().cyan(), &index.to_string()),
-            slash = palette.bold("/"),
-            total = palette.bold(total),
-            close = palette.bold("]"),
-            label = palette.bold(label),
-        )
     }
 
     /// Commit completed rows before the next heading enters terminal history.
@@ -929,7 +736,7 @@ impl Progress {
     /// Leave indicatif's finished drawing in history before later headings or raw output.
     /// Detach the native draw target before releasing handles, avoiding zombie redraws.
     fn preserve_finished(&self, rows: &mut Rows) {
-        if rows.finished.is_empty() || rows.discovery.is_some() {
+        if rows.finished.is_empty() {
             return;
         }
         self.inner
@@ -943,23 +750,20 @@ impl Progress {
 
     /// Clear unfinished rows while retaining committed records already in history.
     fn clear(&self) {
-        self.finish_discovery();
         let mut rows = self
             .inner
             .rows
             .lock()
             .unwrap_or_else(|error| error.into_inner());
+        for (_, row) in rows.live.drain() {
+            self.remove_live_bar(&row.bar);
+        }
         for (_, row) in rows.fetch.drain() {
             if !row.committed {
                 row.bar.disable_steady_tick();
                 row.bar.finish_and_clear();
                 self.inner.multi.remove(&row.bar);
             }
-        }
-        for (_, bar) in rows.install.drain() {
-            bar.disable_steady_tick();
-            bar.finish_and_clear();
-            self.inner.multi.remove(&bar);
         }
         for (_, row) in rows.bucket.drain() {
             row.bar.disable_steady_tick();
@@ -970,7 +774,6 @@ impl Progress {
         rows.labels.clear();
         rows.max_label = 0;
         rows.fetch_ready = false;
-        rows.operation_versions.clear();
         rows.active_package = None;
         rows.operands.clear();
         rows.reported.clear();

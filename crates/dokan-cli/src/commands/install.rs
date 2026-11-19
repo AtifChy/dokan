@@ -171,7 +171,7 @@ pub(crate) fn install(
     }
     if recipes.is_empty() {
         if progress.enabled() && !rejected.is_empty() {
-            progress.step(1, 1, "Preparing packages");
+            progress.heading("Preparing packages");
         }
         for (app, error) in &rejected {
             if progress.enabled() {
@@ -267,7 +267,7 @@ pub(crate) fn install(
         }
     };
     if !results.requests.is_empty() && results.requests.iter().all(Result::is_err) {
-        progress.step(1, 1, "Preparing packages");
+        progress.heading("Preparing packages");
     }
 
     // Finish authorized work before reporting output (including broken pipes).
@@ -450,7 +450,7 @@ pub(crate) fn uninstall(
         .map(|name| name.to_string_lossy().into_owned())
         .collect();
     progress.register_labels(names.iter().map(String::as_str));
-    progress.step(1, 1, "Removing packages");
+    progress.heading("Removing packages");
     let observer = progress.package_observer();
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()

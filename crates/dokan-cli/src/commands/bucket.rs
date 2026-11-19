@@ -48,8 +48,8 @@ pub(crate) fn bucket(
             let key = name.to_ascii_lowercase();
             // Clone rows key by the lowercase name the core will confirm anyway.
             let observed = if local {
-                progress.step(1, 2, "Registering bucket");
-                progress.operation(&key, "registering");
+                progress.heading("Registering bucket");
+                progress.live_start_named(&key, &key, "", "registering");
                 None
             } else {
                 progress.bucket_observer(&key)
@@ -58,15 +58,14 @@ pub(crate) fn bucket(
             match added {
                 Ok((store, record)) => {
                     if local {
-                        progress.finish_operation(&key, true);
+                        progress.live_finish_named(&key, &key, Ok(()));
                     } else {
                         progress.finish_bucket(&key, true);
                     }
-                    let steps = if local { 2 } else { 4 };
-                    progress.step(steps, steps, "Updating search index");
-                    progress.operation(&key, "indexing");
+                    progress.heading("Updating search index");
+                    progress.live_start_named(&key, &key, "", "indexing");
                     let notices = refresh_catalog(&store, &record.name);
-                    progress.finish_operation(&key, true);
+                    progress.live_finish_named(&key, &key, Ok(()));
                     if progress.enabled() {
                         for notice in notices {
                             progress.warning(&notice);
@@ -93,7 +92,7 @@ pub(crate) fn bucket(
                 }
                 Err(error) => {
                     if local {
-                        progress.finish_operation(&key, false);
+                        progress.live_finish_named(&key, &key, Err(None));
                     } else {
                         progress.finish_bucket(&key, false);
                     }
@@ -139,10 +138,10 @@ pub(crate) fn bucket(
         BucketAction::Rm { name } => {
             let session = progress.session();
             let key = name.to_ascii_lowercase();
-            progress.step(1, 1, "Removing bucket");
-            progress.operation(&key, "removing");
+            progress.heading("Removing bucket");
+            progress.live_start_named(&key, &key, "", "removing");
             if let Err(error) = store.remove(&name) {
-                progress.finish_operation(&key, false);
+                progress.live_finish_named(&key, &key, Err(None));
                 return Err(failure(
                     &progress,
                     session,
@@ -154,12 +153,12 @@ pub(crate) fn bucket(
                     },
                 ));
             }
-            progress.operation_status(&key, "clearing cache");
+            progress.live_update_named(&key, "clearing cache", None);
             let warning = store
                 .remove_search_cache(&name)
                 .err()
                 .map(|error| format!("bucket removed, but search cache cleanup failed: {error}"));
-            progress.finish_operation(&key, true);
+            progress.live_finish_named(&key, &key, Ok(()));
             if let Some(warning) = warning {
                 if progress.enabled() {
                     progress.warning(&warning);
@@ -275,7 +274,6 @@ pub(super) fn refresh_with_output(
         result
     })??;
 
-    progress.resolve_discovery_total(outcomes.steps);
     // Only actual cancellations suppress per-bucket details in favour of one line.
     let cancelled = outcomes.cancelled
         || outcomes.results.iter().any(|outcome| {
@@ -294,7 +292,7 @@ pub(super) fn refresh_with_output(
         .iter()
         .filter(|outcome| outcome.managed && outcome.result.is_ok())
         .count();
-    let local_only = updated + failures == 0 && outcomes.steps > 0;
+    let local_only = updated + failures == 0 && outcomes.index_started;
     let empty = updated + failures == 0 && !local_only;
     let mut out = io::stdout();
 

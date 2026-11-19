@@ -1,0 +1,212 @@
+//! Transient rows and append-only results for observed work.
+
+use super::{
+    Progress, ProgressBar, Rows, Style, failure_line, label_width, output, sanitize, success_line,
+};
+
+#[derive(Clone, Hash, PartialEq, Eq)]
+pub(super) enum LiveId {
+    Batch(usize),
+    Named(String),
+}
+
+pub(super) struct LiveRow {
+    pub(super) bar: ProgressBar,
+    pub(super) label: String,
+    pub(super) version: String,
+}
+
+impl Progress {
+    /// Show an active row identified by a caller-owned key within the session.
+    pub fn live_start(&self, id: usize, label: &str, status: &str) {
+        self.live_start_key(LiveId::Batch(id), label, "", status);
+    }
+
+    /// Show an operation row using its package or bucket name as identity.
+    pub fn live_start_named(&self, id: &str, label: &str, version: &str, status: &str) {
+        self.live_start_key(LiveId::Named(id.to_owned()), label, version, status);
+    }
+
+    /// Insert or update a row while preserving identity metadata and ticker state.
+    pub(super) fn live_start_key(&self, id: LiveId, label: &str, version: &str, status: &str) {
+        if !self.enabled() {
+            return;
+        }
+        let mut rows = self
+            .inner
+            .rows
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        self.live_start_locked(&mut rows, id, label, version, status);
+    }
+
+    /// Insert or update one live row while its owner already holds the row lock.
+    pub(super) fn live_start_locked(
+        &self,
+        rows: &mut Rows,
+        id: LiveId,
+        label: &str,
+        version: &str,
+        status: &str,
+    ) {
+        if !rows.live.contains_key(&id) && rows.live.is_empty() {
+            self.preserve_finished(rows);
+        }
+        let label = sanitize(label);
+        rows.max_label = rows.max_label.max(label_width(&label, version));
+        let max_label = rows.max_label;
+        let row = rows.live.entry(id).or_insert_with(|| LiveRow {
+            bar: self.new_bar(),
+            label,
+            version: sanitize(version),
+        });
+        self.draw_live(row, max_label, status, None);
+    }
+
+    /// Update one active row without inferring a total from its status text.
+    pub fn live_update(&self, id: usize, status: &str, counts: Option<(u64, u64)>) {
+        self.live_update_key(&LiveId::Batch(id), status, counts);
+    }
+
+    /// Update a named operation row.
+    pub fn live_update_named(&self, id: &str, status: &str, counts: Option<(u64, u64)>) {
+        self.live_update_key(&LiveId::Named(id.to_owned()), status, counts);
+    }
+
+    /// Update a row identified by the shared transient-row key.
+    pub(super) fn live_update_key(&self, id: &LiveId, status: &str, counts: Option<(u64, u64)>) {
+        if !self.enabled() {
+            return;
+        }
+        let rows = self
+            .inner
+            .rows
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        self.live_update_locked(&rows, id, status, counts);
+    }
+
+    /// Update one row while its owner already holds the row lock.
+    pub(super) fn live_update_locked(
+        &self,
+        rows: &Rows,
+        id: &LiveId,
+        status: &str,
+        counts: Option<(u64, u64)>,
+    ) {
+        if let Some(row) = rows.live.get(id) {
+            self.draw_live(row, rows.max_label, status, counts);
+        }
+    }
+
+    /// Remove a transient row that does not need a permanent result.
+    pub fn live_remove(&self, id: usize) {
+        self.live_remove_key(&LiveId::Batch(id));
+    }
+
+    /// Remove a named operation row without adding a permanent result.
+    pub fn live_remove_named(&self, id: &str) {
+        self.live_remove_key(&LiveId::Named(id.to_owned()));
+    }
+
+    /// Remove one transient row by its shared key.
+    pub(super) fn live_remove_key(&self, id: &LiveId) {
+        if !self.enabled() {
+            return;
+        }
+        let mut rows = self
+            .inner
+            .rows
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if let Some(row) = rows.live.remove(id) {
+            self.remove_live_bar(&row.bar);
+        }
+    }
+
+    /// Append a result and its optional failure detail together, even for work
+    /// that never started. Other live rows stay attached.
+    pub fn live_finish(&self, id: usize, label: &str, result: Result<(), Option<&str>>) {
+        self.live_finish_key(LiveId::Batch(id), label, result);
+    }
+
+    /// Complete a named operation and append its result to scrollback.
+    pub fn live_finish_named(&self, id: &str, label: &str, result: Result<(), Option<&str>>) {
+        self.live_finish_key(LiveId::Named(id.to_owned()), label, result);
+    }
+
+    /// Complete one row and append its result record.
+    fn live_finish_key(&self, id: LiveId, label: &str, result: Result<(), Option<&str>>) {
+        if !self.enabled() {
+            return;
+        }
+        let mut rows = self
+            .inner
+            .rows
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let row = rows.live.remove(&id);
+        let line = self.result_line(&mut rows, row, label, result);
+        drop(rows);
+        self.message(&line);
+    }
+
+    /// Format one result with its row metadata while other live rows stay attached.
+    fn result_line(
+        &self,
+        rows: &mut Rows,
+        row: Option<LiveRow>,
+        label: &str,
+        result: Result<(), Option<&str>>,
+    ) -> String {
+        let elapsed = row.as_ref().map(|row| row.bar.elapsed());
+        let (label, version) = match row {
+            Some(row) => {
+                self.remove_live_bar(&row.bar);
+                (row.label, row.version)
+            }
+            None => (sanitize(label), String::new()),
+        };
+        let palette = self.inner.palette;
+        let layout = self.layout(rows.max_label);
+        let mut line = match result {
+            Ok(()) => success_line(palette, layout, &label, &version, None, elapsed),
+            Err(_) => failure_line(palette, layout, &label, &version, None),
+        };
+        if let Err(Some(detail)) = result
+            && !detail.is_empty()
+        {
+            line.push('\n');
+            line.push_str(&output::render_detail(
+                detail,
+                output::BlockStyle {
+                    colors: palette.colors,
+                    prefix: output::PrefixStyle::Failure,
+                    dim_text: true,
+                },
+                self.block_columns(rows.max_label),
+            ));
+        }
+        line
+    }
+
+    /// Draw the latest status for this row using the shared terminal layout.
+    fn draw_live(&self, row: &LiveRow, max_label: usize, status: &str, counts: Option<(u64, u64)>) {
+        let palette = self.inner.palette;
+        row.bar.set_message(self.layout(max_label).line(
+            palette,
+            &row.label,
+            "",
+            counts,
+            &palette.wrap(Style::new().dim(), &sanitize(status)),
+            None,
+        ));
+    }
+
+    /// Stop all redraws for a row before releasing its handle.
+    pub(super) fn remove_live_bar(&self, bar: &ProgressBar) {
+        bar.disable_steady_tick();
+        bar.finish_and_clear();
+        self.inner.multi.remove(bar);
+    }
+}

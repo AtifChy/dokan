@@ -4,261 +4,74 @@ use dokan_core::{BucketEvent, InstallPackageEvent, InstallPhase};
 use indicatif::{InMemoryTerm, ProgressDrawTarget, TermLike};
 use tracing_subscriber::{Layer, layer::SubscriberExt};
 
-/// Parallel sync gauges stay on their original rows and reset for each measured Git phase.
+use super::{writer::LogWriter, *};
+
+/// A result and its diagnostic stay adjacent while other work continues.
 #[test]
-fn bucket_sync_gauges_track_phases_and_preserve_completed_discovery() {
-    for width in [120, 80, 40] {
+fn live_results_append_while_other_rows_keep_updating() {
+    for width in [40, 120] {
         let (progress, term) = progress_with_size(40, width);
         let session = progress.session();
-        progress.step_unknown_total(1, "Syncing buckets");
-        progress.register_labels(["main", "extras"]);
-        let observer = progress.refresh_batch_observer().unwrap();
-        observer(BucketBatchEvent::Started {
-            index: 0,
-            name: "main",
-        });
-        observer(BucketBatchEvent::Started {
-            index: 1,
-            name: "extras",
-        });
-        let main = rows(&progress).install["main"].clone();
-        let extras = rows(&progress).install["extras"].clone();
-        observer(BucketBatchEvent::Progress {
-            index: 0,
-            name: "main",
-            event: BucketEvent::Receiving {
-                received: 1,
-                total: 8,
-                bytes: 1024,
-            },
-        });
-        observer(BucketBatchEvent::Progress {
-            index: 1,
-            name: "extras",
-            event: BucketEvent::Receiving {
-                received: 7,
-                total: 8,
-                bytes: 4096,
-            },
-        });
-        assert!(main.message().contains("receiving 1/8"));
-        assert!(extras.message().contains("receiving 7/8"));
-        if width >= 80 {
-            assert!(main.message().contains('━'));
-            assert!(main.message().find('╸').unwrap() < extras.message().find('╸').unwrap());
-        }
-        let other = extras.message();
-        for (event, expected) in [
-            (
-                BucketEvent::Receiving {
-                    received: 8,
-                    total: 8,
-                    bytes: 4096,
-                },
-                "receiving 8/8",
-            ),
-            (
-                BucketEvent::Indexing {
-                    indexed: 0,
-                    total: 8,
-                },
-                "indexing 0/8",
-            ),
-            (
-                BucketEvent::Deltas {
-                    resolved: 2,
-                    total: 4,
-                },
-                "deltas 2/4",
-            ),
-            (
-                BucketEvent::Checkout {
-                    completed: 1,
-                    total: 2,
-                },
-                "checkout 1/2",
-            ),
-        ] {
-            observer(BucketBatchEvent::Progress {
-                index: 0,
-                name: "main",
-                event,
-            });
-            let line = main.message();
-            assert!(line.contains(expected), "{line}");
-            assert_eq!(line.contains('━'), width >= 80, "{line}");
-            if width >= 80 {
-                assert_eq!(
-                    line.contains('╸'),
-                    !matches!(event, BucketEvent::Receiving { received: 8, .. }),
-                    "{line}"
-                );
-            }
-            assert_eq!(extras.message(), other);
-            assert_eq!(rows(&progress).install.len(), 2);
-        }
-        for event in [
-            BucketEvent::Connecting,
-            BucketEvent::Receiving {
-                received: 0,
-                total: 0,
-                bytes: 0,
-            },
-            BucketEvent::Indexing {
-                indexed: 0,
-                total: 0,
-            },
-            BucketEvent::Deltas {
-                resolved: 0,
-                total: 0,
-            },
-            BucketEvent::Checkout {
-                completed: 0,
-                total: 0,
-            },
-            BucketEvent::Validating {
-                entries: 4,
-                bytes: 4096,
-                complete: true,
-            },
-        ] {
-            observer(BucketBatchEvent::Progress {
-                index: 0,
-                name: "main",
-                event,
-            });
-            assert!(!main.message().contains(['━', '╸']), "{}", main.message());
-        }
-        observer(BucketBatchEvent::Progress {
-            index: 0,
-            name: "main",
-            event: BucketEvent::Checkout {
-                completed: 1,
-                total: 2,
-            },
-        });
+        progress.heading("Syncing buckets");
+        progress.live_start(0, "main", "connecting");
+        progress.live_start(1, "extras", "connecting");
+        progress.live_update(0, "receiving 2/8", Some((2, 8)));
+        let main = rows(&progress).live[&live::LiveId::Batch(0)].bar.clone();
+        main.force_draw();
+        assert!(term.contents().contains("receiving 2/8"));
+        assert_eq!(main.message().contains('━'), width == 120);
+        assert!(term.contents().contains("connecting"));
+        progress.live_finish(1, "extras", Err(Some("error: extras: local changes")));
+        let text = term.contents();
+        assert!(
+            text.lines()
+                .zip(text.lines().skip(1))
+                .any(|(row, detail)| row.contains("✘ extras")
+                    && detail.contains("error: extras: local changes")),
+            "{text}"
+        );
         let mut writer = LogWriter::new(progress.inner.multi.clone(), TerminalWriter(term.clone()));
         writeln!(writer, "sync diagnostic").unwrap();
         writer.flush().unwrap();
+        progress.live_update(0, "checking 4 entries", None);
         main.force_draw();
-        extras.force_draw();
-        assert!(term.contents().contains("checkout 1/2"));
-        let success = Ok(dokan_core::BucketRecord {
-            name: "main".into(),
-            source: dokan_core::BucketSource::Git {
-                repository: "fixture".into(),
-            },
-            revision: None,
-            updated_at: None,
-        });
-        observer(BucketBatchEvent::Completed {
-            index: 0,
-            name: "main",
-            result: &success,
-        });
-        let failed = Err(dokan_core::BucketError::Cancelled);
-        observer(BucketBatchEvent::Completed {
-            index: 1,
-            name: "extras",
-            result: &failed,
-        });
-        assert!(!main.message().contains(['━', '╸']));
-        assert!(!extras.message().contains(['━', '╸']));
-        progress.finish_operation("main", true);
-        progress.finish_operation("extras", false);
-        progress.resolve_discovery_total(1);
-        session.finish_with(Outcome::Batch {
-            action: BatchAction::UpdateBuckets,
-            succeeded: 1,
-            failed: 1,
-        });
+        assert!(term.contents().contains("checking 4 entries"));
+        assert!(!main.message().contains('━'));
+        progress.live_finish(0, "main", Ok(()));
+        progress.heading("Updating search index");
+        progress.live_start(0, "main", "indexing");
+        progress.live_remove(0);
+        progress.live_start(0, "abandoned", "connecting");
+        drop(session);
         let text = term.contents();
-        assert_eq!(text.matches("✔ main").count(), 1, "{text}");
-        assert_eq!(text.matches("✘ extras").count(), 1, "{text}");
-        assert_eq!(text.matches("sync diagnostic").count(), 1, "{text}");
-        assert!(!text.contains(['━', '╸']), "{text}");
-        assert!(!text.contains("/?]"), "{text}");
-    }
-}
-
-use super::{writer::LogWriter, *};
-
-/// Discovering the total replaces both live question marks without replaying rows or warnings.
-#[test]
-fn discovery_headings_acquire_totals_in_place_with_ordered_results_and_logs() {
-    for total in [2, 5] {
-        let (progress, term) = progress_with_size(40, 100);
-        let session = progress.session();
-        progress.step_unknown_total(1, "Syncing buckets");
-        assert!(term.contents().contains("[1/?] Syncing buckets"));
-        for name in ["main", "extras", "versions"] {
-            progress.operation(name, "updating");
-        }
-        progress.finish_operation("main", true);
-        progress.warning("main cache warning");
-        progress.finish_operation("extras", false);
-        progress.error("error: extras: local changes");
-        progress.finish_operation("versions", true);
-        progress.step_unknown_total(2, "Checking for updates");
-        assert!(term.contents().contains("[2/?] Checking for updates"));
-        let mut writer = LogWriter::new(progress.inner.multi.clone(), TerminalWriter(term.clone()));
-        writeln!(writer, "log during discovery").unwrap();
-        writer.flush().unwrap();
-        progress.resolve_discovery_total(total);
-        progress.resolve_discovery_total(2);
-        session.finish_with(Outcome::Update {
-            updated: usize::from(total == 5),
-            installed: 0,
-            failed: 0,
-            buckets_failed: 0,
-        });
-        let text = term.contents();
-        assert!(!text.contains("/?]"), "{text}");
-        assert_eq!(text.matches("log during discovery").count(), 1, "{text}");
+        assert!(!text.contains("abandoned"), "{text}");
+        assert!(!text.contains("indexing"), "{text}");
         let mut previous = 0;
         for marker in [
-            format!("[1/{total}] Syncing buckets"),
-            "✔ main".into(),
-            "warning: main cache warning".into(),
-            "✘ extras".into(),
-            "error: extras: local changes".into(),
-            "✔ versions".into(),
-            format!("[2/{total}] Checking for updates"),
+            "Syncing buckets",
+            "✘ extras",
+            "error: extras: local changes",
+            "sync diagnostic",
+            "✔ main",
+            "Updating search index",
         ] {
-            assert_eq!(text.matches(&marker).count(), 1, "{text}");
+            assert_eq!(text.matches(marker).count(), 1, "{text}");
             let position = text[previous..]
-                .find(&marker)
+                .find(marker)
                 .unwrap_or_else(|| panic!("missing {marker}: {text}"));
             previous += position + marker.len();
         }
     }
 }
 
-/// Dropping interrupted discovery resolves only reached steps and removes unfinished spinners.
-#[test]
-fn interrupted_discovery_leaves_no_question_marks_or_unfinished_rows() {
-    let (progress, term) = progress();
-    let session = progress.session();
-    progress.step_unknown_total(1, "Syncing buckets");
-    progress.operation("done", "updating");
-    progress.finish_operation("done", true);
-    progress.operation("abandoned", "updating");
-    drop(session);
-    let text = term.contents();
-    assert!(text.contains("[1/1] Syncing buckets"), "{text}");
-    assert_eq!(text.matches("✔ done").count(), 1, "{text}");
-    assert!(!text.contains("abandoned"), "{text}");
-    assert!(!text.contains("/?]"), "{text}");
-}
-
 /// A clipped live display still commits every finalized heading and result to terminal history.
 #[test]
-fn discovery_taller_than_the_viewport_preserves_all_final_rows() {
+fn live_rows_taller_than_the_viewport_preserve_all_final_rows() {
     let term = InMemoryTerm::new(40, 100);
     let progress = Progress::with_flags(
         {
             let term = term.clone();
-            move || ProgressDrawTarget::term_like(Box::new(ShortViewport(term.clone())))
+            move || ProgressDrawTarget::term_like(Box::new(TestViewport(term.clone(), None)))
         },
         true,
         false,
@@ -266,14 +79,16 @@ fn discovery_taller_than_the_viewport_preserves_all_final_rows() {
     )
     .unwrap();
     let session = progress.session();
-    progress.step_unknown_total(1, "Syncing buckets");
+    progress.heading("Syncing buckets");
     for index in 0..10 {
         let name = format!("bucket-{index}");
-        progress.operation(&name, "updating");
-        progress.finish_operation(&name, true);
+        progress.live_start(index, &name, "updating");
     }
-    progress.step_unknown_total(2, "Checking for updates");
-    progress.resolve_discovery_total(2);
+    for index in (0..10).rev() {
+        let name = format!("bucket-{index}");
+        progress.live_finish(index, &name, Ok(()));
+    }
+    progress.heading("Checking for updates");
     session.finish_with(Outcome::Update {
         updated: 0,
         installed: 0,
@@ -281,12 +96,8 @@ fn discovery_taller_than_the_viewport_preserves_all_final_rows() {
         buckets_failed: 0,
     });
     let text = term.contents();
-    assert_eq!(text.matches("[1/2] Syncing buckets").count(), 1, "{text}");
-    assert_eq!(
-        text.matches("[2/2] Checking for updates").count(),
-        1,
-        "{text}"
-    );
+    assert_eq!(text.matches("Syncing buckets").count(), 1, "{text}");
+    assert_eq!(text.matches("Checking for updates").count(), 1, "{text}");
     for index in 0..10 {
         assert_eq!(
             text.matches(&format!("✔ bucket-{index} ")).count(),
@@ -294,181 +105,72 @@ fn discovery_taller_than_the_viewport_preserves_all_final_rows() {
             "{text}"
         );
     }
-    assert!(!text.contains("/?]"), "{text}");
 }
 
-/// Deferred diagnostic failures remain observable and never allow an up-to-date success summary.
+/// A failed transcript write is retained until the command finishes.
 #[test]
-fn discovery_commit_retains_reporting_errors() {
-    struct Broken;
-    impl Write for Broken {
-        /// Reject real output while letting the live diagnostic preview finish.
-        fn write(&mut self, _: &[u8]) -> io::Result<usize> {
-            Err(io::ErrorKind::BrokenPipe.into())
-        }
-        /// No buffered data remains after the rejected write.
-        fn flush(&mut self) -> io::Result<()> {
-            Ok(())
-        }
-    }
-    let (progress, term) = progress();
-    progress.inner.output.lock().unwrap().writer = Some(Box::new(Broken));
+fn live_result_retains_a_transcript_write_failure() {
+    let term = InMemoryTerm::new(20, 100);
+    let progress = Progress::with_flags(
+        {
+            let term = term.clone();
+            move || {
+                ProgressDrawTarget::term_like(Box::new(TestViewport(
+                    term.clone(),
+                    Some("fixture detail"),
+                )))
+            }
+        },
+        true,
+        false,
+        || 100,
+    )
+    .unwrap();
     let session = progress.session();
-    progress.step_unknown_total(1, "Syncing buckets");
-    progress.operation("main", "updating");
-    progress.finish_operation("main", true);
-    progress.warning("cache unavailable");
-    assert!(progress.take_output_error().is_none());
-    progress.step_unknown_total(2, "Checking for updates");
-    progress.resolve_discovery_total(2);
-    session.finish_with(Outcome::Update {
-        updated: 0,
-        installed: 0,
-        failed: 0,
-        buckets_failed: 0,
+    progress.live_finish(0, "first", Err(Some("fixture detail")));
+    progress.live_start(1, "second", "connecting");
+    progress.live_finish(1, "second", Ok(()));
+    session.finish_with(Outcome::Batch {
+        action: BatchAction::UpdateBuckets,
+        succeeded: 1,
+        failed: 1,
     });
     assert_eq!(
         progress.take_output_error().unwrap().kind(),
         io::ErrorKind::BrokenPipe
     );
-    assert!(!term.contents().contains("Everything is up to date"));
-}
-
-/// Concurrent refresh rows commit independently, in completion order, and keep each
-/// final record and diagnostic once.
-#[test]
-fn parallel_refresh_rows_commit_as_each_bucket_finishes() {
-    let (progress, term) = progress_with_size(40, 120);
-    let session = progress.session();
-    let observer = progress.refresh_batch_observer().unwrap();
-    progress.register_labels(["first", "second", "third"]);
-    for (index, name) in ["first", "second", "third"].into_iter().enumerate() {
-        observer(BucketBatchEvent::Started { index, name });
-        observer(BucketBatchEvent::Progress {
-            index,
-            name,
-            event: BucketEvent::Connecting,
-        });
-    }
-    assert_eq!(rows(&progress).install.len(), 3);
-    let success = Ok(dokan_core::BucketRecord {
-        name: "first".into(),
-        source: dokan_core::BucketSource::Git {
-            repository: "fixture".into(),
-        },
-        revision: Some("abc".into()),
-        updated_at: None,
-    });
-    observer(BucketBatchEvent::Completed {
-        index: 0,
-        name: "first",
-        result: &success,
-    });
-    // The finished bucket leaves the live region while the others keep running.
-    {
-        let rows = rows(&progress);
-        assert!(!rows.install.contains_key("first"));
-        assert!(rows.install.contains_key("second"));
-        assert!(rows.install.contains_key("third"));
-    }
-    assert!(
-        term.contents().contains("✔ first"),
-        "the first row must commit before the batch ends: {}",
-        term.contents()
-    );
-    let failed = Err(dokan_core::BucketError::Dirty {
-        name: "second".to_owned(),
-    });
-    observer(BucketBatchEvent::Completed {
-        index: 1,
-        name: "second",
-        result: &failed,
-    });
-    observer(BucketBatchEvent::Completed {
-        index: 2,
-        name: "third",
-        result: &success,
-    });
-    session.finish_with(Outcome::Batch {
-        action: BatchAction::UpdateBuckets,
-        succeeded: 2,
-        failed: 1,
-    });
-    let text = term.contents();
-    for label in ["first", "second", "third"] {
-        assert!(text.contains(label), "{text}");
-    }
-    assert_eq!(text.matches("error: second:").count(), 1, "{text}");
-    assert_eq!(
-        text.matches("Updated 2 of 3 buckets in ").count(),
-        1,
-        "{text}"
-    );
-    let first = text.find("✔ first").unwrap();
-    let failed_row = text.find("✘ second").unwrap();
-    let error = text.find("error: second:").unwrap();
-    let third_row = text.find("✔ third").unwrap();
-    assert!(
-        first < failed_row,
-        "rows commit in completion order: {text}"
-    );
-    // The failure detail stays between its own row and the next committed row.
-    assert!(failed_row < error && error < third_row, "{text}");
-    assert!(rows(&progress).install.is_empty());
-    assert!(
-        Progress::quiet()
-            .unwrap()
-            .refresh_batch_observer()
-            .is_none()
-    );
+    assert!(!term.contents().contains("Updated 1 of 2 buckets"));
 }
 
 /// A committed row keeps the time measured up to its own completion.
 #[test]
-fn refresh_rows_keep_the_time_each_bucket_finished() {
+fn live_results_keep_the_time_each_row_finished() {
     let (progress, term) = progress_with_size(40, 120);
     let session = progress.session();
-    let observer = progress.refresh_batch_observer().unwrap();
     for (index, name) in ["early", "late"].into_iter().enumerate() {
-        observer(BucketBatchEvent::Started { index, name });
+        progress.live_start(index, name, "updating");
     }
-    let success = Ok(dokan_core::BucketRecord {
-        name: "early".into(),
-        source: dokan_core::BucketSource::Git {
-            repository: "fixture".into(),
-        },
-        revision: Some("abc".into()),
-        updated_at: None,
-    });
-    observer(BucketBatchEvent::Completed {
-        index: 0,
-        name: "early",
-        result: &success,
-    });
-    // The batch keeps running after the first bucket finishes.
-    std::thread::sleep(std::time::Duration::from_millis(200));
-    observer(BucketBatchEvent::Completed {
-        index: 1,
-        name: "late",
-        result: &success,
-    });
+    rows(&progress).live[&live::LiveId::Batch(0)]
+        .bar
+        .set_elapsed(Duration::from_secs(1));
+    progress.live_finish(0, "early", Ok(()));
+    let early = term.contents();
+    let early = early.lines().find(|line| line.contains("✔ early")).unwrap();
+    rows(&progress).live[&live::LiveId::Batch(1)]
+        .bar
+        .set_elapsed(Duration::from_secs(8));
+    progress.live_finish(1, "late", Ok(()));
     session.finish_with(Outcome::Batch {
         action: BatchAction::UpdateBuckets,
         succeeded: 2,
         failed: 0,
     });
     let text = term.contents();
-    let settled_time = |name: &str| {
-        text.lines()
-            .find(|line| line.contains(name))
-            .and_then(|line| line.split_whitespace().last())
-            .unwrap_or_default()
-            .to_owned()
-    };
+    assert!(text.lines().any(|line| line == early), "{text}");
+    let late = text.lines().find(|line| line.contains("✔ late")).unwrap();
     assert_ne!(
-        settled_time("early"),
-        settled_time("late"),
-        "each row must keep its own finish time: {text}"
+        early.split_whitespace().last(),
+        late.split_whitespace().last()
     );
 }
 
@@ -477,13 +179,7 @@ fn refresh_rows_keep_the_time_each_bucket_finished() {
 fn cancelled_refresh_targets_still_commit_a_row() {
     let (progress, term) = progress_with_size(40, 120);
     let session = progress.session();
-    let observer = progress.refresh_batch_observer().unwrap();
-    let cancelled = Err(dokan_core::BucketError::Cancelled);
-    observer(BucketBatchEvent::Completed {
-        index: 0,
-        name: "queued",
-        result: &cancelled,
-    });
+    progress.live_finish(0, "queued", Err(None));
     session.finish_with(Outcome::Batch {
         action: BatchAction::UpdateBuckets,
         succeeded: 0,
@@ -695,9 +391,9 @@ fn bucket_clone_rows_track_phases_and_commit_one_line() {
     let text = term.contents();
     let mut previous = 0;
     for heading in [
-        "[1/4] Connecting to bucket",
-        "[2/4] Cloning bucket",
-        "[3/4] Checking out bucket",
+        ":: Connecting to bucket",
+        ":: Cloning bucket",
+        ":: Checking out bucket",
     ] {
         let offset = text[previous..]
             .find(heading)
@@ -727,7 +423,7 @@ fn connection_wait_is_visible_before_transfer_callbacks() {
     let observe = progress.bucket_observer("main").unwrap();
     observe(BucketEvent::Connecting);
     let text = term.contents();
-    assert!(text.contains("[1/4] Connecting to bucket"), "{text}");
+    assert!(text.contains(":: Connecting to bucket"), "{text}");
     assert!(!text.contains("Cloning bucket"), "{text}");
     assert!(!text.contains('%'), "{text}");
     assert!(
@@ -758,7 +454,7 @@ fn bucket_spinner_stays_visible_across_phase_and_logging_handoffs() {
                 bytes: 4096,
             },
             "receiving 1/5",
-            "[2/4] Cloning bucket",
+            ":: Cloning bucket",
         ),
         (
             BucketEvent::Indexing {
@@ -766,7 +462,7 @@ fn bucket_spinner_stays_visible_across_phase_and_logging_handoffs() {
                 total: 5,
             },
             "indexing 2/5",
-            "[2/4] Cloning bucket",
+            ":: Cloning bucket",
         ),
         (
             BucketEvent::Deltas {
@@ -774,7 +470,7 @@ fn bucket_spinner_stays_visible_across_phase_and_logging_handoffs() {
                 total: 3,
             },
             "deltas 1/3",
-            "[2/4] Cloning bucket",
+            ":: Cloning bucket",
         ),
         (
             BucketEvent::Checkout {
@@ -782,7 +478,7 @@ fn bucket_spinner_stays_visible_across_phase_and_logging_handoffs() {
                 total: 7,
             },
             "checkout 0/7",
-            "[3/4] Checking out bucket",
+            ":: Checking out bucket",
         ),
     ] {
         observe(event);
@@ -846,13 +542,13 @@ struct TerminalWriter(InMemoryTerm);
 
 /// Limit indicatif's live viewport while retaining a larger virtual history for assertions.
 #[derive(Debug)]
-struct ShortViewport(InMemoryTerm);
-impl TermLike for ShortViewport {
+struct TestViewport(InMemoryTerm, Option<&'static str>);
+impl TermLike for TestViewport {
     /// Keep the backing terminal's width.
     fn width(&self) -> u16 {
         self.0.width()
     }
-    /// Force the pending discovery group to exceed the visible region.
+    /// Clip live rows while retaining enough backing storage to inspect history.
     fn height(&self) -> u16 {
         3
     }
@@ -878,6 +574,9 @@ impl TermLike for ShortViewport {
     }
     /// Record native terminal drawing in the backing history.
     fn write_str(&self, text: &str) -> io::Result<()> {
+        if self.1.is_some_and(|marker| text.contains(marker)) {
+            return Err(io::ErrorKind::BrokenPipe.into());
+        }
         self.0.write_str(text)
     }
     /// Clear transient drawing without deleting older terminal history.
@@ -938,7 +637,8 @@ fn per_package_output_stays_ordered_and_is_not_replayed() {
             running: true,
         });
         assert!(
-            rows(&progress).install[name]
+            rows(&progress).live[&live::LiveId::Named(name.to_owned())]
+                .bar
                 .message()
                 .contains("pre_uninstall")
         );
@@ -947,7 +647,12 @@ fn per_package_output_stays_ordered_and_is_not_replayed() {
             phase: dokan_core::HookPhase::PreUninstall,
             running: false,
         });
-        assert!(rows(&progress).install[name].message().contains("removing"));
+        assert!(
+            rows(&progress).live[&live::LiveId::Named(name.to_owned())]
+                .bar
+                .message()
+                .contains("removing")
+        );
         let mut output = dokan_core::ProcessOutput::default();
         output.stdout.tail = format!("{name} stdout\n").into_bytes();
         output.stdout.bytes_read = output.stdout.tail.len() as u64;
@@ -1170,7 +875,7 @@ fn active_checkout_reuses_elapsed_space_with_fixed_gauge_start() {
         "extras",
         "",
         Some("2.55 MiB"),
-        Some(Instant::now()),
+        Some(Duration::ZERO),
     );
     for (count, expected_width) in [(0, 28), (539, 27), (2643, 26)] {
         observe(BucketEvent::Checkout {
@@ -1356,7 +1061,7 @@ fn installation_errors_keep_source_context_without_repeating_bare_names() {
 fn preflight_install_failure_has_a_progress_row() {
     let (progress, term) = progress();
     let session = progress.session();
-    progress.step(1, 1, "Preparing packages");
+    progress.heading("Preparing packages");
     progress.register_suggestion("bat", "feature: helper");
     progress.failed_install("bat", "error: bat: 'bat' is already installed");
     session.finish_with(Outcome::Install {
@@ -1366,7 +1071,7 @@ fn preflight_install_failure_has_a_progress_row() {
     });
 
     let text = term.contents();
-    let preparing = text.find("[1/1] Preparing packages").unwrap();
+    let preparing = text.find(":: Preparing packages").unwrap();
     let row = text.find("✘ bat").unwrap();
     let detail = text.find("error: bat: 'bat' is already installed").unwrap();
     assert!(preparing < row && row < detail, "{text}");
@@ -1719,9 +1424,9 @@ fn cached_packages_commit_early_and_install_rows_align() {
     );
     let mut previous = 0;
     for marker in [
-        "[2/3] Fetching packages",
+        ":: Fetching packages",
         "cached 2",
-        "[3/3] Installing packages",
+        ":: Installing packages",
         "Installed 1 of 2 packages in ",
     ] {
         let position = text[previous..]
@@ -1745,7 +1450,9 @@ fn install_failure_without_reason_never_commits_a_success_mark() {
     });
     progress.phase_observer().unwrap()(InstallPhase::Installing);
     packages(InstallPackageEvent::Installing { name: "broken" });
-    let bar = rows(&progress).install["broken"].clone();
+    let bar = rows(&progress).live[&live::LiveId::Named("broken".to_owned())]
+        .bar
+        .clone();
     packages(InstallPackageEvent::Failed {
         name: "broken",
         reason: None,

@@ -100,19 +100,16 @@ pub(crate) fn update(
             .await??;
             let repository = refreshed.repository;
             let refreshes = refreshed.results;
-            let steps = refreshed.steps;
             let refresh_cancelled = refreshed.cancelled;
             // Cancellation stops before update discovery or package work starts.
             if refresh_cancelled || cancel.is_cancelled() {
-                progress.resolve_discovery_total(steps);
                 return Ok::<_, CliError>((None, refreshes, refresh_cancelled));
             }
-            let discovery_steps = steps + 1;
             let mut installer = PortableInstaller::new(options)?;
             installer.set_download_observer(progress.observer());
-            installer.set_phase_observer(progress.phase_observer_after(discovery_steps));
+            installer.set_phase_observer(progress.phase_observer());
             installer.set_package_observer(progress.package_observer());
-            progress.step_unknown_total(discovery_steps, "Checking for updates");
+            progress.heading("Checking for updates");
             let report = match installer
                 .update_requests(
                     &root,
@@ -129,12 +126,10 @@ pub(crate) fn update(
                 Ok(report) => report,
                 // Cancellation during discovery still summarizes the buckets it finished.
                 Err(dokan_core::InstallError::Cancelled) => {
-                    progress.resolve_discovery_total(discovery_steps);
                     return Ok::<_, CliError>((None, refreshes, true));
                 }
                 Err(error) => return Err(error.into()),
             };
-            progress.resolve_discovery_total(discovery_steps);
             Ok((Some(report), refreshes, refresh_cancelled))
         }
         .await;

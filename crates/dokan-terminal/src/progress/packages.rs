@@ -180,7 +180,7 @@ impl Progress {
                             &row.label,
                             &row.version,
                             Some(&size),
-                            row.started,
+                            row.started.map(|started| started.elapsed()),
                         );
                         self.commit_fetch(&mut rows, &key, line);
                     } else if row.artifacts.values().all(|(_, _, done)| *done) {
@@ -267,8 +267,9 @@ impl Progress {
                 version,
             } => {
                 let key = sanitize(name);
-                self.start_operation(
+                self.live_start_locked(
                     &mut rows,
+                    super::live::LiveId::Named(key.clone()),
                     &key,
                     &format!("{} -> {}", sanitize(previous), sanitize(version)),
                     "updating",
@@ -323,7 +324,13 @@ impl Progress {
                     .get(&key)
                     .map(|row| row.version.clone())
                     .unwrap_or_default();
-                self.start_operation(&mut rows, &key, &version, "installing");
+                self.live_start_locked(
+                    &mut rows,
+                    super::live::LiveId::Named(key.clone()),
+                    &key,
+                    &version,
+                    "installing",
+                );
                 rows.active_package = Some(key);
             }
             InstallPackageEvent::Hook {
@@ -344,7 +351,7 @@ impl Progress {
                 } else {
                     "installing"
                 };
-                self.update_operation(&rows, &key, status);
+                self.live_update_locked(&rows, &super::live::LiveId::Named(key), status, None);
             }
             InstallPackageEvent::Report { manifest, result } => {
                 if !rows.reported.insert(manifest.to_owned()) && rows.active_package.is_none() {
@@ -372,7 +379,13 @@ impl Progress {
             }
             InstallPackageEvent::Removing { name } => {
                 let key = sanitize(name);
-                self.start_operation(&mut rows, &key, "", "removing");
+                self.live_start_locked(
+                    &mut rows,
+                    super::live::LiveId::Named(key.clone()),
+                    &key,
+                    "",
+                    "removing",
+                );
                 rows.active_package = Some(key);
             }
             InstallPackageEvent::RemovalReport { name, result } => {
@@ -414,30 +427,33 @@ impl Progress {
         if rows.active_package.as_deref() == Some(key) {
             rows.active_package = None;
         }
-        let palette = self.inner.palette;
-        let max_label = rows.max_label;
-        if let Some(bar) = rows.install.remove(key) {
-            let version = rows.operation_versions.remove(key).unwrap_or_default();
-            let line = match outcome {
-                Err(reason) => failure_line(palette, self.layout(max_label), key, &version, reason),
-                Ok(()) => success_line(
-                    palette,
-                    self.layout(max_label),
-                    key,
-                    &version,
-                    None,
-                    Some(Instant::now() - bar.elapsed()),
-                ),
-            };
-            bar.disable_steady_tick();
-            bar.set_style(self.inner.committed_style.clone());
-            if let Some(discovery) = &mut rows.discovery {
-                discovery.result(bar, line);
-            } else {
-                bar.finish_with_message(line);
-                rows.finished.push(bar);
-            }
-        }
+        let Some(row) = rows
+            .live
+            .remove(&super::live::LiveId::Named(key.to_owned()))
+        else {
+            return;
+        };
+        let line = match outcome {
+            Err(reason) => failure_line(
+                self.inner.palette,
+                self.layout(rows.max_label),
+                &row.label,
+                &row.version,
+                reason,
+            ),
+            Ok(()) => success_line(
+                self.inner.palette,
+                self.layout(rows.max_label),
+                &row.label,
+                &row.version,
+                None,
+                Some(row.bar.elapsed()),
+            ),
+        };
+        row.bar.disable_steady_tick();
+        row.bar.set_style(self.inner.committed_style.clone());
+        row.bar.finish_with_message(line);
+        rows.finished.push(row.bar);
     }
 }
 

@@ -33,10 +33,6 @@ pub(super) struct Output {
 }
 
 impl Output {
-    /// Retain redraw errors while removing the editable group before its final transcript is written.
-    pub(super) fn clear_live(&mut self, multi: &MultiProgress) {
-        self.record(multi.clear());
-    }
     /// Keep persistent messages inside the same display owner as progress rows.
     pub fn line(&mut self, multi: &MultiProgress, message: &str) {
         if self.error.is_none() {
@@ -102,7 +98,7 @@ impl Output {
     }
 }
 
-/// Render an editable diagnostic with the same wrapping and styles as its final output.
+/// Render a diagnostic for a multi-line transcript record.
 pub(super) fn render_detail(text: &str, style: BlockStyle, columns: usize) -> String {
     let wrapped = wrap_block(text.as_bytes(), columns);
     let mut bytes = Vec::new();

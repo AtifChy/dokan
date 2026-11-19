@@ -282,10 +282,8 @@ Source refresh shows Syncing buckets when managed Git buckets are selected and
 adds Updating search index only when a cache needs reconciliation. A transient
 row identifies the bucket being indexed. Package updates then show Checking for
 updates, followed by Preparing, Fetching and Installing only when packages need
-work. Step numbers and totals count the phases actually reached, including the
-optional indexing phase. Local-only index maintenance ends with Source refresh
-finished. Discovery headings remain editable until the total is known. Final terminal history
-contains each heading, result and diagnostic once, with no remaining `?` totals.
+work. These headings use `::` and stay in scrollback as written. Local-only
+index maintenance ends with Source refresh finished.
 Bucket synchronization uses one live row per bucket, with gauges for Git phases
 that report object or file totals. Gauges reset for receiving, indexing, delta
 resolution and checkout. Connection, preparation, validation and unknown totals
@@ -362,7 +360,7 @@ refresh failures are counted separately from packages, so
 package. Indexing stops between buckets; a scan already in progress finishes
 before cancellation is observed.
 
-Completion calls `finish_with_message` on the original ProgressBar. Finished
+For installs and bucket clones, completion calls `finish_with_message` on the original ProgressBar. Finished
 handles remain owned while concurrent downloads or diagnostic redraws continue,
 as required by indicatif's MultiProgress lifecycle. At the next phase or command
 cleanup, the native drawing remains in terminal history before those handles are
@@ -370,7 +368,8 @@ released. Successful rows show a check mark, while failed/cancelled rows show a
 cross and an optional short reason. Installation failures retain the cross even
 when no short reason is available. Cache-only rows commit with a cached label
 at the installing boundary. Failed commands show an action-specific failure
-summary, with counts when available.
+summary, with counts when available. Bucket refresh instead removes each live row
+and prints its result and any failure detail directly above the remaining live rows.
 
 Progress uses stderr and works with `RUST_LOG` unset or off. Redirecting either
 stdout or stderr selects the existing plain reporting path, including helper

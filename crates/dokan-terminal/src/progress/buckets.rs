@@ -25,46 +25,6 @@ pub(super) struct BucketRow {
 }
 
 impl Progress {
-    /// Git phase totals describe their own work, with spinners for unmeasured phases.
-    pub(super) fn refresh_operation(&self, name: &str, event: BucketEvent) {
-        let (worked, total, status) = match event {
-            BucketEvent::Connecting => (0, 0, "connecting".to_owned()),
-            BucketEvent::Receiving {
-                received, total, ..
-            } => (
-                received,
-                total,
-                if total > 0 {
-                    format!("receiving {received}/{total}")
-                } else {
-                    format!("receiving {received}")
-                },
-            ),
-            BucketEvent::Indexing { indexed, total } => {
-                (indexed, total, format!("indexing {indexed}/{total}"))
-            }
-            BucketEvent::Deltas { resolved, total } => {
-                (resolved, total, format!("deltas {resolved}/{total}"))
-            }
-            BucketEvent::Checkout { completed, total } => {
-                (completed, total, format!("checkout {completed}/{total}"))
-            }
-            BucketEvent::Validating { entries, .. } => {
-                (entries, 0, format!("checking {entries} entries"))
-            }
-        };
-        let rows = self
-            .inner
-            .rows
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        self.update_operation_gauge(
-            &rows,
-            &sanitize(name),
-            &status,
-            (total > 0).then_some((worked as u64, total as u64)),
-        );
-    }
     /// Keep clone stages on one live row and attach checkout below its heading.
     pub(super) fn on_bucket(&self, name: &str, event: BucketEvent) {
         let (worked, total, text, bytes, phase) = match event {
@@ -111,7 +71,7 @@ impl Progress {
             ),
         };
         // Heading choices and row rotation happen under the rows lock, while the
-        // heading itself prints after it drops, since step() takes the same lock.
+        // heading itself prints after it drops, since heading() takes the same lock.
         let heading = {
             let mut rows = self
                 .inner
@@ -123,7 +83,7 @@ impl Progress {
             match row.as_mut() {
                 Some(existing) if phase == BucketPhase::Checkout && !existing.checkout_step => {
                     existing.checkout_step = true;
-                    heading = Some((3, 4, "Checking out bucket"));
+                    heading = Some("Checking out bucket");
                     // Like install's fetch section, commit the transfer row so its
                     // ✔ line stays under the clone step. The checkout row starts
                     // detached and joins the multi after this event's heading
@@ -147,7 +107,7 @@ impl Progress {
                         name,
                         "",
                         Some(&size_text(finished.bytes)),
-                        Some(finished.started),
+                        Some(finished.started.elapsed()),
                     );
                     finished.bar.disable_steady_tick();
                     finished.bar.set_style(self.inner.committed_style.clone());
@@ -159,19 +119,19 @@ impl Progress {
                         && phase != BucketPhase::Connecting =>
                 {
                     existing.phase = phase;
-                    heading = Some((2, 4, "Cloning bucket"));
+                    heading = Some("Cloning bucket");
                 }
                 Some(existing) if phase > existing.phase => {
                     // Keep the same ticking handle through all transfer stages.
                     existing.phase = phase;
                 }
                 None => {
-                    let (index, label) = match phase {
-                        BucketPhase::Connecting => (1, "Connecting to bucket"),
-                        BucketPhase::Checkout => (3, "Checking out bucket"),
-                        _ => (2, "Cloning bucket"),
+                    let label = match phase {
+                        BucketPhase::Connecting => "Connecting to bucket",
+                        BucketPhase::Checkout => "Checking out bucket",
+                        _ => "Cloning bucket",
                     };
-                    heading = Some((index, 4, label));
+                    heading = Some(label);
                     row = Some(BucketRow {
                         bar: self.new_bar(),
                         attached: true,
@@ -210,8 +170,8 @@ impl Progress {
                 .insert(name.to_owned(), row.expect("row exists"));
             heading
         };
-        if let Some((index, step_total, label)) = heading {
-            self.step(index, step_total, label);
+        if let Some(label) = heading {
+            self.heading(label);
             let mut rows = self
                 .inner
                 .rows

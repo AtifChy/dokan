@@ -2,12 +2,13 @@
 
 use std::sync::{
     Arc,
-    atomic::{AtomicBool, AtomicUsize, Ordering},
+    atomic::{AtomicBool, Ordering},
 };
 
 use dokan_core::{
-    BucketError, BucketRecord, BucketSource, BucketStore, BucketUpdateOptions, CancellationToken,
-    CatalogCacheStats, CatalogLimits, LocalRepository, SearchCacheEvent, SearchCacheObserver,
+    BucketBatchEvent, BucketBatchObserver, BucketError, BucketEvent, BucketRecord, BucketSource,
+    BucketStore, BucketUpdateOptions, CancellationToken, CatalogCacheStats, CatalogLimits,
+    LocalRepository, SearchCacheEvent, SearchCacheObserver,
 };
 
 use crate::progress::Progress;
@@ -48,7 +49,7 @@ impl SourceResult {
 pub(super) struct SourceRefresh {
     pub repository: LocalRepository,
     pub results: Vec<SourceResult>,
-    pub steps: usize,
+    pub index_started: bool,
     pub cancelled: bool,
 }
 
@@ -74,9 +75,8 @@ pub(super) fn refresh(
             .map(|record| record.name.clone())
             .collect(),
     };
-    let steps = Arc::new(AtomicUsize::new(usize::from(!names.is_empty())));
     if !names.is_empty() {
-        progress.step_unknown_total(1, "Syncing buckets");
+        progress.heading("Syncing buckets");
     }
     progress.register_labels(names.iter().map(String::as_str));
     let mut refreshed = store
@@ -84,7 +84,7 @@ pub(super) fn refresh(
             &names,
             BucketUpdateOptions::default(),
             cancel,
-            progress.refresh_batch_observer(),
+            sync_observer(progress),
         )?
         .into_iter();
     let mut results = Vec::new();
@@ -137,25 +137,24 @@ pub(super) fn refresh(
         return Ok(SourceRefresh {
             repository,
             results,
-            steps: steps.load(Ordering::SeqCst),
+            index_started: false,
             cancelled: true,
         });
     }
 
     let started = Arc::new(AtomicBool::new(false));
     let observer: SearchCacheObserver = {
-        let (steps, progress) = (steps.clone(), progress.clone());
+        let started = started.clone();
+        let progress = progress.clone();
         Arc::new(move |event: SearchCacheEvent<'_>| match event {
             SearchCacheEvent::Started { bucket } => {
                 if !started.swap(true, Ordering::SeqCst) {
-                    progress.step_unknown_total(
-                        steps.fetch_add(1, Ordering::SeqCst) + 1,
-                        "Updating search index",
-                    );
+                    progress.heading("Updating search index");
                 }
-                progress.operation(bucket, "indexing");
+                // Indexing is sequential and starts after all sync rows have settled.
+                progress.live_start_named("search-index", bucket, "", "indexing");
             }
-            SearchCacheEvent::Completed { bucket, .. } => progress.discard_operation(bucket),
+            SearchCacheEvent::Completed { .. } => progress.live_remove_named("search-index"),
         })
     };
     for outcome in &mut results {
@@ -188,7 +187,65 @@ pub(super) fn refresh(
     Ok(SourceRefresh {
         repository,
         results,
-        steps: steps.load(Ordering::SeqCst),
+        index_started: started.load(Ordering::SeqCst),
         cancelled: cancel.is_cancelled(),
     })
+}
+
+/// Translate core bucket observations into live rows and one transcript record per result.
+fn sync_observer(progress: &Progress) -> Option<BucketBatchObserver> {
+    progress.enabled().then(|| {
+        let progress = progress.clone();
+        Arc::new(move |event: BucketBatchEvent<'_>| match event {
+            BucketBatchEvent::Started { index, name } => {
+                progress.live_start(index, name, "connecting");
+            }
+            BucketBatchEvent::Progress { index, event, .. } => match event {
+                BucketEvent::Connecting => progress.live_update(index, "connecting", None),
+                BucketEvent::Validating { entries, .. } => {
+                    progress.live_update(index, &format!("checking {entries} entries"), None);
+                }
+                BucketEvent::Receiving {
+                    received, total, ..
+                } => {
+                    sync_count(&progress, index, "receiving", received, total);
+                }
+                BucketEvent::Indexing { indexed, total } => {
+                    sync_count(&progress, index, "indexing", indexed, total);
+                }
+                BucketEvent::Deltas { resolved, total } => {
+                    sync_count(&progress, index, "deltas", resolved, total);
+                }
+                BucketEvent::Checkout { completed, total } => {
+                    sync_count(&progress, index, "checkout", completed, total);
+                }
+            },
+            BucketBatchEvent::Completed {
+                index,
+                name,
+                result,
+            } => match result {
+                Ok(_) => progress.live_finish(index, name, Ok(())),
+                // The command reports cancellation once for the whole batch.
+                Err(BucketError::Cancelled) => progress.live_finish(index, name, Err(None)),
+                Err(error) => {
+                    let detail = format!("error: {name}: {error}");
+                    progress.live_finish(index, name, Err(Some(&detail)));
+                }
+            },
+        }) as BucketBatchObserver
+    })
+}
+
+/// Show a gauge only when Git has supplied a total for this phase.
+fn sync_count(progress: &Progress, id: usize, phase: &str, current: usize, total: usize) {
+    if total > 0 {
+        progress.live_update(
+            id,
+            &format!("{phase} {current}/{total}"),
+            Some((current as u64, total as u64)),
+        );
+    } else {
+        progress.live_update(id, &format!("{phase} {current}"), None);
+    }
 }
