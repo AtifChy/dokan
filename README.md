@@ -21,7 +21,7 @@ For automation, or to pin a version, download and run the script file so failure
 return real exit codes:
 
 ```powershell
-.\install.ps1 -Version 0.1.0
+.\install.ps1 -Version 0.0.1
 ```
 
 The installer downloads the archive, verifies `SHA256SUMS`, and places both
