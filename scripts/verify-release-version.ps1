@@ -1,0 +1,53 @@
+[CmdletBinding()]
+param([string]$Tag)
+
+# Fail a release before building when the tag, version and git state disagree.
+$ErrorActionPreference = 'Stop'
+$repo = Split-Path -Parent $PSScriptRoot
+
+function Fail {
+    param([string]$Message)
+    [Console]::Error.WriteLine("error: $Message")
+    exit 1
+}
+
+Push-Location $repo
+try {
+    if ([string]::IsNullOrWhiteSpace($Tag)) {
+        $Tag = $env:GITHUB_REF_NAME
+    }
+    if ([string]::IsNullOrWhiteSpace($Tag)) {
+        $Tag = (& git describe --tags --exact-match 2>$null)
+    }
+    if ([string]::IsNullOrWhiteSpace($Tag)) {
+        Fail 'no release tag was supplied and HEAD is not tagged'
+    }
+    if ($Tag -notmatch '^v\d+\.\d+\.\d+$') {
+        Fail "tag '$Tag' must look like vX.Y.Z"
+    }
+    $version = $Tag.Substring(1)
+
+    $kind = (& git cat-file -t $Tag 2>$null)
+    if ($kind -ne 'tag') {
+        Fail "tag '$Tag' must be annotated"
+    }
+
+    $dirty = (& git status --porcelain)
+    if (-not [string]::IsNullOrWhiteSpace(($dirty -join ''))) {
+        Fail 'the working tree is not clean'
+    }
+
+    $metadata = (& cargo metadata --no-deps --format-version 1) | ConvertFrom-Json
+    $workspace = @($metadata.packages | Where-Object { $_.name -eq 'dokan-cli' })
+    if ($workspace.Count -ne 1) {
+        Fail 'could not read the dokan-cli workspace package'
+    }
+    if ([string]$workspace[0].version -ne $version) {
+        Fail "tag $Tag does not match workspace version $($workspace[0].version)"
+    }
+
+    [Console]::Out.WriteLine("Releasing dokan $version from $Tag")
+}
+finally {
+    Pop-Location
+}

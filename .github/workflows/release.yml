@@ -1,0 +1,67 @@
+name: release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - name: Check out the tagged revision
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Install the minimum supported toolchain
+        shell: pwsh
+        run: rustup toolchain install 1.93.0 --profile minimal --component clippy
+
+      - name: Verify the release version
+        shell: pwsh
+        run: ./scripts/verify-release-version.ps1
+
+      - name: Check formatting, lints and tests
+        run: |
+          cargo fmt --all --check
+          cargo +1.93.0 clippy --workspace --all-targets --locked -- -D warnings
+          cargo +1.93.0 test --workspace --locked
+
+      - name: Test the bootstrap installer
+        shell: pwsh
+        run: ./scripts/test-install.ps1
+
+      - name: Build release binaries
+        run: cargo +1.93.0 build --workspace --release --locked
+
+      - name: Package release assets
+        shell: pwsh
+        run: ./scripts/package-release.ps1
+
+      - name: Smoke-test the packaged archive
+        shell: pwsh
+        run: |
+          $version = $env:GITHUB_REF_NAME.TrimStart('v')
+          $root = Join-Path $env:RUNNER_TEMP 'dokan-smoke'
+          $installer = Join-Path $env:GITHUB_WORKSPACE 'install.ps1'
+          & pwsh -NoProfile -File $installer -Version $version -Root $root -BaseUrl (Resolve-Path dist) -NoPath
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & (Join-Path $root 'bin/dokan.exe') --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Publish the GitHub release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ./scripts/publish-release.ps1
