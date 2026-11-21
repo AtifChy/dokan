@@ -29,6 +29,8 @@ pwsh -NoProfile -File scripts/test-install.ps1
 
 The installer checks run offline against local release assets. Release assets are
 built by `scripts/package-release.ps1` and published only by the `v*` tag workflow.
+Bump the workspace version with `pwsh -NoProfile -File scripts/bump-version.ps1 X.Y.Z`,
+which refreshes `Cargo.lock` and the version examples, then prints the tag steps.
 
 The current checkout has 516 passing tests on Windows (2026-10-28), including
 local sources, dependency graphs, digests, download filenames, verification
