@@ -1,0 +1,180 @@
+[CmdletBinding()]
+param()
+
+# Offline checks for install.ps1 using local release assets as the download source.
+$ErrorActionPreference = 'Stop'
+$repo = Split-Path -Parent $PSScriptRoot
+$installer = Join-Path $repo 'install.ps1'
+$work = Join-Path ([IO.Path]::GetTempPath()) ('dokan-install-test-' + [guid]::NewGuid().ToString('N'))
+
+function Assert {
+    param([bool]$Condition, [string]$Message)
+    if (-not $Condition) {
+        throw "assertion failed: $Message"
+    }
+}
+
+function New-ByteFile {
+    param([string]$Path)
+    $payload = New-Object byte[] 514
+    $payload[0] = 0x4D
+    $payload[1] = 0x5A
+    [IO.File]::WriteAllBytes($Path, $payload)
+}
+
+function Write-Utf8File {
+    param([string]$Path, [string]$Value)
+    $encoding = New-Object System.Text.UTF8Encoding($false)
+    [IO.File]::WriteAllText($Path, $Value, $encoding)
+}
+
+function New-FakeRelease {
+    param(
+        [string]$Directory,
+        [string]$Version,
+        [switch]$CorruptChecksum,
+        [switch]$ZipSlip
+    )
+    New-Item -ItemType Directory -Path $Directory -Force | Out-Null
+    $content = Join-Path $Directory "content-$Version"
+    New-Item -ItemType Directory -Path $content -Force | Out-Null
+    New-ByteFile (Join-Path $content 'dokan.exe')
+    New-ByteFile (Join-Path $content 'dokan-shim.exe')
+    Write-Utf8File (Join-Path $content 'LICENSE') 'MIT'
+    $build = [ordered]@{
+        version = $Version
+        tag     = "v$Version"
+        target  = 'x86_64-pc-windows-msvc'
+        commit  = 'test'
+    }
+    Write-Utf8File (Join-Path $content 'build.json') ($build | ConvertTo-Json)
+
+    $zip = Join-Path $Directory "dokan-$Version-x86_64-pc-windows-msvc.zip"
+    if (Test-Path -LiteralPath $zip) {
+        Remove-Item -LiteralPath $zip -Force
+    }
+    Compress-Archive -Path (Join-Path $content '*') -DestinationPath $zip
+
+    if ($ZipSlip) {
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        $archive = [IO.Compression.ZipFile]::Open($zip, 'Update')
+        try {
+            $entry = $archive.CreateEntry('../evil.txt')
+            $writer = New-Object System.IO.StreamWriter($entry.Open())
+            try { $writer.Write('escaped') } finally { $writer.Dispose() }
+        }
+        finally {
+            $archive.Dispose()
+        }
+    }
+
+    $hash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($CorruptChecksum) {
+        $hash = '0' * 64
+    }
+    Write-Utf8File (Join-Path $Directory 'SHA256SUMS') "$hash  $(Split-Path -Leaf $zip)`n"
+}
+
+$engine = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+if (-not (Test-Path -LiteralPath $engine -PathType Leaf)) {
+    $engine = (Get-Command pwsh -ErrorAction Stop).Source
+}
+
+function Invoke-Installer {
+    param([string[]]$Arguments)
+    $merged = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $installer) + $Arguments
+    $output = & $engine @merged 2>&1 | Out-String
+    return [pscustomobject]@{
+        Code   = $LASTEXITCODE
+        Output = $output
+    }
+}
+
+$originalUserPath = [Environment]::GetEnvironmentVariable('Path', 'User')
+
+try {
+    New-Item -ItemType Directory -Path $work -Force | Out-Null
+
+    $release010 = Join-Path $work 'release-0.1.0'
+    $release020 = Join-Path $work 'release-0.2.0'
+    $releaseBad = Join-Path $work 'release-bad-checksum'
+    $releaseSlip = Join-Path $work 'release-zip-slip'
+    New-FakeRelease $release010 '0.1.0'
+    New-FakeRelease $release020 '0.2.0'
+    New-FakeRelease $releaseBad '0.1.0' -CorruptChecksum
+    New-FakeRelease $releaseSlip '0.1.0' -ZipSlip
+
+    $root = Join-Path $work 'root'
+    $bin = Join-Path $root 'bin'
+
+    [Console]::Out.WriteLine('fresh install')
+    $result = Invoke-Installer @('-Version', '0.1.0', '-Root', $root, '-BaseUrl', $release010, '-NoPath')
+    Assert ($result.Code -eq 0) "fresh install exited $($result.Code): $($result.Output)"
+    Assert (Test-Path -LiteralPath (Join-Path $bin 'dokan.exe')) 'dokan.exe was not installed'
+    Assert (Test-Path -LiteralPath (Join-Path $bin 'dokan-shim.exe')) 'dokan-shim.exe was not installed'
+    Assert (Test-Path -LiteralPath (Join-Path $bin 'installed.json')) 'installed.json was not written'
+    $marker = Get-Content -LiteralPath (Join-Path $bin 'installed.json') -Raw | ConvertFrom-Json
+    Assert ($marker.version -eq '0.1.0') 'marker version is wrong'
+    Assert ($marker.source -eq 'github-release') 'marker source is wrong'
+    $installedHash = (Get-FileHash -LiteralPath (Join-Path $bin 'dokan.exe') -Algorithm SHA256).Hash
+
+    [Console]::Out.WriteLine('idempotent reinstall')
+    $result = Invoke-Installer @('-Version', '0.1.0', '-Root', $root, '-BaseUrl', $release010, '-NoPath')
+    Assert ($result.Code -eq 0) "reinstall exited $($result.Code): $($result.Output)"
+    Assert ($result.Output -match 'already installed') 'reinstall did not report the existing version'
+    Assert ((Get-FileHash -LiteralPath (Join-Path $bin 'dokan.exe') -Algorithm SHA256).Hash -eq $installedHash) 'reinstall changed dokan.exe'
+
+    [Console]::Out.WriteLine('checksum mismatch is rejected')
+    $badRoot = Join-Path $work 'root-bad'
+    $result = Invoke-Installer @('-Version', '0.1.0', '-Root', $badRoot, '-BaseUrl', $releaseBad, '-NoPath')
+    Assert ($result.Code -eq 3) "checksum mismatch exited $($result.Code): $($result.Output)"
+    Assert (-not (Test-Path -LiteralPath (Join-Path $badRoot 'bin'))) 'checksum failure created bin'
+
+    [Console]::Out.WriteLine('zip slip is rejected')
+    $slipRoot = Join-Path $work 'root-slip'
+    $result = Invoke-Installer @('-Version', '0.1.0', '-Root', $slipRoot, '-BaseUrl', $releaseSlip, '-NoPath')
+    Assert ($result.Code -eq 3) "zip slip exited $($result.Code): $($result.Output)"
+    Assert (-not (Test-Path -LiteralPath (Join-Path $slipRoot 'evil.txt'))) 'zip slip wrote outside the staging directory'
+
+    [Console]::Out.WriteLine('unmanaged bin is refused')
+    $unmanagedRoot = Join-Path $work 'root-unmanaged'
+    $unmanagedBin = Join-Path $unmanagedRoot 'bin'
+    New-Item -ItemType Directory -Path $unmanagedBin -Force | Out-Null
+    Write-Utf8File (Join-Path $unmanagedBin 'stray.txt') 'keep me'
+    $result = Invoke-Installer @('-Version', '0.1.0', '-Root', $unmanagedRoot, '-BaseUrl', $release010, '-NoPath')
+    Assert ($result.Code -eq 4) "unmanaged bin exited $($result.Code): $($result.Output)"
+    Assert (Test-Path -LiteralPath (Join-Path $unmanagedBin 'stray.txt')) 'unmanaged file was removed'
+
+    [Console]::Out.WriteLine('force replaces unmanaged bin')
+    $result = Invoke-Installer @('-Version', '0.1.0', '-Root', $unmanagedRoot, '-BaseUrl', $release010, '-NoPath', '-Force')
+    Assert ($result.Code -eq 0) "forced install exited $($result.Code): $($result.Output)"
+    Assert (Test-Path -LiteralPath (Join-Path $unmanagedBin 'dokan.exe')) 'forced install did not place dokan.exe'
+
+    [Console]::Out.WriteLine('downgrade needs force')
+    $upgradeRoot = Join-Path $work 'root-upgrade'
+    $result = Invoke-Installer @('-Version', '0.2.0', '-Root', $upgradeRoot, '-BaseUrl', $release020, '-NoPath')
+    Assert ($result.Code -eq 0) "0.2.0 install exited $($result.Code): $($result.Output)"
+    $result = Invoke-Installer @('-Version', '0.1.0', '-Root', $upgradeRoot, '-BaseUrl', $release010, '-NoPath')
+    Assert ($result.Code -eq 1) "downgrade exited $($result.Code): $($result.Output)"
+    $result = Invoke-Installer @('-Version', '0.1.0', '-Root', $upgradeRoot, '-BaseUrl', $release010, '-NoPath', '-Force')
+    Assert ($result.Code -eq 0) "forced downgrade exited $($result.Code): $($result.Output)"
+    $marker = Get-Content -LiteralPath (Join-Path $upgradeRoot 'bin/installed.json') -Raw | ConvertFrom-Json
+    Assert ($marker.version -eq '0.1.0') 'forced downgrade did not record 0.1.0'
+
+    [Console]::Out.WriteLine('uninstall keeps package data')
+    New-Item -ItemType Directory -Path (Join-Path $root 'apps/demo') -Force | Out-Null
+    $result = Invoke-Installer @('-Root', $root, '-Uninstall')
+    Assert ($result.Code -eq 0) "uninstall exited $($result.Code): $($result.Output)"
+    Assert (-not (Test-Path -LiteralPath (Join-Path $bin 'dokan.exe'))) 'uninstall left dokan.exe'
+    Assert (-not (Test-Path -LiteralPath (Join-Path $bin 'dokan-shim.exe'))) 'uninstall left dokan-shim.exe'
+    Assert (-not (Test-Path -LiteralPath (Join-Path $bin 'installed.json'))) 'uninstall left installed.json'
+    Assert (Test-Path -LiteralPath (Join-Path $root 'apps/demo')) 'uninstall removed package data'
+
+    $finalUserPath = [Environment]::GetEnvironmentVariable('Path', 'User')
+    Assert ($finalUserPath -eq $originalUserPath) 'the test changed the user PATH'
+
+    [Console]::Out.WriteLine('installer tests passed')
+}
+finally {
+    Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
+}

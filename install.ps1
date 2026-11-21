@@ -1,0 +1,626 @@
+#Requires -Version 5.1
+<#
+.SYNOPSIS
+Installs a prebuilt dokan release under the selected dokan root.
+
+.DESCRIPTION
+Downloads the release archive and SHA256SUMS, verifies the digest, then places
+dokan.exe and dokan-shim.exe under <root>\bin. Program files are installed state:
+uninstalling removes only bin, while packages, buckets and other root data stay.
+
+Precedence for the root matches the CLI: -Root, DOKAN_ROOT, %LOCALAPPDATA%\dokan,
+then %USERPROFILE%\.dokan. No administrator rights are needed.
+
+.PARAMETER Version
+Release version such as 0.1.0, or latest (default).
+
+.PARAMETER Root
+Dokan root. Falls back to DOKAN_ROOT, %LOCALAPPDATA%\dokan, %USERPROFILE%\.dokan.
+
+.PARAMETER Repository
+GitHub repository publishing the release.
+
+.PARAMETER BaseUrl
+Release asset base used by tests. Accepts an HTTP(S) base or a local directory.
+
+.PARAMETER Force
+Replaces unmanaged files in bin, reinstalls the same version, or downgrades.
+
+.PARAMETER NoPath
+Skips adding <root>\bin to the current user's PATH.
+
+.PARAMETER Uninstall
+Removes both executables, the marker and the PATH entry. Other root data stays.
+#>
+[CmdletBinding()]
+param(
+    [string]$Version = 'latest',
+    [string]$Root,
+    [string]$Repository = 'AtifChy/dokan',
+    [string]$BaseUrl,
+    [switch]$Force,
+    [switch]$NoPath,
+    [switch]$Uninstall
+)
+
+$ErrorActionPreference = 'Stop'
+
+$script:Target = 'x86_64-pc-windows-msvc'
+$script:ExitCode = 1
+$script:AsScript = -not [string]::IsNullOrEmpty($PSCommandPath)
+$script:Executables = @('dokan-shim.exe', 'dokan.exe')
+
+function Fail {
+    param([int]$Code, [string]$Message)
+    $script:ExitCode = $Code
+    throw (New-Object System.Exception $Message)
+}
+
+function Write-Step {
+    param([string]$Message)
+    [Console]::Out.WriteLine($Message)
+}
+
+function Normalize-Directory {
+    param([string]$Path)
+    if ([string]::IsNullOrWhiteSpace($Path)) { return $null }
+    return [IO.Path]::GetFullPath($Path)
+}
+
+function Resolve-Root {
+    param([string]$Requested)
+    $environmentRoot = $env:DOKAN_ROOT
+    if (-not [string]::IsNullOrWhiteSpace($Requested)) {
+        $chosen = $Requested
+        $source = '-Root'
+    }
+    elseif (-not [string]::IsNullOrWhiteSpace($environmentRoot)) {
+        $chosen = $environmentRoot
+        $source = 'DOKAN_ROOT'
+    }
+    elseif (-not [string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) {
+        $chosen = Join-Path $env:LOCALAPPDATA 'dokan'
+        $source = 'LOCALAPPDATA'
+    }
+    elseif (-not [string]::IsNullOrWhiteSpace($env:USERPROFILE)) {
+        $chosen = Join-Path $env:USERPROFILE '.dokan'
+        $source = 'USERPROFILE'
+    }
+    else {
+        Fail 2 'no dokan root is available: pass -Root or set DOKAN_ROOT'
+    }
+
+    $root = Normalize-Directory $chosen
+    if (Test-Path -LiteralPath $root -PathType Leaf) {
+        Fail 2 "the dokan root is a file: $root"
+    }
+    if ($source -ne '-Root' -and -not [string]::IsNullOrWhiteSpace($environmentRoot)) {
+        $normalizedEnvironment = Normalize-Directory $environmentRoot
+        if (-not [string]::Equals($root, $normalizedEnvironment, [StringComparison]::OrdinalIgnoreCase)) {
+            Write-Step "warning: DOKAN_ROOT is set to $normalizedEnvironment, installing to $root"
+        }
+    }
+    return $root
+}
+
+function Resolve-Version {
+    param([string]$Requested, [string]$Repository, [string]$BaseUrl)
+    if ([string]::IsNullOrWhiteSpace($Requested) -or $Requested -eq 'latest') {
+        if (-not [string]::IsNullOrWhiteSpace($BaseUrl)) {
+            Fail 2 '-BaseUrl requires an explicit -Version'
+        }
+        $uri = "https://api.github.com/repos/$Repository/releases/latest"
+        try {
+            $release = Invoke-RestMethod -Uri $uri -UseBasicParsing -Headers @{
+                'User-Agent' = 'dokan-install'
+                'Accept'     = 'application/vnd.github+json'
+            }
+        }
+        catch {
+            Fail 1 "could not resolve the latest release: $($_.Exception.Message). Pass -Version X.Y.Z."
+        }
+        $tag = [string]$release.tag_name
+        if ([string]::IsNullOrWhiteSpace($tag)) {
+            Fail 1 'the latest release has no tag name'
+        }
+        $version = $tag.TrimStart('v', 'V')
+    }
+    else {
+        $version = $Requested.Trim()
+        if ($version.StartsWith('v') -or $version.StartsWith('V')) {
+            $version = $version.Substring(1)
+        }
+    }
+    if ($version -notmatch '^\d+\.\d+\.\d+$') {
+        Fail 2 "unsupported version '$version': expected X.Y.Z"
+    }
+    return $version
+}
+
+function Compare-Version {
+    param([string]$Left, [string]$Right)
+    $leftParts = $Left.Split('.') | ForEach-Object { [long]$_ }
+    $rightParts = $Right.Split('.') | ForEach-Object { [long]$_ }
+    for ($index = 0; $index -lt 3; $index++) {
+        if ($leftParts[$index] -lt $rightParts[$index]) { return -1 }
+        if ($leftParts[$index] -gt $rightParts[$index]) { return 1 }
+    }
+    return 0
+}
+
+function Get-ReleaseBase {
+    param([string]$BaseUrl, [string]$Repository, [string]$Version)
+    if (-not [string]::IsNullOrWhiteSpace($BaseUrl)) {
+        return $BaseUrl.TrimEnd('/', '\')
+    }
+    return "https://github.com/$Repository/releases/download/v$Version"
+}
+
+function Get-Asset {
+    param([string]$Base, [string]$Name, [string]$Destination)
+    if ($Base -match '^https?://') {
+        $location = "$Base/$Name"
+        [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+        try {
+            Invoke-WebRequest -Uri $location -OutFile $Destination -UseBasicParsing
+        }
+        catch {
+            throw "download failed for ${Name}: $($_.Exception.Message)"
+        }
+    }
+    else {
+        $location = Join-Path $Base $Name
+        if (-not (Test-Path -LiteralPath $location -PathType Leaf)) {
+            throw "release asset not found: $location"
+        }
+        Copy-Item -LiteralPath $location -Destination $Destination
+    }
+}
+
+function Assert-Checksum {
+    param([string]$ZipPath, [string]$SumsPath, [string]$ZipName)
+    $expected = @()
+    foreach ($line in (Get-Content -LiteralPath $SumsPath)) {
+        if ($line -match '^\s*([0-9A-Fa-f]{64})\s+\*?(.+?)\s*$') {
+            $name = $matches[2]
+            if ([string]::Equals($name, $ZipName, [StringComparison]::OrdinalIgnoreCase)) {
+                $expected += $matches[1].ToLowerInvariant()
+            }
+        }
+    }
+    if ($expected.Count -ne 1) {
+        Fail 3 "SHA256SUMS must contain exactly one entry for $ZipName"
+    }
+    $actual = (Get-FileHash -LiteralPath $ZipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($actual -ne $expected[0]) {
+        Fail 3 "SHA-256 mismatch for ${ZipName}: expected $($expected[0]), got $actual"
+    }
+}
+
+function Expand-ReleaseArchive {
+    param([string]$ZipPath, [string]$Destination)
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $root = [IO.Path]::GetFullPath($Destination).TrimEnd('\') + '\'
+    $archive = [IO.Compression.ZipFile]::OpenRead($ZipPath)
+    try {
+        foreach ($entry in $archive.Entries) {
+            $name = $entry.FullName
+            if ([string]::IsNullOrEmpty($name)) { continue }
+            $normalized = $name.Replace('/', '\')
+            if ([IO.Path]::IsPathRooted($normalized) -or $normalized -match '(^|\\)\.\.(\\|$)') {
+                Fail 3 "archive entry escapes the destination: $name"
+            }
+            $full = [IO.Path]::GetFullPath((Join-Path $Destination $normalized))
+            if (-not $full.StartsWith($root, [StringComparison]::OrdinalIgnoreCase)) {
+                Fail 3 "archive entry escapes the destination: $name"
+            }
+        }
+    }
+    finally {
+        $archive.Dispose()
+    }
+    if (Test-Path -LiteralPath $Destination) {
+        Remove-Item -LiteralPath $Destination -Recurse -Force
+    }
+    [IO.Compression.ZipFile]::ExtractToDirectory($ZipPath, $Destination)
+}
+
+function Test-PeFile {
+    param([string]$Path)
+    $stream = [IO.File]::OpenRead($Path)
+    try {
+        if ($stream.Length -lt 2) { return $false }
+        $header = New-Object byte[] 2
+        [void]$stream.Read($header, 0, 2)
+        return ($header[0] -eq 0x4D -and $header[1] -eq 0x5A)
+    }
+    finally {
+        $stream.Dispose()
+    }
+}
+
+function Read-Marker {
+    param([string]$Path)
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return $null }
+    try {
+        return Get-Content -LiteralPath $Path -Raw | ConvertFrom-Json
+    }
+    catch {
+        return $null
+    }
+}
+
+function Write-Marker {
+    param([string]$Path, [string]$Json)
+    $encoding = New-Object System.Text.UTF8Encoding($false)
+    [IO.File]::WriteAllText($Path, $Json, $encoding)
+}
+
+function Get-FileSha256 {
+    param([string]$Path)
+    return (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
+}
+
+function Split-PathValue {
+    param([string]$Value)
+    if ([string]::IsNullOrEmpty($Value)) { return @() }
+    return @($Value -split ';' | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+}
+
+function Get-PathComparisonKey {
+    param([string]$Entry)
+    $value = $Entry.Trim().Trim('"')
+    if ([string]::IsNullOrWhiteSpace($value)) { return '' }
+    try {
+        $value = [Environment]::ExpandEnvironmentVariables($value)
+    }
+    catch {
+    }
+    try {
+        return [IO.Path]::GetFullPath($value).TrimEnd('\')
+    }
+    catch {
+        return $value.TrimEnd('\')
+    }
+}
+
+function Get-UserPathVariable {
+    $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment', $false)
+    if ($null -eq $key) {
+        return [pscustomobject]@{ Value = ''; Kind = [Microsoft.Win32.RegistryValueKind]::ExpandString }
+    }
+    try {
+        $raw = $key.GetValue('Path', $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+        if ($null -eq $raw) {
+            return [pscustomobject]@{ Value = ''; Kind = [Microsoft.Win32.RegistryValueKind]::ExpandString }
+        }
+        return [pscustomobject]@{ Value = [string]$raw; Kind = $key.GetValueKind('Path') }
+    }
+    finally {
+        $key.Close()
+    }
+}
+
+function Send-EnvironmentChanged {
+    if (-not ('Dokan.EnvironmentBroadcast' -as [type])) {
+        Add-Type -Namespace Dokan -Name EnvironmentBroadcast -MemberDefinition @'
+[System.Runtime.InteropServices.DllImport("user32.dll", SetLastError = true, CharSet = System.Runtime.InteropServices.CharSet.Auto)]
+public static extern System.IntPtr SendMessageTimeout(System.IntPtr hWnd, uint Msg, System.UIntPtr wParam, string lParam, uint fuFlags, uint uTimeout, out System.UIntPtr lpdwResult);
+'@
+    }
+    $result = [UIntPtr]::Zero
+    [void][Dokan.EnvironmentBroadcast]::SendMessageTimeout([IntPtr]0xFFFF, 0x001A, [UIntPtr]::Zero, 'Environment', 0x0002, 5000, [ref]$result)
+}
+
+function Set-UserPathVariable {
+    param([string]$Value, [Microsoft.Win32.RegistryValueKind]$Kind)
+    $base = [Microsoft.Win32.Registry]::CurrentUser
+    $key = $base.OpenSubKey('Environment', $true)
+    if ($null -eq $key) { $key = $base.CreateSubKey('Environment') }
+    if ($null -eq $key) { Fail 1 'could not open the user environment registry key' }
+    try {
+        $key.SetValue('Path', $Value, $Kind)
+    }
+    finally {
+        $key.Close()
+    }
+    Send-EnvironmentChanged
+}
+
+function Test-UserPathContains {
+    param([string]$Entry)
+    $state = Get-UserPathVariable
+    $wanted = Get-PathComparisonKey $Entry
+    foreach ($existing in (Split-PathValue $state.Value)) {
+        if ([string]::Equals((Get-PathComparisonKey $existing), $wanted, [StringComparison]::OrdinalIgnoreCase)) {
+            return $true
+        }
+    }
+    return $false
+}
+
+function Add-UserPath {
+    param([string]$Entry)
+    if (Test-UserPathContains $Entry) { return $false }
+    $state = Get-UserPathVariable
+    if ([string]::IsNullOrWhiteSpace($state.Value)) {
+        $updated = $Entry
+    }
+    else {
+        $updated = $state.Value.TrimEnd(';') + ';' + $Entry
+    }
+    # Preserve REG_EXPAND_SZ so existing %VAR% entries keep expanding
+    Set-UserPathVariable $updated $state.Kind
+    if (-not (Test-UserPathContains $Entry)) {
+        Fail 1 "could not add $Entry to the user PATH"
+    }
+    if ($env:Path -notmatch [regex]::Escape($Entry)) {
+        $env:Path = $env:Path.TrimEnd(';') + ';' + $Entry
+    }
+    return $true
+}
+
+function Remove-UserPath {
+    param([string]$Entry)
+    $state = Get-UserPathVariable
+    if ([string]::IsNullOrEmpty($state.Value)) { return $false }
+    $wanted = Get-PathComparisonKey $Entry
+    $all = @(Split-PathValue $state.Value)
+    $kept = @($all | Where-Object { -not [string]::Equals((Get-PathComparisonKey $_), $wanted, [StringComparison]::OrdinalIgnoreCase) })
+    if ($kept.Count -eq $all.Count) { return $false }
+    Set-UserPathVariable ($kept -join ';') $state.Kind
+    $env:Path = (@(Split-PathValue $env:Path | Where-Object { -not [string]::Equals((Get-PathComparisonKey $_), $wanted, [StringComparison]::OrdinalIgnoreCase) }) -join ';')
+    return $true
+}
+
+function Clear-StaleWork {
+    param([string]$Bin)
+    if (-not (Test-Path -LiteralPath $Bin -PathType Container)) { return }
+    $stale = @(Get-ChildItem -LiteralPath $Bin -Directory -Force |
+        Where-Object { $_.Name -like '.install-*' -or $_.Name -like '.old-*' })
+    foreach ($directory in $stale) {
+        Remove-Item -LiteralPath $directory.FullName -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    $staleFiles = @(Get-ChildItem -LiteralPath $Bin -File -Force |
+        Where-Object { $_.Name -like '.installed-*.json' })
+    foreach ($file in $staleFiles) {
+        Remove-Item -LiteralPath $file.FullName -Force -ErrorAction SilentlyContinue
+    }
+}
+
+function Invoke-Install {
+    param(
+        [string]$Root,
+        [string]$RequestedVersion,
+        [string]$Repository,
+        [string]$BaseUrl,
+        [bool]$Force,
+        [bool]$NoPath
+    )
+    $bin = Join-Path $Root 'bin'
+    $markerPath = Join-Path $bin 'installed.json'
+
+    Clear-StaleWork $bin
+
+    $marker = Read-Marker $markerPath
+    $content = @()
+    if (Test-Path -LiteralPath $bin -PathType Container) {
+        $content = @(Get-ChildItem -LiteralPath $bin -Force)
+    }
+    if ($null -eq $marker -and $content.Count -gt 0 -and -not $Force) {
+        Fail 4 "refusing to replace unmanaged files in $bin. Re-run with -Force."
+    }
+
+    $version = Resolve-Version $RequestedVersion $Repository $BaseUrl
+    if ($null -ne $marker) {
+        $installedVersion = [string]$marker.version
+        $exe = Join-Path $bin 'dokan.exe'
+        $shim = Join-Path $bin 'dokan-shim.exe'
+        if ($installedVersion -eq $version -and
+            (Test-Path -LiteralPath $exe -PathType Leaf) -and
+            (Test-Path -LiteralPath $shim -PathType Leaf) -and
+            -not $Force) {
+            Write-Step "dokan $version is already installed in $bin"
+            return
+        }
+        if ((Compare-Version $version $installedVersion) -lt 0 -and -not $Force) {
+            Fail 1 "dokan $installedVersion is installed. Re-run with -Force to downgrade to $version."
+        }
+    }
+
+    $temporary = Join-Path ([IO.Path]::GetTempPath()) ('dokan-install-' + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $temporary | Out-Null
+    try {
+        $zipName = "dokan-$version-$($script:Target).zip"
+        $zipPath = Join-Path $temporary $zipName
+        $sumsPath = Join-Path $temporary 'SHA256SUMS'
+        $base = Get-ReleaseBase $BaseUrl $Repository $version
+
+        Write-Step "Installing dokan $version to $bin"
+        try {
+            Get-Asset $base $zipName $zipPath
+            Get-Asset $base 'SHA256SUMS' $sumsPath
+        }
+        catch {
+            Fail 3 $_.Exception.Message
+        }
+        $size = [math]::Round((Get-Item -LiteralPath $zipPath).Length / 1MB, 1)
+        Write-Step "Downloaded $zipName ($size MiB)"
+
+        Assert-Checksum $zipPath $sumsPath $zipName
+        Write-Step 'Verified SHA-256'
+
+        $staging = Join-Path $temporary 'staging'
+        Expand-ReleaseArchive $zipPath $staging
+        foreach ($name in $script:Executables) {
+            $path = Join-Path $staging $name
+            if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
+                Fail 3 "the archive is missing $name"
+            }
+            if (-not (Test-PeFile $path)) {
+                Fail 3 "$name is not a Windows executable"
+            }
+        }
+        $buildPath = Join-Path $staging 'build.json'
+        if (-not (Test-Path -LiteralPath $buildPath -PathType Leaf)) {
+            Fail 3 'the archive is missing build.json'
+        }
+        $build = Get-Content -LiteralPath $buildPath -Raw | ConvertFrom-Json
+        if ([string]$build.version -ne $version) {
+            Fail 3 "the archive build version '$($build.version)' does not match $version"
+        }
+        if (-not (Test-Path -LiteralPath (Join-Path $staging 'LICENSE') -PathType Leaf)) {
+            Fail 3 'the archive is missing LICENSE'
+        }
+
+        New-Item -ItemType Directory -Path $bin -Force | Out-Null
+        $nonce = [guid]::NewGuid().ToString('N').Substring(0, 8)
+        $stage = Join-Path $bin ".install-$nonce"
+        $old = Join-Path $bin ".old-$nonce"
+        New-Item -ItemType Directory -Path $stage | Out-Null
+        New-Item -ItemType Directory -Path $old | Out-Null
+        foreach ($name in $script:Executables) {
+            Move-Item -LiteralPath (Join-Path $staging $name) -Destination (Join-Path $stage $name)
+        }
+
+        try {
+            foreach ($name in $script:Executables) {
+                $target = Join-Path $bin $name
+                if (Test-Path -LiteralPath $target) {
+                    Move-Item -LiteralPath $target -Destination (Join-Path $old $name) -Force
+                }
+            }
+            foreach ($name in $script:Executables) {
+                Move-Item -LiteralPath (Join-Path $stage $name) -Destination (Join-Path $bin $name) -Force
+            }
+
+            $files = [ordered]@{}
+            foreach ($name in $script:Executables) {
+                $files[$name] = Get-FileSha256 (Join-Path $bin $name)
+            }
+            $record = [ordered]@{
+                schema_version = 1
+                source         = 'github-release'
+                repository     = $Repository
+                version        = $version
+                tag            = "v$version"
+                target         = $script:Target
+                commit         = [string]$build.commit
+                installed_at   = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+                root           = $Root
+                files          = $files
+            }
+            $markerTemporary = Join-Path $bin ".installed-$nonce.json"
+            Write-Marker $markerTemporary ($record | ConvertTo-Json -Depth 4)
+            Move-Item -LiteralPath $markerTemporary -Destination $markerPath -Force
+        }
+        catch {
+            foreach ($name in $script:Executables) {
+                $target = Join-Path $bin $name
+                Remove-Item -LiteralPath $target -Force -ErrorAction SilentlyContinue
+                $backup = Join-Path $old $name
+                if (Test-Path -LiteralPath $backup) {
+                    Move-Item -LiteralPath $backup -Destination $target -Force -ErrorAction SilentlyContinue
+                }
+            }
+            $reason = $_.Exception.Message
+            if ($reason -match 'being used by another process|Access is denied') {
+                Fail 5 "dokan or one of its shims is running. Close it and retry."
+            }
+            Fail 1 "installation failed: $reason"
+        }
+
+        Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath $old -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    finally {
+        Remove-Item -LiteralPath $temporary -Recurse -Force -ErrorAction SilentlyContinue
+    }
+
+    if ($NoPath) {
+        Write-Step "Add $bin to PATH to run dokan"
+        return
+    }
+    if (Add-UserPath $bin) {
+        Write-Step "Added $bin to your user PATH"
+        Write-Step 'Open a new shell to use dokan'
+    }
+    else {
+        Write-Step "$bin is already on your user PATH"
+    }
+}
+
+function Invoke-Uninstall {
+    param([string]$Root, [bool]$Force)
+    $bin = Join-Path $Root 'bin'
+    if (-not (Test-Path -LiteralPath $bin -PathType Container)) {
+        Write-Step "dokan is not installed in $Root"
+        return
+    }
+
+    $markerPath = Join-Path $bin 'installed.json'
+    $marker = Read-Marker $markerPath
+    $content = @(Get-ChildItem -LiteralPath $bin -Force)
+    if ($null -eq $marker -and $content.Count -gt 0 -and -not $Force) {
+        Fail 4 "refusing to remove unmanaged files in $bin. Re-run with -Force."
+    }
+
+    foreach ($name in @($script:Executables + 'installed.json')) {
+        $path = Join-Path $bin $name
+        if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { continue }
+        try {
+            Remove-Item -LiteralPath $path -Force
+        }
+        catch {
+            if ($_.Exception.Message -match 'being used by another process|Access is denied') {
+                Fail 5 "dokan is running. Close it and retry."
+            }
+            Fail 1 "could not remove ${path}: $($_.Exception.Message)"
+        }
+    }
+
+    if (Remove-UserPath $bin) {
+        Write-Step "Removed $bin from your user PATH"
+    }
+    if (@(Get-ChildItem -LiteralPath $bin -Force).Count -eq 0) {
+        Remove-Item -LiteralPath $bin -Force
+    }
+    else {
+        Write-Step "Left other files in $bin"
+    }
+
+    $apps = Join-Path $Root 'apps'
+    if (Test-Path -LiteralPath $apps -PathType Container) {
+        $count = @(Get-ChildItem -LiteralPath $apps -Directory -Force).Count
+        if ($count -gt 0) {
+            Write-Step "warning: $count installed packages remain and their command shims will stop working"
+        }
+    }
+    Write-Step "Package data remains in $Root"
+}
+
+try {
+    $architecture = if (-not [string]::IsNullOrWhiteSpace($env:PROCESSOR_ARCHITEW6432)) {
+        $env:PROCESSOR_ARCHITEW6432
+    }
+    else {
+        $env:PROCESSOR_ARCHITECTURE
+    }
+    if ($architecture -ne 'AMD64') {
+        Fail 2 "unsupported architecture '$architecture': releases currently ship $($script:Target)"
+    }
+
+    $resolvedRoot = Resolve-Root $Root
+    if ($Uninstall) {
+        Invoke-Uninstall $resolvedRoot ([bool]$Force)
+    }
+    else {
+        Invoke-Install $resolvedRoot $Version $Repository $BaseUrl ([bool]$Force) ([bool]$NoPath)
+    }
+}
+catch {
+    $message = $_.Exception.Message
+    [Console]::Error.WriteLine("error: $message")
+    if ($script:AsScript) { exit $script:ExitCode }
+    throw "error: $message"
+}
