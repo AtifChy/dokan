@@ -24,7 +24,11 @@ cargo test --workspace --locked --offline
 cargo +1.93.0 test --workspace --locked --offline
 cargo clippy -p dokan-core --all-targets --locked --offline -- -D warnings
 cargo clippy --workspace --all-targets --locked --offline -- -D warnings
+pwsh -NoProfile -File scripts/test-install.ps1
 ```
+
+The installer checks run offline against local release assets. Release assets are
+built by `scripts/package-release.ps1` and published only by the `v*` tag workflow.
 
 The current checkout has 516 passing tests on Windows (2026-10-28), including
 local sources, dependency graphs, digests, download filenames, verification

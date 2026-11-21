@@ -3,6 +3,48 @@
 A Windows package manager in Rust, with package operations in `dokan-core`, a thin
 Clap CLI in `dokan-cli` and a standalone native launcher in `dokan-shim`.
 
+## Installation
+
+Prebuilt x86_64 Windows binaries are published on
+[GitHub Releases](https://github.com/AtifChy/dokan/releases). Each release contains
+`dokan-<version>-x86_64-pc-windows-msvc.zip` with `dokan.exe`, `dokan-shim.exe`,
+`LICENSE`, `README.md` and `build.json`, plus `SHA256SUMS` and `install.ps1`.
+
+Run the bootstrap installer. It needs no administrator rights and supports
+PowerShell 5.1 or later:
+
+```powershell
+irm https://raw.githubusercontent.com/AtifChy/dokan/main/install.ps1 | iex
+```
+
+For automation, or to pin a version, download and run the script file so failures
+return real exit codes:
+
+```powershell
+.\install.ps1 -Version 0.1.0
+```
+
+The installer downloads the archive, verifies `SHA256SUMS`, and places both
+executables in `<root>\bin`, which it adds to the current user's `PATH`. It refuses
+a non-empty `bin` it does not own, and refuses downgrades, unless `-Force` is
+given.
+
+| Option | Behavior |
+| --- | --- |
+| `-Version` | `latest` (default) or `X.Y.Z` |
+| `-Root` | Explicit root, otherwise `DOKAN_ROOT`, `%LOCALAPPDATA%\dokan`, then `%USERPROFILE%\.dokan` |
+| `-Force` | Replace unmanaged files, reinstall the same version, or downgrade |
+| `-NoPath` | Leave the user `PATH` unchanged |
+| `-Uninstall` | Remove both executables, the marker and the `PATH` entry, leaving root data |
+
+`bin` holds installed program files, not a package namespace. Recovery, cache
+cleanup, and any future root reset must leave it alone. `-Uninstall` keeps `apps`,
+`shims`, `persist`, `state`, `cache` and `temp`, and warns when packages remain.
+
+Release assets are protected by SHA-256 checksums only. Executables are not signed
+yet, so SmartScreen may warn on first run. To build from source instead, see
+[Development](#development).
+
 ## Current functionality
 
 Native ZIP staging supports classic and ZIP64 single-disk archives using Stored
@@ -95,7 +137,8 @@ Root selection uses `--root`, then `DOKAN_ROOT`, `%LOCALAPPDATA%\dokan`, and
 `%USERPROFILE%\.dokan`. Buckets and installation state share that selected root.
 Package prefixes are `<root>/apps/<name>/current`. Native commands live in
 `<root>/shims`. Journals and locks live in `<root>/state`, reusable data in
-`<root>/cache` and disposable work in `<root>/temp`.
+`<root>/cache` and disposable work in `<root>/temp`. Bootstrapped dokan
+executables live in `<root>/bin` and survive package cleanup.
 
 The `Updated` column in `list` uses the UTC timestamp saved before installation
 or update commit intent, after any hooks have finished. Recovery and dependency reuse
@@ -568,6 +611,10 @@ The root supplied to `InstallStore` contains:
 
 ```text
 private-root/
+  bin/
+    dokan.exe
+    dokan-shim.exe
+    installed.json
   apps/portable/
     generations/txn-<nonce>/
       payload/
@@ -601,7 +648,8 @@ private-root/
 
 The selected parent may already contain buckets or unrelated files. The explicit
 root and validated `apps`, `shims`, `persist`, `state`, `cache` and `temp` namespaces
-identify the store.
+identify the store. `bin` is written by `install.ps1` and is not an `InstallStore`
+namespace, so it does not affect initialization or recovery.
 There is no root marker file. Initialization refuses occupied installation
 namespaces without an established control layout. Schema-3 records retain the installed
 recipe fingerprint, shim ownership, persistence mappings and

@@ -658,6 +658,8 @@ installation journals and leases live in `<root>/state/install`, with the bucket
 registry and writer lease in `<root>/state`. Recoverable bucket checkout work lives
 in `<root>/state/bucket-transactions`. Reusable artifacts and search indexes live in
 `<root>/cache`, and disposable bucket/install work uses `<root>/temp`.
+Bootstrapped program files live in `<root>/bin` and are not claimed by `InstallStore`,
+so they do not participate in initialization, recovery or package cleanup.
 Shared top-level names are constants in `layout.rs`. Owners define their child names.
 Only reserved installation namespaces are claimed. The explicit root and validated
 control layout replace the root marker file. Initialization refuses occupied

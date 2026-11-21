@@ -447,6 +447,10 @@ implemented, while release-discovery execution is not an installation prerequisi
 - [ ] Record peak memory, dependency/build footprint, and representative Windows workloads.
 - [ ] Measure concurrency defaults. do not infer speed from async use or enum layout alone.
 - [ ] Document installation, configuration, supported manifest features, migration, and recovery.
-- [ ] Build/package supported Windows targets and verify artifact checksums.
-- [ ] Define bootstrap, release versioning, changelog, signing, and self-update distribution.
+- [x] Add a bootstrap installer for `<root>/bin` with checksum verification, ownership marker, PATH, `-Force` and `-Uninstall`, plus offline installer tests.
+- [x] Add a tagged release workflow for the x86_64 Windows target that tests, packages both executables, and publishes `SHA256SUMS`.
+- [ ] Run the first tagged release and verify the downloaded archive and installer on a clean Windows machine.
+- [ ] Keep `<root>/bin` outside root reset, cache/temp cleanup and recovery. the installer and self-update own those files.
+- [ ] Decide whether read-only commands initialize an empty install layout, so `list` works on a freshly bootstrapped root before the first install.
+- [ ] Define release versioning, changelog, signing, and self-update distribution.
 - [ ] Publish only when explicitly requested. keep release limitations accurate.
