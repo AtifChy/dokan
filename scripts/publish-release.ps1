@@ -131,12 +131,17 @@ try {
         & gh release create $tag `
             --title "dokan $Version" `
             --notes-file $notesPath `
+            --draft `
             --verify-tag `
             $archive `
             $sums
         if ($LASTEXITCODE -ne 0) {
             Fail "gh release create failed with exit code $LASTEXITCODE"
         }
+    }
+    & gh release edit $tag --draft=false --verify-tag
+    if ($LASTEXITCODE -ne 0) {
+        Fail "gh release publish failed with exit code $LASTEXITCODE"
     }
     [Console]::Out.WriteLine("Published dokan $Version")
 }
