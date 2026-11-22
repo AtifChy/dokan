@@ -53,6 +53,15 @@ fn success(output: std::process::Output) -> String {
     String::from_utf8(output.stdout).unwrap()
 }
 
+/// Resolve a fixture path so 8.3 short temp names do not decide the comparison.
+fn resolved(path: &std::path::Path) -> String {
+    let canonical = fs::canonicalize(path).unwrap();
+    let text = canonical.to_string_lossy().into_owned();
+    text.strip_prefix(r"\\?\")
+        .map(str::to_owned)
+        .unwrap_or(text)
+}
+
 /// Prove bucket install, current activation, native aliases, conflicts and removal.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn bucket_zip_install_run_aliases_conflict_and_uninstall_complete_the_native_path() {
@@ -109,7 +118,7 @@ async fn bucket_zip_install_run_aliases_conflict_and_uninstall_complete_the_nati
     let installed = cli(&root, &["install".as_ref(), "local/demo".as_ref()]);
     assert!(success(installed).contains("Installed demo opaque+release"));
     let prefix = PathBuf::from(success(cli(&root, &["prefix".as_ref(), "demo".as_ref()])).trim());
-    assert_eq!(prefix, root.join("apps/demo/current"));
+    assert_eq!(resolved(&prefix), resolved(&root.join("apps/demo/current")));
     assert!(!prefix.as_os_str().to_string_lossy().starts_with(r"\\?\"));
     assert_eq!(prefix.file_name().unwrap(), "current");
     assert!(junction::exists(&prefix).unwrap());

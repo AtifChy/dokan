@@ -27,6 +27,15 @@ fn cli(root: &Path, args: &[&str]) -> Output {
     run(root, &args)
 }
 
+/// Resolve a fixture path so 8.3 short temp names do not decide the comparison.
+fn resolved(path: &Path) -> String {
+    let canonical = fs::canonicalize(path).unwrap();
+    let text = canonical.to_string_lossy().into_owned();
+    text.strip_prefix(r"\\?\")
+        .map(str::to_owned)
+        .unwrap_or(text)
+}
+
 fn closed_stdout(root: &Path, args: &[&str]) -> Output {
     let mut child = Command::new(env!("CARGO_BIN_EXE_dokan"))
         .arg("--root")
@@ -89,10 +98,10 @@ fn windows_paths_are_readable_without_changing_recipe_or_machine_paths() {
             "--local".as_ref(),
         ],
     ));
-    assert!(added.contains(&source.display().to_string()), "{added}");
+    assert!(added.contains(&resolved(&source)), "{added}");
     assert!(!added.contains(r"\\?\"));
     let info = success(cli(&root, &["info", "local/tool"]));
-    assert!(info.contains(&manifest.display().to_string()), "{info}");
+    assert!(info.contains(&resolved(&manifest)), "{info}");
     assert!(!info.contains(r"\\?\"));
     let machine: Value =
         serde_json::from_str(&success(cli(&root, &["info", "local/tool", "--json"]))).unwrap();
