@@ -949,10 +949,22 @@ impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for InventoryCount {
     }
 }
 
+/// Keep DEBUG callsites enabled when parallel tests register them outside a scoped subscriber.
+fn enable_debug_callsites() {
+    use tracing_subscriber::prelude::*;
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let global =
+            tracing_subscriber::registry().with(tracing_subscriber::filter::LevelFilter::DEBUG);
+        let _ = tracing::subscriber::set_global_default(global);
+    });
+}
+
 #[tokio::test]
 async fn batch_uninstall_orders_diamond_and_shares_inventory_and_lease() {
     use tracing::instrument::WithSubscriber;
     use tracing_subscriber::prelude::*;
+    enable_debug_callsites();
     let fixture = Fixture::new().await;
     for (name, dependencies) in [
         ("shared", Value::Null),
