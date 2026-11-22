@@ -25,18 +25,38 @@ jobs:
           fetch-depth: 0
 
       - name: Install the minimum supported toolchain
-        shell: pwsh
-        run: rustup toolchain install 1.93.0 --profile minimal --component clippy
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.93.0
+          components: clippy
+
+      - name: Install the formatting toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          # Keep in sync with the channel in rust-toolchain.toml.
+          toolchain: nightly-2026-11-11
+          components: rustfmt
+
+      - name: Restore dependency builds
+        uses: Swatinem/rust-cache@v2
+        with:
+          # The workflow only runs for tags, so cache every run for release retries.
+          save-if: true
+          cache-on-failure: true
 
       - name: Verify the release version
         shell: pwsh
         run: ./scripts/verify-release-version.ps1
 
       - name: Check formatting, lints and tests
+        shell: pwsh
         run: |
           cargo fmt --all --check
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo +1.93.0 clippy --workspace --all-targets --locked -- -D warnings
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo +1.93.0 test --workspace --locked
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Test the bootstrap installer
         shell: pwsh

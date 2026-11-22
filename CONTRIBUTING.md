@@ -16,6 +16,10 @@ Use the committed lockfile. The commands below assume dependencies are already
 cached. An initial dependency fetch requires network access. do not remove
 `--locked` merely to make an unexpected dependency change pass.
 
+Formatting uses the nightly pinned in `rust-toolchain.toml` because
+`rustfmt.toml` sets unstable options. The release workflow installs the same
+nightly with rustfmt.
+
 ```powershell
 cargo fmt --all --check
 cargo +1.93.0 check --workspace --all-targets --locked --offline
