@@ -658,6 +658,8 @@ fn check_tree(
 
 #[cfg(test)]
 mod tests {
+    use git2::RepositoryInitOptions;
+
     use super::*;
 
     fn commit_fixture(repo: &Repository, version: &str) -> git2::Oid {
@@ -763,7 +765,12 @@ mod tests {
     #[test]
     fn ignored_paths_still_reject_a_refresh() {
         let fixture = tempfile::tempdir().unwrap();
-        let repo = Repository::init(fixture.path().join("checkout")).unwrap();
+        // Name the branch explicitly so host git configuration cannot decide it.
+        let repo = Repository::init_opts(
+            fixture.path().join("checkout"),
+            RepositoryInitOptions::new().initial_head("main"),
+        )
+        .unwrap();
         commit_fixture(&repo, "1");
         let root = repo.workdir().unwrap();
         std::fs::write(root.join(".gitignore"), "ignored.txt\ncache/\n").unwrap();
