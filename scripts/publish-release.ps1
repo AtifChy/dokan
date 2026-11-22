@@ -78,10 +78,10 @@ try {
     $notes.Add('irm https://raw.githubusercontent.com/AtifChy/dokan/main/install.ps1 | iex')
     $notes.Add('```')
     $notes.Add('')
-    $notes.Add('Or pin this version with the release asset:')
+    $notes.Add('To pin this version:')
     $notes.Add('')
     $notes.Add('```powershell')
-    $notes.Add(".\install.ps1 -Version $Version")
+    $notes.Add("& ([scriptblock]::Create((irm https://raw.githubusercontent.com/AtifChy/dokan/main/install.ps1))) -Version $Version")
     $notes.Add('```')
     $notes.Add('')
     $anySection = $false
@@ -109,18 +109,34 @@ try {
     $encoding = New-Object System.Text.UTF8Encoding($false)
     [IO.File]::WriteAllText($notesPath, (($notes -join "`n") + "`n"), $encoding)
 
-    $arguments = @(
-        'release', 'create', $tag,
-        '--title', "dokan $Version",
-        '--notes-file', $notesPath,
-        '--verify-tag',
-        $archive,
-        $sums,
-        (Join-Path $repo 'install.ps1')
-    )
-    & gh @arguments
-    if ($LASTEXITCODE -ne 0) {
-        Fail "gh release create failed with exit code $LASTEXITCODE"
+    $existingAssets = @(& gh release view $tag --json assets --jq '.assets[].name' 2>$null)
+    $releaseExists = $LASTEXITCODE -eq 0
+    if ($releaseExists) {
+        & gh release edit $tag --title "dokan $Version" --notes-file $notesPath
+        if ($LASTEXITCODE -ne 0) {
+            Fail "gh release edit failed with exit code $LASTEXITCODE"
+        }
+        & gh release upload $tag $archive $sums --clobber
+        if ($LASTEXITCODE -ne 0) {
+            Fail "gh release upload failed with exit code $LASTEXITCODE"
+        }
+        if ($existingAssets -contains 'install.ps1') {
+            & gh release delete-asset $tag install.ps1 --yes
+            if ($LASTEXITCODE -ne 0) {
+                Fail "gh release delete-asset failed with exit code $LASTEXITCODE"
+            }
+        }
+    }
+    else {
+        & gh release create $tag `
+            --title "dokan $Version" `
+            --notes-file $notesPath `
+            --verify-tag `
+            $archive `
+            $sums
+        if ($LASTEXITCODE -ne 0) {
+            Fail "gh release create failed with exit code $LASTEXITCODE"
+        }
     }
     [Console]::Out.WriteLine("Published dokan $Version")
 }

@@ -77,7 +77,7 @@ try {
     $readme = Join-Path $repo 'README.md'
     if (Test-Path -LiteralPath $readme -PathType Leaf) {
         $text = [IO.File]::ReadAllText($readme)
-        $next = [regex]::Replace($text, 'install\.ps1 -Version \d+\.\d+\.\d+', "install.ps1 -Version $Version")
+        $next = [regex]::Replace($text, '(?<=-Version )\d+\.\d+\.\d+', $Version)
         if ($next -ne $text) {
             [IO.File]::WriteAllText($readme, $next, $encoding)
             $changed += 'README.md'

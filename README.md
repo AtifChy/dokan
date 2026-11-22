@@ -8,7 +8,7 @@ Clap CLI in `dokan-cli` and a standalone native launcher in `dokan-shim`.
 Prebuilt x86_64 Windows binaries are published on
 [GitHub Releases](https://github.com/AtifChy/dokan/releases). Each release contains
 `dokan-<version>-x86_64-pc-windows-msvc.zip` with `dokan.exe`, `dokan-shim.exe`,
-`LICENSE`, `README.md` and `build.json`, plus `SHA256SUMS` and `install.ps1`.
+`LICENSE`, `README.md` and `build.json`, plus `SHA256SUMS`.
 
 Run the bootstrap installer. It needs no administrator rights and supports
 PowerShell 5.1 or later:
@@ -17,11 +17,11 @@ PowerShell 5.1 or later:
 irm https://raw.githubusercontent.com/AtifChy/dokan/main/install.ps1 | iex
 ```
 
-For automation, or to pin a version, download and run the script file so failures
-return real exit codes:
+To pin a version while using the installer from `main`, invoke the downloaded
+script block with `-Version`:
 
 ```powershell
-.\install.ps1 -Version 0.0.1
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/AtifChy/dokan/main/install.ps1))) -Version 0.0.1
 ```
 
 The installer downloads the archive, verifies `SHA256SUMS`, and places both
