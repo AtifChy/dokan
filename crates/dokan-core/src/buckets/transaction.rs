@@ -525,7 +525,7 @@ pub(super) fn recover(lease: &storage::Writer) -> Result<bool, BucketError> {
         );
     }
     // Journal settlement can remove a workspace returned by the same directory enumeration.
-    paths.sort_by_key(|p| !p.extension().is_some_and(|s| s == "json"));
+    paths.sort_by_key(|p| p.extension().is_none_or(|s| s != "json"));
     for path in paths {
         if storage::metadata(&path)?.is_none() {
             continue;
