@@ -1240,6 +1240,17 @@ fn managed_bucket_junction_is_not_removed_or_read() {
 const INTERRUPTED_CLONE_ROOT: &str = "DOKAN_TEST_INTERRUPTED_CLONE_ROOT";
 const INTERRUPTED_CLONE_PHASE: &str = "DOKAN_TEST_INTERRUPTED_CLONE_PHASE";
 
+/// Keep INFO callsites enabled when scoped subscribers are installed in parallel tests.
+fn enable_info_callsites() {
+    use tracing_subscriber::prelude::*;
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let global =
+            tracing_subscriber::registry().with(tracing_subscriber::filter::LevelFilter::INFO);
+        let _ = tracing::subscriber::set_global_default(global);
+    });
+}
+
 struct AtClonePhase {
     phase: &'static str,
     cancel: Option<dokan_core::CancellationToken>,
@@ -1445,6 +1456,7 @@ fn cancelled_bucket_add_does_not_initialize_storage() {
 #[test]
 fn cancelled_clone_phases_remove_staging_and_never_publish_a_bucket() {
     use tracing_subscriber::prelude::*;
+    enable_info_callsites();
     let fixture = TempDir::new().unwrap();
     let repo = upstream(&fixture.path().join("upstream"));
     commit(&repo, "1");
@@ -1496,6 +1508,7 @@ fn cancelled_clone_phases_remove_staging_and_never_publish_a_bucket() {
 #[test]
 fn cancellation_after_bucket_commit_preserves_success() {
     use tracing_subscriber::prelude::*;
+    enable_info_callsites();
     let fixture = TempDir::new().unwrap();
     let repo = upstream(&fixture.path().join("upstream"));
     commit(&repo, "1");
