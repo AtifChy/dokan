@@ -37,6 +37,15 @@ fn success(output: Output) -> String {
     String::from_utf8(output.stdout).unwrap()
 }
 
+/// Resolve a fixture path so 8.3 short temp names do not decide the comparison.
+fn resolved(path: &Path) -> String {
+    let canonical = fs::canonicalize(path).unwrap();
+    let text = canonical.to_string_lossy().into_owned();
+    text.strip_prefix(r"\\?\")
+        .map(str::to_owned)
+        .unwrap_or(text)
+}
+
 /// Redirect CLI profile destinations into an owned fixture and exercise supported recipe fields end to end.
 #[cfg(windows)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -353,7 +362,10 @@ async fn cli_install_list_prefix_uninstall_and_offline_reinstall_complete_the_po
         "portable".as_ref(),
     ]));
     let prefix = PathBuf::from(prefix.trim());
-    assert_eq!(prefix, root.join("apps/portable/current"));
+    assert_eq!(
+        resolved(&prefix),
+        resolved(&root.join("apps/portable/current"))
+    );
     assert!(!prefix.as_os_str().to_string_lossy().starts_with(r"\\?\"));
     assert!(!root.join(".dokan-root").exists());
     assert!(!root.join("apps/apps").exists());
@@ -529,7 +541,7 @@ async fn cli_reports_recipe_blockers_by_operand_and_keeps_manifest_paths_in_debu
     assert!(!output.status.success());
     let logs = String::from_utf8(output.stderr).unwrap();
     assert!(
-        logs.contains(&format!("manifest={}", manifest.display())),
+        logs.contains(&format!("manifest={}", resolved(&manifest))),
         "{logs}"
     );
     assert!(logs.contains("Installation finished"), "{logs}");
