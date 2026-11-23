@@ -1,7 +1,8 @@
 //! Transient rows and append-only results for observed work.
 
 use super::{
-    Progress, ProgressBar, Rows, Style, failure_line, label_width, output, sanitize, success_line,
+    Progress, ProgressBar, Rows, Style, batch_failure_line, batch_success_line, failure_line,
+    label_width, output, sanitize, success_line,
 };
 
 #[derive(Clone, Hash, PartialEq, Eq)]
@@ -10,11 +11,18 @@ pub(super) enum LiveId {
     Named(String),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum LiveFormat {
+    Standard,
+    BucketBatch,
+    PackageBatch,
+}
+
 pub(super) struct LiveRow {
     pub(super) bar: ProgressBar,
     pub(super) label: String,
     pub(super) version: String,
-    bucket_batch: bool,
+    format: LiveFormat,
 }
 
 impl Progress {
@@ -38,7 +46,12 @@ impl Progress {
             .rows
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        self.live_start_locked(&mut rows, id, label, version, status);
+        let format = if matches!(id, LiveId::Batch(_)) {
+            LiveFormat::BucketBatch
+        } else {
+            LiveFormat::Standard
+        };
+        self.live_start_locked(&mut rows, id, label, version, status, format);
     }
 
     /// Insert or update one live row while its owner already holds the row lock.
@@ -49,28 +62,29 @@ impl Progress {
         label: &str,
         version: &str,
         status: &str,
+        format: LiveFormat,
     ) {
         if !rows.live.contains_key(&id) && rows.live.is_empty() {
             self.preserve_finished(rows);
         }
         let label = sanitize(label);
-        let bucket_batch = matches!(id, LiveId::Batch(_));
-        if bucket_batch {
-            rows.bucket_max_label = rows
-                .bucket_max_label
-                .max(console::measure_text_width(&label));
-        }
-        let max_label = if bucket_batch {
-            rows.bucket_max_label
-        } else {
-            rows.max_label = rows.max_label.max(label_width(&label, version));
-            rows.max_label
+        let max_label = match format {
+            LiveFormat::BucketBatch => {
+                rows.bucket_max_label = rows
+                    .bucket_max_label
+                    .max(console::measure_text_width(&label));
+                rows.bucket_max_label
+            }
+            LiveFormat::PackageBatch | LiveFormat::Standard => {
+                rows.max_label = rows.max_label.max(label_width(&label, version));
+                rows.max_label
+            }
         };
         let row = rows.live.entry(id).or_insert_with(|| LiveRow {
             bar: self.new_bar(),
             label,
             version: sanitize(version),
-            bucket_batch,
+            format,
         });
         self.draw_live(row, max_label, status, None);
     }
@@ -124,10 +138,9 @@ impl Progress {
         counts: Option<(u64, u64)>,
     ) {
         if let Some(row) = rows.live.get(id) {
-            let max_label = if row.bucket_batch {
-                rows.bucket_max_label
-            } else {
-                rows.max_label
+            let max_label = match row.format {
+                LiveFormat::BucketBatch => rows.bucket_max_label,
+                LiveFormat::PackageBatch | LiveFormat::Standard => rows.max_label,
             };
             self.draw_live(row, max_label, status, counts);
         }
@@ -192,10 +205,12 @@ impl Progress {
         let line = format!(
             "  {} {}",
             self.inner.palette.dim("−"),
-            layout.bucket_result_line(
+            layout.batch_line(
                 self.inner.palette,
                 &row.label,
+                "",
                 rows.bucket_max_label,
+                None,
                 &self.inner.palette.dim("cancelled"),
             )
         );
@@ -213,9 +228,16 @@ impl Progress {
             .rows
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        let bucket_batch = matches!(id, LiveId::Batch(_));
+        let format = match id {
+            LiveId::Batch(_) => LiveFormat::BucketBatch,
+            LiveId::Named(_) => rows
+                .live
+                .get(&id)
+                .map(|row| row.format)
+                .unwrap_or(LiveFormat::Standard),
+        };
         let row = rows.live.remove(&id);
-        let line = self.result_line(&mut rows, row, label, result, bucket_batch);
+        let line = self.result_line(&mut rows, row, label, result, format);
         drop(rows);
         self.message(&line);
     }
@@ -227,7 +249,7 @@ impl Progress {
         row: Option<LiveRow>,
         label: &str,
         result: Result<(), Option<&str>>,
-        bucket_batch: bool,
+        format: LiveFormat,
     ) -> String {
         let elapsed = row.as_ref().map(|row| row.bar.elapsed());
         let (label, version) = match row {
@@ -238,34 +260,24 @@ impl Progress {
             None => (sanitize(label), String::new()),
         };
         let palette = self.inner.palette;
-        let max_label = if bucket_batch {
-            rows.bucket_max_label
-                .max(console::measure_text_width(&label))
-        } else {
-            rows.max_label
+        let max_label = match format {
+            LiveFormat::BucketBatch => rows
+                .bucket_max_label
+                .max(console::measure_text_width(&label)),
+            LiveFormat::PackageBatch | LiveFormat::Standard => rows.max_label,
         };
         let layout = self.layout(max_label);
-        let mut line = if bucket_batch {
-            let detail = match result {
-                Ok(()) => palette.dim(
-                    &elapsed
-                        .map(|elapsed| format!("{:.1}s", elapsed.as_secs_f64()))
-                        .unwrap_or_default(),
-                ),
-                Err(_) => String::new(),
-            };
-            let marker = match result {
-                Ok(()) => palette.wrap(Style::new().green(), "✔"),
-                Err(_) => palette.wrap(Style::new().red(), "✘"),
-            };
-            format!(
-                "  {marker} {}",
-                layout.bucket_result_line(palette, &label, max_label, &detail)
-            )
-        } else {
+        let mut line = if format == LiveFormat::Standard {
             match result {
                 Ok(()) => success_line(palette, layout, &label, &version, None, elapsed),
                 Err(_) => failure_line(palette, layout, &label, &version, None),
+            }
+        } else {
+            match result {
+                Ok(()) => {
+                    batch_success_line(palette, layout, &label, &version, max_label, None, elapsed)
+                }
+                Err(_) => batch_failure_line(palette, layout, &label, &version, max_label, None),
             }
         };
         if let Err(Some(detail)) = result
@@ -279,7 +291,7 @@ impl Progress {
                     prefix: output::PrefixStyle::Failure,
                     dim_text: false,
                 },
-                self.block_columns(rows.max_label),
+                self.block_columns(max_label),
             ));
         }
         line
@@ -290,17 +302,21 @@ impl Progress {
         let palette = self.inner.palette;
         let detail = palette.wrap(Style::new().dim(), &sanitize(status));
         let layout = self.layout(max_label);
-        let line = if row.bucket_batch {
-            layout.bucket_live_line(
+        let line = if row.format == LiveFormat::Standard {
+            layout.line(palette, &row.label, "", counts, &detail, None)
+        } else {
+            layout.batch_line(
                 palette,
                 &row.label,
+                if row.format == LiveFormat::BucketBatch {
+                    ""
+                } else {
+                    &row.version
+                },
                 max_label,
                 counts,
                 &detail,
-                status != "connecting",
             )
-        } else {
-            layout.line(palette, &row.label, "", counts, &detail, None)
         };
         row.bar.set_message(line);
     }

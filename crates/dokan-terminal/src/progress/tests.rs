@@ -36,7 +36,7 @@ fn live_results_append_while_other_rows_keep_updating() {
         progress.live_update(0, "checking 4 entries", None);
         main.force_draw();
         assert!(term.contents().contains("checking 4 entries"));
-        assert_eq!(main.message().contains('━'), width == 120);
+        assert!(!main.message().contains('━'));
         progress.live_finish(0, "main", Ok(()));
         progress.heading("Updating search index");
         progress.live_start(0, "main", "indexing");
@@ -64,9 +64,9 @@ fn live_results_append_while_other_rows_keep_updating() {
     }
 }
 
-/// Bucket batch rows keep identical label, gauge and status columns.
+/// Package and bucket batch rows share fixed label, gauge and detail columns.
 #[test]
-fn bucket_live_rows_use_a_fixed_gauge_and_status_column() {
+fn batch_live_rows_use_a_fixed_gauge_and_status_column() {
     for (width, has_gauge) in [(35, false), (120, true)] {
         let (progress, _) = progress_with_size(40, width);
         progress.register_bucket_labels(["main", "nerd-fonts", "extras"]);
@@ -92,7 +92,7 @@ fn bucket_live_rows_use_a_fixed_gauge_and_status_column() {
                 .count()
         });
         if has_gauge {
-            assert_eq!(track_lengths, [26, 0, 26], "{messages:?}");
+            assert_eq!(track_lengths, [30, 0, 30], "{messages:?}");
             let track_columns = [messages[0].as_str(), messages[2].as_str()].map(|message| {
                 let track = message.find('━').unwrap();
                 console::measure_text_width(&message[..track])
@@ -108,10 +108,12 @@ fn bucket_live_rows_use_a_fixed_gauge_and_status_column() {
             assert_eq!(status_columns[0], status_columns[1], "{messages:?}");
             assert_eq!(status_columns[1], status_columns[2], "{messages:?}");
 
-            let completed = RowLayout::new(10, usize::from(width)).bucket_result_line(
+            let completed = RowLayout::new(10, usize::from(width)).batch_line(
                 Palette { colors: false },
                 "main",
+                "",
                 10,
+                None,
                 "1.2s",
             );
             let completed_time =
@@ -1435,10 +1437,48 @@ fn completed_packages_commit_single_lines_with_sizes_and_times() {
             total: Some(4096),
         },
     ));
+    let download_line = rows(&progress).fetch["bat"].bar.message();
+    assert_eq!(
+        download_line
+            .chars()
+            .filter(|character| matches!(character, '━' | '╸'))
+            .count(),
+        30,
+        "{download_line}"
+    );
+    assert!(download_line.contains("4.0/4.0 KiB"), "{download_line}");
+    let detail_column =
+        console::measure_text_width(&download_line[..download_line.find("4.0/4.0 KiB").unwrap()]);
+    assert_eq!(detail_column, 50, "{download_line}");
+    drop(rows(&progress));
     observe(send(&mut ev, DownloadState::Complete));
+    packages(InstallPackageEvent::Installing { name: "bat" });
+    let install_line = rows(&progress).live[&live::LiveId::Named("bat".to_owned())]
+        .bar
+        .message();
+    assert_eq!(
+        install_line
+            .chars()
+            .filter(|character| matches!(character, '━' | '╸'))
+            .count(),
+        0,
+        "{install_line}"
+    );
+    assert_eq!(
+        console::measure_text_width(&install_line[..install_line.find("installing").unwrap()]),
+        detail_column,
+        "{install_line}"
+    );
+    drop(rows(&progress));
+    packages(InstallPackageEvent::Installed { name: "bat" });
     {
         let rows = rows(&progress);
         assert!(rows.fetch["bat"].committed);
+        assert!(
+            !rows
+                .live
+                .contains_key(&live::LiveId::Named("bat".to_owned()))
+        );
         assert_eq!(rows.finished.len(), 1);
     }
     drop(rows(&progress));
@@ -1450,8 +1490,9 @@ fn completed_packages_commit_single_lines_with_sizes_and_times() {
     let text = term.contents();
     assert!(text.contains("Installed 1 package in "), "{text}");
     assert!(text.contains("4.00 KiB"), "{text}");
+    assert!(text.contains("4.00 KiB ·"), "{text}");
     assert!(text.contains("✔"), "{text}");
-    assert!(text.matches("bat 0.26.1").count() == 1, "{text}");
+    assert!(text.matches("bat 0.26.1").count() == 2, "{text}");
 }
 
 /// Find the first terminal line containing the marker text.
@@ -1509,10 +1550,13 @@ fn cached_packages_commit_early_and_install_rows_align() {
             rows.fetch["downloaded"].bar.message(),
         )
     };
+    let cached_detail =
+        console::measure_text_width(&cached_waiting[..cached_waiting.rfind("cached").unwrap()]);
+    let other_detail =
+        console::measure_text_width(&other_waiting[..other_waiting.find("0 B").unwrap()]);
     assert_eq!(
-        cached_waiting.chars().count(),
-        other_waiting.chars().count(),
-        "waiting columns share the final label pad: {cached_waiting:?} vs {other_waiting:?}"
+        cached_detail, other_detail,
+        "waiting details share a column: {cached_waiting:?} vs {other_waiting:?}"
     );
 
     phase(InstallPhase::Installing);
@@ -1532,13 +1576,14 @@ fn cached_packages_commit_early_and_install_rows_align() {
     assert!(text.contains("cached 2"), "{text}");
     assert!(text.contains("hash mismatch"), "{text}");
     assert!(text.contains("Installed 1 of 2 packages in "), "{text}");
-    // Cache-only rows commit after the full announcement pass, so their shared
-    // size field starts on the same byte column as every later failure reason.
-    // Compare field starts, not text starts, since right-aligned words differ.
+    // Cache-only rows commit after the full announcement pass, so their
+    // detail field starts on the same column as every later failure reason.
     let cached_line = term_line(&text, "cached 2");
     let failed_line = term_line(&text, "hash mismatch");
-    let cached_field = cached_line.rfind("cached").unwrap() - (SIZE_WIDTH - "cached".len());
-    let failed_field = failed_line.find("hash").unwrap() - (SIZE_WIDTH - "hash mismatch".len());
+    let cached_field =
+        console::measure_text_width(&cached_line[..cached_line.rfind("cached").unwrap()]);
+    let failed_field =
+        console::measure_text_width(&failed_line[..failed_line.find("hash").unwrap()]);
     assert_eq!(
         cached_field, failed_field,
         "columns align: {cached_line:?} vs {failed_line:?}"

@@ -75,23 +75,24 @@ impl Progress {
                 continue;
             };
             let message = if row.downloads == 0 {
-                self.layout(rows.max_label).line(
+                self.layout(rows.max_label).batch_line(
                     self.inner.palette,
                     &row.label,
                     &row.version,
+                    rows.max_label,
                     None,
                     &self
                         .inner
                         .palette
                         .dim(if row.cached > 0 { "cached" } else { "waiting" }),
-                    None,
                 )
             } else {
-                active_line(
+                batch_active_line(
                     self.inner.palette,
                     self.layout(rows.max_label),
                     &row.label,
                     &row.version,
+                    rows.max_label,
                     0,
                     None,
                 )
@@ -136,11 +137,12 @@ impl Progress {
                         row.bar.enable_steady_tick(TICK_INTERVAL);
                     }
                     row.artifacts.entry(event.index).or_default();
-                    let line = active_line(
+                    let line = batch_active_line(
                         palette,
                         self.layout(max_label),
                         &row.label,
                         &row.version,
+                        max_label,
                         row.bytes,
                         row.total,
                     );
@@ -157,11 +159,12 @@ impl Progress {
                     let (bytes, total) = row.aggregate();
                     row.bytes = bytes;
                     row.total = total;
-                    let line = active_line(
+                    let line = batch_active_line(
                         palette,
                         self.layout(max_label),
                         &row.label,
                         &row.version,
+                        max_label,
                         row.bytes,
                         row.total,
                     );
@@ -174,11 +177,12 @@ impl Progress {
                 {
                     if row.settled(event.index) {
                         let size = size_text(row.bytes);
-                        let line = success_line(
+                        let line = batch_success_line(
                             palette,
                             self.layout(max_label),
                             &row.label,
                             &row.version,
+                            max_label,
                             Some(&size),
                             row.started.map(|started| started.elapsed()),
                         );
@@ -197,11 +201,12 @@ impl Progress {
                         DownloadState::Failed { reason } => Some(sanitize(reason)),
                         _ => Some("cancelled".to_owned()),
                     };
-                    let line = failure_line(
+                    let line = batch_failure_line(
                         palette,
                         self.layout(max_label),
                         &row.label,
                         &row.version,
+                        max_label,
                         reason.as_deref(),
                     );
                     self.commit_fetch(&mut rows, &key, line);
@@ -226,11 +231,12 @@ impl Progress {
             .values_mut()
             .filter(|row| row.downloads == 0 && !row.committed)
         {
-            let line = success_line(
+            let line = batch_success_line(
                 palette,
                 self.layout(max_label),
                 &row.label,
                 &row.version,
+                max_label,
                 (row.cached > 0).then_some("cached"),
                 None,
             );
@@ -273,6 +279,7 @@ impl Progress {
                     &key,
                     &format!("{} -> {}", sanitize(previous), sanitize(version)),
                     "updating",
+                    live::LiveFormat::PackageBatch,
                 );
                 rows.active_package = Some(key);
             }
@@ -286,11 +293,12 @@ impl Progress {
             } => {
                 rows.reported.insert(manifest.to_owned());
                 rows.max_label = rows.max_label.max(label_width(name, version));
-                let line = success_line(
+                let line = batch_success_line(
                     self.inner.palette,
                     self.layout(rows.max_label),
                     &sanitize(name),
                     &sanitize(version),
+                    rows.max_label,
                     Some("already installed"),
                     None,
                 );
@@ -330,6 +338,7 @@ impl Progress {
                     &key,
                     &version,
                     "installing",
+                    live::LiveFormat::PackageBatch,
                 );
                 rows.active_package = Some(key);
             }
@@ -385,6 +394,7 @@ impl Progress {
                     &key,
                     "",
                     "removing",
+                    live::LiveFormat::PackageBatch,
                 );
                 rows.active_package = Some(key);
             }
@@ -434,18 +444,20 @@ impl Progress {
             return;
         };
         let line = match outcome {
-            Err(reason) => failure_line(
+            Err(reason) => batch_failure_line(
                 self.inner.palette,
                 self.layout(rows.max_label),
                 &row.label,
                 &row.version,
+                rows.max_label,
                 reason,
             ),
-            Ok(()) => success_line(
+            Ok(()) => batch_success_line(
                 self.inner.palette,
                 self.layout(rows.max_label),
                 &row.label,
                 &row.version,
+                rows.max_label,
                 None,
                 Some(row.bar.elapsed()),
             ),

@@ -192,10 +192,13 @@ fn label_with(palette: Palette, name: &str, version: &str, max_label: usize) -> 
     label
 }
 
-/// Bold a bucket name and pad it to the registered bucket batch width.
-fn bucket_label(palette: Palette, name: &str, max_label: usize) -> String {
+/// Format a batch label and pad it to the batch's registered width.
+fn batch_label(palette: Palette, name: &str, version: &str, max_label: usize) -> String {
     let mut label = palette.bold(name);
-    label.push_str(&" ".repeat(max_label.saturating_sub(console::measure_text_width(name))));
+    if !version.is_empty() {
+        label += &palette.dim(&format!(" {version}"));
+    }
+    label.push_str(&" ".repeat(max_label.saturating_sub(label_width(name, version))));
     label
 }
 
@@ -207,6 +210,7 @@ fn label_width(name: &str, version: &str) -> usize {
 }
 
 /// Active transfer row: labels, the reserved gauge column and aligned bytes.
+#[cfg(test)]
 fn active_line(
     palette: Palette,
     layout: RowLayout,
@@ -221,6 +225,85 @@ fn active_line(
         None => size_text(bytes),
     };
     layout.line(palette, name, version, gauge, &palette.dim(&size), None)
+}
+
+/// Render package downloads on the shared batch label, bar and detail columns.
+fn batch_active_line(
+    palette: Palette,
+    layout: RowLayout,
+    name: &str,
+    version: &str,
+    max_label: usize,
+    bytes: u64,
+    total: Option<u64>,
+) -> String {
+    let gauge = total.filter(|total| *total > 0).map(|total| (bytes, total));
+    let detail = match total.filter(|total| *total > 0) {
+        Some(total) => ratio_text(bytes, total),
+        None => size_text(bytes),
+    };
+    layout.batch_line(
+        palette,
+        name,
+        version,
+        max_label,
+        gauge,
+        &palette.dim(&detail),
+    )
+}
+
+/// Place a package's size and elapsed time in the shared batch detail column.
+fn batch_success_line(
+    palette: Palette,
+    layout: RowLayout,
+    name: &str,
+    version: &str,
+    max_label: usize,
+    detail: Option<&str>,
+    elapsed: Option<Duration>,
+) -> String {
+    let mut detail = detail.unwrap_or_default().to_owned();
+    if let Some(elapsed) = elapsed {
+        if !detail.is_empty() {
+            detail.push_str(" · ");
+        }
+        detail.push_str(&format!("{:.1}s", elapsed.as_secs_f64()));
+    }
+    format!(
+        "  {} {}",
+        palette.wrap(Style::new().green(), "✔"),
+        layout.batch_line(
+            palette,
+            name,
+            version,
+            max_label,
+            None,
+            &palette.dim(&detail),
+        )
+    )
+}
+
+/// Place a package failure reason in the shared batch detail column.
+fn batch_failure_line(
+    palette: Palette,
+    layout: RowLayout,
+    name: &str,
+    version: &str,
+    max_label: usize,
+    reason: Option<&str>,
+) -> String {
+    format!(
+        "  {} {}",
+        palette.wrap(Style::new().red(), "✘"),
+        layout.batch_line(
+            palette,
+            name,
+            version,
+            max_label,
+            None,
+            &palette.wrap(Style::new().red(), reason.unwrap_or("")),
+        )
+    )
 }
 
 /// Committed success row: check, labels, reserved gauge and ordered columns.
