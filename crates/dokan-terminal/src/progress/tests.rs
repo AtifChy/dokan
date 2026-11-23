@@ -36,7 +36,7 @@ fn live_results_append_while_other_rows_keep_updating() {
         progress.live_update(0, "checking 4 entries", None);
         main.force_draw();
         assert!(term.contents().contains("checking 4 entries"));
-        assert!(!main.message().contains('━'));
+        assert_eq!(main.message().contains('━'), width == 120);
         progress.live_finish(0, "main", Ok(()));
         progress.heading("Updating search index");
         progress.live_start(0, "main", "indexing");
@@ -60,6 +60,68 @@ fn live_results_append_while_other_rows_keep_updating() {
                 .find(marker)
                 .unwrap_or_else(|| panic!("missing {marker}: {text}"));
             previous += position + marker.len();
+        }
+    }
+}
+
+/// Bucket batch rows keep identical label, gauge and status columns.
+#[test]
+fn bucket_live_rows_use_a_fixed_gauge_and_status_column() {
+    for (width, has_gauge) in [(35, false), (120, true)] {
+        let (progress, _) = progress_with_size(40, width);
+        progress.register_bucket_labels(["main", "nerd-fonts", "extras"]);
+        progress.live_start(0, "main", "connecting");
+        progress.live_start(1, "nerd-fonts", "connecting");
+        progress.live_start(2, "extras", "connecting");
+        progress.live_update(0, "receiving 940/940", Some((940, 940)));
+        progress.live_update(2, "receiving 1509/1509", Some((1509, 1509)));
+
+        let rows = rows(&progress);
+        assert_eq!(rows.max_label, 0);
+        assert_eq!(rows.bucket_max_label, 10);
+        let messages = [0, 1, 2].map(|id| {
+            rows.live[&live::LiveId::Batch(id)]
+                .bar
+                .message()
+                .to_string()
+        });
+        let track_lengths = messages.each_ref().map(|message| {
+            message
+                .chars()
+                .filter(|character| matches!(character, '━' | '╸'))
+                .count()
+        });
+        if has_gauge {
+            assert_eq!(track_lengths, [26, 0, 26], "{messages:?}");
+            let track_columns = [messages[0].as_str(), messages[2].as_str()].map(|message| {
+                let track = message.find('━').unwrap();
+                console::measure_text_width(&message[..track])
+            });
+            assert_eq!(track_columns, [18, 18], "{messages:?}");
+            let status_columns = messages.each_ref().map(|message| {
+                let status = ["receiving 940/940", "connecting", "receiving 1509/1509"]
+                    .into_iter()
+                    .find(|status| message.contains(status))
+                    .unwrap();
+                console::measure_text_width(&message[..message.find(status).unwrap()])
+            });
+            assert_eq!(status_columns[0], status_columns[1], "{messages:?}");
+            assert_eq!(status_columns[1], status_columns[2], "{messages:?}");
+
+            let completed = RowLayout::new(10, usize::from(width)).bucket_result_line(
+                Palette { colors: false },
+                "main",
+                10,
+                "1.2s",
+            );
+            let completed_time =
+                console::measure_text_width(&completed[..completed.find("1.2s").unwrap()]);
+            assert_eq!(status_columns[0], completed_time, "{completed:?}");
+        } else {
+            assert_eq!(track_lengths, [0, 0, 0], "{messages:?}");
+            assert!(messages[0].contains("receiving 940/940"));
+            assert!(messages[1].contains("connecting"));
+            assert!(messages[2].contains("receiving 1509/1509"));
         }
     }
 }

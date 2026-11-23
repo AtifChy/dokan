@@ -78,7 +78,7 @@ pub(super) fn refresh(
     if !names.is_empty() {
         progress.heading("Syncing buckets");
     }
-    progress.register_labels(names.iter().map(String::as_str));
+    progress.register_bucket_labels(names.iter().map(String::as_str));
     let mut refreshed = store
         .update_many_observed(
             &names,

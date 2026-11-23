@@ -71,6 +71,8 @@ struct Rows {
     labels: Vec<(String, String)>,
     /// Batch-wide label column so committed rows share aligned columns.
     max_label: usize,
+    /// Compact label column shared only by bucket refresh rows.
+    bucket_max_label: usize,
     /// Waiting rows are formatted once after the complete announcement pass.
     fetch_ready: bool,
     fetch: HashMap<String, FetchRow>,
@@ -187,6 +189,13 @@ fn label_with(palette: Palette, name: &str, version: &str, max_label: usize) -> 
                 .saturating_sub(label_width(name, version)),
         ),
     );
+    label
+}
+
+/// Bold a bucket name and pad it to the registered bucket batch width.
+fn bucket_label(palette: Palette, name: &str, max_label: usize) -> String {
+    let mut label = palette.bold(name);
+    label.push_str(&" ".repeat(max_label.saturating_sub(console::measure_text_width(name))));
     label
 }
 
@@ -436,6 +445,24 @@ impl Progress {
         for name in names {
             rows.max_label = rows
                 .max_label
+                .max(console::measure_text_width(&sanitize(name)));
+        }
+    }
+
+    /// Determine the compact bucket label column before refresh workers start.
+    pub fn register_bucket_labels<'a>(&self, names: impl IntoIterator<Item = &'a str>) {
+        if !self.inner.enabled {
+            return;
+        }
+        let mut rows = self
+            .inner
+            .rows
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        rows.bucket_max_label = 0;
+        for name in names {
+            rows.bucket_max_label = rows
+                .bucket_max_label
                 .max(console::measure_text_width(&sanitize(name)));
         }
     }

@@ -14,6 +14,7 @@ pub(super) struct LiveRow {
     pub(super) bar: ProgressBar,
     pub(super) label: String,
     pub(super) version: String,
+    bucket_batch: bool,
 }
 
 impl Progress {
@@ -53,12 +54,23 @@ impl Progress {
             self.preserve_finished(rows);
         }
         let label = sanitize(label);
-        rows.max_label = rows.max_label.max(label_width(&label, version));
-        let max_label = rows.max_label;
+        let bucket_batch = matches!(id, LiveId::Batch(_));
+        if bucket_batch {
+            rows.bucket_max_label = rows
+                .bucket_max_label
+                .max(console::measure_text_width(&label));
+        }
+        let max_label = if bucket_batch {
+            rows.bucket_max_label
+        } else {
+            rows.max_label = rows.max_label.max(label_width(&label, version));
+            rows.max_label
+        };
         let row = rows.live.entry(id).or_insert_with(|| LiveRow {
             bar: self.new_bar(),
             label,
             version: sanitize(version),
+            bucket_batch,
         });
         self.draw_live(row, max_label, status, None);
     }
@@ -85,7 +97,7 @@ impl Progress {
             .unwrap_or_else(|error| error.into_inner());
         for (id, row) in &rows.live {
             if matches!(id, LiveId::Batch(_)) {
-                self.draw_live(row, rows.max_label, "cancelling", None);
+                self.draw_live(row, rows.bucket_max_label, "cancelling", None);
             }
         }
     }
@@ -112,7 +124,12 @@ impl Progress {
         counts: Option<(u64, u64)>,
     ) {
         if let Some(row) = rows.live.get(id) {
-            self.draw_live(row, rows.max_label, status, counts);
+            let max_label = if row.bucket_batch {
+                rows.bucket_max_label
+            } else {
+                rows.max_label
+            };
+            self.draw_live(row, max_label, status, counts);
         }
     }
 
@@ -171,16 +188,15 @@ impl Progress {
             return;
         };
         self.remove_live_bar(&row.bar);
+        let layout = self.layout(rows.bucket_max_label);
         let line = format!(
             "  {} {}",
             self.inner.palette.dim("−"),
-            self.layout(rows.max_label).line(
+            layout.bucket_result_line(
                 self.inner.palette,
                 &row.label,
-                &row.version,
-                None,
+                rows.bucket_max_label,
                 &self.inner.palette.dim("cancelled"),
-                None,
             )
         );
         drop(rows);
@@ -197,8 +213,9 @@ impl Progress {
             .rows
             .lock()
             .unwrap_or_else(|error| error.into_inner());
+        let bucket_batch = matches!(id, LiveId::Batch(_));
         let row = rows.live.remove(&id);
-        let line = self.result_line(&mut rows, row, label, result);
+        let line = self.result_line(&mut rows, row, label, result, bucket_batch);
         drop(rows);
         self.message(&line);
     }
@@ -210,6 +227,7 @@ impl Progress {
         row: Option<LiveRow>,
         label: &str,
         result: Result<(), Option<&str>>,
+        bucket_batch: bool,
     ) -> String {
         let elapsed = row.as_ref().map(|row| row.bar.elapsed());
         let (label, version) = match row {
@@ -220,10 +238,35 @@ impl Progress {
             None => (sanitize(label), String::new()),
         };
         let palette = self.inner.palette;
-        let layout = self.layout(rows.max_label);
-        let mut line = match result {
-            Ok(()) => success_line(palette, layout, &label, &version, None, elapsed),
-            Err(_) => failure_line(palette, layout, &label, &version, None),
+        let max_label = if bucket_batch {
+            rows.bucket_max_label
+                .max(console::measure_text_width(&label))
+        } else {
+            rows.max_label
+        };
+        let layout = self.layout(max_label);
+        let mut line = if bucket_batch {
+            let detail = match result {
+                Ok(()) => palette.dim(
+                    &elapsed
+                        .map(|elapsed| format!("{:.1}s", elapsed.as_secs_f64()))
+                        .unwrap_or_default(),
+                ),
+                Err(_) => String::new(),
+            };
+            let marker = match result {
+                Ok(()) => palette.wrap(Style::new().green(), "✔"),
+                Err(_) => palette.wrap(Style::new().red(), "✘"),
+            };
+            format!(
+                "  {marker} {}",
+                layout.bucket_result_line(palette, &label, max_label, &detail)
+            )
+        } else {
+            match result {
+                Ok(()) => success_line(palette, layout, &label, &version, None, elapsed),
+                Err(_) => failure_line(palette, layout, &label, &version, None),
+            }
         };
         if let Err(Some(detail)) = result
             && !detail.is_empty()
@@ -245,14 +288,21 @@ impl Progress {
     /// Draw the latest status for this row using the shared terminal layout.
     fn draw_live(&self, row: &LiveRow, max_label: usize, status: &str, counts: Option<(u64, u64)>) {
         let palette = self.inner.palette;
-        row.bar.set_message(self.layout(max_label).line(
-            palette,
-            &row.label,
-            "",
-            counts,
-            &palette.wrap(Style::new().dim(), &sanitize(status)),
-            None,
-        ));
+        let detail = palette.wrap(Style::new().dim(), &sanitize(status));
+        let layout = self.layout(max_label);
+        let line = if row.bucket_batch {
+            layout.bucket_live_line(
+                palette,
+                &row.label,
+                max_label,
+                counts,
+                &detail,
+                status != "connecting",
+            )
+        } else {
+            layout.line(palette, &row.label, "", counts, &detail, None)
+        };
+        row.bar.set_message(line);
     }
 
     /// Stop all redraws for a row before releasing its handle.

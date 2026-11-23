@@ -5,6 +5,13 @@ use super::{
     time_text,
 };
 
+enum BucketTrack {
+    Hidden,
+    Indeterminate,
+    Progress(u64, u64),
+    Reserved,
+}
+
 /// Share a batch's label width while dropping optional columns on small terminals.
 #[derive(Clone, Copy)]
 pub(super) struct RowLayout {
@@ -91,5 +98,90 @@ impl RowLayout {
             }
         }
         label
+    }
+
+    /// Keep bucket batch bars and status columns fixed regardless of row content.
+    pub fn bucket_live_line(
+        self,
+        palette: Palette,
+        name: &str,
+        max_label: usize,
+        gauge: Option<(u64, u64)>,
+        detail: &str,
+        show_track: bool,
+    ) -> String {
+        let track = if !show_track {
+            BucketTrack::Hidden
+        } else if let Some((worked, total)) = gauge {
+            BucketTrack::Progress(worked, total)
+        } else {
+            BucketTrack::Indeterminate
+        };
+        self.bucket_line(palette, name, max_label, detail, track)
+    }
+
+    /// Leave the live bar slot empty while preserving its status/time column.
+    pub fn bucket_result_line(
+        self,
+        palette: Palette,
+        name: &str,
+        max_label: usize,
+        detail: &str,
+    ) -> String {
+        self.bucket_line(palette, name, max_label, detail, BucketTrack::Reserved)
+    }
+
+    fn bucket_line(
+        self,
+        palette: Palette,
+        name: &str,
+        max_label: usize,
+        detail: &str,
+        track: BucketTrack,
+    ) -> String {
+        const BUCKET_BAR_WIDTH: usize = 26;
+        const BUCKET_BAR_GAP: usize = 8;
+        const MIN_DETAIL_WIDTH: usize = 20;
+
+        let label_columns = max_label.max(label_width(name, ""));
+        let prefix = 4 + label_columns;
+        let show_gauge =
+            prefix + BUCKET_BAR_GAP + BUCKET_BAR_WIDTH + 2 + MIN_DETAIL_WIDTH <= self.terminal;
+        let mut line = super::bucket_label(palette, name, label_columns);
+
+        if show_gauge {
+            line.push_str(&" ".repeat(BUCKET_BAR_GAP));
+            match track {
+                BucketTrack::Hidden | BucketTrack::Reserved => {
+                    line.push_str(&" ".repeat(BUCKET_BAR_WIDTH));
+                }
+                BucketTrack::Indeterminate => {
+                    line.push_str(&palette.dim(&"━".repeat(BUCKET_BAR_WIDTH)));
+                }
+                BucketTrack::Progress(worked, total) => {
+                    line.push_str(&bar_text(palette, worked, total, BUCKET_BAR_WIDTH));
+                }
+            }
+            line.push_str("  ");
+        } else {
+            line.push_str("  ");
+        }
+
+        let detail_columns = console::measure_text_width(detail);
+        let available = self.terminal.saturating_sub(
+            prefix
+                + if show_gauge {
+                    BUCKET_BAR_GAP + BUCKET_BAR_WIDTH + 2
+                } else {
+                    2
+                },
+        );
+        if detail_columns <= available {
+            line.push_str(detail);
+        } else {
+            line.push_str("\n    ");
+            line.push_str(detail);
+        }
+        line
     }
 }
