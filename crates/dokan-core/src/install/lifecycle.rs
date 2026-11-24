@@ -357,6 +357,7 @@ pub(super) async fn install(
             dependencies,
         },
     )?;
+    let package_name = record.name.clone();
     record.bucket = bucket;
     record.integration_targets = options.integrations.clone();
     let result = async {
@@ -499,7 +500,7 @@ pub(super) async fn install(
     }
     .await;
     if result.is_err()
-        && let Err(error) = root.abandon_lifecycle()
+        && let Err(error) = root.abandon_lifecycle(&package_name)
     {
         tracing::error!(%error, "Installation preparation needs recovery");
     }

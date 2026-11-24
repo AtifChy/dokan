@@ -1264,6 +1264,84 @@ async fn batch_uninstall_fails_closed_after_inventory_corruption() {
     assert!(fixture.root.find("last").unwrap().is_some());
 }
 
+#[cfg(windows)]
+#[tokio::test]
+async fn batch_uninstall_continues_after_locked_package_and_keeps_its_dependencies() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let fixture = Fixture::new().await;
+    fixture.write("main", "base", Value::Null);
+    fixture.write("main", "locked", json!("base"));
+    fixture.write("main", "independent", Value::Null);
+    let mut installer = fixture.installer();
+    installer
+        .install_requests(
+            &fixture.root,
+            fixture.repository(&["main"]),
+            ["base", "locked", "independent"]
+                .into_iter()
+                .map(request)
+                .collect(),
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+
+    let locked_path = fixture
+        .root
+        .find("locked")
+        .unwrap()
+        .unwrap()
+        .payload
+        .join("locked.txt");
+    let lock = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0x1 | 0x2)
+        .custom_flags(0x0200_0000)
+        .open(&locked_path)
+        .unwrap();
+    let report = installer
+        .uninstall_many(
+            &fixture.root,
+            &["locked", "base", "independent"].map(str::to_owned),
+            false,
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+
+    assert!(report.results[0].result.is_err());
+    assert!(
+        matches!(
+            report.results[1].result,
+            Err(dokan_core::InstallError::State(
+                dokan_core::StateError::RequiredBy { .. }
+            ))
+        ),
+        "{:?}",
+        report.results[1].result
+    );
+    assert!(report.results[2].result.is_ok());
+    assert!(fixture.root.find("locked").unwrap().is_some());
+    assert!(fixture.root.find("base").unwrap().is_some());
+    assert!(fixture.root.find("independent").unwrap().is_none());
+
+    drop(lock);
+    assert!(fixture.root.recover().unwrap());
+    assert!(fixture.root.find("locked").unwrap().is_none());
+    let report = installer
+        .uninstall_many(
+            &fixture.root,
+            &["base"].map(str::to_owned),
+            false,
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert!(report.results[0].result.is_ok());
+    fixture.server.abort();
+}
+
 #[tokio::test]
 async fn batch_uninstall_revalidates_target_metadata_before_removal() {
     let fixture = Fixture::new().await;

@@ -19,6 +19,7 @@ use super::super::{
 use crate::{CancellationToken, LoadedManifest, StagedPackage, StagingLimits};
 
 const UPDATE_FILE: &str = "update.json";
+const UPDATES_DIR: &str = "updates";
 const UPDATE_SCHEMA: u32 = 1;
 const UPDATE_LIMIT: u64 = 256 * 1024;
 const WORK_PREFIX: &str = "update-";
@@ -73,17 +74,97 @@ pub(super) struct Transaction {
 }
 
 impl InstallStore {
-    /// Recover replacement intent without rerunning scripts, before the legacy journal is inspected.
+    /// Recover package updates independently without replaying scripts.
     pub(in crate::install) fn recover_update_locked(&self) -> Result<bool, StateError> {
-        let path = self.state().join(UPDATE_FILE);
-        if owned::metadata(&path)?.is_none() {
-            return Ok(false);
+        let directory = self.state().join(UPDATES_DIR);
+        owned::ensure_directory(&directory)?;
+        let legacy = self.state().join(UPDATE_FILE);
+        if owned::metadata(&legacy)?.is_some() {
+            let journal: Journal = owned::json(&legacy, UPDATE_LIMIT)?;
+            validate_journal(&journal, &legacy)?;
+            let target = update_journal(self, &journal.old.name);
+            if owned::metadata(&target)?.is_some() {
+                return Err(owned::invalid(
+                    &target,
+                    "legacy update journal collides with pending update",
+                ));
+            }
+            owned::publish_json(&target, &journal, &self.work())?;
+            fs::remove_file(&legacy)
+                .map_err(|e| owned::error("migrate update journal", &legacy, e))?;
         }
-        let journal: Journal = owned::json(&path, UPDATE_LIMIT)?;
-        validate_journal(&journal, &path)?;
-        tracing::warn!(package = %journal.old.name, phase = ?journal.phase, "Recovering package update");
-        settle(self, &journal)?;
-        Ok(true)
+        let mut journals = Vec::new();
+        for entry in fs::read_dir(&directory)
+            .map_err(|e| owned::error("list update journals", &directory, e))?
+        {
+            let entry = entry.map_err(|e| owned::error("list update journals", &directory, e))?;
+            let path = entry.path();
+            if !entry
+                .file_type()
+                .map_err(|e| owned::error("inspect update journal", &path, e))?
+                .is_file()
+            {
+                return Err(owned::invalid(&path, "unexpected update journal entry"));
+            }
+            let filename = entry
+                .file_name()
+                .into_string()
+                .map_err(|_| owned::invalid(&path, "non-text update journal name"))?;
+            let package = filename
+                .strip_suffix(".json")
+                .ok_or_else(|| owned::invalid(&path, "unexpected update journal name"))?;
+            if state::name(package)? != package {
+                return Err(owned::invalid(&path, "noncanonical update journal name"));
+            }
+            let journal: Journal = owned::json(&path, UPDATE_LIMIT)?;
+            validate_journal(&journal, &path)?;
+            if journal.old.name != package {
+                return Err(owned::invalid(&path, "update journal identity mismatch"));
+            }
+            journals.push((path, journal));
+        }
+        let mut recovered = false;
+        for (path, journal) in journals {
+            tracing::warn!(package = %journal.old.name, phase = ?journal.phase, "Recovering package update");
+            match settle(self, &journal, &path) {
+                Ok(()) => recovered = true,
+                Err(error) => {
+                    tracing::warn!(package = %journal.old.name, %error, "Package update recovery remains pending")
+                }
+            }
+        }
+        Ok(recovered)
+    }
+
+    pub(in crate::install) fn has_pending_update(&self, name: &str) -> Result<bool, StateError> {
+        owned::metadata(&update_journal(self, name)).map(|value| value.is_some())
+    }
+
+    pub(in crate::install) fn pending_update_records(
+        &self,
+    ) -> Result<Vec<InstalledRecord>, StateError> {
+        let directory = self.state().join(UPDATES_DIR);
+        let mut records = Vec::new();
+        for entry in fs::read_dir(&directory)
+            .map_err(|e| owned::error("list update journals", &directory, e))?
+        {
+            let entry = entry.map_err(|e| owned::error("list update journals", &directory, e))?;
+            let path = entry.path();
+            let filename = entry
+                .file_name()
+                .into_string()
+                .map_err(|_| owned::invalid(&path, "non-text update journal name"))?;
+            let package = filename
+                .strip_suffix(".json")
+                .ok_or_else(|| owned::invalid(&path, "unexpected update journal name"))?;
+            let journal: Journal = owned::json(&path, UPDATE_LIMIT)?;
+            validate_journal(&journal, &path)?;
+            if journal.old.name != package {
+                return Err(owned::invalid(&path, "update journal identity mismatch"));
+            }
+            records.push(journal.old);
+        }
+        Ok(records)
     }
 
     /// Retry only a selected package's bounded deferred cleanup before admitting another replacement.
@@ -370,7 +451,12 @@ impl Transaction {
             foreign_environment,
         };
         let base = root.generation_path(&old.record.name, &journal.generation);
-        owned::publish_json(&root.state().join(UPDATE_FILE), &journal, &root.work())?;
+        owned::ensure_directory(&root.state().join(UPDATES_DIR))?;
+        owned::publish_json(
+            &update_journal(root, &old.record.name),
+            &journal,
+            &root.work(),
+        )?;
         let transaction = prepared.directory.keep();
         fs::rename(&transaction, &base)
             .map_err(|e| owned::error("reserve update generation", &base, e))?;
@@ -490,7 +576,8 @@ impl Transaction {
     /// Restore coherent native state on failure while keeping unresolved intent available for recovery.
     pub fn rollback(&self) -> Result<(), StateError> {
         let _writer = self.root.lock()?;
-        self.root.recover_update_locked().map(|_| ())
+        let path = update_journal(&self.root, &self.journal.old.name);
+        settle(&self.root, &self.journal, &path)
     }
 
     /// Commit metadata and new native ownership, then retire older generations independently.
@@ -524,7 +611,11 @@ impl Transaction {
         )?;
         prepare_retirement(&self.root, &self.journal)?;
         self.phase(Phase::Committed)?;
-        settle(&self.root, &self.journal)?;
+        settle(
+            &self.root,
+            &self.journal,
+            &update_journal(&self.root, &self.journal.old.name),
+        )?;
         let mut package = self
             .root
             .read_package(&self.root.apps().join(&self.record.name), &self.record.name)?;
@@ -537,7 +628,7 @@ impl Transaction {
     /// Replace the small intent document using same-filesystem metadata publication.
     fn save(&self) -> Result<(), StateError> {
         owned::replace_json(
-            &self.root.state().join(UPDATE_FILE),
+            &update_journal(&self.root, &self.journal.old.name),
             &self.journal,
             &self.root.work(),
         )
@@ -574,6 +665,10 @@ fn workspace(root: &InstallStore, generation: &str) -> PathBuf {
 /// Keep cleanup intent separate so a locked obsolete executable cannot block installed-state reads.
 fn retirement_path(root: &InstallStore, name: &str) -> PathBuf {
     root.state().join(format!("{RETIRE_PREFIX}{name}.json"))
+}
+/// Derive a package-scoped update journal from a validated package identity.
+fn update_journal(root: &InstallStore, name: &str) -> PathBuf {
+    root.state().join(UPDATES_DIR).join(format!("{name}.json"))
 }
 
 /// Save a bounded installed record before any corresponding native effects.
@@ -715,7 +810,7 @@ fn restore_program(root: &InstallStore, j: &Journal) -> Result<(), StateError> {
 }
 
 /// Recover native publication or rollback without executing arbitrary recipe scripts.
-fn settle(root: &InstallStore, j: &Journal) -> Result<(), StateError> {
+fn settle(root: &InstallStore, j: &Journal, journal_path: &Path) -> Result<(), StateError> {
     let mut journal = j.clone();
     let j = &mut journal;
     let new = root.generation_path(&j.old.name, &j.generation);
@@ -764,7 +859,7 @@ fn settle(root: &InstallStore, j: &Journal) -> Result<(), StateError> {
         if j.phase != Phase::RestoringOld {
             j.scripts_started |= j.phase != Phase::Prepared;
             j.phase = Phase::RestoringOld;
-            owned::replace_json(&root.state().join(UPDATE_FILE), j, &root.work())?;
+            owned::replace_json(journal_path, j, &root.work())?;
         }
         restore_program(root, j)?;
         publish_current(root, &j.old)?;
@@ -802,8 +897,8 @@ fn settle(root: &InstallStore, j: &Journal) -> Result<(), StateError> {
                 .map_err(|e| owned::error("discard uncommitted retirement", &retirement, e))?;
         }
     }
-    let journal = root.state().join(UPDATE_FILE);
-    fs::remove_file(&journal).map_err(|e| owned::error("finish update journal", &journal, e))?;
+    fs::remove_file(journal_path)
+        .map_err(|e| owned::error("finish update journal", journal_path, e))?;
     if j.phase == Phase::Committed
         && let Err(error) = root.retry_retirement(&j.old.name)
     {
@@ -929,10 +1024,18 @@ mod tests {
 
     /// Construct a checked private payload without using network or process discovery.
     fn candidate(root: &InstallStore, version: &str) -> (LoadedManifest, StagedPackage) {
+        candidate_for(root, "app", version)
+    }
+
+    fn candidate_for(
+        root: &InstallStore,
+        name: &str,
+        version: &str,
+    ) -> (LoadedManifest, StagedPackage) {
         let loaded = LoadedManifest::from_slice(
-            "app",
+            name,
             &serde_json::to_vec(
-                &serde_json::json!({"version":version,"url":"https://example.test/app.txt"}),
+                &serde_json::json!({"version":version,"url":format!("https://example.test/{name}.txt")}),
             )
             .unwrap(),
         )
@@ -1151,7 +1254,7 @@ mod tests {
                 "{at}"
             );
             assert_eq!(fs::read(old.payload.join("app.txt")).unwrap(), b"1", "{at}");
-            assert!(!root.state().join(UPDATE_FILE).exists());
+            assert!(!update_journal(&root, "app").exists());
             root.uninstall("app").unwrap();
         }
     }
@@ -1192,7 +1295,7 @@ mod tests {
             .is_err()
         );
         assert_eq!(fs::read(foreign.path().join("keep")).unwrap(), b"foreign");
-        assert!(!root.state().join(UPDATE_FILE).exists());
+        assert!(!update_journal(&root, "app").exists());
         junction::delete(&old.prefix).unwrap();
         fs::remove_dir(&old.prefix).unwrap();
     }
@@ -1254,8 +1357,20 @@ mod tests {
             .unwrap();
         assert!(tx.rollback().is_err());
         drop(tx);
+        let (manifest, stage) = candidate_for(&root, "independent", "1");
+        let prepared = root
+            .prepare(
+                stage,
+                &manifest,
+                root.path().join("independent.json"),
+                Architecture::X64,
+                None,
+            )
+            .unwrap();
+        root.activate(prepared).unwrap();
+        assert!(root.find("independent").unwrap().is_some());
         drop(blocker);
-        assert!(root.recover().unwrap());
+        root.recover().unwrap();
         assert_eq!(
             root.find("app").unwrap().unwrap().record.generation,
             old.record.generation
@@ -1364,6 +1479,6 @@ mod tests {
             root.find("app").unwrap().unwrap().record.generation,
             active.record.generation
         );
-        assert!(!root.state().join(UPDATE_FILE).exists());
+        assert!(!update_journal(&root, "app").exists());
     }
 }

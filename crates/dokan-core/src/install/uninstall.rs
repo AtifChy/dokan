@@ -158,6 +158,13 @@ pub(super) async fn run(
                 Err(InstallError::Cancelled)
             } else if let Some(error) = &unavailable {
                 Err(InstallError::UninstallInventory(error.clone()))
+            } else if batch
+                .as_ref()
+                .is_some_and(|batch| batch.is_pending_update(&canonical[&index]))
+            {
+                Err(InstallError::State(super::StateError::RecoveryPending {
+                    name: canonical[&index].clone(),
+                }))
             } else if recovered {
                 Ok(None)
             } else if let Some(batch) = &batch {

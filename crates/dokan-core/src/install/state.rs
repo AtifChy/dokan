@@ -17,6 +17,8 @@ use crate::{
 };
 const INSTALL_STATE_DIR: &str = "install";
 const TRANSACTIONS_DIR: &str = "transactions";
+const ACTIVATIONS_DIR: &str = "activations";
+const REMOVALS_DIR: &str = "removals";
 const INSTALL_WORK_DIR: &str = "install";
 const JOURNAL_FILE: &str = "journal.json";
 const LOCK_FILE: &str = "lock";
@@ -311,6 +313,12 @@ impl InstallStore {
     pub(super) fn transactions(&self) -> PathBuf {
         self.state().join(TRANSACTIONS_DIR)
     }
+    fn removals(&self) -> PathBuf {
+        self.state().join(REMOVALS_DIR)
+    }
+    fn activations(&self) -> PathBuf {
+        self.state().join(ACTIVATIONS_DIR)
+    }
     /// Return the owned command directory that callers can add to PATH.
     pub fn shims(&self) -> PathBuf {
         self.path.join(super::shims::SHIMS_DIR)
@@ -330,15 +338,24 @@ impl InstallStore {
     fn journal(&self) -> PathBuf {
         self.state().join(JOURNAL_FILE)
     }
+    fn removal_journal(&self, package: &str) -> PathBuf {
+        self.removals().join(format!("{package}.json"))
+    }
+    fn activation_journal(&self, package: &str) -> PathBuf {
+        self.activations().join(format!("{package}.json"))
+    }
     /// Revalidate the owned namespace before operations that read or mutate it.
     pub(super) fn check_layout(&self) -> Result<(), StateError> {
         Self::open_base(&self.path)?;
+        owned::ensure_directory(&self.removals())?;
+        owned::ensure_directory(&self.activations())?;
         for path in [
             self.path.join(STATE_DIR),
             self.path.join(TEMP_DIR),
             self.state(),
             self.apps(),
             self.transactions(),
+            self.removals(),
             self.work(),
             self.cache(),
             self.shims(),
@@ -522,35 +539,181 @@ impl InstallStore {
         self.recover_locked()
     }
     pub(super) fn recover_locked(&self) -> Result<bool, StateError> {
-        let updated = self.recover_update_locked()?;
+        let mut updated = self.recover_update_locked()?;
         let path = self.journal();
-        if metadata(&path)?.is_none() {
-            return Ok(super::work::recover(self)? || updated);
+        if metadata(&path)?.is_some() {
+            let journal: Journal = owned::json(&path, RECORD_LIMIT)?;
+            self.validate_journal(&path, &journal)?;
+            if Self::is_removal(&journal.operation) {
+                // Move old shared-journal removals aside before attempting recovery.
+                let target = self.removal_journal(&journal.name);
+                if metadata(&target)?.is_some() {
+                    return Err(invalid(
+                        &target,
+                        "legacy removal journal collides with pending removal",
+                    ));
+                }
+                owned::publish_json(&target, &journal, &self.work())?;
+                fs::remove_file(&path)
+                    .map_err(|source| error("migrate removal journal", &path, source))?;
+                updated = true;
+            } else {
+                let target = self.activation_journal(&journal.name);
+                if metadata(&target)?.is_some() {
+                    return Err(invalid(
+                        &target,
+                        "legacy activation journal collides with pending activation",
+                    ));
+                }
+                owned::publish_json(&target, &journal, &self.work())?;
+                fs::remove_file(&path)
+                    .map_err(|source| error("migrate activation journal", &path, source))?;
+                updated = true;
+            }
         }
-        let journal: Journal = owned::json(&path, RECORD_LIMIT)?;
+        let (recovered_activations, protected_workspaces) = self.recover_activations_locked()?;
+        updated |= recovered_activations;
+        updated |= self.recover_removals_locked()?;
+        updated |= super::work::recover(self, &protected_workspaces)?;
+        Ok(updated)
+    }
+    fn validate_journal(&self, path: &Path, journal: &Journal) -> Result<(), StateError> {
         if journal.schema_version != STATE_SCHEMA
             || name(&journal.name)? != journal.name
             || !generation(&journal.generation)
         {
-            return Err(invalid(&path, "invalid/unsupported activation journal"));
+            return Err(invalid(path, "invalid/unsupported activation journal"));
         }
-        tracing::warn!(package = %journal.name, operation = ?journal.operation, "Recovering install state");
-        self.settle(&journal, |_| Ok(()))?;
-        if matches!(journal.operation, Operation::UninstallWithPostHook) {
-            let pending = Journal {
-                operation: Operation::PostUninstallStarted,
-                ..journal
-            };
-            self.settle(&pending, |_| Ok(()))?;
+        Ok(())
+    }
+    fn is_removal(operation: &Operation) -> bool {
+        matches!(
+            operation,
+            Operation::Uninstall
+                | Operation::UninstallScriptsStarted
+                | Operation::UninstallWithPostHook
+                | Operation::PostUninstallStarted
+        )
+    }
+    /// Recover each activation independently so incomplete publication cannot block unrelated work.
+    fn recover_activations_locked(&self) -> Result<(bool, BTreeSet<String>), StateError> {
+        let directory = self.activations();
+        let mut journals = Vec::new();
+        for entry in fs::read_dir(&directory)
+            .map_err(|source| error("list activation journals", &directory, source))?
+        {
+            let entry =
+                entry.map_err(|source| error("list activation journals", &directory, source))?;
+            let path = entry.path();
+            if !entry
+                .file_type()
+                .map_err(|source| error("inspect activation journal", &path, source))?
+                .is_file()
+            {
+                return Err(invalid(&path, "unexpected activation journal entry"));
+            }
+            let file_name = entry
+                .file_name()
+                .into_string()
+                .map_err(|_| invalid(&path, "non-text activation journal name"))?;
+            let package = file_name
+                .strip_suffix(".json")
+                .ok_or_else(|| invalid(&path, "unexpected activation journal name"))?;
+            if name(package)? != package {
+                return Err(invalid(&path, "noncanonical activation journal name"));
+            }
+            let journal: Journal = owned::json(&path, RECORD_LIMIT)?;
+            self.validate_journal(&path, &journal)?;
+            if Self::is_removal(&journal.operation) || journal.name != package {
+                return Err(invalid(&path, "activation journal identity mismatch"));
+            }
+            journals.push((path, journal));
         }
-        tracing::info!("Install state recovered");
-        super::work::recover(self)?;
-        Ok(true)
+        let mut recovered = false;
+        let mut protected_workspaces = BTreeSet::new();
+        for (path, journal) in journals {
+            tracing::warn!(package = %journal.name, operation = ?journal.operation, "Recovering package activation");
+            match self.settle_at(&journal, &path, |_| Ok(())) {
+                Ok(()) => {
+                    recovered = true;
+                    tracing::info!(package = %journal.name, "Package activation recovered");
+                }
+                Err(error) => {
+                    protected_workspaces.insert(journal.generation.clone());
+                    tracing::warn!(package = %journal.name, %error, "Package activation remains pending")
+                }
+            }
+        }
+        Ok((recovered, protected_workspaces))
+    }
+    /// Recover each package independently so one locked package cannot block others.
+    fn recover_removals_locked(&self) -> Result<bool, StateError> {
+        let directory = self.removals();
+        let mut journals = Vec::new();
+        for entry in fs::read_dir(&directory)
+            .map_err(|source| error("list removal journals", &directory, source))?
+        {
+            let entry =
+                entry.map_err(|source| error("list removal journals", &directory, source))?;
+            let path = entry.path();
+            if !entry
+                .file_type()
+                .map_err(|source| error("inspect removal journal", &path, source))?
+                .is_file()
+            {
+                return Err(invalid(&path, "unexpected removal journal entry"));
+            }
+            let file_name = entry
+                .file_name()
+                .into_string()
+                .map_err(|_| invalid(&path, "non-text removal journal name"))?;
+            let package = file_name
+                .strip_suffix(".json")
+                .ok_or_else(|| invalid(&path, "unexpected removal journal name"))?;
+            if name(package)? != package {
+                return Err(invalid(&path, "noncanonical removal journal name"));
+            }
+            let journal: Journal = owned::json(&path, RECORD_LIMIT)?;
+            self.validate_journal(&path, &journal)?;
+            if !Self::is_removal(&journal.operation) || journal.name != package {
+                return Err(invalid(&path, "removal journal identity mismatch"));
+            }
+            journals.push((path, journal));
+        }
+        let mut recovered = false;
+        for (path, journal) in journals {
+            tracing::warn!(package = %journal.name, operation = ?journal.operation, "Recovering package removal");
+            let result = self.settle_at(&journal, &path, |_| Ok(())).and_then(|()| {
+                if matches!(journal.operation, Operation::UninstallWithPostHook) {
+                    let pending = Journal {
+                        schema_version: journal.schema_version,
+                        operation: Operation::PostUninstallStarted,
+                        name: journal.name.clone(),
+                        generation: journal.generation.clone(),
+                        purge: false,
+                        hook: None,
+                    };
+                    self.settle_at(&pending, &path, |_| Ok(()))?;
+                }
+                Ok(())
+            });
+            match result {
+                Ok(()) => {
+                    recovered = true;
+                    tracing::info!(package = %journal.name, "Package removal recovered");
+                }
+                Err(error) => {
+                    tracing::warn!(package = %journal.name, %error, "Package removal remains pending")
+                }
+            }
+        }
+        Ok(recovered)
     }
     /// Roll journaled publication or removal forward through idempotent filesystem steps.
-    fn settle(
+    fn settle_at(
         &self,
         journal: &Journal,
+        journal_path: &Path,
         mut checkpoint: impl FnMut(Boundary) -> Result<(), StateError>,
     ) -> Result<(), StateError> {
         let active = self.apps().join(&journal.name);
@@ -615,7 +778,7 @@ impl InstallStore {
                         purge: false,
                         hook: None,
                     };
-                    owned::replace_json(&self.journal(), &cleanup, &self.work())?;
+                    owned::replace_json(journal_path, &cleanup, &self.work())?;
                 }
                 // Cleanup intent remains sufficient if an interrupted delete already removed records.
                 if t {
@@ -638,7 +801,7 @@ impl InstallStore {
                 } else if t {
                     &transaction
                 } else {
-                    return Err(invalid(&self.journal(), "install payload is missing"));
+                    return Err(invalid(journal_path, "install payload is missing"));
                 };
                 let package = self.read_generation(base, &journal.name)?;
                 if package.record.generation != journal.generation {
@@ -695,66 +858,60 @@ impl InstallStore {
                 }
                 if a {
                     self.package_layout(&active, Some(&journal.generation))?;
-                    let package = self.read_generation(&selected, &journal.name)?;
-                    if package.record.generation != journal.generation {
-                        return Err(invalid(&active, "uninstall generation mismatch"));
-                    }
-                    super::persist::unlink(
-                        &selected.join(PAYLOAD_DIR),
-                        &self.persist().join(&journal.name),
-                        &package.record.persistence,
-                    )?;
-                    owned::generation_trees(&active.join(GENERATIONS_DIR), false, &[])?;
-                    if let Some(target) = &package.record.environment_target {
-                        target.remove(&package.record.environment)?;
-                    }
-                    super::integrations::remove(&package.record)?;
-                    super::shims::remove(
-                        &self.shims(),
-                        &package.record.shims,
-                        package.record.shim_launcher_sha256.as_deref(),
-                    )?;
-                    checkpoint(Boundary::UninstallShimsRemoved)?;
-                    super::current::unpublish(&current, &temporary, &selected.join(PAYLOAD_DIR))?;
-                    checkpoint(Boundary::UninstallUnlinked)?;
                     fs::rename(&active, &transaction)
                         .map_err(|source| error("deactivate package", &active, source))?;
                 }
                 checkpoint(Boundary::UninstallRenamed)?;
                 if metadata(&transaction)?.is_some() {
-                    // A removal transaction contains a package container, never
-                    // the root-level files of an unrelated prepared generation.
                     for entry in fs::read_dir(&transaction).map_err(|source| {
                         error("inspect removal transaction", &transaction, source)
                     })? {
                         let entry = entry.map_err(|source| {
                             error("inspect removal transaction", &transaction, source)
                         })?;
-                        if entry.file_name() != GENERATIONS_DIR {
+                        let file_name = entry.file_name();
+                        if file_name != GENERATIONS_DIR
+                            && file_name != CURRENT_DIR
+                            && file_name
+                                != format!("{CURRENT_PREFIX}{}", journal.generation).as_str()
+                        {
                             return Err(invalid(
                                 &entry.path(),
                                 "unrecognized removal transaction entry",
                             ));
                         }
                     }
-                    let record_path = transaction
-                        .join(GENERATIONS_DIR)
-                        .join(&journal.generation)
-                        .join(RECORD_FILE);
+                    let generation_path =
+                        transaction.join(GENERATIONS_DIR).join(&journal.generation);
+                    let record_path = generation_path.join(RECORD_FILE);
                     if metadata(&record_path)?.is_some() {
-                        let record: InstalledRecord = owned::json(&record_path, RECORD_LIMIT)?;
-                        if record.schema_version != STATE_SCHEMA
-                            || record.name != journal.name
-                            || record.generation != journal.generation
-                        {
-                            return Err(invalid(
-                                &transaction,
-                                "trash record does not match removal intent",
-                            ));
+                        let package = self.read_generation(&generation_path, &journal.name)?;
+                        if package.record.generation != journal.generation {
+                            return Err(invalid(&transaction, "uninstall generation mismatch"));
                         }
+                        super::persist::unlink(
+                            &generation_path.join(PAYLOAD_DIR),
+                            &self.persist().join(&journal.name),
+                            &package.record.persistence,
+                        )?;
+                        if let Some(target) = &package.record.environment_target {
+                            target.remove(&package.record.environment)?;
+                        }
+                        super::integrations::remove(&package.record)?;
+                        super::shims::remove(
+                            &self.shims(),
+                            &package.record.shims,
+                            package.record.shim_launcher_sha256.as_deref(),
+                        )?;
+                        checkpoint(Boundary::UninstallShimsRemoved)?;
                     }
-                    // A previous removal can have deleted the record already.
-                    // The journal owns this reserved, nonce-named trash path.
+                    let current = transaction.join(CURRENT_DIR);
+                    let temporary =
+                        transaction.join(format!("{CURRENT_PREFIX}{}", journal.generation));
+                    super::current::unpublish(&current, &temporary, &selected.join(PAYLOAD_DIR))?;
+                    checkpoint(Boundary::UninstallUnlinked)?;
+                    // A prior removal may have deleted the record before interruption.
+                    // The journal still owns this reserved transaction path.
                     owned::remove_package(&transaction, &journal.name)?;
                 }
                 if journal.purge {
@@ -775,10 +932,10 @@ impl InstallStore {
                 purge: false,
                 hook: None,
             };
-            return owned::replace_json(&self.journal(), &pending, &self.work());
+            return owned::replace_json(journal_path, &pending, &self.work());
         }
-        fs::remove_file(self.journal())
-            .map_err(|source| error("complete journal", &self.journal(), source))?;
+        fs::remove_file(journal_path)
+            .map_err(|source| error("complete journal", journal_path, source))?;
         Ok(())
     }
 
@@ -789,6 +946,11 @@ impl InstallStore {
         let _guard = self.lock()?;
         owned::recover_metadata(&self.work())?;
         self.recover_locked()?;
+        if metadata(&self.activation_journal(&package))?.is_some()
+            || self.has_pending_update(&package)?
+        {
+            return Err(StateError::RecoveryPending { name: package });
+        }
         let path = self.apps().join(&package);
         if metadata(&path)?.is_none() {
             return Ok(None);
@@ -822,6 +984,12 @@ impl InstallStore {
             if name(&component)? != component {
                 return Err(invalid(&entry.path(), "noncanonical package directory"));
             }
+            if metadata(&self.activation_journal(&component))?.is_some()
+                || self.has_pending_update(&component)?
+            {
+                tracing::warn!(package = %component, "Skipping package with pending recovery");
+                continue;
+            }
             packages.push(self.read_package(&entry.path(), &component)?);
         }
         packages.sort_by(|a, b| a.record.name.cmp(&b.record.name));
@@ -830,7 +998,7 @@ impl InstallStore {
 
     /// Refuse removal before scripts or native changes when another record needs this name.
     fn check_dependents(&self, package: &str) -> Result<(), StateError> {
-        let dependents: Vec<_> = self
+        let mut dependents: BTreeSet<_> = self
             .list_locked()?
             .into_iter()
             .filter(|p| {
@@ -839,10 +1007,20 @@ impl InstallStore {
             })
             .map(|p| p.record.name)
             .collect();
+        for record in self.pending_update_records()? {
+            if record.name != package
+                && record
+                    .dependencies
+                    .iter()
+                    .any(|dependency| dependency.name() == package)
+            {
+                dependents.insert(record.name);
+            }
+        }
         if !dependents.is_empty() {
             return Err(StateError::RequiredBy {
                 name: package.to_owned(),
-                dependents,
+                dependents: dependents.into_iter().collect(),
             });
         }
         Ok(())
@@ -1075,7 +1253,11 @@ impl InstallStore {
             hook: None,
         };
         let transaction = prepared.directory.keep();
-        owned::publish_json(&self.journal(), &journal, &self.work())?;
+        owned::publish_json(
+            &self.activation_journal(&record.name),
+            &journal,
+            &self.work(),
+        )?;
         owned::ensure_directory(&active)?;
         owned::ensure_directory(&active.join(GENERATIONS_DIR))?;
         let selected = self.generation_path(&record.name, &record.generation);
@@ -1092,15 +1274,25 @@ impl InstallStore {
         running: bool,
     ) -> Result<(), StateError> {
         let _writer = self.lock()?;
-        let mut journal: Journal = owned::json(&self.journal(), RECORD_LIMIT)?;
+        let path = if matches!(
+            phase,
+            crate::HookPhase::PreUninstall
+                | crate::HookPhase::Uninstaller
+                | crate::HookPhase::PostUninstall
+        ) {
+            self.removal_journal(&record.name)
+        } else {
+            self.activation_journal(&record.name)
+        };
+        let mut journal: Journal = owned::json(&path, RECORD_LIMIT)?;
         if journal.name != record.name || journal.generation != record.generation {
             return Err(invalid(
-                &self.journal(),
+                &path,
                 "hook journal identity differs from active generation",
             ));
         }
         journal.hook = Some((phase, running));
-        owned::replace_json(&self.journal(), &journal, &self.work())
+        owned::replace_json(&path, &journal, &self.work())
     }
 
     /// Stage command ownership after pre-install so environment expressions can use installed commands.
@@ -1150,7 +1342,11 @@ impl InstallStore {
             purge: false,
             hook: None,
         };
-        owned::replace_json(&self.journal(), &journal, &self.work())?;
+        owned::replace_json(
+            &self.activation_journal(&record.name),
+            &journal,
+            &self.work(),
+        )?;
         let active = self.apps().join(&record.name);
         let current = active.join(CURRENT_DIR);
         super::current::publish(
@@ -1298,7 +1494,7 @@ impl InstallStore {
         let persist = self.persist().join(&record.name);
         let _writer = self.lock()?;
         owned::replace_json(
-            &self.journal(),
+            &self.activation_journal(&record.name),
             &Journal {
                 schema_version: STATE_SCHEMA,
                 operation: Operation::PreInstallCompleted,
@@ -1317,7 +1513,11 @@ impl InstallStore {
             purge: false,
             hook: None,
         };
-        owned::replace_json(&self.journal(), &journal, &self.work())?;
+        owned::replace_json(
+            &self.activation_journal(&record.name),
+            &journal,
+            &self.work(),
+        )?;
         super::current::publish(
             &current,
             &self
@@ -1380,8 +1580,9 @@ impl InstallStore {
             purge: false,
             hook: None,
         };
-        owned::replace_json(&self.journal(), &journal, &self.work())?;
-        self.settle(&journal, |_| Ok(()))?;
+        let path = self.activation_journal(&record.name);
+        owned::replace_json(&path, &journal, &self.work())?;
+        self.settle_at(&journal, &path, |_| Ok(()))?;
         let package = self.read_package(&self.apps().join(&record.name), &record.name)?;
         tracing::info!(package = %record.name, "Package activated");
         Ok(package)
@@ -1401,16 +1602,17 @@ impl InstallStore {
         self.finish_lifecycle(record, base, manifest)
     }
     /// Clean up an interrupted preparation while retaining any started native commit intent.
-    pub(super) fn abandon_lifecycle(&self) -> Result<(), StateError> {
+    pub(super) fn abandon_lifecycle(&self, package: &str) -> Result<(), StateError> {
         let _writer = self.lock()?;
-        let journal: Journal = owned::json(&self.journal(), RECORD_LIMIT)?;
+        let path = self.activation_journal(package);
+        let journal: Journal = owned::json(&path, RECORD_LIMIT)?;
         if matches!(
             journal.operation,
             Operation::PreInstallStarted
                 | Operation::PreInstallCompleted
                 | Operation::InstallIntegrationsStarted
         ) {
-            self.settle(&journal, |_| Ok(()))?;
+            self.settle_at(&journal, &path, |_| Ok(()))?;
         }
         Ok(())
     }
@@ -1438,6 +1640,11 @@ impl InstallStore {
         }
         let mut record = prepared.record;
         let target = self.apps().join(&record.name);
+        if metadata(&self.activation_journal(&record.name))?.is_some() {
+            return Err(StateError::RecoveryPending {
+                name: record.name.clone(),
+            });
+        }
         if metadata(&target)?.is_some() {
             return Err(StateError::AlreadyInstalled { name: record.name });
         }
@@ -1464,9 +1671,10 @@ impl InstallStore {
         // Retain prepared data before publishing intent, so an error/unwind after
         // publication cannot delete a payload that recovery needs.
         let _retained = prepared.directory.keep();
-        owned::publish_json(&self.journal(), &journal, &self.work())?;
+        let journal_path = self.activation_journal(&record.name);
+        owned::publish_json(&journal_path, &journal, &self.work())?;
         checkpoint(Boundary::InstallIntent)?;
-        self.settle(&journal, checkpoint)?;
+        self.settle_at(&journal, &journal_path, checkpoint)?;
         let installed = self.read_package(&target, &record.name)?;
         tracing::info!(package = %record.name, "Package activated");
         Ok(installed)
@@ -1506,17 +1714,35 @@ impl InstallStore {
         self.check_layout()?;
         let _writer = self.lock()?;
         owned::recover_metadata(&self.work())?;
-        let pending_removal = if metadata(&self.journal())?.is_some() {
+        let mut pending_removals = BTreeSet::new();
+        if metadata(&self.journal())?.is_some() {
             let journal: Journal = owned::json(&self.journal(), RECORD_LIMIT)?;
-            (journal.schema_version == STATE_SCHEMA
-                && matches!(journal.operation, Operation::Uninstall)
-                && name(&journal.name).is_ok()
-                && generation(&journal.generation))
-            .then(|| journal.name.to_ascii_lowercase())
-        } else {
-            None
-        };
+            if Self::is_removal(&journal.operation) {
+                pending_removals.insert(journal.name.clone());
+            }
+        }
+        for entry in fs::read_dir(self.removals())
+            .map_err(|source| error("list removal journals", &self.removals(), source))?
+        {
+            let entry =
+                entry.map_err(|source| error("list removal journals", &self.removals(), source))?;
+            let path = entry.path();
+            let journal: Journal = owned::json(&path, RECORD_LIMIT)?;
+            self.validate_journal(&path, &journal)?;
+            if !Self::is_removal(&journal.operation) {
+                return Err(invalid(&path, "non-removal operation in removal journal"));
+            }
+            pending_removals.insert(journal.name);
+        }
         self.recover_locked()?;
+        let mut recovered_removals = BTreeSet::new();
+        for package in pending_removals {
+            if metadata(&self.removal_journal(&package))?.is_none()
+                && metadata(&self.apps().join(&package))?.is_none()
+            {
+                recovered_removals.insert(package);
+            }
+        }
         let packages = self.list_locked()?;
         let generations = packages
             .iter()
@@ -1532,9 +1758,13 @@ impl InstallStore {
             packages: BTreeMap::new(),
             dependents: BTreeMap::new(),
             generations,
-            recovered_removals: pending_removal.into_iter().collect(),
+            recovered_removals,
+            pending_updates: BTreeSet::new(),
         };
         batch.replace(packages);
+        for record in self.pending_update_records()? {
+            batch.protect_pending_update(&record);
+        }
         Ok(batch)
     }
 
@@ -1546,6 +1776,10 @@ impl InstallStore {
         let _writer = self.lock()?;
         self.recover_locked()?;
         batch.replace(self.list_locked()?);
+        batch.pending_updates.clear();
+        for record in self.pending_update_records()? {
+            batch.protect_pending_update(&record);
+        }
         Ok(())
     }
 
@@ -1567,6 +1801,9 @@ impl InstallStore {
         batch: Option<&RemovalBatch>,
     ) -> Result<(InstalledPackage, LoadedManifest), StateError> {
         let package = name(package)?;
+        if self.has_pending_update(&package)? {
+            return Err(StateError::RecoveryPending { name: package });
+        }
         let active = self.apps().join(&package);
         if metadata(&active)?.is_none() {
             return Err(StateError::NotInstalled { name: package });
@@ -1626,7 +1863,7 @@ impl InstallStore {
             purge: false,
             hook: None,
         };
-        owned::publish_json(&self.journal(), &journal, &self.work())?;
+        owned::publish_json(&self.removal_journal(&journal.name), &journal, &self.work())?;
         Ok((installed, manifest))
     }
     /// Remove native state while retaining an explicit post-uninstall boundary and saved data.
@@ -1640,8 +1877,9 @@ impl InstallStore {
             purge: false,
             hook: None,
         };
-        owned::replace_json(&self.journal(), &journal, &self.work())?;
-        self.settle(&journal, |_| Ok(()))
+        let path = self.removal_journal(&journal.name);
+        owned::replace_json(&path, &journal, &self.work())?;
+        self.settle_at(&journal, &path, |_| Ok(()))
     }
     /// Complete removal only after successful post-uninstall teardown, then honor purge.
     pub(super) fn finish_uninstall(
@@ -1658,8 +1896,9 @@ impl InstallStore {
             purge,
             hook: None,
         };
-        owned::replace_json(&self.journal(), &journal, &self.work())?;
-        self.settle(&journal, |_| Ok(()))?;
+        let path = self.removal_journal(&journal.name);
+        owned::replace_json(&path, &journal, &self.work())?;
+        self.settle_at(&journal, &path, |_| Ok(()))?;
         tracing::info!(package = %record.name, "Package removed");
         Ok(())
     }
@@ -1731,9 +1970,10 @@ impl InstallStore {
         if metadata(&self.transactions().join(&journal.generation))?.is_some() {
             return Err(invalid(&active, "transaction path already exists"));
         }
-        owned::publish_json(&self.journal(), &journal, &self.work())?;
+        let path = self.removal_journal(&journal.name);
+        owned::publish_json(&path, &journal, &self.work())?;
         checkpoint(Boundary::UninstallIntent)?;
-        self.settle(&journal, checkpoint)?;
+        self.settle_at(&journal, &path, checkpoint)?;
         tracing::info!("Package removed");
         Ok(())
     }
@@ -1746,6 +1986,7 @@ pub(super) struct RemovalBatch {
     pub(super) dependents: BTreeMap<String, BTreeSet<String>>,
     generations: BTreeMap<String, String>,
     pub(super) recovered_removals: BTreeSet<String>,
+    pending_updates: BTreeSet<String>,
 }
 impl RemovalBatch {
     /// Replace only live dependency metadata, retaining initial generation admission snapshots.
@@ -1780,6 +2021,19 @@ impl RemovalBatch {
     /// Consume a completed journaled removal for a requested package.
     pub(super) fn take_recovered_removal(&mut self, name: &str) -> bool {
         self.recovered_removals.remove(name)
+    }
+    /// Protect dependencies and targets whose update rollback remains unresolved.
+    fn protect_pending_update(&mut self, record: &InstalledRecord) {
+        self.pending_updates.insert(record.name.clone());
+        for dependency in &record.dependencies {
+            self.dependents
+                .entry(dependency.name().to_owned())
+                .or_default()
+                .insert(record.name.clone());
+        }
+    }
+    pub(super) fn is_pending_update(&self, name: &str) -> bool {
+        self.pending_updates.contains(name)
     }
 }
 

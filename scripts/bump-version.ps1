@@ -116,7 +116,7 @@ try {
     Write-Host 'Next steps:'
     Write-Host "  git add $($changed -join ' ')"
     Write-Host "  git commit -m `"chore(release): $Version`""
-    Write-Host '  cargo fmt --all --check'
+    Write-Host '  cargo +nightly fmt --all --check'
     Write-Host '  cargo +1.93.0 clippy --workspace --all-targets --locked -- -D warnings'
     Write-Host '  cargo +1.93.0 test --workspace --locked'
     Write-Host '  pwsh -NoProfile -File scripts/test-install.ps1'

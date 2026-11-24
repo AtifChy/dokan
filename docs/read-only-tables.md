@@ -455,7 +455,7 @@ exercise redirected command output, path formatting, filtering and root behavior
 After applying the code, run from the active workspace:
 
 ```powershell
-cargo fmt --all --check
+cargo +nightly fmt --all --check
 cargo +1.90.0 check --workspace --all-targets --locked --offline
 cargo build --workspace --locked --offline
 cargo test -p dokan-cli --locked --offline

@@ -184,7 +184,10 @@ fn check_tree(path: &Path) -> Result<(), StateError> {
 }
 
 /// Settle claimed orphans only after install/update journals, while both store leases are held.
-pub(super) fn recover(root: &InstallStore) -> Result<bool, StateError> {
+pub(super) fn recover(
+    root: &InstallStore,
+    protected_preparations: &std::collections::BTreeSet<String>,
+) -> Result<bool, StateError> {
     let claims = root.state().join(CLAIMS);
     owned::ensure_directory(&claims)?;
     let mut changed = false;
@@ -222,6 +225,9 @@ pub(super) fn recover(root: &InstallStore) -> Result<bool, StateError> {
             || path.file_stem().and_then(|s| s.to_str()) != Some(claim.id.as_str())
         {
             return Err(owned::invalid(path, "invalid workspace claim"));
+        }
+        if claim.preparation && protected_preparations.contains(&claim.id) {
+            continue;
         }
         let lease_path = path.with_extension("lock");
         let lease = owned::file(&lease_path)?;

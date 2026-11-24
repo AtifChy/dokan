@@ -21,7 +21,7 @@ Formatting uses the nightly pinned in `rust-toolchain.toml` because
 nightly with rustfmt.
 
 ```powershell
-cargo fmt --all --check
+cargo +nightly fmt --all --check
 cargo +1.93.0 check --workspace --all-targets --locked --offline
 cargo +1.93.0 build --workspace --release --locked --offline
 cargo test --workspace --locked --offline

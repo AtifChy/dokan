@@ -56,7 +56,7 @@ remain separate.
 ## Validation and limits
 
 ```powershell
-cargo fmt --all --check
+cargo +nightly fmt --all --check
 cargo +1.90.0 test --workspace --all-features --locked --offline
 cargo clippy --workspace --all-targets --all-features --locked --offline -- -D warnings -W clippy::redundant_clone -W clippy::needless_collect
 ```

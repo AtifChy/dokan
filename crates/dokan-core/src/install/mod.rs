@@ -83,6 +83,8 @@ pub enum StateError {
     AlreadyInstalled { name: String },
     #[error("'{name}' is not installed")]
     NotInstalled { name: String },
+    #[error("'{name}' has unfinished operation recovery and cannot be used yet")]
+    RecoveryPending { name: String },
     #[error("'{name}' is required by {}", dependents.join(", "))]
     RequiredBy {
         name: String,

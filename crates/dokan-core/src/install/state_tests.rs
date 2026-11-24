@@ -56,7 +56,7 @@ fn updated_at_is_recorded_only_at_activation_and_survives_recovery() {
     })
     .unwrap_err();
     let after = jiff::Timestamp::now();
-    let journal: Journal = owned::json(&root.journal(), RECORD_LIMIT).unwrap();
+    let journal: Journal = owned::json(&root.activation_journal("tool"), RECORD_LIMIT).unwrap();
     let path = root
         .transactions()
         .join(&journal.generation)
@@ -346,7 +346,7 @@ fn recovery_handles_partially_published_and_removed_native_pairs() {
         }
     })
     .unwrap_err();
-    let journal: Journal = owned::json(&root.journal(), RECORD_LIMIT).unwrap();
+    let journal: Journal = owned::json(&root.activation_journal("tool"), RECORD_LIMIT).unwrap();
     let generation = root.generation_path("tool", &journal.generation);
     fs::hard_link(
         generation.join("shims/tool.shim"),
@@ -443,7 +443,7 @@ fn current_publication_recovers_empty_and_complete_temporary_junctions() {
             }
         })
         .unwrap_err();
-        let journal: Journal = owned::json(&root.journal(), RECORD_LIMIT).unwrap();
+        let journal: Journal = owned::json(&root.activation_journal("tool"), RECORD_LIMIT).unwrap();
         let temporary = root
             .apps()
             .join("tool")
@@ -673,8 +673,21 @@ fn interrupted_install_and_uninstall_roll_forward_and_recovery_is_idempotent() {
             })
         };
         assert!(result.is_err());
-        assert!(root.journal().exists());
-        assert!(root.recover().unwrap());
+        let journal = if matches!(
+            stop,
+            Boundary::InstallIntent
+                | Boundary::InstallRenamed
+                | Boundary::InstallLinked
+                | Boundary::InstallShimsPublished
+                | Boundary::InstallEnvironmentApplied
+                | Boundary::InstallPersistenceApplied
+        ) {
+            root.activation_journal("tool")
+        } else {
+            root.removal_journal("tool")
+        };
+        assert!(journal.exists(), "journal missing at {stop:?}");
+        assert!(root.recover().unwrap(), "recovery did not run at {stop:?}");
         assert!(!root.recover().unwrap());
         let installed = matches!(
             stop,
@@ -687,6 +700,45 @@ fn interrupted_install_and_uninstall_roll_forward_and_recovery_is_idempotent() {
         );
         assert_eq!(root.find("tool").unwrap().is_some(), installed);
     }
+}
+
+#[test]
+fn pending_activation_does_not_block_unrelated_install_and_retains_its_workspace() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = InstallStore::initialize(directory.path()).unwrap();
+    let active = root.apps().join("broken");
+    root.activate_with(prepared(&root, "broken"), |point| {
+        if point == Boundary::InstallIntent {
+            fs::create_dir(&active).unwrap();
+            fs::write(active.join("foreign"), b"keep").unwrap();
+            Err(interrupt())
+        } else {
+            Ok(())
+        }
+    })
+    .unwrap_err();
+    let journal: Journal = owned::json(&root.activation_journal("broken"), RECORD_LIMIT).unwrap();
+    let workspace = root.transactions().join(&journal.generation);
+
+    root.activate(prepared(&root, "independent")).unwrap();
+    assert!(workspace.join(PAYLOAD_DIR).join("tool.exe").exists());
+    assert!(matches!(
+        root.find("broken"),
+        Err(StateError::RecoveryPending { .. })
+    ));
+    assert_eq!(
+        root.list()
+            .unwrap()
+            .iter()
+            .map(|package| package.record.name.as_str())
+            .collect::<Vec<_>>(),
+        ["independent"]
+    );
+
+    fs::remove_dir_all(&active).unwrap();
+    assert!(root.recover().unwrap());
+    assert!(root.find("broken").unwrap().is_some());
+    assert!(root.find("independent").unwrap().is_some());
 }
 
 #[test]
@@ -761,22 +813,23 @@ fn recovery_preserves_conflicting_active_and_transaction_paths() {
         }
     })
     .unwrap_err();
-    let journal: Journal = owned::json(&root.journal(), RECORD_LIMIT).unwrap();
+    let journal: Journal = owned::json(&root.activation_journal("tool"), RECORD_LIMIT).unwrap();
     let active = root.apps().join("tool");
     fs::create_dir(&active).unwrap();
     fs::write(active.join("keep"), b"foreign").unwrap();
-    assert!(root.recover().is_err());
-    assert!(root.journal().exists());
+    assert!(root.recover().is_ok());
+    assert!(root.activation_journal("tool").exists());
     assert!(
-        root.transactions()
-            .join(&journal.generation)
-            .join("payload/tool.exe")
-            .exists()
+        root.transactions().join(&journal.generation).exists()
+            || root
+                .generation_path("tool", &journal.generation)
+                .join(PAYLOAD_DIR)
+                .exists()
     );
     assert_eq!(fs::read(active.join("keep")).unwrap(), b"foreign");
     fs::remove_file(active.join("keep")).unwrap();
     fs::remove_dir(active).unwrap();
-    fs::remove_file(root.journal()).unwrap();
+    fs::remove_file(root.activation_journal("tool")).unwrap();
     owned::publish_json(
         &root.journal(),
         &Journal {
@@ -790,13 +843,8 @@ fn recovery_preserves_conflicting_active_and_transaction_paths() {
         &root.work(),
     )
     .unwrap();
-    assert!(root.recover().is_err());
-    assert!(
-        root.transactions()
-            .join(journal.generation)
-            .join("payload/tool.exe")
-            .exists()
-    );
+    assert!(root.recover().is_ok());
+    assert!(root.removal_journal("other").exists());
 }
 
 #[cfg(windows)]
@@ -820,7 +868,7 @@ fn locked_payload_removal_fails_safely_and_recovers_after_the_handle_closes() {
         .join("payload/tool.exe");
     assert!(package.payload.join("tool.exe").exists() || trash_payload.exists());
     drop(guard);
-    if root.journal().exists() {
+    if root.removal_journal("tool").exists() {
         assert!(root.recover().unwrap());
     } else {
         root.uninstall("tool").unwrap();
@@ -863,7 +911,7 @@ async fn locked_removed_package_reports_cleanup_and_batch_recovery_completes_it(
     ));
     assert!(error.to_string().contains("cannot delete files"));
     assert!(error.to_string().contains("Close 'tool' if it is running"));
-    assert!(root.journal().exists());
+    assert!(root.removal_journal("tool").exists());
 
     drop(guard);
     let report = super::super::uninstall::run(
@@ -879,7 +927,7 @@ async fn locked_removed_package_reports_cleanup_and_batch_recovery_completes_it(
     assert!(report.results[0].result.is_ok());
     assert!(report.results[0].recovered);
     assert!(root.find("tool").unwrap().is_none());
-    assert!(!root.journal().exists());
+    assert!(!root.removal_journal("tool").exists());
 
     let absent = super::super::uninstall::run(
         crate::InstallOptions::new(Architecture::X64),
@@ -1082,9 +1130,9 @@ fn persistence_recovery_reconciles_partial_links_and_purge_without_deleting_save
         purge: false,
         hook: None,
     };
-    owned::publish_json(&root.journal(), &journal, &root.work()).unwrap();
+    owned::publish_json(&root.activation_journal("saved"), &journal, &root.work()).unwrap();
     assert!(
-        root.settle(&journal, |point| {
+        root.settle_at(&journal, &root.activation_journal("saved"), |point| {
             if point == Boundary::InstallPersistenceApplied {
                 Err(interrupt())
             } else {
@@ -1142,7 +1190,7 @@ fn interrupted_preparation_cleanup_does_not_require_deleted_record_files() {
     )
     .unwrap();
     owned::replace_json(
-        &root.journal(),
+        &root.activation_journal("hook"),
         &Journal {
             schema_version: STATE_SCHEMA,
             operation: Operation::AbandonPreparation,
@@ -1243,7 +1291,7 @@ fn metadata_work_is_recovered_only_when_the_installation_operation_is_idle() {
     InstallStore::initialize(root.path()).unwrap();
     assert!(!abandoned.exists());
     assert_eq!(fs::read(&unrelated).unwrap(), b"unrelated");
-    assert_eq!(fs::read_dir(root.state()).unwrap().count(), 4);
+    assert_eq!(fs::read_dir(root.state()).unwrap().count(), 7);
     assert!(root.state().join("workspaces").is_dir());
 }
 
@@ -1325,8 +1373,8 @@ fn lifecycle_script_boundaries_recover_after_abrupt_process_exit() {
                 purge: false,
                 hook: None,
             };
-            owned::replace_json(&root.journal(), &journal, &root.work()).unwrap();
-            root.settle(&journal, |boundary| {
+            owned::replace_json(&root.removal_journal("hook"), &journal, &root.work()).unwrap();
+            root.settle_at(&journal, &root.removal_journal("hook"), |boundary| {
                 if boundary == Boundary::UninstallRenamed {
                     std::process::exit(86);
                 }
@@ -1358,7 +1406,8 @@ fn lifecycle_script_boundaries_recover_after_abrupt_process_exit() {
         assert_eq!(output.status.code(), Some(86), "{phase}: {output:?}");
         let root = InstallStore::open(fixture.path()).unwrap();
         if phase == "installer-file" {
-            let journal: Journal = owned::json(&root.journal(), RECORD_LIMIT).unwrap();
+            let journal: Journal =
+                owned::json(&root.activation_journal("hook"), RECORD_LIMIT).unwrap();
             assert_eq!(journal.hook, Some((crate::HookPhase::Installer, true)));
         }
         assert!(root.recover().unwrap());

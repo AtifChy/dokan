@@ -898,7 +898,7 @@ Project tracking and contributor guidance:
 
 ```powershell
 cargo test --workspace --locked --offline
-cargo fmt --all --check
+cargo +nightly fmt --all --check
 cargo clippy -p dokan-core --all-targets --locked --offline -- -D warnings
 ```
 

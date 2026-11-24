@@ -202,7 +202,7 @@ successes and keeps output failures distinct.
 | `crates/dokan-cli/src/main.rs` | Dispatch and exit handling |
 | `crates/dokan-core/src/install/engine.rs` | Owned recipe/artifact orchestration through bounded network and blocking phases |
 | `crates/dokan-core/src/install/graph.rs` | Explicit request binding, retained dependencies, bounded graph scheduling and per-request/package outcomes |
-| `crates/dokan-core/src/install/state.rs` | InstallStore, validated layout, schema-3 records, activation/removal journal and recovery |
+| `crates/dokan-core/src/install/state.rs` | InstallStore, validated layout, schema-4 records, package-scoped activation/removal journals and recovery |
 | `crates/dokan-core/src/install/work.rs` | Independent workspace leases, versioned ownership claims and bounded orphan cleanup after journal recovery |
 | `crates/dokan-core/src/install/fs.rs` | Bounded state reads/tree traversal, containment and filesystem publication |
 | `crates/dokan-cli/src/error.rs` | CLI output/core errors and broken-pipe classification |
@@ -653,12 +653,21 @@ list. Workers prepend the owned shim directory to child PATH and inherit committ
 dependency environment values without changing process-global PATH. Recipe PATH additions
 are persisted explicitly and merged with the caller's child-process PATH.
 
+Activation, update and removal intents are stored in package-scoped journals.
+Recovery retries each package independently, preserving unresolved payloads and
+excluding uncertain packages from installed lookup. A pending update continues to
+protect the old package's dependency edges. Removal first moves the package
+container into its journal-owned transaction path; if Windows refuses that move,
+its links and integrations remain active while unrelated batch targets continue.
+The former shared activation journal is migrated on recovery.
+
 The core `InstallStore` accepts a caller-owned root. CLI root selection uses
 `--root`, `DOKAN_ROOT`, `%LOCALAPPDATA%\dokan`, then `%USERPROFILE%\.dokan`.
 The CLI and core use the same selected root for installation and bucket storage.
 Prefixes are `<root>/apps/<name>/current`, commands live in `<root>/shims`, and
-installation journals and leases live in `<root>/state/install`, with the bucket
-registry and writer lease in `<root>/state`. Recoverable bucket checkout work lives
+package activation, update and removal journals plus leases live under
+`<root>/state/install`, with the bucket registry and writer lease in `<root>/state`.
+Recoverable bucket checkout work lives
 in `<root>/state/bucket-transactions`. Reusable artifacts and search indexes live in
 `<root>/cache`, and disposable bucket/install work uses `<root>/temp`.
 Bootstrapped program files live in `<root>/bin` and are not claimed by `InstallStore`,

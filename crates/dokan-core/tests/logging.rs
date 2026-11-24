@@ -289,7 +289,7 @@ async fn install_diagnostics_keep_async_and_blocking_context_without_download_se
         );
         assert!(
             text.lines()
-                .any(|line| line.contains("WARN") && line.contains("Recovering install state")),
+                .any(|line| line.contains("WARN") && line.contains("Recovering package removal")),
             "{level}: {text}"
         );
         for name in ["first", "second"] {
