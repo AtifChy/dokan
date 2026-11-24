@@ -13,3 +13,6 @@ tempfile.workspace = true
 
 [target."cfg(windows)".dependencies]
 windows = { workspace = true, features = ["Win32_System_Console", "Win32_System_Environment", "std"] }
+
+[target."cfg(windows)".dev-dependencies]
+windows = { workspace = true, features = ["Win32_Security", "Win32_System_Threading", "std"] }

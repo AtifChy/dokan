@@ -313,6 +313,7 @@ work. it is not implied by the parsing checkboxes above.
 - [x] Add stable generation paths and journaled current-link publication/removal.
 - [x] Add an operation lease and pre-install phase recovery without script replay.
 - [x] Build separate native EXE/COM shims with aliases, fixed arguments and raw argument forwarding.
+- [x] Preserve valid Windows shim stdio and redirect stale standard handles to NUL.
 - [x] Track native command ownership, reject conflicts and remove only matching command files.
 - [x] Test abrupt exits, partial shim pairs, changed command files and redirected current links.
 - [x] Exercise bucket ZIP install, two native aliases, conflicts, uninstall and offline cache reinstall through the CLI.

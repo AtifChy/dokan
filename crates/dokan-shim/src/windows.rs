@@ -3,13 +3,22 @@ use std::{
     fs::File,
     io::{self, Read},
     os::windows::{ffi::OsStringExt, process::CommandExt},
-    process::Command,
+    process::{Command, Stdio},
 };
 
 use dokan_shim::{SHIM_CONFIG_LIMIT, ShimConfig};
 use windows::{
-    Win32::System::{Console::SetConsoleCtrlHandler, Environment::GetCommandLineW},
-    core::BOOL,
+    Win32::{
+        Foundation::{ERROR_INVALID_HANDLE, GetHandleInformation},
+        System::{
+            Console::{
+                GetStdHandle, STD_ERROR_HANDLE, STD_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
+                SetConsoleCtrlHandler,
+            },
+            Environment::GetCommandLineW,
+        },
+    },
+    core::{BOOL, HRESULT},
 };
 
 // The shim keeps waiting while the target handles the shared console signal.
@@ -56,6 +65,22 @@ fn raw_arguments() -> io::Result<OsString> {
     }
 }
 
+/// Use NUL for stale standard handles that would otherwise prevent spawning.
+fn inherited_stdio(stream: STD_HANDLE) -> Stdio {
+    // SAFETY: The stream is a standard handle selector and flags is writable.
+    // Neither call takes ownership of the handle.
+    unsafe {
+        let mut flags = 0;
+        if let Ok(handle) = GetStdHandle(stream)
+            && GetHandleInformation(handle, &mut flags)
+                .is_err_and(|error| error.code() == HRESULT::from_win32(ERROR_INVALID_HANDLE.0))
+        {
+            return Stdio::null();
+        }
+    }
+    Stdio::inherit()
+}
+
 /// Read the bounded adjacent config and synchronously forward to the native target.
 pub(super) fn run() -> io::Result<i32> {
     let executable = std::env::current_exe()?;
@@ -84,6 +109,10 @@ pub(super) fn run() -> io::Result<i32> {
         SetConsoleCtrlHandler(Some(console_control), true)?;
     }
     let mut command = Command::new(config.target);
+    command
+        .stdin(inherited_stdio(STD_INPUT_HANDLE))
+        .stdout(inherited_stdio(STD_OUTPUT_HANDLE))
+        .stderr(inherited_stdio(STD_ERROR_HANDLE));
     if let Some(arguments) = config.arguments.filter(|args| !args.is_empty()) {
         command.raw_arg(arguments);
     }

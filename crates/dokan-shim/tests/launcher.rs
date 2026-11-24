@@ -1,13 +1,38 @@
 #![cfg(windows)]
-use std::{env, ffi::OsString, fs, os::windows::ffi::OsStrExt, process::Command};
+use std::{
+    env,
+    ffi::OsString,
+    fs,
+    io::{self, Read, Seek, Write},
+    os::windows::{
+        ffi::OsStrExt,
+        io::{AsRawHandle, FromRawHandle, OwnedHandle},
+    },
+    process::{Command, Stdio},
+};
 
 use dokan_shim::ShimConfig;
+use windows::{
+    Win32::{
+        Foundation::{HANDLE, HANDLE_FLAG_INHERIT, SetHandleInformation, WAIT_OBJECT_0},
+        System::Threading::{
+            CREATE_NO_WINDOW, CreateProcessW, GetExitCodeProcess, PROCESS_INFORMATION,
+            STARTF_USESTDHANDLES, STARTUPINFOW, WaitForSingleObject,
+        },
+    },
+    core::PCWSTR,
+};
 
 const REPORT_ENV: &str = "DOKAN_SHIM_TEST_REPORT";
+const CHECK_STDIN: &str = "expect-eof-on-stdin";
 
 /// Act as the installed executable only in explicitly launched fixture children.
 #[test]
 fn target_fixture() {
+    if env::args_os().last().is_some_and(|arg| arg == CHECK_STDIN) {
+        assert_eq!(io::stdin().read(&mut [0]).unwrap(), 0);
+        std::process::exit(37);
+    }
     let Some(report) = env::var_os(REPORT_ENV) else {
         return;
     };
@@ -15,8 +40,11 @@ fn target_fixture() {
         .skip(1)
         .map(|arg| arg.encode_wide().collect())
         .collect();
+    let mut input = String::new();
+    io::stdin().read_to_string(&mut input).unwrap();
     fs::write(report, serde_json::to_vec(&serde_json::json!({
-        "args": arguments, "cwd": env::current_dir().unwrap(), "value": env::var("DOKAN_SHIM_TEST_VALUE").unwrap()
+        "args": arguments, "cwd": env::current_dir().unwrap(), "value": env::var("DOKAN_SHIM_TEST_VALUE").unwrap(),
+        "input": input
     })).unwrap()).unwrap();
     println!("fixture stdout");
     eprintln!("fixture stderr");
@@ -58,13 +86,23 @@ fn launcher_preserves_arguments_environment_directory_streams_and_exit_code() {
     ]
     .map(Into::into)
     .into();
-    let output = Command::new(&alias)
+    let mut child = Command::new(&alias)
         .args(&arguments)
         .env(REPORT_ENV, &report)
         .env("DOKAN_SHIM_TEST_VALUE", "inherited")
         .current_dir(root.path())
-        .output()
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
         .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"piped stdin")
+        .unwrap();
+    let output = child.wait_with_output().unwrap();
     assert_eq!(
         output.status.code(),
         Some(37),
@@ -87,6 +125,73 @@ fn launcher_preserves_arguments_environment_directory_streams_and_exit_code() {
         fs::canonicalize(root.path()).unwrap()
     );
     assert_eq!(report["value"], "inherited");
+    assert_eq!(report["input"], "piped stdin");
+}
+
+/// Reproduce a launcher whose parent supplies a stale stdin handle.
+#[test]
+fn launcher_starts_with_invalid_stdin() {
+    let root = tempfile::tempdir().unwrap();
+    let alias = root.path().join("invalid-stdin.exe");
+    fs::copy(env!("CARGO_BIN_EXE_dokan-shim"), &alias).unwrap();
+    fs::write(
+        alias.with_extension("shim"),
+        serde_json::to_vec(&ShimConfig {
+            schema_version: 2,
+            package: "fixture".into(),
+            generation: "fixture".into(),
+            target: env::current_exe().unwrap(),
+            arguments: Some(format!(
+                "--exact target_fixture --nocapture -- {CHECK_STDIN}"
+            )),
+            argument_suffix: None,
+        })
+        .unwrap(),
+    )
+    .unwrap();
+
+    let executable: Vec<u16> = alias.as_os_str().encode_wide().chain([0]).collect();
+    let mut log = tempfile::tempfile().unwrap();
+    let output = HANDLE(log.as_raw_handle());
+    let startup = STARTUPINFOW {
+        cb: size_of::<STARTUPINFOW>() as u32,
+        dwFlags: STARTF_USESTDHANDLES,
+        hStdInput: HANDLE(0x1234_usize as *mut _),
+        hStdOutput: output,
+        hStdError: output,
+        ..Default::default()
+    };
+    let mut child = PROCESS_INFORMATION::default();
+    // SAFETY: The paths and structures are valid for the call and log owns the output handle.
+    // Windows copies the fake stdin value into the child without dereferencing it.
+    let code = unsafe {
+        SetHandleInformation(output, HANDLE_FLAG_INHERIT.0, HANDLE_FLAG_INHERIT).unwrap();
+        let result = CreateProcessW(
+            PCWSTR(executable.as_ptr()),
+            None,
+            None,
+            None,
+            true,
+            CREATE_NO_WINDOW,
+            None,
+            PCWSTR::null(),
+            &startup,
+            &mut child,
+        );
+        let reset = SetHandleInformation(output, HANDLE_FLAG_INHERIT.0, Default::default());
+        result.unwrap();
+        let _process = OwnedHandle::from_raw_handle(child.hProcess.0);
+        let _thread = OwnedHandle::from_raw_handle(child.hThread.0);
+        reset.unwrap();
+        assert_eq!(WaitForSingleObject(child.hProcess, 10_000), WAIT_OBJECT_0);
+        let mut code = 0;
+        GetExitCodeProcess(child.hProcess, &mut code).unwrap();
+        code
+    };
+    log.rewind().unwrap();
+    let mut diagnostic = String::new();
+    log.read_to_string(&mut diagnostic).unwrap();
+    assert_eq!(code, 37, "{diagnostic}");
 }
 
 /// Fail malformed sidecars before a target executable can be started.
