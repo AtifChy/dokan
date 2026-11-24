@@ -16,7 +16,7 @@ use crate::{Architecture, LoadedManifest};
 const LAUNCHER_FILE: &str = "launcher.exe";
 const LAUNCHER_LIMIT: u64 = 8 * 1024 * 1024;
 
-pub use dokan_shim::{LAUNCHER_FILE as SHIM_LAUNCHER_FILE, SHIM_CONFIG_LIMIT, ShimConfig};
+pub use dokan_shim::{LAUNCHER_FILE as SHIM_LAUNCHER_FILE, SHIM_CONFIG_LIMIT};
 
 const MAX_BIN_ENTRIES: usize = 128;
 
@@ -369,21 +369,9 @@ pub(super) fn prepare(
             } else {
                 return Err(invalid(&absolute, "unsupported resolved command extension"));
             };
-            let config = ShimConfig {
-                schema_version: 2,
-                package: record.name.clone(),
-                generation: record.generation.clone(),
-                target: program,
-                arguments: prefix,
-                argument_suffix: suffix,
-            };
-            let config_bytes = serde_json::to_vec(&config).map_err(|source| StateError::Json {
-                path: stage.clone(),
-                source,
-            })?;
-            if config_bytes.len() as u64 > SHIM_CONFIG_LIMIT {
-                return Err(invalid(&stage, "shim config exceeds 64 KiB"));
-            }
+            let config_bytes =
+                dokan_shim::encode_config(&program, prefix.as_deref(), suffix.as_deref())
+                    .ok_or_else(|| invalid(&stage, "shim config contains NUL or exceeds 64 KiB"))?;
             owned::write_new(&stage.join(format!("{}.shim", request.name)), &config_bytes)?;
             records.push(InstalledShim {
                 name: request.name,

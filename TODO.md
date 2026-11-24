@@ -314,6 +314,7 @@ work. it is not implied by the parsing checkboxes above.
 - [x] Add an operation lease and pre-install phase recovery without script replay.
 - [x] Build separate native EXE/COM shims with aliases, fixed arguments and raw argument forwarding.
 - [x] Preserve valid Windows shim stdio and redirect stale standard handles to NUL.
+- [x] Package the Windows shim under 25 KiB with a bounded launch-only UTF-16 sidecar.
 - [x] Track native command ownership, reject conflicts and remove only matching command files.
 - [x] Test abrupt exits, partial shim pairs, changed command files and redirected current links.
 - [x] Exercise bucket ZIP install, two native aliases, conflicts, uninstall and offline cache reinstall through the CLI.

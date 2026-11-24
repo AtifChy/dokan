@@ -967,6 +967,85 @@ mod tests {
         (loaded, stage)
     }
 
+    /// Replace an owned JSON sidecar and its original launcher without rewriting either in place.
+    #[cfg(windows)]
+    #[test]
+    fn replacement_upgrades_legacy_shim_pairs() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = InstallStore::initialize(directory.path()).unwrap();
+        let legacy_launcher = root.work().join("legacy-launcher.exe");
+        let new_launcher = root.work().join("new-launcher.exe");
+        fs::write(&legacy_launcher, b"MZlegacy launcher").unwrap();
+        fs::write(&new_launcher, b"MZnew launcher").unwrap();
+        let (manifest, stage) = command_candidate(&root, "1");
+        let mut prepared = root
+            .prepare(
+                stage,
+                &manifest,
+                root.path().join("source.json"),
+                Architecture::X64,
+                Some(legacy_launcher.as_path()),
+            )
+            .unwrap();
+        let legacy = serde_json::to_vec(&serde_json::json!({
+            "schema_version": 2,
+            "package": "app",
+            "generation": prepared.record.generation,
+            "target": root.apps().join("app/current/app.exe"),
+            "arguments": null,
+            "argument_suffix": null,
+        }))
+        .unwrap();
+        fs::write(prepared.directory.path().join("shims/app.shim"), &legacy).unwrap();
+        prepared.record.shims[0].config_sha256 = owned::digest(&legacy);
+        root.contextualize(&mut prepared, InstallContext::default())
+            .unwrap();
+        let old = root.activate(prepared).unwrap();
+        assert_eq!(fs::read(root.shims().join("app.shim")).unwrap(), legacy);
+
+        let (manifest, stage) = command_candidate(&root, "2");
+        let mut tx = Transaction::begin(
+            &root,
+            stage,
+            &manifest,
+            old.record.source_manifest.clone(),
+            &old,
+            InstallContext::default(),
+        )
+        .unwrap();
+        assert_eq!(fs::read(root.shims().join("app.shim")).unwrap(), legacy);
+        tx.deactivate().unwrap();
+        root.lifecycle_commands(
+            &mut tx.record,
+            &tx.base,
+            &manifest,
+            Some(new_launcher.as_path()),
+        )
+        .unwrap();
+        root.prepare_integrations(
+            &mut tx.record,
+            &tx.base,
+            &manifest,
+            Some(new_launcher.as_path()),
+            None,
+            Default::default(),
+        )
+        .unwrap();
+        tx.expose().unwrap();
+        let new = tx.commit(&manifest).unwrap();
+        assert_ne!(new.record.generation, old.record.generation);
+        assert_eq!(
+            fs::read(root.shims().join("app.shim")).unwrap(),
+            dokan_shim::encode_config(&new.prefix.join("app.exe"), None, None).unwrap()
+        );
+        assert_eq!(
+            fs::read(root.shims().join("app.exe")).unwrap(),
+            b"MZnew launcher"
+        );
+        drop(tx);
+        root.uninstall("app").unwrap();
+    }
+
     /// Prove rollback and roll-forward use durable intent even when no Rust destructor executes.
     #[test]
     fn abrupt_replacement_boundaries_recover_without_scripts() {

@@ -298,19 +298,27 @@ fn native_commands_capture_paths_and_reject_foreign_aliases_before_intent() {
     let directory = tempfile::tempdir().unwrap();
     let root = InstallStore::initialize(directory.path()).unwrap();
     let package = root.activate(prepared_commands(&root, "tool")).unwrap();
-    let config: super::super::ShimConfig =
-        owned::json(&root.shims().join("tool.shim"), RECORD_LIMIT).unwrap();
-    assert_eq!(config.target, package.prefix.join("tool.exe"));
+    use std::{ffi::OsString, os::windows::ffi::OsStringExt};
+
+    let bytes = fs::read(root.shims().join("tool.shim")).unwrap();
+    let units: Vec<_> = bytes
+        .chunks_exact(2)
+        .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+        .collect();
+    let config = dokan_shim::parse_config(&units).unwrap();
     assert_eq!(
-        config.arguments.unwrap(),
+        PathBuf::from(OsString::from_wide(config.target)),
+        package.prefix.join("tool.exe")
+    );
+    assert_eq!(
+        String::from_utf16(config.prefix).unwrap(),
         format!(
             "\"{}\" \"{}\" $DIR",
             package.prefix.display(),
             package.payload.display()
         )
     );
-    assert_eq!(config.package, "tool");
-    assert_eq!(config.generation, package.record.generation);
+    assert!(config.suffix.is_empty());
     assert!(root.activate(prepared_commands(&root, "other")).is_err());
     assert!(!root.journal().exists());
     assert!(root.find("other").unwrap().is_none());

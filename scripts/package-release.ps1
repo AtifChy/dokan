@@ -38,18 +38,22 @@ try {
     New-Item -ItemType Directory -Path $content -Force | Out-Null
 
     $files = @{
-        'target/release/dokan.exe'      = 'dokan.exe'
-        'target/release/dokan-shim.exe' = 'dokan-shim.exe'
-        'LICENSE'                       = 'LICENSE'
-        'README.md'                     = 'README.md'
+        'target/release/dokan.exe'           = 'dokan.exe'
+        'target/shim-release/dokan-shim.exe' = 'dokan-shim.exe'
+        'LICENSE'                            = 'LICENSE'
+        'README.md'                          = 'README.md'
     }
     foreach ($source in $files.Keys) {
         $path = Join-Path $repo $source
         if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
             Fail "missing release input: $source"
         }
-        if ((Get-Item -LiteralPath $path).Length -eq 0) {
+        $size = (Get-Item -LiteralPath $path).Length
+        if ($size -eq 0) {
             Fail "empty release input: $source"
+        }
+        if ($files[$source] -eq 'dokan-shim.exe' -and $size -gt 25KB) {
+            Fail "shim launcher exceeds its 25 KiB size budget: $size bytes"
         }
         Copy-Item -LiteralPath $path -Destination (Join-Path $content $files[$source])
     }

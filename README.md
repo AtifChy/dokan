@@ -710,7 +710,9 @@ Native installers, reset, global environment changes and mutating helper dispatc
 Build both executables and keep `dokan.exe` and `dokan-shim.exe` together:
 
 ```powershell
-cargo build --workspace --release --locked
+cargo build -p dokan-cli --release --locked
+cargo build -p dokan-shim --profile shim-release --locked
+Copy-Item target/shim-release/dokan-shim.exe target/release/dokan-shim.exe
 ```
 
 On Windows, a successful interactive install adds the selected root's `shims`
@@ -722,21 +724,24 @@ shell or open a new shell to pick up the change. Noninteractive installs leave t
 registry unchanged.
 
 The CLI finds the launcher beside itself. Core callers supply its absolute path
-through `InstallOptions::shim_launcher`. The launcher depends on Serde/JSON and
-narrow Windows bindings, without Clap, Tokio, Git or the package engine. Existing
+through `InstallOptions::shim_launcher`. The `shim-release` profile uses narrow
+Windows bindings without Rust's standard library or a JSON parser. Existing
 `junction` support is now a Windows runtime dependency for current links.
 
 One launcher copy per generation backs the command EXEs through hard links.
-Adjacent JSON sidecars hold absolute targets and fixed argument text. Launches
-preserve caller arguments, working directory, environment, console streams and
-exit codes. `$dir` and `$original_dir` use Scoop's literal substitutions. Targets
-must be inside the owned payload. Script wrappers, external targets and
-`$persist_dir` substitutions are rejected. This is a native subset of Scoop's
-behavior, not compatibility with Scoop's on-disk `.shim` format.
+Adjacent binary UTF-16 sidecars hold only the absolute target and optional fixed
+argument text before and after the caller's arguments. The launcher preserves
+the working directory, environment, valid console streams and target exit code.
+Native aliases and script wrappers support literal `$dir`, `$original_dir`, and
+`$persist_dir` substitutions. Dokan's on-disk `.shim` format is private and
+differs from Scoop's.
+
+Existing JSON shim pairs keep working with their original launchers until a
+package update or reinstall replaces the pair. Do not swap the alias executable
+in place.
 
 Conflicting command names fail before downloads and are checked again under the
-activation lock. Uninstall verifies ownership before removing commands. The CLI
-prints the shim directory to add to PATH. It does not yet persist PATH changes.
+activation lock. Uninstall verifies ownership before removing commands.
 
 Missing artifacts download concurrently. Every outcome settles before successful
 independent packages stage and activate. A failed artifact blocks its own package.

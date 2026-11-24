@@ -32,4 +32,5 @@ tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "syn
 zip = { workspace = true, features = ["deflate-flate2-zlib-rs"] }
 
 [target."cfg(windows)".dev-dependencies]
+dokan-shim = { path = "../dokan-shim" }
 junction.workspace = true

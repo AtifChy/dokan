@@ -480,6 +480,7 @@ dependencies = [
  "clap",
  "console",
  "dokan-core",
+ "dokan-shim",
  "dokan-terminal",
  "dunce",
  "git2",
@@ -548,10 +549,10 @@ dependencies = [
 name = "dokan-shim"
 version = "0.0.2"
 dependencies = [
- "serde",
  "serde_json",
  "tempfile",
  "windows",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

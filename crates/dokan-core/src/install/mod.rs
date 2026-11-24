@@ -26,7 +26,7 @@ pub use persist::{PersistKind, PersistMapping};
 pub use progress::{
     InstallPackageEvent, InstallPackageObserver, InstallPhase, InstallPhaseObserver,
 };
-pub use shims::{InstalledShim, SHIM_CONFIG_LIMIT, SHIM_LAUNCHER_FILE, ShimConfig};
+pub use shims::{InstalledShim, SHIM_CONFIG_LIMIT, SHIM_LAUNCHER_FILE};
 pub use state::{InstallStore, InstalledPackage, InstalledRecord};
 pub use uninstall::{UninstallBatchReport, UninstallPackageResult};
 pub use update::{

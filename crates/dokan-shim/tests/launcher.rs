@@ -11,7 +11,7 @@ use std::{
     process::{Command, Stdio},
 };
 
-use dokan_shim::ShimConfig;
+use dokan_shim::encode_config;
 use windows::{
     Win32::{
         Foundation::{HANDLE, HANDLE_FLAG_INHERIT, SetHandleInformation, WAIT_OBJECT_0},
@@ -25,6 +25,12 @@ use windows::{
 
 const REPORT_ENV: &str = "DOKAN_SHIM_TEST_REPORT";
 const CHECK_STDIN: &str = "expect-eof-on-stdin";
+
+/// Run the same tests against a packaged launcher when one is supplied.
+fn launcher() -> OsString {
+    env::var_os("DOKAN_SHIM_TEST_LAUNCHER")
+        .unwrap_or_else(|| env!("CARGO_BIN_EXE_dokan-shim").into())
+}
 
 /// Act as the installed executable only in explicitly launched fixture children.
 #[test]
@@ -59,20 +65,17 @@ fn launcher_preserves_arguments_environment_directory_streams_and_exit_code() {
         .tempdir()
         .unwrap();
     let alias = root.path().join("alias with spaces.exe");
-    fs::copy(env!("CARGO_BIN_EXE_dokan-shim"), &alias).unwrap();
+    fs::copy(launcher(), &alias).unwrap();
     let target = root.path().join("target 日本語.exe");
     fs::copy(env::current_exe().unwrap(), &target).unwrap();
-    let config = ShimConfig {
-        argument_suffix: None,
-        schema_version: 1,
-        package: "fixture".into(),
-        generation: "fixture".into(),
-        target,
-        arguments: Some("--exact target_fixture --nocapture --".into()),
-    };
     fs::write(
         alias.with_extension("shim"),
-        serde_json::to_vec(&config).unwrap(),
+        encode_config(
+            &target,
+            Some("--exact target_fixture --nocapture --"),
+            Some("\"suffix text\""),
+        )
+        .unwrap(),
     )
     .unwrap();
     let report = root.path().join("report.json");
@@ -117,6 +120,7 @@ fn launcher_preserves_arguments_environment_directory_streams_and_exit_code() {
         .into_iter()
         .map(OsString::from)
         .chain(arguments)
+        .chain([OsString::from("suffix text")])
         .map(|arg| arg.encode_wide().collect())
         .collect();
     assert_eq!(actual, expected);
@@ -128,24 +132,52 @@ fn launcher_preserves_arguments_environment_directory_streams_and_exit_code() {
     assert_eq!(report["input"], "piped stdin");
 }
 
+/// Find and open a sidecar when the alias path exceeds the legacy Win32 limit.
+#[test]
+fn launcher_supports_long_alias_paths() {
+    let root = tempfile::tempdir().unwrap();
+    let directory = root.path().join("a".repeat(150)).join("b".repeat(150));
+    fs::create_dir_all(&directory).unwrap();
+    let alias = directory.join("long-path.exe");
+    fs::copy(launcher(), &alias).unwrap();
+    fs::write(
+        alias.with_extension("shim"),
+        encode_config(
+            &env::current_exe().unwrap(),
+            Some(&format!(
+                "--exact target_fixture --nocapture -- {CHECK_STDIN}"
+            )),
+            None,
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let result = Command::new(fs::canonicalize(alias).unwrap())
+        .output()
+        .unwrap();
+    assert_eq!(
+        result.status.code(),
+        Some(37),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+}
+
 /// Reproduce a launcher whose parent supplies a stale stdin handle.
 #[test]
 fn launcher_starts_with_invalid_stdin() {
     let root = tempfile::tempdir().unwrap();
     let alias = root.path().join("invalid-stdin.exe");
-    fs::copy(env!("CARGO_BIN_EXE_dokan-shim"), &alias).unwrap();
+    fs::copy(launcher(), &alias).unwrap();
     fs::write(
         alias.with_extension("shim"),
-        serde_json::to_vec(&ShimConfig {
-            schema_version: 2,
-            package: "fixture".into(),
-            generation: "fixture".into(),
-            target: env::current_exe().unwrap(),
-            arguments: Some(format!(
+        encode_config(
+            &env::current_exe().unwrap(),
+            Some(&format!(
                 "--exact target_fixture --nocapture -- {CHECK_STDIN}"
             )),
-            argument_suffix: None,
-        })
+            None,
+        )
         .unwrap(),
     )
     .unwrap();
@@ -199,8 +231,21 @@ fn launcher_starts_with_invalid_stdin() {
 fn missing_oversized_or_invalid_configs_fail_cleanly() {
     let root = tempfile::tempdir().unwrap();
     let alias = root.path().join("invalid.exe");
-    fs::copy(env!("CARGO_BIN_EXE_dokan-shim"), &alias).unwrap();
-    for bytes in [None, Some(b"{}".to_vec()), Some(vec![b' '; 65537])] {
+    fs::copy(launcher(), &alias).unwrap();
+    let config = encode_config(&root.path().join("never-run.exe"), None, None).unwrap();
+    let mut unknown_version = config.clone();
+    unknown_version[2] = 0xff;
+    let mut trailing_bytes = config.clone();
+    trailing_bytes.extend([0, 0]);
+    for bytes in [
+        None,
+        Some(b"{}".to_vec()),
+        Some(vec![b' '; 65537]),
+        Some(unknown_version),
+        Some(trailing_bytes),
+        Some(config[..config.len() - 1].to_vec()),
+        Some(config[..config.len() - 2].to_vec()),
+    ] {
         if let Some(bytes) = bytes {
             fs::write(alias.with_extension("shim"), bytes).unwrap();
         }
@@ -208,23 +253,14 @@ fn missing_oversized_or_invalid_configs_fail_cleanly() {
         assert_eq!(output.status.code(), Some(1));
         assert!(String::from_utf8_lossy(&output.stderr).contains("dokan-shim:"));
     }
-    for (version, target) in [
-        (999, root.path().join("never-run.exe")),
-        (1, "relative.exe".into()),
-        (1, alias.clone()),
-        (1, root.path().join("script.cmd")),
+    for target in [
+        "relative.exe".into(),
+        alias.clone(),
+        root.path().join("script.cmd"),
     ] {
         fs::write(
             alias.with_extension("shim"),
-            serde_json::to_vec(&ShimConfig {
-                argument_suffix: None,
-                schema_version: version,
-                package: "fixture".into(),
-                generation: "fixture".into(),
-                target,
-                arguments: None,
-            })
-            .unwrap(),
+            encode_config(&target, None, None).unwrap(),
         )
         .unwrap();
         let output = Command::new(&alias).output().unwrap();

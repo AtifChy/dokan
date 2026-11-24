@@ -63,7 +63,18 @@ jobs:
         run: ./scripts/test-install.ps1
 
       - name: Build release binaries
-        run: cargo +1.93.0 build --workspace --release --locked
+        shell: pwsh
+        run: |
+          cargo +1.93.0 build -p dokan-cli --release --locked
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo +1.93.0 build -p dokan-shim --profile shim-release --locked
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Test the size-optimized launcher
+        shell: pwsh
+        run: |
+          $env:DOKAN_SHIM_TEST_LAUNCHER = (Resolve-Path target/shim-release/dokan-shim.exe).Path
+          cargo +1.93.0 test -p dokan-shim --test launcher --locked
 
       - name: Package release assets
         shell: pwsh

@@ -1,8 +1,10 @@
 #![cfg(windows)]
 use std::{
-    env, fs,
+    env,
+    ffi::OsString,
+    fs,
     io::{Cursor, Write},
-    os::windows::process::CommandExt,
+    os::windows::{ffi::OsStringExt, process::CommandExt},
     path::{Path, PathBuf},
     process::{Command, Output},
 };
@@ -130,11 +132,15 @@ exit 37
             "native-file|install-script-1|"
         );
         assert!(!root.join("apps/app/current/setup.exe").exists());
-        let config: Value =
-            serde_json::from_slice(&fs::read(root.join("shims/script-alias.shim")).unwrap())
-                .unwrap();
+        let bytes = fs::read(root.join("shims/script-alias.shim")).unwrap();
+        assert_eq!(bytes.len() % 2, 0);
+        let units: Vec<_> = bytes
+            .chunks_exact(2)
+            .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+            .collect();
+        let config = dokan_shim::parse_config(&units).unwrap();
         assert_eq!(
-            PathBuf::from(config["target"].as_str().unwrap()),
+            PathBuf::from(OsString::from_wide(config.target)),
             fs::canonicalize(&engine).unwrap()
         );
         let wrapper = root

@@ -42,7 +42,7 @@ integration, all six script phases, persistence, user env_set, owned recipe PATH
 shortcuts and module junctions are implemented in the core. Cookie mapping and expanded
 notes also run through the executor. Shortcut/module destinations are explicit caller
 inputs. The CLI selects per-user destinations without creating unused folders. Native installer files and mutating
-helpers remain pending. `dokan-shim` contains a shared JSON sidecar type and
+helpers remain pending. `dokan-shim` contains a shared binary sidecar format and
 an independent launcher binary. The core depends on its library. The launcher
 does not link the core, Clap, Tokio or Git. `dokan-cli` locates the built launcher
 beside itself, so release builds and distribution include both executables.
@@ -168,7 +168,7 @@ successes and keeps output failures distinct.
 | `crates/dokan-core/src/staging/` | Bounded classic ZIP/plain-file staging, envelope guard and Windows-safe output paths |
 | `crates/dokan-core/src/install/current.rs` | Verified current-link publication and removal |
 | `crates/dokan-core/src/install/shims.rs` | Effective native commands, ownership checks and journal-driven publication/removal |
-| `crates/dokan-shim/` | Shared JSON sidecar format and independent Windows launcher |
+| `crates/dokan-shim/` | Shared binary sidecar format and independent Windows launcher |
 | `crates/dokan-core/src/download_source.rs` | HTTP(S) URL parsing, rename fragments, percent-decoded local basenames, Windows name policy |
 | `crates/dokan-core/src/error.rs` | Typed loading, validation, source, graph, and planning errors |
 | `crates/dokan-core/src/process/mod.rs` | Explicit subprocess requests/limits, captured stream tails and structured failures |
@@ -762,7 +762,8 @@ committed dependency environment additions and removals, including conditional
 preservation of foreign edits.
 
 The install store's `shims/` directory holds lowercased native aliases and bounded
-JSON sidecars. One staged launcher per generation backs alias EXEs via hard links.
+binary UTF-16 sidecars. One staged launcher per generation backs alias EXEs via
+hard links.
 Sidecars are published first, with generation-specific ownership fingerprints.
 Removal verifies all aliases before deleting executable/config pairs. Conflicts
 are rejected before transfers and rechecked under the writer lock. Changed files
@@ -772,9 +773,9 @@ The launcher reads its adjacent config and starts the absolute native target wit
 inherited working directory, environment and console streams. It forwards fixed
 arguments followed by the untouched UTF-16 caller argument tail and propagates
 the exit code. Narrow Windows calls read the original command line and retain
-the waiting shim while the target receives Ctrl-C/Ctrl-Break. Serde/JSON and
-selected Windows bindings are its normal dependencies. The existing junction
-crate is now also a Windows runtime dependency of the core.
+the waiting shim while the target receives Ctrl-C/Ctrl-Break. The size-optimized
+release launcher uses Windows bindings without Rust's standard library. The
+existing junction crate is a Windows runtime dependency of the core.
 
 Commands support owned payload EXE/COM, batch and PowerShell targets, plus
 absolute external references and missing bare payload names resolved through the
@@ -783,12 +784,17 @@ removed. Fixed arguments substitute literal `$dir`, `$original_dir` and
 `$persist_dir` values. PowerShell wrappers preserve pipeline input and literal
 fixed arguments. Batch wrappers delegate to the Unicode native launcher, which
 uses an explicit PowerShell engine or caller-selected command interpreter.
-Schema-2 sidecars add a command-line suffix for legacy cmd.exe invocation and
-retain native schema-1 launcher compatibility. Schema-4 installed records include
-wrapper fingerprints and external-reference identity. Incompatible development
-records fail without deleting data. Conflict backup/restore, automatic persistence
-of the shim directory and shim management commands remain pending. The CLI prints the shim directory PATH hint.
-Recipe `env_add_path` is implemented independently of that shim-directory hint.
+The versioned binary sidecar contains an absolute target and optional argument
+prefix and suffix. Its little-endian header is `DK` and a 16-bit format version,
+followed by those three NUL-terminated UTF-16 fields. The reader caps the entire
+file at 64 KiB and rejects trailing data. Package and generation identity remain
+in the install record.
+
+Existing JSON sidecars retain their matching launcher until package replacement.
+Schema-4 installed records include wrapper fingerprints and external-reference
+identity. Incompatible development records fail without deleting data. Conflict
+backup/restore and shim management commands remain pending. Persisting the shim
+directory on `PATH` and applying recipe `env_add_path` are separate operations.
 
 `IntegrationTargets` supplies absolute shortcut and module directories. Missing
 ordinary directories are created only when the corresponding integration is prepared
@@ -817,7 +823,7 @@ There is no response cookie jar. Notes use an explicit PowerShell session reques
 after successful post-install and return through bounded captured stdout. Inspection
 still preserves literal text and performs no expansion. Global integrations and
 full Scoop compatibility remain deferred. See [common recipe integrations](docs/common-recipe-integrations.md).
-The private JSON sidecar format differs from Scoop's on-disk format. Incompatible development
+The private sidecar format differs from Scoop's on-disk format. Incompatible development
 installation data can be cleared manually. Migration and legacy-layout handling
 are deferred until release. No installation data is deleted automatically.
 
