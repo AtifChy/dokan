@@ -206,7 +206,7 @@ pub(super) fn generation_trees(
 }
 
 /// Delete a journal-owned package only after validating its sole generations child independently.
-pub(super) fn remove_package(path: &Path) -> Result<(), StateError> {
+pub(super) fn remove_package(path: &Path, name: &str) -> Result<(), StateError> {
     directory(path)?;
     for entry in fs::read_dir(path).map_err(|e| error("inspect removed package", path, e))? {
         let entry = entry.map_err(|e| error("inspect removed package", path, e))?;
@@ -215,7 +215,11 @@ pub(super) fn remove_package(path: &Path) -> Result<(), StateError> {
         }
         generation_trees(&entry.path(), false, &[])?;
     }
-    fs::remove_dir_all(path).map_err(|e| error("delete removed generations", path, e))
+    fs::remove_dir_all(path).map_err(|source| StateError::UninstallCleanup {
+        name: name.to_owned(),
+        path: path.to_owned(),
+        source,
+    })
 }
 
 /// Atomically replace owned JSON metadata from same-filesystem temporary storage.

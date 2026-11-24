@@ -11,6 +11,8 @@ use crate::{CancellationToken, InstallPackageEvent, InstallPackageObserver, Proc
 pub struct UninstallPackageResult {
     pub name: String,
     pub result: Result<Option<ProcessOutput>, InstallError>,
+    /// The result completed an earlier journaled removal during this request.
+    pub recovered: bool,
 }
 #[derive(Debug, Default)]
 pub struct UninstallBatchReport {
@@ -66,6 +68,7 @@ pub(super) async fn run(
             .map(|name| UninstallPackageResult {
                 name: name.clone(),
                 result: Err(InstallError::Cancelled),
+                recovered: false,
             })
             .collect();
         let mut selected = BTreeMap::new();
@@ -146,10 +149,17 @@ pub(super) async fn run(
                 observer(InstallPackageEvent::Removing { name });
             }
             let mut hooks = false;
+            let recovered = !cancel.is_cancelled()
+                && unavailable.is_none()
+                && batch
+                    .as_mut()
+                    .is_some_and(|batch| batch.take_recovered_removal(&canonical[&index]));
             let result = if cancel.is_cancelled() {
                 Err(InstallError::Cancelled)
             } else if let Some(error) = &unavailable {
                 Err(InstallError::UninstallInventory(error.clone()))
+            } else if recovered {
+                Ok(None)
             } else if let Some(batch) = &batch {
                 tokio::runtime::Handle::current().block_on(super::lifecycle::uninstall_in_batch(
                     &root,
@@ -189,6 +199,7 @@ pub(super) async fn run(
                 }
             }
             results[index].result = result;
+            results[index].recovered = recovered;
             completed(observer.as_ref(), name, &results[index].result);
         }
         Ok(UninstallBatchReport { results })

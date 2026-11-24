@@ -820,6 +820,76 @@ fn locked_payload_removal_fails_safely_and_recovers_after_the_handle_closes() {
     assert!(root.find("tool").unwrap().is_none());
 }
 
+#[cfg(windows)]
+#[tokio::test]
+async fn locked_removed_package_reports_cleanup_and_batch_recovery_completes_it() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let directory = tempfile::tempdir().unwrap();
+    let root = InstallStore::initialize(directory.path()).unwrap();
+    let installed = root.activate(prepared(&root, "tool")).unwrap();
+    let transaction = root.transactions().join(&installed.record.generation);
+    let payload = transaction
+        .join(GENERATIONS_DIR)
+        .join(&installed.record.generation)
+        .join(PAYLOAD_DIR)
+        .join("tool.exe");
+    let mut guard = None;
+    let error = root
+        .uninstall_with("tool", |point| {
+            if point == Boundary::UninstallRenamed {
+                guard = Some(
+                    File::options()
+                        .read(true)
+                        .share_mode(0)
+                        .open(&payload)
+                        .unwrap(),
+                );
+            }
+            Ok(())
+        })
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        StateError::UninstallCleanup { ref name, .. } if name == "tool"
+    ));
+    assert!(error.to_string().contains("cannot delete files"));
+    assert!(error.to_string().contains("Close 'tool' if it is running"));
+    assert!(root.journal().exists());
+
+    drop(guard);
+    let report = super::super::uninstall::run(
+        crate::InstallOptions::new(Architecture::X64),
+        None,
+        &root,
+        &["tool".to_owned()],
+        false,
+        &CancellationToken::new(),
+    )
+    .await
+    .unwrap();
+    assert!(report.results[0].result.is_ok());
+    assert!(report.results[0].recovered);
+    assert!(root.find("tool").unwrap().is_none());
+    assert!(!root.journal().exists());
+
+    let absent = super::super::uninstall::run(
+        crate::InstallOptions::new(Architecture::X64),
+        None,
+        &root,
+        &["tool".to_owned()],
+        false,
+        &CancellationToken::new(),
+    )
+    .await
+    .unwrap();
+    assert!(!absent.results[0].recovered);
+    assert!(matches!(
+        absent.results[0].result,
+        Err(crate::InstallError::State(StateError::NotInstalled { .. }))
+    ));
+}
+
 #[test]
 /// Use real process exits to prove recovery does not depend on Rust destructors.
 fn activation_recovers_after_abrupt_exit_at_each_boundary() {

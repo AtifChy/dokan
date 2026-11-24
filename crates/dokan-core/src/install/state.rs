@@ -755,7 +755,7 @@ impl InstallStore {
                     }
                     // A previous removal can have deleted the record already.
                     // The journal owns this reserved, nonce-named trash path.
-                    owned::remove_package(&transaction)?;
+                    owned::remove_package(&transaction, &journal.name)?;
                 }
                 if journal.purge {
                     let persist = self.persist().join(&journal.name);
@@ -1506,6 +1506,16 @@ impl InstallStore {
         self.check_layout()?;
         let _writer = self.lock()?;
         owned::recover_metadata(&self.work())?;
+        let pending_removal = if metadata(&self.journal())?.is_some() {
+            let journal: Journal = owned::json(&self.journal(), RECORD_LIMIT)?;
+            (journal.schema_version == STATE_SCHEMA
+                && matches!(journal.operation, Operation::Uninstall)
+                && name(&journal.name).is_ok()
+                && generation(&journal.generation))
+            .then(|| journal.name.to_ascii_lowercase())
+        } else {
+            None
+        };
         self.recover_locked()?;
         let packages = self.list_locked()?;
         let generations = packages
@@ -1522,6 +1532,7 @@ impl InstallStore {
             packages: BTreeMap::new(),
             dependents: BTreeMap::new(),
             generations,
+            recovered_removals: pending_removal.into_iter().collect(),
         };
         batch.replace(packages);
         Ok(batch)
@@ -1734,6 +1745,7 @@ pub(super) struct RemovalBatch {
     pub(super) packages: BTreeMap<String, InstalledPackage>,
     pub(super) dependents: BTreeMap<String, BTreeSet<String>>,
     generations: BTreeMap<String, String>,
+    pub(super) recovered_removals: BTreeSet<String>,
 }
 impl RemovalBatch {
     /// Replace only live dependency metadata, retaining initial generation admission snapshots.
@@ -1764,6 +1776,10 @@ impl RemovalBatch {
             }
         }
         self.dependents.remove(name);
+    }
+    /// Consume a completed journaled removal for a requested package.
+    pub(super) fn take_recovered_removal(&mut self, name: &str) -> bool {
+        self.recovered_removals.remove(name)
     }
 }
 

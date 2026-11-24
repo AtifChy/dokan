@@ -486,19 +486,18 @@ pub(crate) fn uninstall(
         let mut entries = batch?.results.into_iter();
         let mut outcomes = Vec::new();
         for (app, parsed) in parsed {
-            let result = match parsed {
-                Ok(_) => entries
-                    .next()
-                    .ok_or_else(|| {
+            let (recovered, result) = match parsed {
+                Ok(_) => {
+                    let outcome = entries.next().ok_or_else(|| {
                         CliError::from(dokan_core::InstallError::InputState(
                             "missing uninstall outcome",
                         ))
-                    })?
-                    .result
-                    .map_err(CliError::from),
-                Err(error) => Err(error),
+                    })?;
+                    (outcome.recovered, outcome.result.map_err(CliError::from))
+                }
+                Err(error) => (false, Err(error)),
             };
-            outcomes.push((app, result));
+            outcomes.push((app, recovered, result));
         }
         Ok::<_, CliError>(outcomes)
     })?;
@@ -508,18 +507,18 @@ pub(crate) fn uninstall(
 
     let failures = outcomes
         .iter()
-        .filter(|(_, result)| result.is_err())
+        .filter(|(_, _, result)| result.is_err())
         .count();
     let removed = outcomes.len() - failures;
     // Ctrl-C settles remaining removals as cancelled, so explain it once instead of per item.
-    let cancelled = outcomes.iter().any(|(_, result)| {
+    let cancelled = outcomes.iter().any(|(_, _, result)| {
         matches!(
             result,
             Err(CliError::Install(error)) if error.is_cancelled()
         )
     });
     let report = (|| -> io::Result<()> {
-        for (app, result) in outcomes {
+        for (app, recovered, result) in outcomes {
             if progress.enabled() {
                 if (!progress.was_reported(Path::new(&app))
                     || matches!(
@@ -544,7 +543,11 @@ pub(crate) fn uninstall(
                             writeln!(stderr, "warning: script output was truncated")?;
                         }
                     }
-                    writeln!(stdout, "Uninstalled {}", app.display())?;
+                    if recovered {
+                        writeln!(stdout, "Finished removing {}", app.display())?;
+                    } else {
+                        writeln!(stdout, "Uninstalled {}", app.display())?;
+                    }
                 }
                 Err(CliError::Install(error)) if error.is_cancelled() => (),
                 Err(error) => writeln!(stderr, "{}: {error}", app.display())?,

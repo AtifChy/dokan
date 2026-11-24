@@ -265,6 +265,7 @@ work. it is not implied by the parsing checkboxes above.
 - [x] Keep one installed manifest with validated hook changes and a single record fingerprint.
 - [x] Create and verify Windows current junctions over stable nonce-named generations.
 - [x] Journal activation and destructive operations before mutation.
+- [x] Report interrupted uninstall cleanup clearly and treat a successful journal retry as completed removal.
 - [x] Use a short activation lock. download/extract outside that lock.
 - [x] Recover after process termination at each mutation boundary.
 - [x] Implement core journaled portable removal and installed listing/lookup.
