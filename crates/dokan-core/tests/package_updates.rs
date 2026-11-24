@@ -264,6 +264,38 @@ async fn newer_versions_replace_and_retain_one_previous_generation() {
 }
 
 #[tokio::test]
+async fn cleanup_removes_inactive_generations_and_preserves_current_generation() {
+    let f = Fixture::new().await;
+    f.write("main", "app", Value::Null);
+    f.edit("main", "app", "persist", json!("app.txt"));
+    install(&f, &["app"]).await;
+    let saved = f.root.persist().join("app/app.txt");
+    fs::write(&saved, b"keep saved data").unwrap();
+    for version in ["2.0", "3.0"] {
+        f.edit("main", "app", "version", json!(version));
+        assert_eq!(update(&f, &["app"], false).await.failed_requests(), 0);
+    }
+    let active = f.root.find("app").unwrap().unwrap();
+    let result = f.root.cleanup(Some(&["app".to_owned()])).unwrap();
+    assert_eq!(result.packages.len(), 1);
+    assert_eq!(result.packages[0].active_version, "3.0");
+    assert_eq!(result.packages[0].removed_versions, ["2.0"]);
+    assert_eq!(fs::read(&saved).unwrap(), b"keep saved data");
+    assert!(active.payload.is_dir());
+    assert_eq!(
+        fs::read_dir(active.payload.parent().unwrap().parent().unwrap())
+            .unwrap()
+            .count(),
+        1
+    );
+    assert_eq!(
+        f.root.find("app").unwrap().unwrap().record.generation,
+        active.record.generation
+    );
+    f.root.uninstall("app").unwrap();
+}
+
+#[tokio::test]
 async fn unchanged_roots_check_retained_edges_and_shared_updates_are_deduplicated() {
     let f = Fixture::new().await;
     f.write("main", "dep", Value::Null);

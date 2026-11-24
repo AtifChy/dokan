@@ -1,4 +1,6 @@
 mod bucket;
+mod cache;
+mod cleanup;
 mod discover;
 mod install;
 mod integrations;
@@ -10,6 +12,8 @@ mod update;
 use std::io::{self, Write};
 
 pub(crate) use bucket::bucket;
+pub(crate) use cache::cache;
+pub(crate) use cleanup::cleanup;
 pub(crate) use discover::{cat, info, search};
 use dokan_core::{BucketStore, CatalogLimits};
 pub(crate) use install::{install, list, prefix, uninstall};

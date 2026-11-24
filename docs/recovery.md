@@ -91,7 +91,12 @@ Recognized empty installation reservations can be reclaimed. Older development
 or removed automatically. Existing mismatches without a journal may require
 manual reconciliation. Development formats have no released migration contract.
 
+Explicit package cleanup selects only validated inactive generations and writes
+the same durable retirement intent used after updates. Recovery can finish that
+selected deletion, but never chooses generations merely because they are not
+active.
+
 If ownership validation fails, retain the affected data and journal while
 investigating the reported path. Do not delete an active generation, persistence
 directory or registration to make recovery appear successful. Power-loss
-durability and user-facing cleanup commands remain separate future work.
+durability, root-wide reset and cache age/quota policies remain future work.

@@ -5,9 +5,9 @@ use tracing::Instrument;
 use super::{InstallStore, InstalledPackage, StateError};
 use crate::{
     Architecture, ArtifactCache, CacheError, CacheKey, CacheLookup, CacheMode, CacheOptions,
-    CachedArtifact, CancellationToken, DownloadError, DownloadOptions, DownloadRequest,
-    DownloadSetupError, DownloadedArtifact, Downloader, InstallPlan, LoadedManifest,
-    RequiredCapability, StagingError, StagingLimits, VerificationPolicy,
+    CacheReference, CachedArtifact, CancellationToken, DownloadError, DownloadOptions,
+    DownloadRequest, DownloadSetupError, DownloadedArtifact, Downloader, InstallPlan,
+    LoadedManifest, RequiredCapability, StagingError, StagingLimits, VerificationPolicy,
 };
 
 #[derive(Debug, Clone)]
@@ -769,6 +769,20 @@ impl PortableInstaller {
                     for (index, artifact) in plan.downloads.iter().enumerate() {
                         match cache.lookup_owned(artifact, options.cache) {
                             Ok(CacheLookup::Hit(hit)) => {
+                                if let Some(key) =
+                                    CacheKey::from_requirement(&artifact.verification)
+                                    && let Err(error) = cache.record_usage(
+                                        &key,
+                                        CacheReference {
+                                            app: item.loaded.name().to_ascii_lowercase(),
+                                            version: item.loaded.manifest().version.clone(),
+                                            filename: artifact.source.filename().to_owned(),
+                                        },
+                                    )
+                                {
+                                    item.notices
+                                        .push(format!("cannot record cache ownership: {error}"));
+                                }
                                 item.inputs[index] = Some(Input::Cached(hit))
                             }
                             Ok(_) => (),
@@ -920,8 +934,27 @@ impl PortableInstaller {
                         if matches!(input, Some(Input::Downloaded(_))) {
                             let Some(Input::Downloaded(download)) = input.take() else { return Err(InstallError::InputState("missing download")); };
                             let mut owned = download.into_owned().ok_or(InstallError::InputState("missing owned download"))?;
-                            if let Err(error) = cache.publish_owned(artifact, &mut owned, options.cache) {
-                                item.notices.push(format!("cache publication failed. Retaining download for staging: {error}"));
+                            match cache.publish_owned(artifact, &mut owned, options.cache) {
+                                Ok(_) => {
+                                    if let Some(key) =
+                                        CacheKey::from_requirement(&artifact.verification)
+                                        && let Err(error) = cache.record_usage(
+                                            &key,
+                                            CacheReference {
+                                                app: item.loaded.name().to_ascii_lowercase(),
+                                                version: item.loaded.manifest().version.clone(),
+                                                filename: artifact.source.filename().to_owned(),
+                                            },
+                                        )
+                                    {
+                                        item.notices.push(format!(
+                                            "cannot record cache ownership: {error}"
+                                        ));
+                                    }
+                                }
+                                Err(error) => item.notices.push(format!(
+                                    "cache publication failed. Retaining download for staging: {error}"
+                                )),
                             }
                             *input = Some(Input::Owned(owned));
                         }

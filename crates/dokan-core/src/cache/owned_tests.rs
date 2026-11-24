@@ -69,6 +69,65 @@ fn move_publication_retains_reader_and_existing_winner() {
 }
 
 #[test]
+fn cache_references_preserve_shared_blobs_and_app_removal_is_scoped() {
+    let root = tempfile::tempdir().unwrap();
+    let cache = ArtifactCache::open(root.path(), CacheOptions::default()).unwrap();
+    let manifest = manifest();
+    let plan = manifest.plan(Architecture::X64).unwrap();
+    let artifact = &plan.downloads[0];
+    let mut owned = input(root.path(), b"abc", &artifact.verification);
+    assert!(matches!(
+        cache
+            .publish_owned(artifact, &mut owned, CacheMode::Use)
+            .unwrap(),
+        CachePublication::Published
+    ));
+    let key = CacheKey::from_requirement(&artifact.verification).unwrap();
+    for (app, version) in [("first", "1"), ("second", "2")] {
+        cache
+            .record_usage(
+                &key,
+                CacheReference {
+                    app: app.to_owned(),
+                    version: version.to_owned(),
+                    filename: artifact.source.filename().to_owned(),
+                },
+            )
+            .unwrap();
+    }
+    drop(owned);
+    drop(cache);
+
+    let entries = ArtifactCache::show(root.path(), &["first".to_owned()]).unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].references[0].app, "first");
+    assert_eq!(
+        ArtifactCache::remove_for_apps(root.path(), Some(&["first".to_owned()]), None).unwrap(),
+        1
+    );
+    let entries = ArtifactCache::show(root.path(), &[]).unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].references.len(), 1);
+    assert_eq!(entries[0].references[0].app, "second");
+    assert_eq!(
+        ArtifactCache::remove_for_apps(root.path(), Some(&["second".to_owned()]), None).unwrap(),
+        1
+    );
+    assert!(ArtifactCache::show(root.path(), &[]).unwrap().is_empty());
+}
+
+#[test]
+fn clearing_cache_removes_unattributed_digest_blobs() {
+    let root = tempfile::tempdir().unwrap();
+    let cache = ArtifactCache::open(root.path(), CacheOptions::default()).unwrap();
+    let blob = cache.directory.join(format!("sha256-{}", "a".repeat(64)));
+    std::fs::write(&blob, b"legacy").unwrap();
+    drop(cache);
+    ArtifactCache::remove_for_apps(root.path(), None, None).unwrap();
+    assert!(!blob.exists());
+}
+
+#[test]
 fn cross_device_copy_and_cache_failure_preserve_original_owner() {
     let root = tempfile::tempdir().unwrap();
     let cache = ArtifactCache::open(root.path(), CacheOptions::default()).unwrap();

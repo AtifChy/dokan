@@ -1,5 +1,6 @@
 //! Replacement intent is independent of installation and deferred retirement intent.
 use std::{
+    collections::{BTreeMap, BTreeSet},
     fs::{self, File},
     io::{Read, Write},
     path::{Path, PathBuf},
@@ -8,8 +9,8 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 use super::super::{
-    InstallStore, InstalledPackage, InstalledRecord, StateError, current, fs as owned, persist,
-    shims,
+    CleanupPackageResult, CleanupReport, InstallStore, InstalledPackage, InstalledRecord,
+    StateError, current, fs as owned, persist, shims,
     state::{
         self, CURRENT_DIR, CURRENT_PREFIX, GENERATIONS_DIR, InstallContext, MANIFEST_FILE,
         MANIFEST_LIMIT, PAYLOAD_DIR, RECORD_FILE, RECORD_LIMIT,
@@ -86,7 +87,7 @@ impl InstallStore {
     }
 
     /// Retry only a selected package's bounded deferred cleanup before admitting another replacement.
-    fn retry_retirement(&self, name: &str) -> Result<(), StateError> {
+    pub(super) fn retry_retirement(&self, name: &str) -> Result<(), StateError> {
         let intent = retirement_path(self, name);
         if owned::metadata(&intent)?.is_none() {
             return Ok(());
@@ -95,7 +96,7 @@ impl InstallStore {
         if value.schema != UPDATE_SCHEMA
             || value.name != name
             || !state::generation(&value.generation)
-            || value.remove.len() > 2
+            || value.remove.len() > 3
             || value
                 .remove
                 .iter()
@@ -117,6 +118,22 @@ impl InstallStore {
                     &base,
                     "cannot retire the current generation",
                 ));
+            }
+            let record_path = base.join(RECORD_FILE);
+            if owned::metadata(&record_path)?.is_some() {
+                let record: InstalledRecord = owned::json(&record_path, RECORD_LIMIT)?;
+                state::validate_record(&record, name, &record_path)?;
+                if record.generation != *generation {
+                    return Err(owned::invalid(
+                        &base,
+                        "retired generation ownership mismatch",
+                    ));
+                }
+                persist::unlink(
+                    &base.join(PAYLOAD_DIR),
+                    &self.persist().join(name),
+                    &record.persistence,
+                )?;
             }
             validate_remaining(&base, name, generation)?;
             owned::remove_tree(&base)?;
@@ -142,6 +159,132 @@ impl InstallStore {
             remove_workspace(&work)?;
         }
         fs::remove_file(&intent).map_err(|e| owned::error("finish retirement", &intent, e))
+    }
+
+    /// Remove every inactive owned generation while preserving the active one and saved data.
+    pub fn cleanup(&self, packages: Option<&[String]>) -> Result<CleanupReport, StateError> {
+        self.cleanup_inner(packages, false)
+            .map(|(report, _)| report)
+    }
+
+    /// Clean generations and stale cache references under one installation operation lease.
+    pub fn cleanup_with_cache(
+        &self,
+        packages: Option<&[String]>,
+    ) -> Result<(CleanupReport, Result<usize, crate::CacheError>), StateError> {
+        self.cleanup_inner(packages, true)
+    }
+
+    /// Hold install-state leases through generation validation, retirement and optional cache pruning.
+    fn cleanup_inner(
+        &self,
+        packages: Option<&[String]>,
+        clean_cache: bool,
+    ) -> Result<(CleanupReport, Result<usize, crate::CacheError>), StateError> {
+        let _operation = self.operation_lock()?;
+        self.check_layout()?;
+        let _guard = self.lock()?;
+        owned::recover_metadata(&self.work())?;
+        self.recover_locked()?;
+
+        let installed = self.list_locked()?;
+        let selected = match packages {
+            None => installed,
+            Some(names) => {
+                let mut unique = BTreeSet::new();
+                let mut selected = Vec::with_capacity(names.len());
+                for name in names {
+                    let name = state::name(name)?;
+                    if !unique.insert(name.clone()) {
+                        continue;
+                    }
+                    selected.push(
+                        installed
+                            .iter()
+                            .find(|package| package.record.name == name)
+                            .cloned()
+                            .ok_or_else(|| StateError::NotInstalled { name })?,
+                    );
+                }
+                selected
+            }
+        };
+
+        let mut report = CleanupReport::default();
+        for package in selected {
+            self.retry_retirement(&package.record.name)?;
+            let generations = self.apps().join(&package.record.name).join(GENERATIONS_DIR);
+            let mut remove = Vec::new();
+            let mut removed_versions = Vec::new();
+            for (count, entry) in fs::read_dir(&generations)
+                .map_err(|error| {
+                    owned::error("inspect installed generations", &generations, error)
+                })?
+                .enumerate()
+            {
+                if count >= 4 {
+                    return Err(owned::invalid(
+                        &generations,
+                        "too many retained generations",
+                    ));
+                }
+                let entry = entry.map_err(|error| {
+                    owned::error("inspect installed generation", &generations, error)
+                })?;
+                let generation = entry
+                    .file_name()
+                    .into_string()
+                    .map_err(|_| owned::invalid(&entry.path(), "invalid generation name"))?;
+                if !state::generation(&generation) {
+                    return Err(owned::invalid(&entry.path(), "unrecognized generation"));
+                }
+                if generation == package.record.generation {
+                    continue;
+                }
+                let old = self.read_generation(&entry.path(), &package.record.name)?;
+                if old.record.generation != generation {
+                    return Err(owned::invalid(&entry.path(), "generation record mismatch"));
+                }
+                owned::tree(&entry.path(), false)?;
+                remove.push(generation);
+                removed_versions.push(old.record.version);
+            }
+            if !remove.is_empty() {
+                let intent = Retirement {
+                    schema: UPDATE_SCHEMA,
+                    name: package.record.name.clone(),
+                    generation: package.record.generation.clone(),
+                    remove,
+                };
+                owned::replace_json(
+                    &retirement_path(self, &package.record.name),
+                    &intent,
+                    &self.work(),
+                )?;
+                self.retry_retirement(&package.record.name)?;
+            }
+            report.packages.push(CleanupPackageResult {
+                name: package.record.name,
+                active_version: package.record.version,
+                removed_versions,
+            });
+        }
+        let cache_result = if clean_cache {
+            let active_versions: BTreeMap<_, _> = report
+                .packages
+                .iter()
+                .map(|package| (package.name.clone(), package.active_version.clone()))
+                .collect();
+            let apps: Vec<_> = active_versions.keys().cloned().collect();
+            crate::ArtifactCache::remove_for_apps(
+                &self.cache(),
+                Some(&apps),
+                Some(&active_versions),
+            )
+        } else {
+            Ok(0)
+        };
+        Ok((report, cache_result))
     }
 }
 

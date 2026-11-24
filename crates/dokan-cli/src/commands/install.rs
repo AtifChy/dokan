@@ -31,7 +31,7 @@ fn text(value: &OsStr) -> Result<&str, CliError> {
 
 // The namespace parent is explicit/private and must not redirect filesystem
 // effects through an existing junction. Initialization creates only a leaf.
-fn ordinary_root(path: &Path, create: bool) -> Result<(), CliError> {
+pub(super) fn ordinary_root(path: &Path, create: bool) -> Result<(), CliError> {
     if create {
         match fs::create_dir(path) {
             Ok(()) => (),

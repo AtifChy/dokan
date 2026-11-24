@@ -69,10 +69,11 @@ on CLI command definitions. `dokan-cli` retains command orchestration, argument
 handling, source selection, exit status and logging subscriber configuration.
 
 `dokan-cli` runs inspection, bucket management, cached search, local/bucket
-information and portable install/list/prefix/removal/update. Named/all updates
-refresh managed buckets and maintain indexes before explicit core execution.
-Bare update refreshes managed buckets. Other declared operations fail explicitly. CLI handlers select
-roots and render output, while core APIs receive explicit roots and recipes.
+information, portable install/list/prefix/removal/update, generation cleanup and
+download-cache show/removal. Named/all updates refresh managed buckets and maintain
+indexes before explicit core execution. Bare update refreshes managed buckets.
+Other declared operations fail explicitly. CLI handlers select roots and render
+output, while core APIs receive explicit roots and recipes.
 CLI feature work is applied directly in `dokan-cli` with focused runtime tests.
 
 CLI text output and typed error Display implementations use `dunce::simplified`
@@ -190,6 +191,8 @@ successes and keeps output failures distinct.
 | `crates/dokan-cli/src/inspect.rs` | Text/JSON inspection serialization to locked stdout |
 | `crates/dokan-cli/src/root.rs` | CLI-only root precedence |
 | `crates/dokan-cli/src/commands/bucket.rs` | Bucket lifecycle and derived-index maintenance |
+| `crates/dokan-cli/src/commands/cache.rs` | App/version cache listing and shared-blob-safe eviction |
+| `crates/dokan-cli/src/commands/cleanup.rs` | Installed generation retirement and optional stale cache reference removal |
 | `crates/dokan-cli/src/commands/discover.rs` | Cached search and registered/local recipe info/cat |
 | `crates/dokan-cli/src/commands/install.rs` | Portable core callers, runtime/cancellation and output |
 | `crates/dokan-terminal/src/progress/` | Shared terminal state, session lifecycle, layout/output coordination and summaries |
@@ -739,14 +742,16 @@ restore removed values conditionally and reject foreign ownership conflicts.
 
 `retire-<package>.json` records deferred cleanup independently from active update
 intent. Normally only active and immediately previous generations remain. Older
-owned generations retire after commit with persistence-aware traversal. Locked
-obsolete files warn without reversing success or blocking installed-state reads.
-The same package cannot admit another replacement until its pending retirement
-clears. Current links and shim pairs use checked journaled removal/publication,
-without claiming uninterrupted atomic visibility or terminating running apps.
+owned generations retire after commit. Explicit cleanup can retire every inactive
+generation using the same intent, unlinking only recorded persistence mappings.
+Locked obsolete files leave retryable intent without blocking installed-state
+reads. The same package cannot admit another replacement until its pending
+retirement clears. Current links and shim pairs use checked journaled
+removal/publication, without claiming uninterrupted atomic visibility or
+terminating running apps.
 This does not provide command-wide atomicity, power-loss guarantees or rollback
 of persistent data and arbitrary external script effects. Historical selection,
-reset, holds, global updates, cleanup commands and self-update remain deferred.
+reset, holds, global updates and self-update remain deferred.
 
 Rollback publication has its own durable phase so recovery can resume after old
 commands/current have returned and candidate deletion is partial. Hook starts

@@ -30,8 +30,8 @@ pub use shims::{InstalledShim, SHIM_CONFIG_LIMIT, SHIM_LAUNCHER_FILE, ShimConfig
 pub use state::{InstallStore, InstalledPackage, InstalledRecord};
 pub use uninstall::{UninstallBatchReport, UninstallPackageResult};
 pub use update::{
-    UpdateBatchReport, UpdateOptions, UpdatePackageOutcome, UpdatePackageResult, UpdateRequest,
-    UpdateSkipReason,
+    CleanupPackageResult, CleanupReport, UpdateBatchReport, UpdateOptions, UpdatePackageOutcome,
+    UpdatePackageResult, UpdateRequest, UpdateSkipReason,
 };
 
 #[derive(Debug, thiserror::Error)]

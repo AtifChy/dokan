@@ -7,8 +7,9 @@
 mod storage;
 
 use std::{
+    collections::{BTreeMap, BTreeSet},
     fmt,
-    fs::File,
+    fs::{self, File, OpenOptions, TryLockError},
     io::{self, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
 };
@@ -23,6 +24,11 @@ use crate::{
 const PARTIAL_PREFIX: &str = ".dokan-cache-";
 const PARTIAL_SUFFIX: &str = ".part";
 const RANDOM_LENGTH: usize = 16;
+const INDEX_FILE: &str = ".index.json";
+const INDEX_LOCK: &str = ".index.lock";
+const INDEX_SCHEMA: u32 = 1;
+const INDEX_LIMIT: u64 = 16 * 1024 * 1024;
+const MAX_INDEX_ENTRIES: usize = 100_000;
 
 /// A digest identifies bytes independently of package, URL, headers or filename.
 /// Legacy MD5/SHA-1 retain their existing verification strength, not SHA-256's.
@@ -33,6 +39,27 @@ impl CacheKey {
     pub fn from_requirement(requirement: &ArtifactVerification) -> Option<Self> {
         requirement.expected_digest().cloned().map(Self)
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct CacheReference {
+    pub app: String,
+    pub version: String,
+    pub filename: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CacheEntry {
+    pub key: String,
+    pub bytes: u64,
+    pub references: Vec<CacheReference>,
+}
+
+#[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CacheIndex {
+    schema: u32,
+    entries: BTreeMap<String, Vec<CacheReference>>,
 }
 
 impl fmt::Display for CacheKey {
@@ -493,16 +520,180 @@ impl ArtifactCache {
     /// recursively deletes. A concurrent lookup can miss and download again.
     pub fn remove(&self, key: &CacheKey) -> Result<bool, CacheError> {
         storage::directory(&self.directory)?;
+        let _index_guard = index_lock(&self.directory)?;
         let path = self.directory.join(key.to_string());
-        let Some(file) = entry_file(&path)? else {
-            return Ok(false);
+        let existed = if let Some(file) = entry_file(&path)? {
+            drop(file);
+            match fs::remove_file(&path) {
+                Ok(()) => true,
+                Err(source) if source.kind() == io::ErrorKind::NotFound => false,
+                Err(source) => return Err(io_error("remove entry", &path, source)),
+            }
+        } else {
+            false
         };
-        drop(file);
-        match std::fs::remove_file(&path) {
-            Ok(()) => Ok(true),
-            Err(source) if source.kind() == io::ErrorKind::NotFound => Ok(false),
-            Err(source) => Err(io_error("remove entry", &path, source)),
+        let mut index = read_index(&self.directory)?;
+        index.entries.remove(&key.to_string());
+        write_index(&self.directory, &index)?;
+        Ok(existed)
+    }
+
+    /// Associate a verified digest blob with the package version that used it.
+    pub fn record_usage(
+        &self,
+        key: &CacheKey,
+        reference: CacheReference,
+    ) -> Result<(), CacheError> {
+        if !valid_reference(&reference) {
+            return Err(CacheError::UnsafePath {
+                path: self.directory.join(INDEX_FILE),
+                reason: "invalid cache ownership reference",
+            });
         }
+        let path = self.directory.join(key.to_string());
+        if entry_file(&path)?.is_none() {
+            return Ok(());
+        }
+        let _guard = index_lock(&self.directory)?;
+        let mut index = read_index(&self.directory)?;
+        let references = index.entries.entry(key.to_string()).or_default();
+        if !references.contains(&reference) {
+            references.push(reference);
+            references.sort_by(|a, b| {
+                (&a.app, &a.version, &a.filename).cmp(&(&b.app, &b.version, &b.filename))
+            });
+        }
+        write_index(&self.directory, &index)
+    }
+
+    /// Read cache entries and filter by canonical package names.
+    pub fn show(root: &Path, apps: &[String]) -> Result<Vec<CacheEntry>, CacheError> {
+        if root_missing(root)? {
+            return Ok(Vec::new());
+        }
+        let directory = layout(root)?;
+        let _guard = lease(&directory, false)?;
+        let index = read_index(&directory)?;
+        let selected: BTreeSet<_> = apps.iter().map(|app| app.to_ascii_lowercase()).collect();
+        let mut entries = Vec::new();
+        for (key, references) in index.entries {
+            let Some(file) = entry_file(&directory.join(&key))? else {
+                continue;
+            };
+            let references: Vec<_> = references
+                .into_iter()
+                .filter(|reference| selected.is_empty() || selected.contains(&reference.app))
+                .collect();
+            if !references.is_empty() {
+                entries.push(CacheEntry {
+                    key,
+                    bytes: file
+                        .metadata()
+                        .map_err(|source| io_error("inspect cache entry", &directory, source))?
+                        .len(),
+                    references,
+                });
+            }
+        }
+        if apps.is_empty() {
+            let known: BTreeSet<_> = entries.iter().map(|entry| entry.key.clone()).collect();
+            for entry in fs::read_dir(&directory)
+                .map_err(|source| io_error("list cache", &directory, source))?
+            {
+                let entry = entry.map_err(|source| io_error("list cache", &directory, source))?;
+                let Some(key) = entry.file_name().to_str().map(str::to_owned) else {
+                    continue;
+                };
+                if !valid_cache_key(&key) || known.contains(&key) {
+                    continue;
+                }
+                let path = directory.join(&key);
+                if let Some(file) = entry_file(&path)? {
+                    entries.push(CacheEntry {
+                        key,
+                        bytes: file
+                            .metadata()
+                            .map_err(|source| io_error("inspect cache entry", &directory, source))?
+                            .len(),
+                        references: Vec::new(),
+                    });
+                }
+            }
+        }
+        entries.sort_by(|a, b| a.key.cmp(&b.key));
+        Ok(entries)
+    }
+
+    /// Remove selected package references, deleting blobs only after the final reference.
+    pub fn remove_for_apps(
+        root: &Path,
+        apps: Option<&[String]>,
+        keep_versions: Option<&BTreeMap<String, String>>,
+    ) -> Result<usize, CacheError> {
+        if root_missing(root)? {
+            return Ok(0);
+        }
+        let directory = layout(root)?;
+        let _guard = lease(&directory, true)?;
+        let mut index = read_index(&directory)?;
+        let selected: BTreeSet<_> = apps
+            .unwrap_or_default()
+            .iter()
+            .map(|app| app.to_ascii_lowercase())
+            .collect();
+        let mut removed = 0;
+        let keys: Vec<_> = index.entries.keys().cloned().collect();
+        for key in keys {
+            let Some(references) = index.entries.get_mut(&key) else {
+                continue;
+            };
+            let before = references.len();
+            references.retain(|reference| {
+                let app_selected = apps.is_none() || selected.contains(&reference.app);
+                let keep_active = keep_versions.is_some_and(|versions| {
+                    versions
+                        .get(&reference.app)
+                        .is_some_and(|version| version == &reference.version)
+                });
+                !app_selected || keep_active
+            });
+            removed += before - references.len();
+            if references.is_empty() {
+                index.entries.remove(&key);
+                let path = directory.join(&key);
+                if let Some(file) = entry_file(&path)? {
+                    drop(file);
+                    match fs::remove_file(&path) {
+                        Ok(()) => (),
+                        Err(error) if error.kind() == io::ErrorKind::NotFound => (),
+                        Err(source) => return Err(io_error("remove entry", &path, source)),
+                    }
+                }
+            }
+        }
+        if apps.is_none() {
+            // Full cache removal also includes valid digest blobs predating the attribution index.
+            for entry in fs::read_dir(&directory)
+                .map_err(|source| io_error("list cache", &directory, source))?
+            {
+                let entry = entry.map_err(|source| io_error("list cache", &directory, source))?;
+                let Some(key) = entry.file_name().to_str().map(str::to_owned) else {
+                    continue;
+                };
+                if !valid_cache_key(&key) {
+                    continue;
+                }
+                let path = directory.join(&key);
+                if let Some(file) = entry_file(&path)? {
+                    drop(file);
+                    fs::remove_file(&path)
+                        .map_err(|source| io_error("remove entry", &path, source))?;
+                }
+            }
+            index.entries.clear();
+        }
+        write_index(&directory, &index)?;
+        Ok(removed)
     }
 
     /// Recover only reserved partial names, with no active ArtifactCache lease.
@@ -563,6 +754,156 @@ fn cache_key(artifact: &ArtifactPlan<'_>, mode: CacheMode) -> Result<CacheKey, C
         ArtifactVerification::Verify { expected } => Ok(CacheKey(expected.clone())),
         ArtifactVerification::Unverified { reason } => Err(CacheBypassReason::Unverified(*reason)),
     }
+}
+
+fn index_lock(directory: &Path) -> Result<File, CacheError> {
+    let path = directory.join(INDEX_LOCK);
+    match fs::symlink_metadata(&path) {
+        Ok(metadata) if is_link(&metadata) || !metadata.is_file() => {
+            return Err(CacheError::UnsafePath {
+                path,
+                reason: "expected an ordinary cache index lock",
+            });
+        }
+        Ok(_) => (),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => (),
+        Err(source) => return Err(io_error("inspect index lock", &path, source)),
+    }
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&path)
+        .map_err(|source| io_error("open index lock", &path, source))?;
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(TryLockError::WouldBlock) => Err(CacheError::Busy { path }),
+        Err(TryLockError::Error(source)) => Err(io_error("lock index", &path, source)),
+    }
+}
+
+fn root_missing(root: &Path) -> Result<bool, CacheError> {
+    match fs::symlink_metadata(root) {
+        Ok(_) => Ok(false),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(true),
+        Err(source) => Err(io_error("inspect cache root", root, source)),
+    }
+}
+
+fn is_link(metadata: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        metadata.file_attributes() & 0x400 != 0
+    }
+    #[cfg(not(windows))]
+    {
+        metadata.file_type().is_symlink()
+    }
+}
+
+fn read_index(directory: &Path) -> Result<CacheIndex, CacheError> {
+    let path = directory.join(INDEX_FILE);
+    let Some(mut file) = entry_file(&path)? else {
+        return Ok(CacheIndex {
+            schema: INDEX_SCHEMA,
+            entries: BTreeMap::new(),
+        });
+    };
+    let length = file
+        .metadata()
+        .map_err(|source| io_error("inspect cache index", &path, source))?
+        .len();
+    if length > INDEX_LIMIT {
+        return Err(CacheError::UnsafePath {
+            path,
+            reason: "cache index exceeds size limit",
+        });
+    }
+    let mut bytes = Vec::with_capacity(length as usize);
+    file.read_to_end(&mut bytes)
+        .map_err(|source| io_error("read cache index", &path, source))?;
+    let index: CacheIndex = serde_json::from_slice(&bytes).map_err(|source| CacheError::Io {
+        operation: "parse cache index",
+        path: path.clone(),
+        source: io::Error::new(io::ErrorKind::InvalidData, source),
+    })?;
+    if index.schema != INDEX_SCHEMA
+        || index.entries.len() > MAX_INDEX_ENTRIES
+        || index.entries.iter().any(|(key, references)| {
+            !valid_cache_key(key)
+                || references.len() > MAX_INDEX_ENTRIES
+                || references
+                    .iter()
+                    .any(|reference| !valid_reference(reference))
+        })
+    {
+        return Err(CacheError::UnsafePath {
+            path,
+            reason: "invalid cache index",
+        });
+    }
+    Ok(index)
+}
+
+fn write_index(directory: &Path, index: &CacheIndex) -> Result<(), CacheError> {
+    let path = directory.join(INDEX_FILE);
+    let bytes = serde_json::to_vec(index).map_err(|source| CacheError::Io {
+        operation: "serialize cache index",
+        path: path.clone(),
+        source: io::Error::new(io::ErrorKind::InvalidData, source),
+    })?;
+    if bytes.len() as u64 > INDEX_LIMIT {
+        return Err(CacheError::UnsafePath {
+            path,
+            reason: "cache index exceeds size limit",
+        });
+    }
+    let mut temporary = tempfile::Builder::new()
+        .prefix(".dokan-cache-index-")
+        .suffix(".part")
+        .tempfile_in(directory)
+        .map_err(|source| io_error("create cache index", directory, source))?;
+    temporary
+        .write_all(&bytes)
+        .and_then(|()| temporary.as_file().sync_all())
+        .map_err(|source| io_error("write cache index", temporary.path(), source))?;
+    temporary
+        .persist(&path)
+        .map_err(|error| io_error("publish cache index", &path, error.error))?;
+    Ok(())
+}
+
+fn valid_cache_key(value: &str) -> bool {
+    let Some((algorithm, digest)) = value.split_once('-') else {
+        return false;
+    };
+    let expected_length = match algorithm {
+        "md5" => 32,
+        "sha1" => 40,
+        "sha256" => 64,
+        "sha512" => 128,
+        _ => return false,
+    };
+    digest.len() == expected_length
+        && digest
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+fn valid_reference(reference: &CacheReference) -> bool {
+    let Ok(package) = reference.app.parse::<crate::PackageSpec>() else {
+        return false;
+    };
+    package.bucket().is_none()
+        && package.name() == reference.app
+        && !reference.version.is_empty()
+        && !reference.filename.is_empty()
+        && reference
+            .filename
+            .bytes()
+            .all(|byte| byte.is_ascii_graphic() && byte != b'/' && byte != b'\\')
 }
 
 #[cfg(test)]

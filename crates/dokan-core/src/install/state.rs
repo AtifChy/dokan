@@ -805,7 +805,7 @@ impl InstallStore {
     }
 
     /// Inspect bounded installed records while the caller owns both store leases.
-    fn list_locked(&self) -> Result<Vec<InstalledPackage>, StateError> {
+    pub(super) fn list_locked(&self) -> Result<Vec<InstalledPackage>, StateError> {
         let apps = self.apps();
         let mut packages = Vec::new();
         for entry in

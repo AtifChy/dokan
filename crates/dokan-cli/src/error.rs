@@ -18,6 +18,9 @@ pub(crate) enum CliError {
     State(#[from] dokan_core::StateError),
 
     #[error(transparent)]
+    Cache(#[from] dokan_core::CacheError),
+
+    #[error(transparent)]
     Install(#[from] dokan_core::InstallError),
 
     #[error(transparent)]

@@ -166,6 +166,36 @@ async fn active_cli_refreshes_then_updates_named_all_and_wildcard_with_truthful_
     assert!(String::from_utf8_lossy(&output.stderr).contains("unavailable"));
     let installed = InstallStore::open(&root).unwrap();
     assert_eq!(installed.find("app").unwrap().unwrap().record.version, "2");
+    let cached = success(cli(
+        &root,
+        &["cache".as_ref(), "show".as_ref(), "app".as_ref()],
+    ));
+    assert!(cached.contains("app 1 "), "{cached}");
+    assert!(success(cli(&root, &["cache".as_ref()])).contains("app 1 "));
+    let cleaned = success(cli(
+        &root,
+        &["cleanup".as_ref(), "app".as_ref(), "--cache".as_ref()],
+    ));
+    assert!(cleaned.contains("Removed app:"), "{cleaned}");
+    assert!(
+        cleaned.contains("outdated cached package reference"),
+        "{cleaned}"
+    );
+    assert!(
+        InstallStore::open(&root)
+            .unwrap()
+            .find("app")
+            .unwrap()
+            .unwrap()
+            .payload
+            .is_dir()
+    );
+    let cached = success(cli(
+        &root,
+        &["cache".as_ref(), "show".as_ref(), "app".as_ref()],
+    ));
+    assert!(cached.contains("app 2 "), "{cached}");
+    assert!(!cached.contains("app 1 "), "{cached}");
     for args in [
         vec!["update", "--all", "app"],
         vec!["update", "*", "app"],
@@ -173,6 +203,18 @@ async fn active_cli_refreshes_then_updates_named_all_and_wildcard_with_truthful_
         vec!["update", "--global", "app"],
         vec!["update", "--force"],
         vec!["update", ""],
+    ] {
+        let output = cli(&root, &args.iter().map(OsStr::new).collect::<Vec<_>>());
+        assert!(!output.status.success(), "{args:?}");
+    }
+    for args in [
+        vec!["cache", "rm"],
+        vec!["cache", "rm", "--all", "app"],
+        vec!["cache", "rm", "*"],
+        vec!["cleanup", "*"],
+        vec!["cleanup"],
+        vec!["cleanup", "--all", "app"],
+        vec!["cleanup", "--global", "app"],
     ] {
         let output = cli(&root, &args.iter().map(OsStr::new).collect::<Vec<_>>());
         assert!(!output.status.success(), "{args:?}");

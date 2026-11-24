@@ -25,8 +25,8 @@ pub use buckets::{
     KNOWN_BUCKETS, MAX_BUCKETS,
 };
 pub use cache::{
-    ArtifactCache, CacheBypassReason, CacheError, CacheKey, CacheLookup, CacheMode, CacheOptions,
-    CachePublication, CacheRecovery, CachedArtifact,
+    ArtifactCache, CacheBypassReason, CacheEntry, CacheError, CacheKey, CacheLookup, CacheMode,
+    CacheOptions, CachePublication, CacheRecovery, CacheReference, CachedArtifact,
 };
 pub use catalog::{
     CachedSearch, CatalogCacheStats, CatalogLimits, SearchCacheError, SearchCacheEvent,
@@ -40,14 +40,14 @@ pub use download::{
 pub use download_source::{DownloadSource, DownloadSourceError};
 pub use error::Error;
 pub use install::{
-    EnvironmentChange, InstallBatchReport, InstallError, InstallOptions, InstallPackageEvent,
-    InstallPackageObserver, InstallPackageOutcome, InstallPackageResult, InstallPhase,
-    InstallPhaseObserver, InstallRecipe, InstallRequest, InstallStore, InstalledModule,
-    InstalledPackage, InstalledRecord, InstalledShim, InstalledShortcut, IntegrationTargets,
-    PackageInstallResult, PersistKind, PersistMapping, PortableInstaller, SHIM_CONFIG_LIMIT,
-    SHIM_LAUNCHER_FILE, ShimConfig, StateError, UninstallBatchReport, UninstallPackageResult,
-    UpdateBatchReport, UpdateOptions, UpdatePackageOutcome, UpdatePackageResult, UpdateRequest,
-    UpdateSkipReason, UserEnvironment,
+    CleanupPackageResult, CleanupReport, EnvironmentChange, InstallBatchReport, InstallError,
+    InstallOptions, InstallPackageEvent, InstallPackageObserver, InstallPackageOutcome,
+    InstallPackageResult, InstallPhase, InstallPhaseObserver, InstallRecipe, InstallRequest,
+    InstallStore, InstalledModule, InstalledPackage, InstalledRecord, InstalledShim,
+    InstalledShortcut, IntegrationTargets, PackageInstallResult, PersistKind, PersistMapping,
+    PortableInstaller, SHIM_CONFIG_LIMIT, SHIM_LAUNCHER_FILE, ShimConfig, StateError,
+    UninstallBatchReport, UninstallPackageResult, UpdateBatchReport, UpdateOptions,
+    UpdatePackageOutcome, UpdatePackageResult, UpdateRequest, UpdateSkipReason, UserEnvironment,
 };
 pub use manifest::{
     Architecture, DownloadInfo, InstallationInfo, LoadedManifest, MAX_MANIFEST_BYTES, Manifest,

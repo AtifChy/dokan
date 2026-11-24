@@ -116,10 +116,15 @@ cargo run -p dokan-cli -- inspect --manifest .\app.json --json
 Omit `--json` for readable output. Inspection reads a local manifest and never
 executes scripts or downloads artifacts. The CLI also supports bucket management,
 cached search, local/bucket `info` and `cat`, and portable `install`, `list`,
-`prefix`, `uninstall` and package `update`. Bare `update` refreshes managed buckets.
-Self-update and other declared commands return an explicit unsupported-operation
-error. There is no `plan` CLI command. CLI features are implemented directly in `dokan-cli` alongside the relevant core
-capabilities and regression tests.
+`prefix`, `uninstall`, package `update`, inactive-version `cleanup`, and download
+cache `show`/`rm`. Use `cleanup --all` for all installed apps and `cache rm --all`
+to clear digest blobs. Bare `cache` lists all cached downloads. `cleanup --cache`
+also removes stale cache references while
+preserving the active version and blobs shared with other apps. Global cleanup is
+not supported. Bare `update` refreshes managed buckets. Self-update and other
+declared commands return an explicit unsupported-operation error. There is no
+`plan` CLI command. CLI features are implemented directly in `dokan-cli` alongside
+the relevant core capabilities and regression tests.
 
 Select a PowerShell engine for installation, update and removal with
 `--powershell PATH`, for example `dokan install app --powershell C:\Tools\pwsh.exe`.
@@ -442,13 +447,17 @@ alignment and disables default features, including WebAssembly timing. Its
 no terminal dependencies. Rayon and async adapters are disabled.
 
 `ArtifactCache` stores checked artifacts by algorithm and expected digest under an
-explicit private root. Hits are reverified and returned as rewound read-only
-handles. Publication copies into an owned temporary file, verifies and syncs it,
-then persists without overwriting an existing entry. Refresh/bypass modes,
-explicit eviction, shared process leases, and bounded orphan-partial recovery are
-core APIs. Missing-hash/nightly/skipped artifacts bypass caching. no freshness
-policy is implied for mutable URLs. Cache entries are rebuildable, not installed
-state. File-content sync does not guarantee directory durability after power loss.
+explicit private root. A bounded sidecar index associates blobs with app/version
+and filename references without changing digest-based deduplication. Removal
+deletes a shared blob only after its last reference is removed. Full cache removal
+also clears valid older unattributed blobs. Hits are reverified and returned as
+rewound read-only handles. Publication copies into an owned temporary file,
+verifies and syncs it, then persists without overwriting an existing entry.
+Refresh/bypass modes, explicit eviction, shared process leases, and bounded
+orphan-partial recovery are core APIs. Missing-hash/nightly/skipped artifacts
+bypass caching. No freshness policy is implied for mutable URLs. Cache entries
+are rebuildable, not installed state. File-content sync does not guarantee
+directory durability after power loss.
 
 `stage_package()` accepts open files in plan order and reverifies them before
 staging ZIP and plain-file payloads into an owned temporary directory. It applies
@@ -591,9 +600,10 @@ Later hooks inherit committed dependency values and removals without changing
 the parent process environment.
 
 Normally only the active and immediately previous generations remain. Older
-generation cleanup has separate durable intent. Cleanup failure warns without
-reversing a committed update or blocking reads, and must clear before another
-replacement of that package. Sharing violations remain recoverable failures.
+generation cleanup has separate durable intent. `cleanup APP` removes all inactive
+owned generations, including the retained previous generation, without running
+hooks or deleting saved data. Cleanup failure leaves retryable intent and does not
+remove the active generation. Sharing violations remain recoverable failures.
 Updates do not promise uninterrupted atomic visibility, terminate running apps,
 roll back a whole command or undo arbitrary external script effects. Completed
 dependency updates and downloaded cache entries survive a later failure or
@@ -603,9 +613,9 @@ Output shows old-to-new versions for changed packages. Summaries count only
 updates, new dependencies and failures, including blocked work. An update with
 nothing to do prints `Everything is up to date`. Quiet mode retains recipe
 output, warnings, errors and the summary while hiding progress and routine
-notices. Historical
-versions, reset, holds, global installation, `--independent`, cleanup commands and
-self-update remain deferred. No additional crates are needed for this slice.
+notices. Historical versions, reset, holds, global installation, `--independent`,
+cache age/quota policies and self-update remain deferred. No additional crates
+are needed for this slice.
 
 The root supplied to `InstallStore` contains:
 

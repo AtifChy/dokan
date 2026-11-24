@@ -44,6 +44,8 @@ fn run(cli: Cli, progress: &progress::Progress) -> Result<(), CliError> {
             Ok(())
         }
         Some(Command::Bucket(args)) => commands::bucket(cli.root, args, progress.clone()),
+        Some(Command::Cache(args)) => commands::cache(cli.root, args),
+        Some(Command::Cleanup(args)) => commands::cleanup(cli.root, args),
         Some(Command::Search { query, json }) => commands::search(cli.root, query, json),
         Some(Command::Info(args)) => commands::info(cli.root, args),
         Some(Command::Cat(args)) => commands::cat(cli.root, args),

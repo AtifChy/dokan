@@ -56,9 +56,17 @@ pub(crate) enum Command {
     Alias(AliasArgs),
     /// Manage buckets.
     Bucket(BucketArgs),
-    /// Show or clear cached downloads (pending).
-    #[command(after_help = PENDING)]
+    /// Show or clear cached downloads.
+    #[command(
+        after_help = "Use `cache show` to list downloads. Use `cache rm APP...` to remove selected references or `cache rm --all` to clear every digest blob.\n\nScoop caches downloads so you do not need to download the same file again when reinstalling an app."
+    )]
     Cache(CacheArgs),
+    /// Remove inactive package versions.
+    #[command(
+        override_usage = "dokan cleanup <APP>... [OPTIONS] | --all",
+        after_help = "Use --all to clean every installed app. --cache also removes cached downloads for outdated versions. --global is not supported."
+    )]
+    Cleanup(CleanupArgs),
     /// Show an app's manifest.
     Cat(AppArgs),
     /// Check for potential problems (pending).
@@ -193,18 +201,33 @@ pub(crate) enum BucketAction {
 #[derive(Debug, Args)]
 pub(crate) struct CacheArgs {
     #[command(subcommand)]
-    pub action: CacheAction,
+    pub action: Option<CacheAction>,
 }
 
 #[derive(Debug, Subcommand)]
 pub(crate) enum CacheAction {
+    /// List cached downloads, optionally filtered by app.
     Show { apps: Vec<OsString> },
-    Rm { apps: Vec<OsString> },
+    /// Remove cached downloads for one or more apps, or all entries.
+    Rm {
+        #[arg(
+            value_name = "APP",
+            required_unless_present = "all",
+            conflicts_with = "all"
+        )]
+        apps: Vec<OsString>,
+        #[arg(short, long)]
+        all: bool,
+    },
 }
 
 #[derive(Debug, Args)]
 pub(crate) struct CleanupArgs {
-    #[arg(required_unless_present = "all", value_name = "APP")]
+    #[arg(
+        required_unless_present = "all",
+        conflicts_with = "all",
+        value_name = "APP"
+    )]
     pub apps: Vec<OsString>,
     #[arg(short = 'a', long)]
     pub all: bool,

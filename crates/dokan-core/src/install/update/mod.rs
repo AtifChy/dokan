@@ -69,6 +69,18 @@ pub struct UpdateBatchReport {
     pub packages: Vec<UpdatePackageResult>,
 }
 
+#[derive(Debug, Default)]
+pub struct CleanupReport {
+    pub packages: Vec<CleanupPackageResult>,
+}
+
+#[derive(Debug)]
+pub struct CleanupPackageResult {
+    pub name: String,
+    pub active_version: String,
+    pub removed_versions: Vec<String>,
+}
+
 impl UpdateBatchReport {
     /// A failed dependency closure makes its original request fail as well.
     pub fn failed_requests(&self) -> usize {
