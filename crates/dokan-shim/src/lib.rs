@@ -62,10 +62,9 @@ mod tests {
             Some("y"),
         )
         .unwrap();
-        let units: Vec<_> = bytes
-            .chunks_exact(2)
-            .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
-            .collect();
+        let (pairs, remainder) = bytes.as_chunks::<2>();
+        assert!(remainder.is_empty());
+        let units: Vec<_> = pairs.iter().map(|pair| u16::from_le_bytes(*pair)).collect();
         let config = parse_config(&units).unwrap();
         assert_eq!(config.target, path);
         assert_eq!(String::from_utf16(config.prefix).unwrap(), "\"x\"");

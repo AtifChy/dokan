@@ -319,10 +319,9 @@ fn native_commands_capture_paths_and_reject_foreign_aliases_before_intent() {
     use std::{ffi::OsString, os::windows::ffi::OsStringExt};
 
     let bytes = fs::read(root.shims().join("tool.shim")).unwrap();
-    let units: Vec<_> = bytes
-        .chunks_exact(2)
-        .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
-        .collect();
+    let (pairs, remainder) = bytes.as_chunks::<2>();
+    assert!(remainder.is_empty());
+    let units: Vec<_> = pairs.iter().map(|pair| u16::from_le_bytes(*pair)).collect();
     let config = dokan_shim::parse_config(&units).unwrap();
     assert_eq!(
         PathBuf::from(OsString::from_wide(config.target)),

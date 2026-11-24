@@ -45,6 +45,31 @@ Release assets are protected by SHA-256 checksums only. Executables are not sign
 yet, so SmartScreen may warn on first run. To build from source instead, see
 [Development](#development).
 
+## Shell completions
+
+Generate a completion script for PowerShell or Nushell with
+`dokan completions <shell>`. Suggestions come from the CLI definitions, not your
+installed packages or buckets. Regenerate the script after upgrading Dokan.
+
+In PowerShell, save and dot-source the script:
+
+```powershell
+dokan completions powershell | Set-Content -Encoding UTF8 .\dokan-completions.ps1
+. .\dokan-completions.ps1
+```
+
+In Nushell, run these as separate commands:
+
+```nu
+dokan completions nushell | save dokan-completions.nu
+use ./dokan-completions.nu *
+```
+
+To load completions at startup, keep the script in a stable location and add
+the dot-source or `use` line with that path to your shell's profile or `config.nu`.
+In Nushell, `^dokan` bypasses the imported declarations if you need to pass
+arguments directly to Dokan. Use `save --force` to replace an existing script.
+
 ## Current functionality
 
 Native ZIP staging supports classic and ZIP64 single-disk archives using Stored

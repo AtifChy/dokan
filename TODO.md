@@ -362,7 +362,7 @@ work. it is not implied by the parsing checkboxes above.
 - [ ] Extend info/cat compatibility to required installed-state and remote-source behavior.
 - [ ] Audit config read/set syntax. the current required ConfigAction blocks ordinary forms.
 - [ ] Audit all short/long flags, nested actions, positionals, and architecture aliases/case handling.
-- [ ] Add shell completion with clap_complete when completion work begins.
+- [x] Generate static PowerShell and Nushell completions from the shared Clap command tree with `dokan completions`.
 - [ ] Define stable exit codes, progress/output behavior, no-color/noninteractive handling, and error context.
 - [x] Test text/JSON broken-pipe classification without masking core read failures.
 - [x] Test help/version, invalid arguments, pending operations and closed JSON output.
@@ -381,6 +381,7 @@ Every unchecked runtime row needs implementation and command-level tests.
 | `cat` | Defined | Registered/local manifests |
 | `checkup` | Defined | Pending |
 | `cleanup` | Defined | Remove inactive generations; `--cache` retains active-version references |
+| `completions` | `powershell` or `nushell` | Print a static shell completion script |
 | `config` | Defined. read/set syntax needs repair | Pending |
 | `create` | Defined | Pending |
 | `depends` | Defined | Pending |

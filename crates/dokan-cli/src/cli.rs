@@ -1,8 +1,15 @@
 use std::{ffi::OsString, path::PathBuf};
 
-use clap::{Args, Parser, Subcommand, ValueEnum};
+use clap::{Args, Parser, Subcommand, ValueEnum, ValueHint};
 
 const PENDING: &str = "This command is not implemented yet.";
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub(crate) enum CompletionShell {
+    #[value(name = "powershell")]
+    PowerShell,
+    Nushell,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub(crate) enum Architecture {
@@ -37,10 +44,10 @@ impl From<Architecture> for dokan_core::Architecture {
 )]
 pub(crate) struct Cli {
     /// dokan root (overrides DOKAN_ROOT. Default: %LOCALAPPDATA%\dokan)
-    #[arg(long, global = true, value_name = "PATH")]
+    #[arg(long, global = true, value_name = "PATH", value_hint = ValueHint::DirPath)]
     pub root: Option<PathBuf>,
     /// PowerShell executable for package scripts (default: pwsh.exe, then powershell.exe on PATH)
-    #[arg(long, global = true, value_name = "PATH")]
+    #[arg(long, global = true, value_name = "PATH", value_hint = ValueHint::ExecutablePath)]
     pub powershell: Option<PathBuf>,
     /// Print dokan's version
     #[arg(short, long, action = clap::ArgAction::Version)]
@@ -72,6 +79,11 @@ pub(crate) enum Command {
     /// Check for potential problems (pending).
     #[command(after_help = PENDING)]
     Checkup,
+    /// Print a shell completion script.
+    Completions {
+        #[arg(value_enum)]
+        shell: CompletionShell,
+    },
     /// Read, set, or remove configuration values (pending).
     #[command(after_help = PENDING)]
     Config(ConfigArgs),
@@ -417,7 +429,7 @@ pub(crate) struct VirustotalArgs {
 
 #[derive(Debug, Args)]
 pub(crate) struct InspectArgs {
-    #[arg(long, value_name = "PATH")]
+    #[arg(long, value_name = "PATH", value_hint = ValueHint::FilePath)]
     pub manifest: PathBuf,
     /// Emit versioned, deterministic JSON
     #[arg(long)]

@@ -36,6 +36,16 @@ built by `scripts/package-release.ps1` and published only by the `v*` tag workfl
 Bump the workspace version with `pwsh -NoProfile -File scripts/bump-version.ps1 X.Y.Z`,
 which refreshes `Cargo.lock` and the version examples, then prints the tag steps.
 
+With `pwsh` and a `nu` that supports `commandline complete` on PATH, run the
+completion smoke tests in clean shell sessions:
+
+```powershell
+cargo test -p dokan-cli --test completions --locked --offline -- --include-ignored
+```
+
+Only `dokan-cli` uses `clap_complete` and `clap_complete_nushell`. The static
+generators add no other packages to the lockfile and need no shell at build time.
+
 The current checkout has 516 passing tests on Windows (2026-10-28), including
 local sources, dependency graphs, digests, download filenames, verification
 policy, concurrent loopback downloads, checked caching, ZIP staging and the

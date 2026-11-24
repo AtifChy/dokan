@@ -9,6 +9,7 @@ use crate::{
 
 mod cli;
 mod commands;
+mod completions;
 mod error;
 mod inspect;
 mod logging;
@@ -19,11 +20,7 @@ pub(crate) use dokan_terminal as progress;
 /// Render unreported errors and preserve failure status after per-package reporting.
 fn main() -> ExitCode {
     let cli = Cli::parse();
-    let result = (|| {
-        let progress = progress::Progress::new()?;
-        logging::init(&progress)?;
-        run(cli, &progress)
-    })();
+    let result = run(cli);
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) if error.is_broken_pipe() => ExitCode::SUCCESS,
@@ -35,27 +32,34 @@ fn main() -> ExitCode {
     }
 }
 
-/// Dispatch parsed commands with shared terminal output coordination.
-fn run(cli: Cli, progress: &progress::Progress) -> Result<(), CliError> {
+/// Dispatch script generation without setting up terminal progress or logging.
+fn run(cli: Cli) -> Result<(), CliError> {
+    if let Some(Command::Completions { shell }) = cli.command {
+        return completions::write_script(shell, &mut std::io::stdout().lock());
+    }
+    let progress = progress::Progress::new()?;
+    logging::init(&progress)?;
     tracing::debug!("Running command...");
     match cli.command {
         None => {
             Cli::command().print_help()?;
             Ok(())
         }
-        Some(Command::Bucket(args)) => commands::bucket(cli.root, args, progress.clone()),
+        Some(Command::Bucket(args)) => commands::bucket(cli.root, args, progress),
         Some(Command::Cache(args)) => commands::cache(cli.root, args),
         Some(Command::Cleanup(args)) => commands::cleanup(cli.root, args),
         Some(Command::Search { query, json }) => commands::search(cli.root, query, json),
         Some(Command::Info(args)) => commands::info(cli.root, args),
         Some(Command::Cat(args)) => commands::cat(cli.root, args),
-        Some(Command::Install(args)) => commands::install(cli.root, args, cli.powershell, progress),
+        Some(Command::Install(args)) => {
+            commands::install(cli.root, args, cli.powershell, &progress)
+        }
         Some(Command::List { query }) => commands::list(cli.root, query),
         Some(Command::Prefix(args)) => commands::prefix(cli.root, args),
         Some(Command::Uninstall(args)) => {
-            commands::uninstall(cli.root, args, cli.powershell, progress)
+            commands::uninstall(cli.root, args, cli.powershell, &progress)
         }
-        Some(Command::Update(args)) => commands::update(cli.root, args, cli.powershell, progress),
+        Some(Command::Update(args)) => commands::update(cli.root, args, cli.powershell, &progress),
         Some(Command::Inspect(args)) => inspect::run(args),
         Some(_) => Err(CliError::CommandNotImplemented),
     }

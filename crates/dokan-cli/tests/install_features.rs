@@ -134,10 +134,9 @@ exit 37
         assert!(!root.join("apps/app/current/setup.exe").exists());
         let bytes = fs::read(root.join("shims/script-alias.shim")).unwrap();
         assert_eq!(bytes.len() % 2, 0);
-        let units: Vec<_> = bytes
-            .chunks_exact(2)
-            .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
-            .collect();
+        let (pairs, remainder) = bytes.as_chunks::<2>();
+        assert!(remainder.is_empty());
+        let units: Vec<_> = pairs.iter().map(|pair| u16::from_le_bytes(*pair)).collect();
         let config = dokan_shim::parse_config(&units).unwrap();
         assert_eq!(
             PathBuf::from(OsString::from_wide(config.target)),
