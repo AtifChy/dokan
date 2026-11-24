@@ -533,15 +533,14 @@ fn bucket_refresh_batches_share_plain_quiet_and_selected_behavior() {
         .unwrap();
     fs::write(source.join("bucket/app.json"), br#"{"version":"2"}"#).unwrap();
     commit(&repo);
-    for args in [vec!["bucket", "update"]] {
-        let text = success(cli(&root, &args.iter().map(OsStr::new).collect::<Vec<_>>()));
-        let names = text
-            .lines()
-            .map(|line| line.split_whitespace().nth(1).unwrap())
-            .collect::<Vec<_>>();
-        assert_eq!(names, ["first", "second", "third", "fourth", "fifth"]);
-        assert!(!text.contains('\u{1b}'));
-    }
+    let args = ["bucket", "update"];
+    let text = success(cli(&root, &args.iter().map(OsStr::new).collect::<Vec<_>>()));
+    let names = text
+        .lines()
+        .map(|line| line.split_whitespace().nth(1).unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(names, ["first", "second", "third", "fourth", "fifth"]);
+    assert!(!text.contains('\u{1b}'));
     assert_eq!(
         success(cli(&root, &["update".as_ref()])),
         "No apps installed\n"
