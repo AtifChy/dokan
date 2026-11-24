@@ -132,7 +132,7 @@ pub(crate) enum Command {
     Uninstall(UninstallArgs),
     /// Update apps or buckets.
     #[command(
-        after_help = "Without apps, refreshes buckets. Use --all or '*' for all installed apps. Self-update is not supported."
+        after_help = "Without apps, checks installed apps for available updates. Use --all to install all available updates. Self-update is not supported."
     )]
     Update(UpdateArgs),
     /// Check package hashes or URLs with VirusTotal (pending).
@@ -377,7 +377,7 @@ pub(crate) struct UninstallArgs {
 
 #[derive(Debug, Args)]
 pub(crate) struct UpdateArgs {
-    /// Apps to update, or '*' for all installed apps.
+    /// Apps to update.
     #[arg(value_name = "APP")]
     pub apps: Vec<OsString>,
     #[arg(short, long)]

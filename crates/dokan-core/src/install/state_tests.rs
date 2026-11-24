@@ -39,6 +39,24 @@ fn interrupt() -> StateError {
     )
 }
 
+/// Update discovery neither initializes a missing root nor runs update recovery.
+#[test]
+fn readonly_listing_does_not_initialize_or_recover_install_state() {
+    let directory = tempfile::tempdir().unwrap();
+    let absent = directory.path().join("absent");
+    assert!(InstallStore::list_readonly(&absent).is_err());
+    assert!(!absent.exists());
+
+    let root = InstallStore::initialize(&directory.path().join("root")).unwrap();
+    let updates = root.state().join("updates");
+    assert!(!updates.exists());
+    let journal = root.state().join("update.json");
+    fs::write(&journal, b"not a valid recovery journal").unwrap();
+    assert!(InstallStore::list_readonly(root.path()).unwrap().is_empty());
+    assert!(!updates.exists());
+    assert_eq!(fs::read(journal).unwrap(), b"not a valid recovery journal");
+}
+
 /// Preparation has no completion date, and activation persists its time across reads.
 #[test]
 fn updated_at_is_recorded_only_at_activation_and_survives_recovery() {

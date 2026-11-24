@@ -71,7 +71,8 @@ handling, source selection, exit status and logging subscriber configuration.
 `dokan-cli` runs inspection, bucket management, cached search, local/bucket
 information, portable install/list/prefix/removal/update, generation cleanup and
 download-cache show/removal. Named/all updates refresh managed buckets and maintain
-indexes before explicit core execution. Bare update refreshes managed buckets.
+indexes before explicit core execution. Bare update refreshes managed buckets and
+lists available updates without executing package operations.
 Other declared operations fail explicitly. CLI handlers select roots and render
 output, while core APIs receive explicit roots and recipes.
 CLI feature work is applied directly in `dokan-cli` with focused runtime tests.

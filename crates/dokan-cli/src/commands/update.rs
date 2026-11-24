@@ -1,12 +1,14 @@
 //! Refresh explicit source availability before asking the core to update installed closures.
 use std::{
+    cmp::Ordering,
     io::{self, Write},
     path::PathBuf,
 };
 
 use dokan_core::{
-    Architecture, CacheMode, CancellationToken, InstallStore, PortableInstaller, UpdateBatchReport,
-    UpdateOptions, UpdatePackageOutcome, UpdateRequest, VerificationPolicy,
+    Architecture, CacheMode, CancellationToken, InstallStore, LoadedManifest, PackageSpec,
+    PortableInstaller, UpdateBatchReport, UpdateOptions, UpdatePackageOutcome, UpdateRequest,
+    VerificationPolicy, compare_versions,
 };
 
 use super::sources::SourceResult;
@@ -32,7 +34,7 @@ pub(crate) fn update(
     let wildcard = args.apps.iter().any(|a| a == "*");
     if (args.all && !args.apps.is_empty()) || (wildcard && args.apps.len() != 1) {
         return Err(dokan_core::InstallError::Options {
-            reason: "use named apps, --all or '*' separately",
+            reason: "use named apps or --all separately",
         }
         .into());
     }
@@ -41,17 +43,11 @@ pub(crate) fn update(
     if args.apps.is_empty() && !args.all {
         if args.force || args.no_cache || args.skip_hash_check {
             return Err(dokan_core::InstallError::Options {
-                reason: "package options require APP, --all or '*'",
+                reason: "package options require APP or --all",
             }
             .into());
         }
-        return super::bucket::refresh_with_output(
-            path,
-            None,
-            progress,
-            args.quiet,
-            "Cancelling update",
-        );
+        return check_available(path, progress);
     }
     let requests = if args.all || wildcard {
         vec![UpdateRequest::All]
@@ -278,6 +274,230 @@ pub(crate) fn update(
     )
 }
 
+/// Refresh sources, then compare installed versions without invoking package execution.
+fn check_available(path: Option<PathBuf>, progress: &Progress) -> Result<(), CliError> {
+    let bucket_store = crate::root::store(path)?;
+    let root = bucket_store.root().to_owned();
+    let session = progress.session();
+    let cancel = CancellationToken::new();
+    let worker_progress = progress.clone();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    let refreshed = runtime.block_on(async {
+        let token = cancel.clone();
+        let cancellation_progress = progress.clone();
+        let signal = tokio::spawn(async move {
+            if tokio::signal::ctrl_c().await.is_ok() {
+                token.cancel();
+                let _ =
+                    super::cancellation_notice(&cancellation_progress, "Cancelling update check");
+            }
+        });
+        let result = tokio::task::spawn_blocking(move || {
+            super::sources::refresh(&bucket_store, None, &cancel, &worker_progress)
+        })
+        .await;
+        signal.abort();
+        let _ = signal.await;
+        result
+    })??;
+
+    let cancelled = refreshed.cancelled
+        || refreshed.results.iter().any(|outcome| {
+            matches!(
+                outcome.result.as_ref().err(),
+                Some(dokan_core::BucketError::Cancelled)
+            )
+        });
+    if cancelled {
+        session.finish_cancelled();
+        return Err(CliError::Partial { count: 0 });
+    }
+
+    let mut stderr = io::stderr().lock();
+    let bucket_failures = refreshed
+        .results
+        .iter()
+        .filter(|outcome| outcome.result.is_err())
+        .count();
+    for outcome in &refreshed.results {
+        for notice in outcome.warnings() {
+            if progress.enabled() {
+                progress.warning(&notice);
+            } else {
+                writeln!(stderr, "warning: {notice}")?;
+            }
+        }
+        if let Err(error) = &outcome.result {
+            if progress.enabled() {
+                progress.error(&format!("error: {}: {error}", outcome.name));
+            } else {
+                writeln!(stderr, "error: {}: {error}", outcome.name)?;
+            }
+        }
+    }
+
+    progress.heading("Checking for updates");
+    let apps = root.join("apps");
+    if !apps.is_dir() {
+        if !progress.enabled() {
+            writeln!(io::stdout().lock(), "No apps installed")?;
+        }
+        session.finish_with(crate::progress::Outcome::CheckUpdates {
+            available: 0,
+            unknown: 0,
+            failed: 0,
+            buckets_failed: bucket_failures,
+        });
+        return super::complete(
+            progress
+                .take_output_error()
+                .map_or(Ok(()), |error| Err(error.into())),
+            (bucket_failures > 0).then_some(CliError::Partial {
+                count: bucket_failures,
+            }),
+        );
+    }
+
+    let mut failed = 0;
+    let mut rows = Vec::new();
+    let mut unknown = Vec::new();
+    let result = (|| -> Result<(), CliError> {
+        let installed = InstallStore::list_readonly(&root)?;
+        let repository = refreshed.repository;
+        for package in installed {
+            let name = package.record.name;
+            let source = package
+                .record
+                .bucket
+                .as_deref()
+                .unwrap_or("local")
+                .to_owned();
+            let candidate = if let Some(bucket) = package.record.bucket.as_deref() {
+                let spec: PackageSpec = format!("{bucket}/{name}").parse()?;
+                repository
+                    .load(&spec)
+                    .map(|loaded| loaded.manifest().manifest().version.clone())
+            } else {
+                LoadedManifest::from_path(&package.record.source_manifest)
+                    .map(|manifest| manifest.manifest().version.clone())
+            };
+            let candidate = match candidate {
+                Ok(version) => version,
+                Err(error) => {
+                    failed += 1;
+                    write_check_error(progress, &mut stderr, &name, &error.to_string())?;
+                    continue;
+                }
+            };
+            let current = &package.record.version;
+            match check_candidate_version(current, &candidate) {
+                Ok(CandidateVersion::Newer) => rows.push([
+                    name,
+                    current.clone(),
+                    candidate,
+                    source,
+                    "Update available".to_owned(),
+                ]),
+                Ok(CandidateVersion::Current) => {}
+                Ok(CandidateVersion::Unknown) => unknown.push([
+                    name,
+                    current.clone(),
+                    candidate,
+                    source,
+                    "Freshness unknown".to_owned(),
+                ]),
+                Err(error) => {
+                    failed += 1;
+                    write_check_error(progress, &mut stderr, &name, &error)?;
+                }
+            }
+        }
+        Ok(())
+    })();
+    if let Err(error) = result {
+        session.finish_with(crate::progress::Outcome::Failed(
+            BatchAction::UpdatePackages,
+        ));
+        return Err(error);
+    }
+    let available = rows.len();
+    let unknown_count = unknown.len();
+    rows.extend(unknown);
+    let report = (|| -> Result<(), CliError> {
+        if !rows.is_empty() {
+            crate::table::write_rows(
+                &mut io::stdout().lock(),
+                ["Name", "Installed", "Available", "Source", "Status"],
+                rows,
+                crate::table::stdout_output(),
+            )?;
+        } else if failed == 0 && bucket_failures == 0 && unknown_count == 0 && !progress.enabled() {
+            writeln!(io::stdout().lock(), "Everything is up to date")?;
+        } else if available == 0 && !progress.enabled() {
+            writeln!(io::stdout().lock(), "No available updates")?;
+        }
+        Ok(())
+    })();
+    session.finish_with(crate::progress::Outcome::CheckUpdates {
+        available,
+        unknown: unknown_count,
+        failed,
+        buckets_failed: bucket_failures,
+    });
+    let failures = failed + bucket_failures;
+    super::complete(
+        report.and_then(|()| {
+            progress
+                .take_output_error()
+                .map_or(Ok(()), |error| Err(error.into()))
+        }),
+        (failures > 0).then_some(CliError::Partial { count: failures }),
+    )
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CandidateVersion {
+    Newer,
+    Current,
+    Unknown,
+}
+
+/// Apply the updater's ordering contract while keeping nightly freshness explicit.
+fn check_candidate_version(installed: &str, candidate: &str) -> Result<CandidateVersion, String> {
+    if installed.eq_ignore_ascii_case("nightly") && candidate.eq_ignore_ascii_case("nightly") {
+        return Ok(CandidateVersion::Unknown);
+    }
+    if installed.eq_ignore_ascii_case("nightly") || candidate.eq_ignore_ascii_case("nightly") {
+        return Err("stable/nightly channel transitions cannot be checked".to_owned());
+    }
+    compare_versions(installed, candidate)
+        .map(|ordering| {
+            if ordering == Ordering::Greater {
+                CandidateVersion::Newer
+            } else {
+                CandidateVersion::Current
+            }
+        })
+        .map_err(|error| error.to_string())
+}
+
+/// Route per-package inspection errors through the terminal coordinator when active.
+fn write_check_error(
+    progress: &Progress,
+    stderr: &mut impl Write,
+    name: &str,
+    error: &str,
+) -> io::Result<()> {
+    if progress.enabled() {
+        progress.error(&format!("error: {name}: {error}"));
+        Ok(())
+    } else {
+        writeln!(stderr, "error: {name}: {error}")
+    }
+}
+
 /// Split bucket refreshes from package work so each keeps its own noun and count.
 struct UpdateCounts {
     package_phase: bool,
@@ -476,5 +696,27 @@ mod tests {
         assert!(counts.cancelled);
         assert!(counts.package_phase);
         assert_eq!(counts.wording(), "Failed to update 1 package");
+    }
+
+    /// Candidate checks follow the same reverse ordering used by package updates.
+    #[test]
+    fn candidate_version_check_distinguishes_newer_equal_older_and_nightly() {
+        assert_eq!(
+            check_candidate_version("1", "2"),
+            Ok(CandidateVersion::Newer)
+        );
+        assert_eq!(
+            check_candidate_version("2", "1"),
+            Ok(CandidateVersion::Current)
+        );
+        assert_eq!(
+            check_candidate_version("1", "1"),
+            Ok(CandidateVersion::Current)
+        );
+        assert_eq!(
+            check_candidate_version("nightly", "nightly"),
+            Ok(CandidateVersion::Unknown)
+        );
+        assert!(check_candidate_version("1", "nightly").is_err());
     }
 }

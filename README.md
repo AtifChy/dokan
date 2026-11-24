@@ -121,9 +121,10 @@ cache `show`/`rm`. Use `cleanup --all` for all installed apps and `cache rm --al
 to clear digest blobs. Bare `cache` lists all cached downloads. `cleanup --cache`
 also removes stale cache references while
 preserving the active version and blobs shared with other apps. Global cleanup is
-not supported. Bare `update` refreshes managed buckets. Self-update and other
-declared commands return an explicit unsupported-operation error. There is no
-`plan` CLI command. CLI features are implemented directly in `dokan-cli` alongside
+not supported. Bare `update` refreshes managed buckets and lists available
+package updates without installing them. Use `update --all` to apply all updates.
+Self-update and other declared commands return an explicit unsupported-operation
+error. There is no `plan` CLI command. CLI features are implemented directly in `dokan-cli` alongside
 the relevant core capabilities and regression tests.
 
 Select a PowerShell engine for installation, update and removal with
@@ -554,12 +555,14 @@ manifest path is retained in CLI debug diagnostics. The three features used by
 
 ### Package updates
 
-`dokan update APP...`, `dokan update --all` and `dokan update '*'` refresh managed
+`dokan update APP...` and `dokan update --all` refresh managed
 buckets once, explicitly maintain search indexes, and update complete dependency
 closures. Local-directory registrations remain local. Failed registrations stay
 unavailable for that command, preventing stale lookups or fallback to another
 bucket. Unaffected closures continue, and any refresh or requested-closure failure
-produces a nonzero exit status. Bare `update` keeps its bucket-refresh behavior.
+produces a nonzero exit status. Bare `update` refreshes sources and lists newer
+versions of installed packages without installing them. Nightly packages are shown
+with freshness unknown. Use `update --all` to apply available updates.
 
 Core callers use `PortableInstaller::update_requests` with an explicit store,
 repository, `UpdateRequest` targets, `UpdateOptions`, execution settings and

@@ -35,6 +35,12 @@ pub enum BucketChange {
 /// Final outcomes borrow names and receive actual counts from completed command work.
 #[derive(Clone, Copy)]
 pub enum Outcome<'a> {
+    CheckUpdates {
+        available: usize,
+        unknown: usize,
+        failed: usize,
+        buckets_failed: usize,
+    },
     Update {
         updated: usize,
         installed: usize,
@@ -65,6 +71,11 @@ impl Outcome<'_> {
     /// Reporting failures must not turn completed operations into a success footer.
     pub(super) fn reporting_failed(self) -> Self {
         match self {
+            Self::CheckUpdates {
+                failed: 0,
+                buckets_failed: 0,
+                ..
+            } => Self::Failed(BatchAction::UpdatePackages),
             Self::Update {
                 failed: 0,
                 buckets_failed: 0,
@@ -87,6 +98,56 @@ impl Outcome<'_> {
 
     /// Render one compact outcome after all rows and diagnostics have settled.
     pub(super) fn line(self, palette: Palette, elapsed: Duration) -> String {
+        if let Self::CheckUpdates {
+            available,
+            unknown,
+            failed,
+            buckets_failed,
+        } = self
+        {
+            if available == 0 && unknown == 0 && failed == 0 && buckets_failed == 0 {
+                return format!(
+                    "{} {}",
+                    palette.wrap(Style::new().green(), "Everything is up to date"),
+                    palette.dim(&format!("in {:.1}s", elapsed.as_secs_f64()))
+                );
+            }
+            let style = if failed > 0 || buckets_failed > 0 {
+                Style::new().red()
+            } else {
+                Style::new().green()
+            };
+            let message = if available == 0 && unknown == 0 {
+                "No available updates".to_owned()
+            } else if available == 0 {
+                format!("No known updates ({unknown} freshness unknown)")
+            } else {
+                format!(
+                    "Found {available} available update{}",
+                    if available == 1 { "" } else { "s" }
+                )
+            };
+            let message = if available > 0 && unknown > 0 {
+                format!("{message} ({unknown} freshness unknown)")
+            } else {
+                message
+            };
+            let message = if failed > 0 || buckets_failed > 0 {
+                format!(
+                    "{message} ({failed} check{} failed, {buckets_failed} bucket{} failed)",
+                    if failed == 1 { "" } else { "s" },
+                    if buckets_failed == 1 { "" } else { "s" }
+                )
+            } else {
+                message
+            };
+            return format!(
+                "{} {} ({})",
+                palette.wrap(style.clone(), "●"),
+                palette.wrap(style, &message),
+                palette.dim(&format!("{:.1}s", elapsed.as_secs_f64()))
+            );
+        }
         if let Self::Update {
             updated,
             installed,
@@ -126,7 +187,7 @@ impl Outcome<'_> {
         }
         let elapsed = format!("{:.1}s", elapsed.as_secs_f64());
         let (wording, failed, partial) = match self {
-            Self::Install { .. } | Self::Update { .. } => {
+            Self::CheckUpdates { .. } | Self::Install { .. } | Self::Update { .. } => {
                 unreachable!("installation summaries delegate to batch wording")
             }
             Self::Batch {
@@ -454,6 +515,15 @@ mod tests {
                 "Everything is up to date in 2.4s",
             ),
             (
+                Outcome::CheckUpdates {
+                    available: 0,
+                    unknown: 0,
+                    failed: 0,
+                    buckets_failed: 0,
+                },
+                "Everything is up to date in 2.4s",
+            ),
+            (
                 Outcome::Update {
                     updated: 1,
                     installed: 0,
@@ -558,6 +628,18 @@ mod tests {
             "{success:?}"
         );
         assert!(success.contains("\x1b[2min 2.4s\x1b[0m"), "{success:?}");
+        let check = Outcome::CheckUpdates {
+            available: 0,
+            unknown: 0,
+            failed: 0,
+            buckets_failed: 0,
+        }
+        .line(palette, Duration::from_millis(2400));
+        assert!(
+            check.contains("\x1b[32mEverything is up to date\x1b[0m"),
+            "{check:?}"
+        );
+        assert!(check.contains("\x1b[2min 2.4s\x1b[0m"), "{check:?}");
         let partial = Outcome::Batch {
             action: BatchAction::Install,
             succeeded: 1,

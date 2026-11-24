@@ -121,6 +121,15 @@ async fn active_cli_refreshes_then_updates_named_all_and_wildcard_with_truthful_
     recipe(&managed, "new", "1", &url, json!(null));
     recipe(&managed, "app", "2", &url, json!(["dep", "new"]));
     commit(&repo);
+    let before_preview = count.load(Ordering::SeqCst);
+    let preview = success(cli(&root, &["update".as_ref()]));
+    assert!(preview.contains("app"), "{preview}");
+    assert!(preview.contains("dep"), "{preview}");
+    assert!(preview.contains("Update available"), "{preview}");
+    assert_eq!(count.load(Ordering::SeqCst), before_preview);
+    let installed = InstallStore::open(&root).unwrap();
+    assert_eq!(installed.find("app").unwrap().unwrap().record.version, "1");
+    assert_eq!(installed.find("dep").unwrap().unwrap().record.version, "1");
     let text = success(cli(
         &root,
         &["update".as_ref(), "app".as_ref(), "app".as_ref()],
@@ -510,7 +519,7 @@ fn bucket_refresh_batches_share_plain_quiet_and_selected_behavior() {
         .unwrap();
     fs::write(source.join("bucket/app.json"), br#"{"version":"2"}"#).unwrap();
     commit(&repo);
-    for args in [vec!["update"], vec!["bucket", "update"]] {
+    for args in [vec!["bucket", "update"]] {
         let text = success(cli(&root, &args.iter().map(OsStr::new).collect::<Vec<_>>()));
         let names = text
             .lines()
@@ -519,12 +528,16 @@ fn bucket_refresh_batches_share_plain_quiet_and_selected_behavior() {
         assert_eq!(names, ["first", "second", "third", "fourth", "fifth"]);
         assert!(!text.contains('\u{1b}'));
     }
+    assert_eq!(
+        success(cli(&root, &["update".as_ref()])),
+        "No apps installed\n"
+    );
     fs::write(root.join("buckets/second/dirty"), b"keep local edits").unwrap();
     let output = cli(&root, &["update".as_ref(), "--quiet".as_ref()]);
     assert!(!output.status.success());
     assert_eq!(
         String::from_utf8(output.stdout).unwrap(),
-        "Updated 4 buckets, 1 failed\n"
+        "No apps installed\n"
     );
     assert!(String::from_utf8_lossy(&output.stderr).contains("second"));
     let text = success(cli(

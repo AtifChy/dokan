@@ -300,6 +300,34 @@ impl InstallStore {
         root.check_layout()?;
         Ok(root)
     }
+
+    /// Read installed packages without creating state directories or running recovery.
+    pub fn list_readonly(path: &Path) -> Result<Vec<InstalledPackage>, StateError> {
+        let root = Self::open_base(path)?;
+        directory(&root.state())?;
+        directory(&root.apps())?;
+        let _operation = root.shared_lock_if_present(OPERATION_LOCK)?;
+        let _writer = root.shared_lock_if_present(LOCK_FILE)?;
+        root.list_locked()
+    }
+
+    /// Share an existing lease file without creating it or changing recovery state.
+    fn shared_lock_if_present(&self, name: &str) -> Result<Option<File>, StateError> {
+        let path = self.state().join(name);
+        let Some(metadata) = metadata(&path)? else {
+            return Ok(None);
+        };
+        if !metadata.is_file() {
+            return Err(invalid(&path, "invalid lock file"));
+        }
+        let file = File::open(&path).map_err(|source| error("open state lock", &path, source))?;
+        match file.try_lock_shared() {
+            Ok(()) => Ok(Some(file)),
+            Err(TryLockError::WouldBlock) => Err(StateError::Busy),
+            Err(TryLockError::Error(source)) => Err(error("lock state for reading", &path, source)),
+        }
+    }
+
     pub fn path(&self) -> &Path {
         &self.path
     }

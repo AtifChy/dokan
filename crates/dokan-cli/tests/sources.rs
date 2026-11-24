@@ -547,7 +547,7 @@ fn clap_errors_and_update_admission_have_no_side_effects() {
     }
     assert_eq!(
         success(cli(&root, &["update", "--quiet"])),
-        "Updated 0 buckets, 0 failed\n"
+        "No apps installed\n"
     );
     assert!(!root.exists());
 }
