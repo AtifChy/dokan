@@ -6,7 +6,7 @@ use std::{
 
 use dokan_core::{BucketSource, BucketStore, CatalogLimits, Error};
 use git2::{IndexAddOption, Repository, RepositoryInitOptions, Signature};
-use redb::{ReadableDatabase, TableDefinition};
+use redb::{ReadableDatabase, ReadableTable, TableDefinition};
 
 const STATE: TableDefinition<&str, &[u8]> = TableDefinition::new("state");
 const ROWS: TableDefinition<&str, &[u8]> = TableDefinition::new("metadata_v1");

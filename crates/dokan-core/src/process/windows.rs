@@ -58,7 +58,7 @@ pub(super) async fn run(
     let mut command = CommandWrap::from(command);
     command.wrap(KillOnDrop).wrap(JobObject);
     if request.hide_window {
-        command.wrap(CreationFlags(CREATE_NO_WINDOW));
+        command.wrap(CreationFlags(CREATE_NO_WINDOW.0));
     }
     tracing::debug!("Starting managed process");
     let mut child = command.spawn().map_err(|source| {

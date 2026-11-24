@@ -89,7 +89,11 @@ pub(crate) fn updated_stamp(timestamp: Option<Timestamp>) -> String {
 /// Accept an explicit zone so formatting tests do not depend on machine settings.
 fn updated_stamp_in(timestamp: Option<Timestamp>, zone: TimeZone) -> String {
     timestamp
-        .map(|ts| ts.to_zoned(zone).strftime("%Y-%m-%d %H:%M").to_string())
+        .map(|ts| {
+            ts.to_zoned_datetime(zone)
+                .strftime("%Y-%m-%d %H:%M")
+                .to_string()
+        })
         .unwrap_or_else(|| "-".to_owned())
 }
 

@@ -184,7 +184,7 @@ fn native_bucket_to_search_info_cat_refresh_and_remove_workflow() {
             .seconds(),
     )
     .unwrap()
-    .to_zoned(jiff::tz::TimeZone::UTC)
+    .to_zoned_datetime(jiff::tz::TimeZone::UTC)
     .strftime("%Y-%m-%d %H:%M")
     .to_string();
     let rows = table_rows(&listing);
