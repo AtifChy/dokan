@@ -117,8 +117,10 @@ Omit `--json` for readable output. Inspection reads a local manifest and never
 executes scripts or downloads artifacts. The CLI also supports bucket management,
 cached search, local/bucket `info` and `cat`, and portable `install`, `list`,
 `prefix`, `uninstall`, package `update`, inactive-version `cleanup`, and download
-cache `show`/`rm`. Use `cleanup --all` for all installed apps and `cache rm --all`
-to clear digest blobs. Bare `cache` lists all cached downloads. `cleanup --cache`
+cache `show`/`rm`. Cache listings group human-readable sizes by app and version,
+show unattributed files separately, and count shared blobs once in the total.
+Use `cleanup --all` for all installed apps and `cache rm --all` to clear digest
+blobs. Bare `cache` lists all cached downloads. `cleanup --cache`
 also removes stale cache references while
 preserving the active version and blobs shared with other apps. Global cleanup is
 not supported. Bare `update` refreshes managed buckets and lists available

@@ -1,9 +1,10 @@
 use std::{
+    collections::{BTreeMap, BTreeSet},
     io::{self, Write},
     path::PathBuf,
 };
 
-use dokan_core::{ArtifactCache, CacheEntry, CacheReference, PackageSpec};
+use dokan_core::{ArtifactCache, CacheEntry, PackageSpec};
 
 use crate::{
     cli::{CacheAction, CacheArgs},
@@ -55,39 +56,133 @@ fn package_names(apps: &[std::ffi::OsString]) -> Result<Vec<String>, CliError> {
 
 fn show_entries(entries: &[CacheEntry]) -> Result<(), CliError> {
     let mut output = io::stdout().lock();
-    for entry in entries {
-        if entry.references.is_empty() {
-            writeln!(output, "(unattributed) {} {} bytes", entry.key, entry.bytes)?;
-            continue;
-        }
-        for reference in &entry.references {
-            write_reference(&mut output, &entry.key, entry.bytes, reference)?;
-        }
-    }
-    let total: u64 = entries.iter().map(|entry| entry.bytes).sum();
+    crate::table::write_rows(
+        &mut output,
+        ["Name", "Version", "Size"],
+        cache_rows(entries),
+        crate::table::stdout_output(),
+    )?;
+    let total = entries
+        .iter()
+        .fold(0u64, |total, entry| total.saturating_add(entry.bytes));
     writeln!(
         output,
-        "Total: {} cached file{}, {} bytes",
+        "Total: {} cached file{}, {}",
         entries.len(),
         if entries.len() == 1 { "" } else { "s" },
-        total
+        human_size(total)
     )?;
     Ok(())
 }
 
-fn write_reference(
-    output: &mut impl Write,
-    key: &str,
-    bytes: u64,
-    reference: &CacheReference,
-) -> Result<(), io::Error> {
-    writeln!(
-        output,
-        "{} {} {} {} {} bytes",
-        reference.app,
-        reference.version.escape_debug(),
-        reference.filename,
-        key,
-        bytes
-    )
+/// Group each distinct cached blob once per app/version and keep unowned blobs visible.
+fn cache_rows(entries: &[CacheEntry]) -> Vec<[String; 3]> {
+    let mut sizes = BTreeMap::<(String, String), u64>::new();
+    for entry in entries {
+        if entry.references.is_empty() {
+            let total = sizes
+                .entry(("(unattributed)".to_owned(), "—".to_owned()))
+                .or_default();
+            *total = total.saturating_add(entry.bytes);
+            continue;
+        }
+        let references: BTreeSet<_> = entry
+            .references
+            .iter()
+            .map(|reference| (reference.app.clone(), reference.version.clone()))
+            .collect();
+        for reference in references {
+            let total = sizes.entry(reference).or_default();
+            *total = total.saturating_add(entry.bytes);
+        }
+    }
+    sizes
+        .into_iter()
+        .map(|((name, version), bytes)| {
+            [name, version.escape_debug().to_string(), human_size(bytes)]
+        })
+        .collect()
+}
+
+/// Format byte counts using binary units, matching the progress display.
+fn human_size(bytes: u64) -> String {
+    const UNITS: [&str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"];
+    if bytes == 0 {
+        return "0 B".to_owned();
+    }
+    let mut value = bytes as f64;
+    let mut unit = 0;
+    while value >= 1024.0 && unit + 1 < UNITS.len() {
+        value /= 1024.0;
+        unit += 1;
+    }
+    if unit == 0 {
+        format!("{bytes} B")
+    } else {
+        format!("{value:.2} {}", UNITS[unit])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use dokan_core::CacheReference;
+
+    use super::*;
+
+    /// Shared blobs count once per app/version row and once in the global file total.
+    #[test]
+    fn rows_group_cached_sizes_without_double_counting_shared_references() {
+        let entries = [
+            CacheEntry {
+                key: "sha256-one".to_owned(),
+                bytes: 1024,
+                references: vec![
+                    CacheReference {
+                        app: "app".to_owned(),
+                        version: "1".to_owned(),
+                        filename: "one.zip".to_owned(),
+                    },
+                    CacheReference {
+                        app: "app".to_owned(),
+                        version: "1".to_owned(),
+                        filename: "alias.zip".to_owned(),
+                    },
+                    CacheReference {
+                        app: "other".to_owned(),
+                        version: "2".to_owned(),
+                        filename: "one.zip".to_owned(),
+                    },
+                ],
+            },
+            CacheEntry {
+                key: "sha256-two".to_owned(),
+                bytes: 512,
+                references: vec![CacheReference {
+                    app: "app".to_owned(),
+                    version: "1".to_owned(),
+                    filename: "two.zip".to_owned(),
+                }],
+            },
+            CacheEntry {
+                key: "sha256-three".to_owned(),
+                bytes: 7,
+                references: Vec::new(),
+            },
+        ];
+
+        assert_eq!(
+            cache_rows(&entries),
+            [
+                [
+                    "(unattributed)".to_owned(),
+                    "—".to_owned(),
+                    "7 B".to_owned()
+                ],
+                ["app".to_owned(), "1".to_owned(), "1.50 KiB".to_owned()],
+                ["other".to_owned(), "2".to_owned(), "1.00 KiB".to_owned()],
+            ]
+        );
+        assert_eq!(human_size(0), "0 B");
+        assert_eq!(human_size(1536), "1.50 KiB");
+    }
 }

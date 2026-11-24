@@ -37,6 +37,13 @@ fn success(output: Output) -> String {
     );
     String::from_utf8(output.stdout).unwrap()
 }
+/// Match a rendered cache row without depending on table column padding.
+fn has_cache_row(text: &str, app: &str, version: &str, size: &str) -> bool {
+    text.lines().any(|line| {
+        let cells = line.split('|').map(str::trim).collect::<Vec<_>>();
+        cells.len() == 5 && cells[1] == app && cells[2] == version && cells[3] == size
+    })
+}
 /// Commit only local fixture recipes, without a Git executable or live remote.
 fn commit(repo: &Repository) {
     let mut index = repo.index().unwrap();
@@ -179,8 +186,15 @@ async fn active_cli_refreshes_then_updates_named_all_and_wildcard_with_truthful_
         &root,
         &["cache".as_ref(), "show".as_ref(), "app".as_ref()],
     ));
-    assert!(cached.contains("app 1 "), "{cached}");
-    assert!(success(cli(&root, &["cache".as_ref()])).contains("app 1 "));
+    assert!(cached.contains("| Name") && cached.contains("| Version") && cached.contains("| Size"));
+    assert!(has_cache_row(&cached, "app", "1", "3 B"), "{cached}");
+    assert!(has_cache_row(
+        &success(cli(&root, &["cache".as_ref()])),
+        "app",
+        "1",
+        "3 B"
+    ));
+    assert!(cached.contains("Total: 1 cached file, 3 B"), "{cached}");
     let cleaned = success(cli(
         &root,
         &["cleanup".as_ref(), "app".as_ref(), "--cache".as_ref()],
@@ -203,8 +217,8 @@ async fn active_cli_refreshes_then_updates_named_all_and_wildcard_with_truthful_
         &root,
         &["cache".as_ref(), "show".as_ref(), "app".as_ref()],
     ));
-    assert!(cached.contains("app 2 "), "{cached}");
-    assert!(!cached.contains("app 1 "), "{cached}");
+    assert!(has_cache_row(&cached, "app", "2", "3 B"), "{cached}");
+    assert!(!has_cache_row(&cached, "app", "1", "3 B"), "{cached}");
     for args in [
         vec!["update", "--all", "app"],
         vec!["update", "*", "app"],
