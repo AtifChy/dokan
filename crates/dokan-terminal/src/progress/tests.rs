@@ -367,9 +367,9 @@ fn update_progress_distinguishes_replacement_unchanged_and_blocked_work() {
     assert!(Progress::quiet().unwrap().package_observer().is_none());
 }
 
-/// Script output and contextual diagnostics stop before time and fit narrow terminals.
+/// Script output and contextual diagnostics preserve long lines in narrow terminals.
 #[test]
-fn output_blocks_wrap_before_time_columns() {
+fn output_blocks_preserve_long_lines() {
     for (terminal, label) in [(80, 24), (100, 35), (30, 24)] {
         let term = InMemoryTerm::new(40, terminal as u16);
         let progress = Progress::with_flags(
@@ -396,22 +396,11 @@ fn output_blocks_wrap_before_time_columns() {
         progress.warning("a contextual warning with enough words to wrap before the elapsed time");
         let text = term.contents();
         let lines: Vec<_> = text.lines().collect();
-        let edge = terminal.min(4 + label.max(LABEL_WIDTH) + GAUGE_SLOT + SIZE_WIDTH);
-        assert!(lines.len() > 4, "{text}");
-        for line in &lines {
-            assert!(line.starts_with("  │ "), "{line:?}");
-            assert!(console::measure_text_width(line) <= edge, "{line:?}");
-        }
-        if terminal == 80 {
-            assert_eq!(
-                lines[0],
-                "  │ The 'liberationmono-nf' Font family has been uninstalled and"
-            );
-            assert_eq!(
-                lines[1],
-                "  │ will not be present after restarting your computer."
-            );
-        }
+        assert_eq!(
+            lines.iter().filter(|line| line.starts_with("  │ ")).count(),
+            4,
+            "{text}"
+        );
     }
 }
 

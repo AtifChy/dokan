@@ -421,7 +421,6 @@ impl Progress {
             Style::new().yellow().dim(),
             &format!("suggest: {}", sanitize(text)),
         );
-        let columns = self.detail_columns();
         self.inner
             .output
             .lock()
@@ -435,7 +434,6 @@ impl Progress {
                     prefix: output::PrefixStyle::Suggestion,
                     dim_text: false,
                 },
-                columns,
             );
     }
 
@@ -466,23 +464,11 @@ impl Progress {
             },
             dim_text: succeeded,
         };
-        let columns = self.detail_columns();
         self.inner
             .output
             .lock()
             .unwrap_or_else(|error| error.into_inner())
-            .raw(&self.inner.multi, text.as_bytes(), true, style, columns);
-    }
-
-    /// Read the shared label width for details written outside row updates.
-    fn detail_columns(&self) -> usize {
-        let max_label = self
-            .inner
-            .rows
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .max_label;
-        self.block_columns(max_label)
+            .raw(&self.inner.multi, text.as_bytes(), true, style);
     }
 
     /// Keep output text within the completed row's content columns.
@@ -562,7 +548,6 @@ impl Progress {
         if output.stdout.tail.is_empty() && output.stderr.tail.is_empty() && !truncated {
             return;
         }
-        let columns = self.detail_columns();
         let mut writer = self
             .inner
             .output
@@ -577,14 +562,8 @@ impl Progress {
             },
             dim_text: succeeded,
         };
-        writer.raw(
-            &self.inner.multi,
-            &output.stdout.tail,
-            false,
-            style,
-            columns,
-        );
-        writer.raw(&self.inner.multi, &output.stderr.tail, true, style, columns);
+        writer.raw(&self.inner.multi, &output.stdout.tail, false, style);
+        writer.raw(&self.inner.multi, &output.stderr.tail, true, style);
         if truncated {
             writer.line(
                 &self.inner.multi,

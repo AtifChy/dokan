@@ -42,20 +42,11 @@ impl Output {
         }
     }
 
-    /// Wrap captured output before applying the existing prefix and styling.
-    pub fn raw(
-        &mut self,
-        multi: &MultiProgress,
-        bytes: &[u8],
-        stderr: bool,
-        style: BlockStyle,
-        columns: usize,
-    ) {
+    /// Preserve captured line breaks while applying the existing prefix and styling.
+    pub fn raw(&mut self, multi: &MultiProgress, bytes: &[u8], stderr: bool, style: BlockStyle) {
         if self.error.is_some() || bytes.is_empty() {
             return;
         }
-        let wrapped = wrap_block(bytes, columns);
-        let bytes = wrapped.as_ref();
         let result = multi.suspend(|| {
             #[cfg(test)]
             if let Some(writer) = &mut self.writer {
@@ -251,6 +242,20 @@ fn write_block(output: &mut impl Write, bytes: &[u8], style: BlockStyle) -> io::
 mod tests {
     use super::*;
 
+    #[derive(Clone)]
+    struct Capture(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl Write for Capture {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
     /// Soft wraps retain authored indentation, empty lines and original line endings.
     #[test]
     fn wrapped_blocks_preserve_authored_lines() {
@@ -290,39 +295,28 @@ mod tests {
         assert_eq!(wrap_block(b"abc", 0).as_ref(), b"a\nb\nc");
     }
 
-    /// Every continuation receives the same prefix reset and outcome text attributes.
+    /// Every authored line receives the same prefix reset and outcome text attributes.
     #[test]
-    fn wrapped_raw_output_repeats_outcome_styles() {
-        #[derive(Clone)]
-        struct Capture(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
-        impl Write for Capture {
-            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-                self.0.lock().unwrap().extend_from_slice(bytes);
-                Ok(bytes.len())
-            }
-            fn flush(&mut self) -> io::Result<()> {
-                Ok(())
-            }
-        }
+    fn raw_output_preserves_lines_and_repeats_outcome_styles() {
         for (colors, prefix, dim_text, expected) in [
-            (false, PrefixStyle::Success, true, "  │ alpha\n  │ beta\n"),
+            (false, PrefixStyle::Success, true, "  │ alpha beta\n"),
             (
                 true,
                 PrefixStyle::Success,
                 true,
-                "  \x1b[2m│\x1b[0m \x1b[2malpha\n\x1b[0m  \x1b[2m│\x1b[0m \x1b[2mbeta\x1b[0m\n",
+                "  \x1b[2m│\x1b[0m \x1b[2malpha beta\x1b[0m\n",
             ),
             (
                 true,
                 PrefixStyle::Failure,
                 false,
-                "  \x1b[2;31m│\x1b[0m alpha\n\x1b[0m  \x1b[2;31m│\x1b[0m beta\x1b[0m\n",
+                "  \x1b[2;31m│\x1b[0m alpha beta\x1b[0m\n",
             ),
             (
                 true,
                 PrefixStyle::Failure,
                 true,
-                "  \x1b[2;31m│\x1b[0m \x1b[2malpha\n\x1b[0m  \x1b[2;31m│\x1b[0m \x1b[2mbeta\x1b[0m\n",
+                "  \x1b[2;31m│\x1b[0m \x1b[2malpha beta\x1b[0m\n",
             ),
         ] {
             let bytes = std::sync::Arc::default();
@@ -340,10 +334,34 @@ mod tests {
                     prefix,
                     dim_text,
                 },
-                5,
             );
             assert_eq!(*capture.0.lock().unwrap(), expected.as_bytes());
         }
+    }
+
+    #[test]
+    fn raw_output_keeps_long_paths_and_authored_line_breaks() {
+        let bytes = std::sync::Arc::default();
+        let capture = Capture(bytes);
+        let mut output = Output {
+            writer: Some(Box::new(capture.clone())),
+            ..Output::default()
+        };
+        let input = b"note: run:\nreg import\n\"C:\\Users\\Atif\\AppData\\Local\\dokan\\apps\\neovide\\current\\install-context.reg\"";
+        output.raw(
+            &MultiProgress::new(),
+            input,
+            true,
+            BlockStyle {
+                colors: false,
+                prefix: PrefixStyle::Success,
+                dim_text: true,
+            },
+        );
+        assert_eq!(
+            *capture.0.lock().unwrap(),
+            b"  \xe2\x94\x82 note: run:\n  \xe2\x94\x82 reg import\n  \xe2\x94\x82 \"C:\\Users\\Atif\\AppData\\Local\\dokan\\apps\\neovide\\current\\install-context.reg\"\n"
+        );
     }
 
     /// Indentation preserves CRLF, authored empty lines, byte sequences and partial lines.
