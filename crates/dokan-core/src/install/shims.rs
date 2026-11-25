@@ -14,7 +14,7 @@ pub(super) use crate::layout::SHIMS_DIR;
 use crate::{Architecture, LoadedManifest};
 
 const LAUNCHER_FILE: &str = "launcher.exe";
-const LAUNCHER_LIMIT: u64 = 8 * 1024 * 1024;
+pub(super) const LAUNCHER_LIMIT: u64 = 8 * 1024 * 1024;
 
 pub use dokan_shim::{LAUNCHER_FILE as SHIM_LAUNCHER_FILE, SHIM_CONFIG_LIMIT};
 

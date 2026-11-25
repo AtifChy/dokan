@@ -141,6 +141,86 @@ async fn bucket_zip_install_run_aliases_conflict_and_uninstall_complete_the_nati
     let invalid_pattern = cli(&root, &["shim".as_ref(), "list".as_ref(), "[".as_ref()]);
     assert!(!invalid_pattern.status.success());
     assert!(String::from_utf8_lossy(&invalid_pattern.stderr).contains("invalid shim pattern"));
+    let target = env::current_exe().unwrap();
+    let custom_add = cli(
+        &root,
+        &[
+            "shim".as_ref(),
+            "add".as_ref(),
+            "custom-demo".as_ref(),
+            target.as_os_str(),
+            "--".as_ref(),
+            "--exact".as_ref(),
+            "installed_program_fixture".as_ref(),
+            "--nocapture".as_ref(),
+        ],
+    );
+    assert!(success(custom_add).contains("Added custom shim 'custom-demo'"));
+    let custom = cli(
+        &root,
+        &["shim".as_ref(), "list".as_ref(), "^custom-demo$".as_ref()],
+    );
+    assert!(success(custom).contains("External"));
+    let custom_info = success(cli(
+        &root,
+        &["shim".as_ref(), "info".as_ref(), "custom-demo".as_ref()],
+    ));
+    assert!(custom_info.contains("Source") && custom_info.contains("External"));
+    assert!(custom_info.contains("custom-demo.exe"));
+    let script_target = fixture.path().join("custom-target.cmd");
+    fs::write(&script_target, "@echo off\r\nexit /b 0\r\n").unwrap();
+    success(cli(
+        &root,
+        &[
+            "shim".as_ref(),
+            "add".as_ref(),
+            "custom-script".as_ref(),
+            script_target.as_os_str(),
+        ],
+    ));
+    assert!(shimdir.join("custom-script.cmd").is_file());
+    assert!(shimdir.join("custom-script.ps1").is_file());
+    success(cli(
+        &root,
+        &["shim".as_ref(), "rm".as_ref(), "custom-script".as_ref()],
+    ));
+    assert!(!shimdir.join("custom-script.cmd").exists());
+    assert!(!shimdir.join("custom-script.ps1").exists());
+    let custom_path = shimdir.join("custom-demo.exe");
+    let report = fixture.path().join("custom-args.json");
+    let output = Command::new(&custom_path)
+        .env(REPORT_ENV, &report)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(37));
+    let actual: Vec<String> = serde_json::from_slice(&fs::read(report).unwrap()).unwrap();
+    assert_eq!(
+        actual,
+        ["--exact", "installed_program_fixture", "--nocapture"]
+    );
+    let package_conflict = cli(
+        &root,
+        &[
+            "shim".as_ref(),
+            "add".as_ref(),
+            "demo".as_ref(),
+            target.as_os_str(),
+        ],
+    );
+    assert!(!package_conflict.status.success());
+    let partial_remove = cli(
+        &root,
+        &[
+            "shim".as_ref(),
+            "rm".as_ref(),
+            "custom-demo".as_ref(),
+            "missing-custom".as_ref(),
+        ],
+    );
+    assert!(!partial_remove.status.success());
+    assert!(String::from_utf8_lossy(&partial_remove.stdout).contains("Removed custom shim"));
+    assert!(String::from_utf8_lossy(&partial_remove.stderr).contains("not registered"));
+    assert!(!custom_path.exists());
     for alias in ["demo", "demo-alias"] {
         let report = fixture.path().join(format!("{alias}-args.json"));
         let arguments = ["", "space value", "日本語", "quote\"inside", "trailing\\"];
@@ -176,4 +256,30 @@ async fn bucket_zip_install_run_aliases_conflict_and_uninstall_complete_the_nati
     success(cli(&root, &["install".as_ref(), "local/conflict".as_ref()]));
     assert!(shimdir.join("demo.exe").exists());
     success(cli(&root, &["uninstall".as_ref(), "conflict".as_ref()]));
+    let foreign_add = cli(
+        &root,
+        &[
+            "shim".as_ref(),
+            "add".as_ref(),
+            "custom-foreign".as_ref(),
+            target.as_os_str(),
+        ],
+    );
+    success(foreign_add);
+    let foreign_config = shimdir.join("custom-foreign.shim");
+    let owned_config = fs::read(&foreign_config).unwrap();
+    fs::write(&foreign_config, b"foreign edit").unwrap();
+    let foreign_remove = cli(
+        &root,
+        &["shim".as_ref(), "rm".as_ref(), "custom-foreign".as_ref()],
+    );
+    assert!(!foreign_remove.status.success());
+    assert_eq!(fs::read(&foreign_config).unwrap(), b"foreign edit");
+    assert!(shimdir.join("custom-foreign.exe").exists());
+    fs::write(&foreign_config, owned_config).unwrap();
+    success(cli(
+        &root,
+        &["shim".as_ref(), "rm".as_ref(), "custom-foreign".as_ref()],
+    ));
+    assert!(!shimdir.join("custom-foreign.exe").exists());
 }

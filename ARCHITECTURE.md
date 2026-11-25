@@ -68,7 +68,8 @@ on CLI command definitions. `dokan-cli` retains command orchestration, argument
 handling, source selection, exit status and logging subscriber configuration.
 
 `dokan-cli` runs local/bucket manifest info, bucket management, cached search,
-information, read-only package shim listing/details, portable
+information, read-only package/custom shim listing/details and owned custom
+EXE/COM/BAT/CMD/PowerShell alias add/removal, portable
 install/list/prefix/removal/update, generation cleanup and download-cache
 show/removal. Named/all updates refresh managed buckets and maintain
 indexes before explicit core execution. Bare update refreshes managed buckets and
@@ -778,6 +779,10 @@ Sidecars are published first, with generation-specific ownership fingerprints.
 Removal verifies all aliases before deleting executable/config pairs. Conflicts
 are rejected before transfers and rechecked under the writer lock. Changed files
 are preserved and block recovery until ownership is reconciled.
+Custom aliases have a separate install-state registry. Their fixed arguments,
+launcher copy, sidecar, and any CMD/PowerShell wrappers are committed with
+add/remove intent before live files change. Recovery publishes or withdraws them
+idempotently and rejects files that differ from the recorded owner.
 
 The launcher reads its adjacent config and starts the absolute native target with
 inherited working directory, environment and console streams. It forwards fixed
@@ -802,8 +807,8 @@ in the install record.
 
 Existing JSON sidecars retain their matching launcher until package replacement.
 Schema-4 installed records include wrapper fingerprints and external-reference
-identity. Incompatible development records fail without deleting data. Conflict
-backup/restore and shim management commands remain pending. Persisting the shim
+identity. Incompatible development records fail without deleting data. Provider
+alternatives and conflict backup/restore remain pending. Persisting the shim
 directory on `PATH` and applying recipe `env_add_path` are separate operations.
 
 `IntegrationTargets` supplies absolute shortcut and module directories. Missing

@@ -133,7 +133,7 @@ pub(crate) enum Command {
     },
     /// Manage command shims.
     #[command(
-        after_help = "List and inspect package-owned command shims. Global shim management and mutations are not supported yet."
+        after_help = "List and inspect installed aliases. Add/remove custom EXE, COM, BAT, CMD and PowerShell aliases with owned files. Provider switching and global scope are not supported yet."
     )]
     Shim(ShimArgs),
     /// Show installed package status (pending).

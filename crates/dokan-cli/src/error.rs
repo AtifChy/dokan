@@ -72,6 +72,12 @@ pub(crate) enum CliError {
 
     #[error("invalid shim pattern '{0}'")]
     InvalidShimPattern(String),
+
+    #[error("command target '{target:?}' was not found in the caller PATH")]
+    ShimTargetNotFound { target: std::ffi::OsString },
+
+    #[error("custom shim arguments must be valid UTF-8 text without line breaks or NUL")]
+    InvalidShimArgument,
 }
 
 impl CliError {

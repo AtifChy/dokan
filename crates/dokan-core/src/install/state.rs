@@ -311,6 +311,103 @@ impl InstallStore {
         root.list_locked()
     }
 
+    /// Read owned custom aliases without creating storage or recovering pending work.
+    pub fn custom_shims_readonly(path: &Path) -> Result<Vec<super::CustomShim>, StateError> {
+        let root = Self::open_base(path)?;
+        directory(&root.state())?;
+        let _operation = root.shared_lock_if_present(OPERATION_LOCK)?;
+        let _writer = root.shared_lock_if_present(LOCK_FILE)?;
+        super::custom_shims::list_readonly(&root.state())
+    }
+
+    /// Add an owned custom alias under the installation operation and writer leases.
+    pub fn add_custom_shim(
+        &self,
+        name: &str,
+        target: &Path,
+        arguments: Option<&str>,
+        launcher: &Path,
+        interpreter: Option<&Path>,
+    ) -> Result<super::CustomShim, StateError> {
+        let name = self::name(name)?;
+        let extension = target.extension().and_then(|value| value.to_str());
+        if !target.is_absolute()
+            || !target.is_file()
+            || !extension.is_some_and(|ext| {
+                ["exe", "com", "bat", "cmd", "ps1"]
+                    .iter()
+                    .any(|v| ext.eq_ignore_ascii_case(v))
+            })
+        {
+            return Err(invalid(
+                target,
+                "custom command target must be an absolute EXE, COM, BAT, CMD, or PS1 file",
+            ));
+        }
+        if arguments.is_some_and(|args| {
+            args.contains(['\0', '\r', '\n']) || args.encode_utf16().count() > 8192
+        }) {
+            return Err(invalid(
+                target,
+                "custom command arguments exceed their supported size",
+            ));
+        }
+        let _operation = self.operation_lock()?;
+        self.check_layout()?;
+        let _writer = self.lock()?;
+        owned::recover_metadata(&self.work())?;
+        self.recover_locked()?;
+        if self
+            .list_locked()?
+            .iter()
+            .any(|package| package.record.shims.iter().any(|shim| shim.name == name))
+        {
+            return Err(invalid(
+                &self.shims().join(format!("{name}.exe")),
+                "command is owned by an installed package",
+            ));
+        }
+        for extension in ["exe", "com", "shim", "bat", "cmd", "ps1"] {
+            let path = self.shims().join(format!("{name}.{extension}"));
+            if metadata(&path)?.is_some() {
+                return Err(invalid(
+                    &path,
+                    "command is already owned or a foreign file exists",
+                ));
+            }
+        }
+        #[cfg(not(windows))]
+        return Err(invalid(target, "command shims require Windows"));
+        #[cfg(windows)]
+        super::custom_shims::add_locked(
+            &self.state(),
+            &self.shims(),
+            &self.work(),
+            super::custom_shims::AddRequest {
+                name: &name,
+                target,
+                arguments,
+                launcher,
+                interpreter,
+            },
+        )
+    }
+
+    /// Remove a custom alias only when both live files still match its ownership record.
+    pub fn remove_custom_shim(&self, name: &str) -> Result<super::CustomShim, StateError> {
+        let name = self::name(name)?;
+        let _operation = self.operation_lock()?;
+        self.check_layout()?;
+        let _writer = self.lock()?;
+        owned::recover_metadata(&self.work())?;
+        let pending = super::custom_shims::pending_removal(&self.state(), &name)?;
+        self.recover_locked()?;
+        if let Some(record) = pending {
+            return Ok(record);
+        }
+        super::custom_shims::remove_locked(&self.state(), &self.shims(), &self.work(), &name)
+    }
+
     /// Share an existing lease file without creating it or changing recovery state.
     fn shared_lock_if_present(&self, name: &str) -> Result<Option<File>, StateError> {
         let path = self.state().join(name);
@@ -567,7 +664,9 @@ impl InstallStore {
         self.recover_locked()
     }
     pub(super) fn recover_locked(&self) -> Result<bool, StateError> {
-        let mut updated = self.recover_update_locked()?;
+        let mut updated =
+            super::custom_shims::recover_locked(&self.state(), &self.shims(), &self.work())?;
+        updated |= self.recover_update_locked()?;
         let path = self.journal();
         if metadata(&path)?.is_some() {
             let journal: Journal = owned::json(&path, RECORD_LIMIT)?;

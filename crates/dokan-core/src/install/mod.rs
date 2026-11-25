@@ -1,6 +1,7 @@
 //! Portable installation with explicit dependency graphs and owned native commands.
 mod cookies;
 mod current;
+mod custom_shims;
 mod engine;
 mod environment;
 mod fs;
@@ -16,6 +17,7 @@ mod uninstall;
 mod update;
 mod work;
 
+pub use custom_shims::CustomShim;
 pub use engine::{
     InstallError, InstallOptions, InstallRecipe, PackageInstallResult, PortableInstaller,
 };
@@ -83,6 +85,8 @@ pub enum StateError {
     AlreadyInstalled { name: String },
     #[error("'{name}' is not installed")]
     NotInstalled { name: String },
+    #[error("custom shim '{name}' is not registered")]
+    ShimNotFound { name: String },
     #[error("'{name}' has unfinished operation recovery and cannot be used yet")]
     RecoveryPending { name: String },
     #[error("'{name}' is required by {}", dependents.join(", "))]
