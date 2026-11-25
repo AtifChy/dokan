@@ -11,7 +11,7 @@ use crate::{
     cli::{AppArgs, InfoArgs},
     commands::{complete, warnings},
     error::CliError,
-    inspect::render_info,
+    info::render_info,
     root::store,
 };
 

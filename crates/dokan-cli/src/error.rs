@@ -46,7 +46,7 @@ pub(crate) enum CliError {
     #[error(transparent)]
     Io(#[from] io::Error),
 
-    #[error("could not serialize inspection output: {0}")]
+    #[error("could not serialize JSON output: {0}")]
     Json(#[from] serde_json::Error),
 
     #[error("This command is not implemented yet. No operation was performed.")]

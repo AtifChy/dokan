@@ -1,19 +1,6 @@
 use std::io::{self, Write};
 
-use dokan_core::{LoadedManifest, ManifestInfo};
-
-use crate::{cli::InspectArgs, error::CliError};
-
-pub(crate) fn run(args: InspectArgs) -> Result<(), CliError> {
-    let info = LoadedManifest::from_path(args.manifest)?.info();
-    let mut stdout = io::stdout().lock();
-    if args.json {
-        serde_json::to_writer_pretty(&mut stdout, &info)?;
-    } else {
-        render_info(&mut stdout, &info)?;
-    }
-    Ok(())
-}
+use dokan_core::ManifestInfo;
 
 pub(crate) fn render_info(out: &mut impl Write, info: &ManifestInfo) -> io::Result<()> {
     writeln!(out, "{} {}", info.name, info.version)?;

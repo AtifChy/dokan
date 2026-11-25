@@ -134,12 +134,9 @@ fingerprints and external files remain references through update and uninstall.
 Fixed arguments support `$persist_dir` as well as directory substitutions.
 Script commands require the standalone launcher and explicitly supplied engines.
 
-```powershell
-cargo run -p dokan-cli -- inspect --manifest .\app.json --json
-```
-
-Omit `--json` for readable output. Inspection reads a local manifest and never
-executes scripts or downloads artifacts. The CLI also supports bucket management,
+`info .\app.json --json` reads a local manifest without executing scripts or
+downloading artifacts. Omit `--json` for readable output. The CLI also supports
+bucket management,
 cached search, local/bucket `info` and `cat`, and portable `install`, `list`,
 `prefix`, `uninstall`, package `update`, inactive-version `cleanup`, and download
 cache `show`/`rm`. Cache listings group human-readable sizes by app and version,
@@ -306,7 +303,7 @@ source change during indexing preserves the committed cache. The file-stamp
 policy detects ordinary edits, not deliberate edits preserving size/timestamps.
 Future installation must reread/validate source. One bounded reader accounts for
 actual source bytes across indexing and fallback. Cache schema 2 rebuilds older
-rows. its version is independent of inspection and artifact-plan report schemas.
+rows. its version is independent of manifest-info and artifact-plan report schemas.
 redb has an 8 MiB page-cache budget per opened bucket, plus inventory/decoded
 allocations. no total heap cap or performance claim is implied. Cache disk quota,
 quarantine cleanup and immutable source generations remain pending.
@@ -315,7 +312,7 @@ Debug logs separate filesystem inventory time from index work. See the
 
 Planning parses expected MD5, SHA-1, SHA-256, and SHA-512 digests into fixed-size
 arrays using `hex`, checks their encoding/length, and retains contextual errors.
-Bare hashes mean SHA-256. Inspection preserves the original strings. plan JSON
+Bare hashes mean SHA-256. Manifest info preserves the original strings. plan JSON
 normalizes expected digests to `algorithm:lowercase_hex`.
 
 `ArtifactVerifier` accepts byte chunks and verifies MD5, SHA-1, SHA-256, or SHA-512
@@ -841,7 +838,7 @@ are retained and reported rather than rejected.
 Remaining schema differences include:
 
 - Full URI/context, regex, JSONPath, and version-pattern validation. Selected
-  HTTP(S) sources and digest syntax are checked during planning, while inspection
+  HTTP(S) sources and digest syntax are checked during planning, while manifest info
   remains tolerant.
 - Hash extraction `mode` and algorithm enum restrictions.
 - Array uniqueness and some minimum-length constraints.
@@ -852,10 +849,10 @@ Remaining schema differences include:
 
 `LoadedManifest::manifest()` exposes typed source data, including cookies,
 `$schema`, and comments. These source-only properties are not repeated in the
-inspection report. `LoadedManifest::document()` retains original JSON values,
+manifest-info report. `LoadedManifest::document()` retains original JSON values,
 but not source whitespace or key order. Inputs are limited to 1 MiB.
 
-Inspection JSON uses schema version **2**. Downloads contain URL/hash lists.
+Manifest-info JSON uses schema version **2**. Downloads contain URL/hash lists.
 `installation` contains effective settings for `default` and each architecture.
 Architecture properties inherit root values individually. objects replace whole
 properties rather than merging their members. `unknown_fields` contains extension

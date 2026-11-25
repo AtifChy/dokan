@@ -11,13 +11,13 @@ fn completion_scripts_are_clean_and_do_not_create_a_root() {
             "nushell",
             [
                 r#"export extern "dokan bucket add""#,
-                "--manifest: path",
+                "--json",
                 r#""32bit" "64bit" "arm64""#,
             ],
         ),
         (
             "powershell",
-            ["Register-ArgumentCompleter", "bucket", "--manifest"],
+            ["Register-ArgumentCompleter", "bucket", "--json"],
         ),
     ] {
         let output = Command::new(env!("CARGO_BIN_EXE_dokan"))
@@ -90,13 +90,12 @@ fn save_script(shell: &str, path: &Path) {
     fs::write(path, output.stdout).unwrap();
 }
 
-/// Import all externs, check actual suggestions, and run a normal Dokan command.
+/// Import all externs and check suggestions for active command options.
 #[test]
 #[ignore = "requires Nushell with commandline complete on PATH"]
 fn nushell_loads_and_completes_the_generated_module() {
     let temp = tempfile::tempdir().unwrap();
     save_script("nushell", &temp.path().join("dokan-completions.nu"));
-    fs::write(temp.path().join("my manifest.json"), r#"{"version":"1.0"}"#).unwrap();
     let output = shell_command("nu", temp.path())
         .args([
             "--no-config-file",
@@ -104,11 +103,9 @@ fn nushell_loads_and_completes_the_generated_module() {
             r#"
 use ./dokan-completions.nu *
 let nested = 'dokan bucket ' | commandline complete
-let flags = 'dokan inspect --' | commandline complete
+let flags = 'dokan info --' | commandline complete
 let arch = 'dokan install example --arch ' | commandline complete
-let paths = 'dokan inspect --manifest my' | commandline complete
-let report = dokan inspect --manifest 'my manifest.json' --json | from json
-{nested: $nested, flags: $flags, arch: $arch, paths: $paths, version: $report.version} | to json
+{nested: $nested, flags: $flags, arch: $arch} | to json
 "#,
         ])
         .output()
@@ -123,10 +120,7 @@ let report = dokan inspect --manifest 'my manifest.json' --json | from json
         "{json}"
     );
     assert!(
-        json["flags"]
-            .as_array()
-            .unwrap()
-            .contains(&"--manifest".into()),
+        json["flags"].as_array().unwrap().contains(&"--json".into()),
         "{json}"
     );
     for arch in ["32bit", "64bit", "arm64"] {
@@ -135,13 +129,21 @@ let report = dokan inspect --manifest 'my manifest.json' --json | from json
             "{json}"
         );
     }
+}
+
+/// Keep the removed development command out of the supported CLI surface.
+#[test]
+fn inspect_is_not_a_registered_command() {
+    let output = Command::new(env!("CARGO_BIN_EXE_dokan"))
+        .args(["inspect", "--manifest", "app.json"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert!(output.stdout.is_empty(), "{output:?}");
     assert!(
-        json["paths"].as_array().unwrap().iter().any(|value| value
-            .as_str()
-            .is_some_and(|path| path.contains("my manifest.json"))),
-        "{json}"
+        String::from_utf8_lossy(&output.stderr).contains("unrecognized subcommand"),
+        "{output:?}"
     );
-    assert_eq!(json["version"], "1.0");
 }
 
 /// Check PowerShell's argument completer after dot-sourcing the script.

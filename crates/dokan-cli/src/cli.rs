@@ -44,10 +44,10 @@ impl From<Architecture> for dokan_core::Architecture {
 )]
 pub(crate) struct Cli {
     /// dokan root (overrides DOKAN_ROOT. Default: %LOCALAPPDATA%\dokan)
-    #[arg(long, global = true, value_name = "PATH", value_hint = ValueHint::DirPath)]
+    #[arg(long, global = true, hide = true, value_name = "PATH", value_hint = ValueHint::DirPath)]
     pub root: Option<PathBuf>,
     /// PowerShell executable for package scripts (default: pwsh.exe, then powershell.exe on PATH)
-    #[arg(long, global = true, value_name = "PATH", value_hint = ValueHint::ExecutablePath)]
+    #[arg(long, global = true, hide = true, value_name = "PATH", value_hint = ValueHint::ExecutablePath)]
     pub powershell: Option<PathBuf>,
     /// Print dokan's version
     #[arg(short, long, action = clap::ArgAction::Version)]
@@ -153,8 +153,6 @@ pub(crate) enum Command {
     /// Locate a command or shim (pending).
     #[command(after_help = PENDING)]
     Which { command: OsString },
-    /// Inspect local JSON without executing scripts or downloading files.
-    Inspect(InspectArgs),
 }
 
 #[derive(Debug, Args)]
@@ -425,15 +423,6 @@ pub(crate) struct VirustotalArgs {
     pub no_update_scoop: bool,
     #[arg(short, long)]
     pub passthru: bool,
-}
-
-#[derive(Debug, Args)]
-pub(crate) struct InspectArgs {
-    #[arg(long, value_name = "PATH", value_hint = ValueHint::FilePath)]
-    pub manifest: PathBuf,
-    /// Emit versioned, deterministic JSON
-    #[arg(long)]
-    pub json: bool,
 }
 
 #[cfg(test)]

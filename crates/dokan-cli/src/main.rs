@@ -11,7 +11,7 @@ mod cli;
 mod commands;
 mod completions;
 mod error;
-mod inspect;
+mod info;
 mod logging;
 mod root;
 mod table;
@@ -60,7 +60,6 @@ fn run(cli: Cli) -> Result<(), CliError> {
             commands::uninstall(cli.root, args, cli.powershell, &progress)
         }
         Some(Command::Update(args)) => commands::update(cli.root, args, cli.powershell, &progress),
-        Some(Command::Inspect(args)) => inspect::run(args),
         Some(_) => Err(CliError::CommandNotImplemented),
     }
 }

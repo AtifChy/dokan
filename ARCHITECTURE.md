@@ -5,12 +5,11 @@
 ```mermaid
 flowchart LR
     Args[Command-line arguments] --> CLI[dokan-cli: Clap]
-    CLI --> Inspect[inspect handler]
     CLI --> Buckets[Bucket and discovery handlers]
     Buckets --> Request
     CLI --> Portable[Portable command handlers]
     Portable --> Executor
-    Inspect --> Loader[dokan-core: LoadedManifest]
+    CLI --> Loader[dokan-core: LoadedManifest]
     File[Local JSON file] --> Loader
     Loader --> Source[Typed Manifest and original JSON values]
     Source --> Report[ManifestInfo schema 2]
@@ -68,7 +67,7 @@ writes. It depends on `dokan-core` for typed operation events and has no depende
 on CLI command definitions. `dokan-cli` retains command orchestration, argument
 handling, source selection, exit status and logging subscriber configuration.
 
-`dokan-cli` runs inspection, bucket management, cached search, local/bucket
+`dokan-cli` runs local/bucket manifest info, bucket management, cached search,
 information, portable install/list/prefix/removal/update, generation cleanup and
 download-cache show/removal. Named/all updates refresh managed buckets and maintain
 indexes before explicit core execution. Bare update refreshes managed buckets and
@@ -189,7 +188,7 @@ successes and keeps output failures distinct.
 | `crates/dokan-core/src/powershell/bridge.ps1` | Worker context, phase execution and snapshot transport |
 | `crates/dokan-core/src/powershell/compat.ps1` | Tested Scoop hook invocation and basic helper subset |
 | `crates/dokan-cli/src/cli.rs` | Typed argument tree, architecture spelling/aliases, generated help |
-| `crates/dokan-cli/src/inspect.rs` | Text/JSON inspection serialization to locked stdout |
+| `crates/dokan-cli/src/info.rs` | Text manifest-info rendering |
 | `crates/dokan-cli/src/root.rs` | CLI-only root precedence |
 | `crates/dokan-cli/src/commands/bucket.rs` | Bucket lifecycle and derived-index maintenance |
 | `crates/dokan-cli/src/commands/cache.rs` | App/version cache listing and shared-blob-safe eviction |
@@ -346,7 +345,7 @@ implements some constraints. Unknown fields remain available through extension
 maps and original JSON. Cookie/environment maps are currently string-valued.
 Schema metadata/comments are source data and need not appear in a summary.
 
-For inspection, architecture overrides fall back to root values per property.
+For manifest info, architecture overrides fall back to root values per property.
 Objects such as installer and environment maps replace complete properties.
 This is not host-architecture detection or package eligibility selection.
 Script and template values remain literal. Binary, shortcut, and persistence
@@ -405,15 +404,15 @@ support remain pending. No filesystem safety or no-overwrite guarantee is implie
 by name validation. staging must enforce those at file creation.
 
 Plan report schema 3 retains structured source data and replaces optional hashes
-with verification requirements. inspection remains schema 2 with its existing
-shape. The two reports have independent contracts. URL parsing
+with verification requirements. The manifest-info report remains schema 2 with
+its existing shape. The two reports have independent contracts. URL parsing
 adds IDNA/ICU dependencies to the lockfile. it adds no network client or runtime.
 
 Checked artifact hashes are owned `ExpectedDigest` values with fixed-size arrays.
 The planner validates effective digest syntax/length after count checks and wraps
 `DigestParseError` with field/index context. Hex conversion uses the `hex` crate.
-its error remains available in the source chain. Source/inspection strings remain
-literal, while required expected digests serialize as canonical prefixed hex
+its error remains available in the source chain. Source and manifest-info strings
+remain literal, while required expected digests serialize as canonical prefixed hex
 strings. Parsing expected bytes remains separate from runtime comparison.
 
 `VerificationPolicy::Check` is the default for `plan()` and graph `plans()`.
@@ -830,8 +829,8 @@ dependency packages or standalone shell process for shortcut creation.
 Cookies are validated as bounded unquoted ASCII cookie-pairs before transfers,
 marked sensitive, and passed through the downloader's origin-aware header policy.
 There is no response cookie jar. Notes use an explicit PowerShell session request
-after successful post-install and return through bounded captured stdout. Inspection
-still preserves literal text and performs no expansion. Global integrations and
+after successful post-install and return through bounded captured stdout. Manifest
+info preserves literal text and performs no expansion. Global integrations and
 full Scoop compatibility remain deferred. See [common recipe integrations](docs/common-recipe-integrations.md).
 The private sidecar format differs from Scoop's on-disk format. Incompatible development
 installation data can be cleared manually. Migration and legacy-layout handling
@@ -875,7 +874,7 @@ Local bucket tests cover persistent ordering, native clone/refresh/removal,
 local edits/commits, rewritten history, unsupported tree entries, budgets,
 registry validation, writer leases and Windows junctions. They do not validate
 live HTTPS/proxy compatibility or execute a Git binary.
-The active CLI tests cover inspection, text/JSON broken-pipe classification and
+The active CLI tests cover local manifest info, text/JSON broken-pipe classification and
 discovery, portable installation and native command workflows. The native CLI
 test installs a local-bucket ZIP, runs two aliases, preserves arguments and exit
 status, checks conflicts, removes commands and reinstalls offline from cache. Catalog
