@@ -188,7 +188,7 @@ successes and keeps output failures distinct.
 | `crates/dokan-core/src/powershell/bridge.ps1` | Worker context, phase execution and snapshot transport |
 | `crates/dokan-core/src/powershell/compat.ps1` | Tested Scoop hook invocation and basic helper subset |
 | `crates/dokan-cli/src/cli.rs` | Typed argument tree, architecture spelling/aliases, generated help |
-| `crates/dokan-cli/src/info.rs` | Text manifest-info rendering |
+| `crates/dokan-cli/src/info.rs` | Borderless manifest-info summary, styling, and wrapping |
 | `crates/dokan-cli/src/root.rs` | CLI-only root precedence |
 | `crates/dokan-cli/src/commands/bucket.rs` | Bucket lifecycle and derived-index maintenance |
 | `crates/dokan-cli/src/commands/cache.rs` | App/version cache listing and shared-blob-safe eviction |

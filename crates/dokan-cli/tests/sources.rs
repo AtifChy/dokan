@@ -101,8 +101,13 @@ fn windows_paths_are_readable_without_changing_recipe_or_machine_paths() {
     assert!(added.contains(&resolved(&source)), "{added}");
     assert!(!added.contains(r"\\?\"));
     let info = success(cli(&root, &["info", "local/tool"]));
-    assert!(info.contains(&resolved(&manifest)), "{info}");
+    assert!(info.contains("Name"), "{info}");
+    assert!(info.contains("Source"), "{info}");
+    assert!(info.contains("local"), "{info}");
+    assert!(!info.contains(&resolved(&manifest)), "{info}");
     assert!(!info.contains(r"\\?\"));
+    let verbose = success(cli(&root, &["info", "local/tool", "--verbose"]));
+    assert!(verbose.contains(&resolved(&manifest)), "{verbose}");
     let machine: Value =
         serde_json::from_str(&success(cli(&root, &["info", "local/tool", "--json"]))).unwrap();
     assert_eq!(
@@ -134,7 +139,7 @@ fn windows_paths_are_readable_without_changing_recipe_or_machine_paths() {
 fn commit(repo: &Repository, version: &str) {
     let root = repo.workdir().unwrap();
     fs::create_dir_all(root.join("bucket/r")).unwrap();
-    fs::write(root.join("bucket/r/ripgrep.json"), format!(r#"{{"version":"{version}","description":"Fast text search","homepage":"https://example.invalid","license":"MIT","bin":[["rg.exe","find-text","--config \"$persist_dir\\config.toml\""]],"post_install":"throw 'not executed'","extension":{{"literal":"$version"}}}}"#)).unwrap();
+    fs::write(root.join("bucket/r/ripgrep.json"), format!(r#"{{"version":"{version}","description":"Fast text search","homepage":"https://example.invalid","license":"MIT","depends":["regex"],"bin":[["rg.exe","find-text","--config \"$persist_dir\\config.toml\""]],"env_set":{{"RG_CONFIG":"$dir\\config.toml"}},"suggest":{{"extras":["less"]}},"post_install":"throw 'not executed'","extension":{{"literal":"$version"}}}}"#)).unwrap();
     let mut index = repo.index().unwrap();
     index.add_all(["*"], IndexAddOption::DEFAULT, None).unwrap();
     index.write().unwrap();
@@ -217,9 +222,47 @@ fn native_bucket_to_search_info_cat_refresh_and_remove_workflow() {
         info["manifest"]["installation"]["default"]["binaries"][0]["arguments"],
         "--config \"$persist_dir\\config.toml\""
     );
+    let summary = success(cli(&root, &["info", "main/ripgrep"]));
+    for field in [
+        "Name",
+        "Description",
+        "Version",
+        "Source",
+        "Website",
+        "License",
+        "Binaries",
+        "Environment",
+        "Dependencies",
+        "Suggestions",
+        "Script hooks",
+    ] {
+        assert!(summary.contains(field), "missing {field}: {summary}");
+    }
+    assert!(summary.contains("find-text.exe"), "{summary}");
+    assert!(
+        summary.contains("RG_CONFIG = <root>\\config.toml"),
+        "{summary}"
+    );
+    assert!(summary.contains("less"), "{summary}");
+    assert!(
+        !summary.contains(&resolved(&source.join("bucket/r/ripgrep.json"))),
+        "{summary}"
+    );
     let verbose = success(cli(&root, &["info", "ripgrep", "-v"]));
-    assert!(verbose.contains("License: MIT"));
-    assert!(verbose.contains("throw 'not executed'"));
+    assert!(
+        verbose.contains("License") && verbose.contains("MIT"),
+        "{verbose}"
+    );
+    assert!(verbose.contains("Manifest"));
+    assert!(
+        verbose.contains("Script hooks") && verbose.contains("post_install"),
+        "{verbose}"
+    );
+    assert!(
+        verbose.contains(&format!("{}\\apps\\ripgrep\\current", root.display())),
+        "{verbose}"
+    );
+    assert!(!verbose.contains("throw 'not executed'"));
     let recipe: Value =
         serde_json::from_str(&success(cli(&root, &["cat", "main/ripgrep"]))).unwrap();
     assert_eq!(recipe["extension"]["literal"], "$version");

@@ -110,7 +110,7 @@ pub(crate) enum Command {
     Import { scoopfile: OsString },
     /// Show app information.
     #[command(
-        after_help = "Reads local recipes only. Use bucket/name to select a source. Installed-state and remote manifest URL reporting are pending."
+        after_help = "Reads local recipes only. Use bucket/name to select a source. -v shows full paths, cached sizes and architecture details without network access. --json emits versioned metadata."
     )]
     Info(InfoArgs),
     /// Install apps.
@@ -299,6 +299,7 @@ pub(crate) struct HoldArgs {
 #[derive(Debug, Args)]
 pub(crate) struct InfoArgs {
     pub app: OsString,
+    /// Show full paths, cached sizes, and architecture details.
     #[arg(short, long, conflicts_with = "json")]
     pub verbose: bool,
     #[arg(long)]

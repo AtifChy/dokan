@@ -136,11 +136,15 @@ Script commands require the standalone launcher and explicitly supplied engines.
 
 `info .\app.json --json` reads a local manifest without executing scripts or
 downloading artifacts. Omit `--json` for readable output. The CLI also supports
-bucket management,
-cached search, local/bucket `info` and `cat`, and portable `install`, `list`,
-`prefix`, `uninstall`, package `update`, inactive-version `cleanup`, and download
+bucket management, cached search, local/bucket `info` and `cat`, and portable
+`install`, `list`, `prefix`, `uninstall`, package `update`, inactive-version `cleanup`, and download
 cache `show`/`rm`. Cache listings group human-readable sizes by app and version,
 show unattributed files separately, and count shared blobs once in the total.
+Text `info` uses an aligned, borderless summary with installed version, update
+availability, manifest modification time, commands, environment, dependencies
+and suggestions when known. `info -v` adds the manifest path, cached artifact
+size and architecture-specific download/extraction details. It is read-only and
+never probes remote servers. `info --json` retains its versioned report.
 Use `cleanup --all` for all installed apps and `cache rm --all` to clear digest
 blobs. Bare `cache` lists all cached downloads. `cleanup --cache`
 also removes stale cache references while

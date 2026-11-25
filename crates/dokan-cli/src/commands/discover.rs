@@ -1,11 +1,12 @@
 use std::{
     ffi::OsStr,
+    fs,
     io::{self, IsTerminal, Write},
     path::{Path, PathBuf},
 };
 
 use console::Style;
-use dokan_core::{CatalogLimits, LoadedManifest};
+use dokan_core::{ArtifactCache, CatalogLimits, InstallStore, InstalledPackage, LoadedManifest};
 
 use crate::{
     cli::{AppArgs, InfoArgs},
@@ -114,9 +115,9 @@ pub(super) fn recipe(root: Option<PathBuf>, app: &OsStr) -> Result<Recipe, CliEr
     })
 }
 
-/// Show recipe metadata with a readable source path and optional literal JSON.
+/// Render a read-only package summary or versioned metadata JSON.
 pub(crate) fn info(root: Option<PathBuf>, args: InfoArgs) -> Result<(), CliError> {
-    let recipe = recipe(root, &args.app)?;
+    let recipe = recipe(root.clone(), &args.app)?;
     let info = recipe.manifest.info();
     let mut out = io::stdout().lock();
 
@@ -127,24 +128,96 @@ pub(crate) fn info(root: Option<PathBuf>, args: InfoArgs) -> Result<(), CliError
         )?;
         writeln!(out)?;
     } else {
-        if let Some(bucket) = &recipe.bucket {
-            writeln!(out, "Bucket: {bucket}")?;
-        }
-        writeln!(
-            out,
-            "Manifest: {}",
-            dunce::simplified(&recipe.path).display()
+        let selected_root = crate::root::path(root).ok();
+        let installed = selected_root
+            .as_deref()
+            .map(|root| installed_package(root, &recipe))
+            .transpose()?
+            .flatten();
+        let cached_bytes = if args.verbose {
+            selected_root
+                .as_deref()
+                .map(|root| cached_bytes(root, &info.name, &info.version))
+                .transpose()?
+                .flatten()
+        } else {
+            None
+        };
+        let modified = fs::metadata(&recipe.path)
+            .ok()
+            .and_then(|metadata| metadata.modified().ok())
+            .and_then(|time| jiff::Timestamp::try_from(time).ok());
+        let manifest_path = fs::canonicalize(&recipe.path).unwrap_or_else(|_| recipe.path.clone());
+        let source = recipe.bucket.as_deref().unwrap_or("local manifest");
+        let terminal = io::stdout().is_terminal();
+        let columns = if terminal {
+            match usize::from(console::Term::stdout().size().1) {
+                0 => 80,
+                columns => columns,
+            }
+        } else {
+            usize::MAX
+        };
+        render_info(
+            &mut out,
+            &info,
+            crate::info::InfoDetails {
+                source,
+                manifest_path: &manifest_path,
+                verbose: args.verbose,
+                installed: installed.as_ref(),
+                root: selected_root.as_deref(),
+                cached_bytes,
+                modified,
+            },
+            columns,
+            terminal && console::colors_enabled(),
         )?;
-
-        render_info(&mut out, &info)?;
-
-        if args.verbose {
-            serde_json::to_writer_pretty(&mut out, recipe.manifest.document())?;
-            writeln!(out)?;
-        }
     }
 
     Ok(())
+}
+
+/// Match installed state to this exact bucket recipe or canonical local source.
+fn installed_package(root: &Path, recipe: &Recipe) -> Result<Option<InstalledPackage>, CliError> {
+    if !root.join("apps").is_dir() || !root.join("state").is_dir() {
+        return Ok(None);
+    }
+    let packages = InstallStore::list_readonly(root)?;
+    Ok(packages.into_iter().find(|package| {
+        package
+            .record
+            .name
+            .eq_ignore_ascii_case(recipe.manifest.name())
+            && match (package.record.bucket.as_deref(), recipe.bucket.as_deref()) {
+                (Some(installed), Some(source)) => installed.eq_ignore_ascii_case(source),
+                (None, None) => same_path(&package.record.source_manifest, &recipe.path),
+                _ => false,
+            }
+    }))
+}
+
+/// Canonical comparison keeps relative local manifest operands source-aware.
+fn same_path(left: &Path, right: &Path) -> bool {
+    fs::canonicalize(left)
+        .ok()
+        .zip(fs::canonicalize(right).ok())
+        .is_some_and(|(left, right)| left == right)
+}
+
+/// Sum only cached blobs attributed to this recipe version.
+fn cached_bytes(root: &Path, package: &str, version: &str) -> Result<Option<u64>, CliError> {
+    let entries = ArtifactCache::show(&root.join("cache"), &[package.to_owned()])?;
+    let bytes = entries
+        .iter()
+        .filter(|entry| {
+            entry.references.iter().any(|reference| {
+                reference.app.eq_ignore_ascii_case(package) && reference.version == version
+            })
+        })
+        .map(|entry| entry.bytes)
+        .sum::<u64>();
+    Ok((bytes > 0).then_some(bytes))
 }
 
 pub(crate) fn cat(root: Option<PathBuf>, args: AppArgs) -> Result<(), CliError> {

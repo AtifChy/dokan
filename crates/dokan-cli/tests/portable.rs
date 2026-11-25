@@ -323,6 +323,38 @@ async fn cli_install_list_prefix_uninstall_and_offline_reinstall_complete_the_po
     let store = dokan_core::InstallStore::open(&root).unwrap();
     let package = store.find("portable").unwrap().unwrap();
     assert!(package.record.updated_at.is_some());
+    let summary = success(cli(&[
+        "--root".as_ref(),
+        root.as_os_str(),
+        "info".as_ref(),
+        "local/portable".as_ref(),
+    ]));
+    assert!(summary.contains("Installed"), "{summary}");
+    assert!(summary.contains("1 (64bit)"), "{summary}");
+    assert!(!summary.contains("Update to"), "{summary}");
+    let verbose = success(cli(&[
+        "--root".as_ref(),
+        root.as_os_str(),
+        "info".as_ref(),
+        "local/portable".as_ref(),
+        "-v".as_ref(),
+    ]));
+    assert!(verbose.contains("Cached downloads"), "{verbose}");
+    assert!(verbose.contains("Install path"), "{verbose}");
+    let recipe_path = recipes.join("portable.json");
+    let recipe_bytes = fs::read(&recipe_path).unwrap();
+    let newer = String::from_utf8(recipe_bytes.clone())
+        .unwrap()
+        .replace("\"version\":\"1\"", "\"version\":\"2\"");
+    fs::write(&recipe_path, newer).unwrap();
+    let summary = success(cli(&[
+        "--root".as_ref(),
+        root.as_os_str(),
+        "info".as_ref(),
+        "local/portable".as_ref(),
+    ]));
+    assert!(summary.contains("Update to 2 available"), "{summary}");
+    fs::write(&recipe_path, recipe_bytes).unwrap();
     let record_path = package.payload.parent().unwrap().join("install.json");
     let mut record = serde_json::to_value(&package.record).unwrap();
     // A known recorded date must win over payload filesystem timestamps.

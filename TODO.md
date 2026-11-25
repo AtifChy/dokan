@@ -357,10 +357,11 @@ work. it is not implied by the parsing checkboxes above.
 - [x] Keep operation planning internal. do not add a plan command.
 - [ ] Check in a pinned Scoop command/flag contract and test parser parity.
 - [x] Register and implement `cleanup` named/all forms, optional stale-cache eviction, and explicit unsupported global cleanup.
-- [x] Wire registered/local recipe info/cat with accurate help.
+- [x] Wire registered/local recipe info/cat with accurate help and a read-only,
+  Scoop-style aligned info summary.
 - [x] Describe native extraction, installer/uninstaller files, script/native shims, external references and existing user integrations accurately in CLI help. Keep unsupported global/dependency flags explicit.
 - [x] Apply explicit `--powershell PATH` selection to install, update and uninstall without engine fallback. Test native and PowerShell installer files, script pipelines, batch/external wrappers and native Inno extraction through the CLI.
-- [ ] Extend info/cat compatibility to required installed-state and remote-source behavior.
+- [ ] Extend info/cat compatibility to remote-source behavior.
 - [ ] Audit config read/set syntax. the current required ConfigAction blocks ordinary forms.
 - [ ] Audit all short/long flags, nested actions, positionals, and architecture aliases/case handling.
 - [x] Generate static PowerShell and Nushell completions from the shared Clap command tree with `dokan completions`.
@@ -390,7 +391,7 @@ Every unchecked runtime row needs implementation and command-level tests.
 | `hold` | Defined | Pending |
 | `home` | Defined | Pending |
 | `import` | Defined | Pending |
-| `info` | Defined | Registered/local manifests with text/JSON output |
+| `info` | Defined | Aligned text/JSON summaries for registered/local manifests, matching installed state, and verbose details |
 | `install` | Defined | Explicit dependency graphs of supported ZIP/plain-file recipes, installed dependency reuse and owned native EXE/COM shims |
 | `list` | Defined | Portable installed records |
 | `prefix` | Defined | Verified current link to the stable package payload |
