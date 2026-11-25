@@ -152,8 +152,7 @@ pub(crate) enum Command {
     /// Check package hashes or URLs with VirusTotal (pending).
     #[command(after_help = PENDING)]
     Virustotal(VirustotalArgs),
-    /// Locate a command or shim (pending).
-    #[command(after_help = PENDING)]
+    /// Locate a command or shim.
     Which { command: OsString },
 }
 

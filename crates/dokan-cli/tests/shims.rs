@@ -138,6 +138,11 @@ async fn bucket_zip_install_run_aliases_conflict_and_uninstall_complete_the_nati
     assert!(details.contains("Source") && details.contains(": demo"));
     assert!(details.contains("Type") && details.contains("Application"));
     assert!(details.contains("Target"));
+    let located = success(cli(&root, &["which".as_ref(), "DEMO".as_ref()]));
+    assert_eq!(
+        resolved(std::path::Path::new(located.trim())),
+        resolved(&prefix.join("tool.exe"))
+    );
     let invalid_pattern = cli(&root, &["shim".as_ref(), "list".as_ref(), "[".as_ref()]);
     assert!(!invalid_pattern.status.success());
     assert!(String::from_utf8_lossy(&invalid_pattern.stderr).contains("invalid shim pattern"));

@@ -2,7 +2,7 @@ use std::{
     env,
     ffi::{OsStr, OsString},
     fs,
-    io::{self, IsTerminal},
+    io::{self, IsTerminal, Write},
     path::{Path, PathBuf},
 };
 
@@ -47,6 +47,28 @@ pub(crate) fn shim(root: Option<PathBuf>, args: ShimArgs) -> Result<(), CliError
         ShimAction::Rm { names } => remove(root, &names),
         ShimAction::Alter { .. } => Err(CliError::CommandNotImplemented),
     }
+}
+
+/// Print the resolved target for an installed shim or a command on PATH.
+pub(crate) fn which(root: Option<PathBuf>, command: &OsStr) -> Result<(), CliError> {
+    let root_path = crate::root::path(root)?;
+    let store = match fs::symlink_metadata(&root_path) {
+        Ok(_) => {
+            super::install::ordinary_root(&root_path, false)?;
+            if !missing(&root_path.join("state/install"))? {
+                Some(InstallStore::open(&root_path)?)
+            } else {
+                None
+            }
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error.into()),
+    };
+
+    let target = resolve_target(store.as_ref(), command)?;
+    writeln!(io::stdout().lock(), "{}", display_path(&target))?;
+
+    Ok(())
 }
 
 fn list(root: Option<PathBuf>, patterns: &[String]) -> Result<(), CliError> {
@@ -198,7 +220,7 @@ fn add(
 ) -> Result<(), CliError> {
     let root_path = crate::root::path(root)?;
     let store = InstallStore::initialize(&root_path)?;
-    let target = resolve_target(&store, command)?;
+    let target = resolve_target(Some(&store), command)?;
     let arguments = fixed_arguments(arguments)?;
     let launcher = std::env::current_exe()?
         .parent()
@@ -254,7 +276,7 @@ fn remove(root: Option<PathBuf>, names: &[String]) -> Result<(), CliError> {
     }
 }
 
-fn resolve_target(store: &InstallStore, command: &OsStr) -> Result<PathBuf, CliError> {
+fn resolve_target(store: Option<&InstallStore>, command: &OsStr) -> Result<PathBuf, CliError> {
     let path = PathBuf::from(command);
     let has_separator = command.to_string_lossy().contains(['\\', '/']);
     if path.is_absolute() || has_separator {
@@ -262,31 +284,36 @@ fn resolve_target(store: &InstallStore, command: &OsStr) -> Result<PathBuf, CliE
     }
 
     let name = path.file_stem().and_then(OsStr::to_str).unwrap_or_default();
-    if let Some(record) = InstallStore::custom_shims_readonly(store.path())?
-        .into_iter()
-        .find(|record| record.name.eq_ignore_ascii_case(name))
-    {
-        return regular_target(&record.target);
-    }
-    if let Some(package) = store.list()?.into_iter().find(|package| {
-        package
+
+    if let Some(store) = store {
+        if let Some(record) = InstallStore::custom_shims_readonly(store.path())?
+            .into_iter()
+            .find(|record| record.name.eq_ignore_ascii_case(name))
+        {
+            return regular_target(&record.target);
+        }
+
+        if let Some(package) = store.list()?.into_iter().find(|package| {
+            package
+                .record
+                .shims
+                .iter()
+                .any(|shim| shim.name.eq_ignore_ascii_case(name))
+        }) && let Some(record) = package
             .record
             .shims
             .iter()
-            .any(|shim| shim.name.eq_ignore_ascii_case(name))
-    }) && let Some(record) = package
-        .record
-        .shims
-        .iter()
-        .find(|shim| shim.name.eq_ignore_ascii_case(name))
-    {
-        let target = if record.external {
-            record.target.clone()
-        } else {
-            package.prefix.join(&record.target)
-        };
-        return regular_target(&target);
+            .find(|shim| shim.name.eq_ignore_ascii_case(name))
+        {
+            let target = if record.external {
+                record.target.clone()
+            } else {
+                package.prefix.join(&record.target)
+            };
+            return regular_target(&target);
+        }
     }
+
     find_on_path(command)
 }
 

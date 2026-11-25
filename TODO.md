@@ -404,7 +404,7 @@ Every unchecked runtime row needs implementation and command-level tests.
 | `uninstall` | Defined | Ordered removal hooks, journaled native cleanup and optional purge |
 | `update` | Defined | Named/all/wildcard portable updates refresh managed buckets first. Bare invocation refreshes buckets. Self-update pending |
 | `virustotal` | Defined | Pending |
-| `which` | Defined | Pending |
+| `which` | Defined | Resolve installed shims and caller PATH commands |
 
 - [ ] Wire core operations into each pending row without adding business logic to the CLI.
 - [ ] Retain Scoop command/flag names without reproducing /?, --%, or case-insensitive command names.

@@ -151,8 +151,9 @@ also removes stale cache references while
 preserving the active version and blobs shared with other apps. Global cleanup is
 not supported. Bare `update` refreshes managed buckets and lists available
 package updates without installing them. Use `update --all` to apply all updates.
-Self-update and other declared commands return an explicit unsupported-operation
-error. There is no `plan` CLI command. CLI features are implemented directly in `dokan-cli` alongside
+Self-update and remaining declared commands return an explicit unsupported-operation
+error. `which` resolves installed shims and commands on the caller's PATH. There is
+no `plan` CLI command. CLI features are implemented directly in `dokan-cli` alongside
 the relevant core capabilities and regression tests.
 
 `shim list [REGEX...]` and `shim info NAME` inspect package and custom aliases
