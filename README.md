@@ -155,6 +155,11 @@ Self-update and other declared commands return an explicit unsupported-operation
 error. There is no `plan` CLI command. CLI features are implemented directly in `dokan-cli` alongside
 the relevant core capabilities and regression tests.
 
+`shim list [REGEX...]` and `shim info NAME` inspect installed package-owned command
+aliases without running targets or recovering installation state. Patterns are
+case-insensitive Rust regular expressions. Custom shim add/remove, provider
+switching, and global shim management remain unsupported.
+
 Select a PowerShell engine for installation, update and removal with
 `--powershell PATH`, for example `dokan install app --powershell C:\Tools\pwsh.exe`.
 An explicit path or executable name must resolve to an existing file before

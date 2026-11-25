@@ -22,6 +22,23 @@ struct Row {
     value: String,
 }
 
+/// Render aligned label/value rows with the same terminal treatment as `dokan info`.
+pub(crate) fn render_summary_rows(
+    out: &mut impl Write,
+    rows: &[(&'static str, String)],
+    columns: usize,
+    colors: bool,
+) -> io::Result<()> {
+    let rows = rows
+        .iter()
+        .map(|(label, value)| Row {
+            label,
+            value: value.clone(),
+        })
+        .collect::<Vec<_>>();
+    render_rows(out, &rows, columns, colors)
+}
+
 /// Render a Scoop-style summary without evaluating recipe values or writing tables.
 pub(crate) fn render_info(
     out: &mut impl Write,

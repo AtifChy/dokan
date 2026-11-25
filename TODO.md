@@ -324,7 +324,7 @@ work. it is not implied by the parsing checkboxes above.
 - [x] Add owned batch and PowerShell command wrappers with pipeline forwarding, literal fixed arguments, exit codes and `$persist_dir` substitution.
 - [x] Resolve payload, absolute external and caller PATH/PATHEXT targets without adopting external files. Verify wrapper ownership through update and uninstall.
 - [x] Reject incompatible schema-3 installed records without removing data. Schema 4 records wrapper fingerprints and external references.
-- [ ] Add shim command listing/resolution and conflict backup/restore.
+- [ ] Add custom shim creation/removal, provider switching, and conflict backup/restore.
 - [x] Implement persistent file/directory mappings, saved-data precedence, backups and uninstall/purge.
 - [x] Expand user env_set in PowerShell scope and apply/remove registry values with conditional ownership undo.
 - [x] Apply/remove user recipe PATH entries with individual ownership, preserving preexisting paths, other packages and later edits.
@@ -397,7 +397,7 @@ Every unchecked runtime row needs implementation and command-level tests.
 | `prefix` | Defined | Verified current link to the stable package payload |
 | `reset` | Defined | Pending |
 | `search` | Defined | Cached metadata search with text/JSON output |
-| `shim` | Defined | Pending |
+| `shim` | Defined | List/info package-owned aliases; custom add/rm, alter, and global scope pending |
 | `status` | Defined | Pending |
 | `unhold` | Defined | Pending |
 | `uninstall` | Defined | Ordered removal hooks, journaled native cleanup and optional purge |

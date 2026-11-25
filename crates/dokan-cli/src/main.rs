@@ -49,6 +49,7 @@ fn run(cli: Cli) -> Result<(), CliError> {
         Some(Command::Cache(args)) => commands::cache(cli.root, args),
         Some(Command::Cleanup(args)) => commands::cleanup(cli.root, args),
         Some(Command::Search { query, json }) => commands::search(cli.root, query, json),
+        Some(Command::Shim(args)) => commands::shim(cli.root, args),
         Some(Command::Info(args)) => commands::info(cli.root, args),
         Some(Command::Cat(args)) => commands::cat(cli.root, args),
         Some(Command::Install(args)) => {

@@ -66,6 +66,12 @@ pub(crate) enum CliError {
 
     #[error("one or more manifests could not be read")]
     IncompleteSearch,
+
+    #[error("shim '{0}' was not found")]
+    ShimNotFound(String),
+
+    #[error("invalid shim pattern '{0}'")]
+    InvalidShimPattern(String),
 }
 
 impl CliError {

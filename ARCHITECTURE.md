@@ -68,8 +68,9 @@ on CLI command definitions. `dokan-cli` retains command orchestration, argument
 handling, source selection, exit status and logging subscriber configuration.
 
 `dokan-cli` runs local/bucket manifest info, bucket management, cached search,
-information, portable install/list/prefix/removal/update, generation cleanup and
-download-cache show/removal. Named/all updates refresh managed buckets and maintain
+information, read-only package shim listing/details, portable
+install/list/prefix/removal/update, generation cleanup and download-cache
+show/removal. Named/all updates refresh managed buckets and maintain
 indexes before explicit core execution. Bare update refreshes managed buckets and
 lists available updates without executing package operations.
 Other declared operations fail explicitly. CLI handlers select roots and render

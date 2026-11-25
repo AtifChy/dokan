@@ -131,8 +131,10 @@ pub(crate) enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// Manage command shims (pending).
-    #[command(after_help = PENDING)]
+    /// Manage command shims.
+    #[command(
+        after_help = "List and inspect package-owned command shims. Global shim management and mutations are not supported yet."
+    )]
     Shim(ShimArgs),
     /// Show installed package status (pending).
     #[command(after_help = PENDING)]

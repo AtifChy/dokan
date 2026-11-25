@@ -6,6 +6,7 @@ mod install;
 mod integrations;
 #[cfg(windows)]
 mod powershell;
+mod shim;
 mod sources;
 mod update;
 
@@ -17,6 +18,7 @@ pub(crate) use cleanup::cleanup;
 pub(crate) use discover::{cat, info, search};
 use dokan_core::{BucketStore, CatalogLimits};
 pub(crate) use install::{install, list, prefix, uninstall};
+pub(crate) use shim::shim;
 pub(crate) use update::update;
 
 use crate::error::CliError;

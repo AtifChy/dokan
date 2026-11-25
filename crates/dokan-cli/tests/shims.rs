@@ -115,6 +115,7 @@ async fn bucket_zip_install_run_aliases_conflict_and_uninstall_complete_the_nati
             "--local".as_ref(),
         ],
     ));
+    assert!(success(cli(&root, &["shim".as_ref(), "list".as_ref()])).is_empty());
     let installed = cli(&root, &["install".as_ref(), "local/demo".as_ref()]);
     assert!(success(installed).contains("Installed demo opaque+release"));
     let prefix = PathBuf::from(success(cli(&root, &["prefix".as_ref(), "demo".as_ref()])).trim());
@@ -123,6 +124,23 @@ async fn bucket_zip_install_run_aliases_conflict_and_uninstall_complete_the_nati
     assert_eq!(prefix.file_name().unwrap(), "current");
     assert!(junction::exists(&prefix).unwrap());
     let shimdir = root.join("shims");
+    let listed = success(cli(
+        &root,
+        &["shim".as_ref(), "list".as_ref(), "^demo$".as_ref()],
+    ));
+    assert!(listed.contains("Name") && listed.contains("demo"));
+    assert!(!listed.contains("demo-alias"));
+    let details = success(cli(
+        &root,
+        &["shim".as_ref(), "info".as_ref(), "DEMO".as_ref()],
+    ));
+    assert!(details.contains("Name") && details.contains(": demo"));
+    assert!(details.contains("Source") && details.contains(": demo"));
+    assert!(details.contains("Type") && details.contains("Application"));
+    assert!(details.contains("Target"));
+    let invalid_pattern = cli(&root, &["shim".as_ref(), "list".as_ref(), "[".as_ref()]);
+    assert!(!invalid_pattern.status.success());
+    assert!(String::from_utf8_lossy(&invalid_pattern.stderr).contains("invalid shim pattern"));
     for alias in ["demo", "demo-alias"] {
         let report = fixture.path().join(format!("{alias}-args.json"));
         let arguments = ["", "space value", "日本語", "quote\"inside", "trailing\\"];
