@@ -12,7 +12,7 @@ Precedence for the root matches the CLI: -Root, DOKAN_ROOT, %LOCALAPPDATA%\dokan
 then %USERPROFILE%\.dokan. No administrator rights are needed.
 
 .PARAMETER Version
-Release version such as 0.0.4, or latest (default).
+Release version such as 0.0.5, or latest (default).
 
 .PARAMETER Root
 Dokan root. Falls back to DOKAN_ROOT, %LOCALAPPDATA%\dokan, %USERPROFILE%\.dokan.
