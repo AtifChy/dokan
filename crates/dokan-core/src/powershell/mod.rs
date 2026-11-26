@@ -13,8 +13,8 @@ mod session;
 use std::{ffi::OsString, path::PathBuf};
 
 pub use events::{
-    HookObserver, HookPhase, PowerShellErrorRecord, PowerShellEvent, PowerShellEventKind,
-    PowerShellEventStats, PowerShellMessageLevel, PowerShellPosition,
+    HookObserver, HookOutputObserver, HookPhase, PowerShellErrorRecord, PowerShellEvent,
+    PowerShellEventKind, PowerShellEventStats, PowerShellMessageLevel, PowerShellPosition,
 };
 pub use helpers::{
     PowerShellHelperAction, PowerShellHelperCall, PowerShellHelperError, PowerShellHelperFuture,

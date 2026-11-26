@@ -285,6 +285,48 @@ async fn hook_status_policy_preserves_authored_output_and_actual_boundaries() {
     }
 }
 
+/// Captured script output is delivered with its hook phase and removed from package stdout.
+#[tokio::test]
+async fn hook_output_observer_receives_bounded_script_text() {
+    use std::sync::{Arc, Mutex};
+    for engine in engines() {
+        let root = TempDir::new().unwrap();
+        let manifest = LoadedManifest::from_slice(
+            "fixture",
+            br#"{"version":"1","pre_install":["Write-Output 'hook text'"]}"#,
+        )
+        .unwrap();
+        let mut session = PowerShellSession::start(
+            options(&engine, root.path()),
+            context(root.path(), Architecture::X64, false),
+            &manifest,
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        let observed = Arc::new(Mutex::new(Vec::new()));
+        session.set_hook_output_observer(Some({
+            let observed = observed.clone();
+            Arc::new(move |phase, text, truncated| {
+                observed
+                    .lock()
+                    .unwrap()
+                    .push((phase, text.to_owned(), truncated));
+            })
+        }));
+        session
+            .run(HookPhase::PreInstall, phase(root.path()))
+            .await
+            .unwrap();
+        let output = session.shutdown().await.unwrap();
+        assert_eq!(
+            *observed.lock().unwrap(),
+            [(HookPhase::PreInstall, "hook text".to_owned(), false)]
+        );
+        assert!(!String::from_utf8_lossy(&output.stdout.tail).contains("hook text"));
+    }
+}
+
 fn context(root: &Path, architecture: Architecture, global: bool) -> HookContext {
     HookContext {
         app: "fixture".into(),

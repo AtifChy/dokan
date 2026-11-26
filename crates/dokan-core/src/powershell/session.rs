@@ -213,6 +213,7 @@ type WorkerResult = Result<ProcessOutput, PowerShellError>;
 /// Await shutdown or a failed run for cleanup. Drop cancels and aborts as fallback.
 pub struct PowerShellSession {
     hook_observer: Option<crate::HookObserver>,
+    hook_output_observer: Option<super::HookOutputObserver>,
     helper_handler: Option<super::PowerShellHelperHandler>,
     helper_error: Option<super::PowerShellHelperError>,
     workspace: Arc<TempDir>,
@@ -230,6 +231,7 @@ pub struct PowerShellSession {
     event_receiver: Option<mpsc::Receiver<PowerShellEvent>>,
     event_stats: PowerShellEventStats,
     max_event_bytes: u64,
+    hook_output_bytes: u64,
 }
 
 struct CancelOnDrop(Option<CancellationToken>);
@@ -294,6 +296,7 @@ impl PowerShellSession {
         let (event_sender, event_receiver) = mpsc::channel(options.event_capacity);
         let mut session = Self {
             hook_observer: None,
+            hook_output_observer: None,
             helper_handler: None,
             helper_error: None,
             workspace,
@@ -315,6 +318,7 @@ impl PowerShellSession {
             event_receiver: Some(event_receiver),
             event_stats: PowerShellEventStats::default(),
             max_event_bytes: options.max_event_bytes,
+            hook_output_bytes: 0,
         };
         let result = session.handshake(&nonce, deadline).await;
         match result {
@@ -338,6 +342,11 @@ impl PowerShellSession {
     /// Observe actual selected hooks without parsing their console output.
     pub fn set_hook_observer(&mut self, observer: Option<crate::HookObserver>) {
         self.hook_observer = observer;
+    }
+
+    /// Observe text objects returned by a selected script invocation.
+    pub fn set_hook_output_observer(&mut self, observer: Option<super::HookOutputObserver>) {
+        self.hook_output_observer = observer;
     }
 
     /// Take the live diagnostic receiver once. Drain it concurrently with run to
@@ -410,6 +419,7 @@ impl PowerShellSession {
         let request = protocol::Request::Run {
             id: self.id,
             phase: phase.as_str(),
+            capture_output: self.hook_output_observer.is_some(),
         };
         tracing::info!(
             phase = phase.as_str(),
@@ -691,6 +701,32 @@ impl PowerShellSession {
                     hook_finished = !running;
                     if let Some(observer) = &self.hook_observer {
                         observer(phase, running);
+                    }
+                    continue;
+                }
+                protocol::Response::HookOutput {
+                    id,
+                    text,
+                    truncated,
+                } => {
+                    let phase = phase.ok_or(SessionFailure::Protocol(
+                        "hook output outside an active phase",
+                    ))?;
+                    if id != self.id {
+                        return Err(SessionFailure::Protocol(
+                            "hook output has an invalid request ID",
+                        ));
+                    }
+                    if let Some(observer) = &self.hook_output_observer {
+                        let bytes = text.len() as u64;
+                        let remaining = self.max_event_bytes.saturating_sub(self.hook_output_bytes);
+                        if bytes <= remaining {
+                            self.hook_output_bytes += bytes;
+                            observer(phase, &text, truncated);
+                        } else {
+                            self.hook_output_bytes = self.max_event_bytes;
+                            observer(phase, "", true);
+                        }
                     }
                     continue;
                 }

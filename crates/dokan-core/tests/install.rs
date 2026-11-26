@@ -1606,6 +1606,9 @@ async fn all_hook_phases_observe_scoop_order_and_share_operation_sessions() {
                     Event::Fetched { .. } => "fetched".to_owned(),
                     Event::Installing { .. } => "installing".to_owned(),
                     Event::Hook { phase, running, .. } => format!("hook:{phase:?}:{running}"),
+                    Event::HookOutput { phase, text, .. } => {
+                        format!("hook-output:{phase:?}:{text}")
+                    }
                     Event::Report { result, .. } => {
                         assert!(result.as_ref().unwrap().script_output.is_some());
                         "report".to_owned()

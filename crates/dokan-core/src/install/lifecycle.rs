@@ -30,15 +30,27 @@ pub(super) fn observe_hooks(
     observer: Option<&crate::InstallPackageObserver>,
 ) {
     if let Some(observer) = observer {
-        let observer = observer.clone();
-        let name = name.to_owned();
+        let hook_observer = observer.clone();
+        let hook_name = name.to_owned();
         session.set_hook_observer(Some(std::sync::Arc::new(move |phase, running| {
-            observer(crate::InstallPackageEvent::Hook {
-                name: &name,
+            hook_observer(crate::InstallPackageEvent::Hook {
+                name: &hook_name,
                 phase,
                 running,
             });
         })));
+        let observer = observer.clone();
+        let name = name.to_owned();
+        session.set_hook_output_observer(Some(std::sync::Arc::new(
+            move |phase, text, truncated| {
+                observer(crate::InstallPackageEvent::HookOutput {
+                    name: &name,
+                    phase,
+                    text,
+                    truncated,
+                });
+            },
+        )));
     }
 }
 

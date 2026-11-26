@@ -90,6 +90,7 @@ struct HookRow {
     started: Instant,
     elapsed: Option<Duration>,
     succeeded: bool,
+    output: Vec<(String, bool)>,
 }
 
 /// Terminal attributes for manually composed committed and heading text.

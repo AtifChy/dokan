@@ -267,12 +267,14 @@ operand context to report errors and forwards bounded process tails and notices
 once per package. Existing returned results retain their ownership and do not get
 cloned for reporting. Removal uses the same optional observer boundary.
 
-Actual script start/finish frames travel over the existing PowerShell control pipe
-and bypass the lossy diagnostic queue. A synchronous optional HookObserver forwards
-them to package observers. Empty/unselected hooks emit no status frames. Explicit
-show_hook_status options in installation/session configuration default to true,
-preserving compatibility framing. The interactive CLI disables only this helper
-framing at its source. Authored scripts and output are never filtered by matching text.
+Actual script start/finish frames and bounded script-returned text travel over the
+existing PowerShell control pipe and bypass the lossy diagnostic queue. Synchronous
+optional observers forward them to package observers. Empty/unselected hooks emit no
+status frames. Explicit show_hook_status options in installation/session
+configuration default to true, preserving compatibility framing. Interactive
+installation opts into output capture; redirected execution keeps ordinary process
+output. Native-process output remains package-level rather than being guessed from
+its timing relative to control frames.
 
 The terminal crate owns indicatif styles, MultiProgress, a shared named/batch-keyed
 live-row store, and its cleanup guard. Read-only commands frame nothing. All supported mutations use one coordinated

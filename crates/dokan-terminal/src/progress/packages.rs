@@ -368,6 +368,7 @@ impl Progress {
                             started: Instant::now(),
                             elapsed: None,
                             succeeded: false,
+                            output: Vec::new(),
                         });
                     } else if let Some(hook) = hooks
                         .iter_mut()
@@ -391,6 +392,23 @@ impl Progress {
                     "installing"
                 };
                 self.live_update_locked(&rows, &super::live::LiveId::Named(key), status, None);
+            }
+            InstallPackageEvent::HookOutput {
+                name,
+                phase,
+                text,
+                truncated,
+            } => {
+                let key = sanitize(name);
+                let hooks = rows.hooks.get_mut(&key);
+                if let Some(hook) = hooks.and_then(|hooks| {
+                    hooks
+                        .iter_mut()
+                        .rev()
+                        .find(|hook| hook.phase == phase && hook.elapsed.is_none())
+                }) {
+                    hook.output.push((text.to_owned(), truncated));
+                }
             }
             InstallPackageEvent::Report { manifest, result } => {
                 if !rows.reported.insert(manifest.to_owned()) && rows.active_package.is_none() {
@@ -486,6 +504,17 @@ impl Progress {
                 "    {mark} {:<15} {elapsed}",
                 hook_label(hook.phase)
             ));
+            for (text, truncated) in hook.output {
+                for line in text.split('\n') {
+                    self.message(&format!(
+                        "      │ {}",
+                        sanitize(line.trim_end_matches('\r'))
+                    ));
+                }
+                if truncated {
+                    self.message("      │ warning: hook output was truncated");
+                }
+            }
         }
     }
     /// Commit a finished install row so only remaining or future rows redraw.

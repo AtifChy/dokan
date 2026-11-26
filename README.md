@@ -480,9 +480,11 @@ labels, batch indices and numeric snapshots, never URLs, headers or payloads.
 Package observers additionally borrow completed results, bounded script output
 and diagnostics. Interactive installs show actual pre-install, installer and
 post-install phases as indented child rows beneath each package. Hook rows retain
-their elapsed time and show failure when the package hook fails. Reporting I/O
-failures are retained until authorized work finishes, and never produce a
-successful summary.
+their elapsed time, show failure when the package hook fails, and include bounded
+text returned by that script. Worker stdout/stderr and native-process output remain
+package-level because their source cannot be reliably identified. Redirected output
+keeps the plain reporting path. Reporting I/O failures are retained until authorized
+work finishes, and never produce a successful summary.
 Intermediate download snapshots are limited to ten per second per artifact.
 Bucket observers apply the same interval before invoking the renderer, preserving
 phase changes and final counts. Terminal redraws use a shared ten-per-second

@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 /// Optional synchronous callback for actual script execution boundaries.
 /// Return promptly without blocking or panicking.
 pub type HookObserver = Arc<dyn Fn(HookPhase, bool) + Send + Sync>;
+pub type HookOutputObserver = Arc<dyn Fn(HookPhase, &str, bool) + Send + Sync>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

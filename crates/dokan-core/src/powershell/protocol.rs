@@ -20,6 +20,7 @@ pub(super) enum Request<'a> {
     Run {
         id: u64,
         phase: &'a str,
+        capture_output: bool,
     },
     Shutdown {
         id: u64,
@@ -43,6 +44,11 @@ pub(super) enum Response {
     Hook {
         id: u64,
         running: bool,
+    },
+    HookOutput {
+        id: u64,
+        text: String,
+        truncated: bool,
     },
     Hello {
         protocol: u32,
@@ -173,13 +179,14 @@ mod tests {
             &Request::Run {
                 id: 1,
                 phase: "pre_install",
+                capture_output: false,
             },
         )
         .await
         .unwrap();
         assert_eq!(
             &output[4..],
-            br#"{"type":"run","id":1,"phase":"pre_install"}"#
+            br#"{"type":"run","id":1,"phase":"pre_install","capture_output":false}"#
         );
     }
 

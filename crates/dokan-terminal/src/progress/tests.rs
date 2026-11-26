@@ -1131,6 +1131,12 @@ fn failed_install_hook_is_reported_under_its_package() {
         phase: dokan_core::HookPhase::PreInstall,
         running: true,
     });
+    observe(InstallPackageEvent::HookOutput {
+        name: "app",
+        phase: dokan_core::HookPhase::PreInstall,
+        text: "hook text",
+        truncated: false,
+    });
     let result = Err(dokan_core::InstallError::Unsupported {
         reason: "hook failed",
     });
@@ -1142,8 +1148,11 @@ fn failed_install_hook_is_reported_under_its_package() {
     let text = term.contents();
     let package = text.find("✘ app").unwrap();
     let hook = text.find("✘ pre-install").unwrap();
+    let output = text.find("hook text").unwrap();
     assert!(package < hook, "{text}");
+    assert!(hook < output, "{text}");
     assert!(text.contains("    ✘ pre-install"), "{text}");
+    assert!(text.contains("      │ hook text"), "{text}");
 }
 
 /// A cancelled package report keeps a bare row and leaves the run-wide line to the CLI.

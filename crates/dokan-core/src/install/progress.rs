@@ -53,6 +53,13 @@ pub enum InstallPackageEvent<'a> {
         phase: HookPhase,
         running: bool,
     },
+    /// Text objects emitted by a script invocation, distinct from worker streams.
+    HookOutput {
+        name: &'a str,
+        phase: HookPhase,
+        text: &'a str,
+        truncated: bool,
+    },
     /// Borrow the settled result before its terminal notification and the next package.
     Report {
         manifest: &'a Path,

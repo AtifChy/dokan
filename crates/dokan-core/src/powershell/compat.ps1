@@ -32,7 +32,28 @@ function Invoke-HookScript {
         $DokanHasStatus = -not $script:DokanInstallerStatus -and $null -ne (Get-Command Write-DokanHookStatus -ErrorAction SilentlyContinue)
         if ($DokanHasStatus) { Write-DokanHookStatus $true }
         if ($script:DokanShowHookStatus) { Write-Host "Running $HookType script... " -NoNewline }
-        Invoke-Command ([scriptblock]::Create($script -join "`r`n"))
+        if ($script:DokanCaptureHookOutput) {
+            $DokanOutput = @(Invoke-Command ([scriptblock]::Create($script -join "`r`n")))
+            foreach ($DokanLine in $DokanOutput) {
+                $DokanText = [string] $DokanLine
+                $DokanTruncated = $DokanText.Length -gt 8192
+                if ($DokanTruncated) { $DokanText = $DokanText.Substring(0, 8192) }
+                $DokanRemaining = 65536 - $script:DokanHookOutputBytes
+                if ($DokanText.Length -gt $DokanRemaining) {
+                    $DokanText = if ($DokanRemaining -gt 0) { $DokanText.Substring(0, $DokanRemaining) } else { '' }
+                    $DokanTruncated = $true
+                }
+                $script:DokanHookOutputBytes += $DokanText.Length
+                Write-DokanFrame @{
+                    type = 'hook_output'
+                    id = $script:DokanActiveId
+                    text = $DokanText
+                    truncated = $DokanTruncated
+                }
+            }
+        } else {
+            Invoke-Command ([scriptblock]::Create($script -join "`r`n"))
+        }
         if ($script:DokanShowHookStatus) { Write-Host 'Done.' -ForegroundColor Green }
         if ($DokanHasStatus) { Write-DokanHookStatus $false }
     }

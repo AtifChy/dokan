@@ -10,6 +10,8 @@ $DokanRoot = Split-Path -Parent $BootstrapPath
 $DokanBootstrap = [IO.File]::ReadAllText($BootstrapPath, $DokanUtf8) | ConvertFrom-Json
 . (Join-Path $PSScriptRoot 'compat.ps1')
 $script:DokanShowHookStatus = [bool] $DokanBootstrap.show_hook_status
+$script:DokanCaptureHookOutput = $false
+$script:DokanHookOutputBytes = 0
 
 # Hook status stays on the control pipe, separate from captured recipe output.
 function Write-DokanHookStatus([bool] $Running) {
@@ -173,6 +175,7 @@ function Invoke-DokanOperation($DokanContext, $DokanSource) {
             }
             $DokanHookErrors = @()
             $DokanTerminatingError = $null
+            $script:DokanCaptureHookOutput = [bool] $DokanRequest.capture_output
             try {
                 if ($DokanRequest.phase -in @('installer', 'uninstaller')) {
                     Invoke-Installer -Path $dir -Name $fname -Manifest $manifest -ProcessorArchitecture $architecture -AppName $app -Global:$global -Uninstall:($DokanRequest.phase -eq 'uninstaller') -ErrorVariable DokanHookErrors
