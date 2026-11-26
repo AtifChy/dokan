@@ -6,6 +6,7 @@ mod install;
 mod integrations;
 #[cfg(windows)]
 mod powershell;
+mod scoopfile;
 mod shim;
 mod sources;
 mod status;
@@ -19,6 +20,7 @@ pub(crate) use cleanup::cleanup;
 pub(crate) use discover::{cat, depends, home, info, search};
 use dokan_core::{BucketStore, CatalogLimits};
 pub(crate) use install::{install, list, prefix, uninstall};
+pub(crate) use scoopfile::{export, import};
 pub(crate) use shim::{shim, which};
 pub(crate) use status::status;
 pub(crate) use update::update;

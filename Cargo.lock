@@ -509,6 +509,7 @@ dependencies = [
  "jiff 1.0.3",
  "junction",
  "regex",
+ "serde",
  "serde_json",
  "sha2",
  "tabled",

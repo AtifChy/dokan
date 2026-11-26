@@ -389,10 +389,10 @@ Every unchecked runtime row needs implementation and command-level tests.
 | `create` | Defined | Pending |
 | `depends` | Defined | Resolve registered/local manifest dependencies transitively in install order. Current dependency fields are architecture-independent |
 | `download` | Defined | Pending |
-| `export` | Defined | Pending |
+| `export` | Defined | Scoop-compatible JSON for registered buckets and installed apps. `--config` is accepted but configuration is omitted |
 | `hold` | Defined | Pending |
 | `home` | Defined | Open the selected manifest's validated HTTP(S) homepage on Windows |
-| `import` | Defined | Pending |
+| `import` | Defined | Scoop-compatible local Scoopfile import. Ignores configuration, registers buckets first, and imports supported apps in bounded batches |
 | `info` | Defined | Aligned text/JSON summaries for registered/local manifests, matching installed state, and verbose details |
 | `install` | Defined | Explicit dependency graphs of supported ZIP/plain-file recipes, installed dependency reuse and owned native EXE/COM shims |
 | `list` | Defined | Portable installed records |
@@ -410,7 +410,7 @@ Every unchecked runtime row needs implementation and command-level tests.
 - [ ] Wire core operations into each pending row without adding business logic to the CLI.
 - [ ] Retain Scoop command/flag names without reproducing /?, --%, or case-insensitive command names.
 - [x] Distinguish package update, bucket refresh and deferred dokan self-update. Reject conflicting targets and unsupported flags before mutation.
-- [ ] Implement import/export format compatibility, aliases, diagnostics, and optional remote integrations.
+- [ ] Complete import/export edge-case compatibility; implement aliases and optional remote integrations.
 
 ## Release discovery and maintainer functionality
 

@@ -673,6 +673,12 @@ cancellation. Removed dependencies remain installed.
 
 `depends APP` prints the resolved dependency closure in install order as a table.
 `home APP` opens the manifest's HTTP(S) homepage in the Windows default browser.
+`export` writes installed apps and registered buckets in Scoopfile JSON format;
+`--config` is accepted but configuration is omitted. `import PATH` ignores any
+configuration section, adds listed buckets before importing apps, and preserves
+successful work when another entry fails. Existing apps from the same source are
+skipped. Global installs, held-package restoration, remote manifests and
+auto-generated historical versions are not supported.
 
 Output shows old-to-new versions for changed packages. Summaries count only
 updates, new dependencies and failures, including blocked work. An update with

@@ -95,16 +95,15 @@ pub(crate) enum Command {
     /// Download packages into the cache (pending).
     #[command(after_help = PENDING)]
     Download(DownloadArgs),
-    /// Export installed packages and buckets (pending).
-    #[command(after_help = PENDING)]
+    /// Export installed packages and buckets in Scoopfile format.
+    #[command(after_help = "Writes JSON to stdout. Configuration is not exported.")]
     Export(ExportArgs),
     /// Hold packages to disable updates (pending).
     #[command(after_help = PENDING)]
     Hold(HoldArgs),
     /// Open a package's homepage.
     Home(AppArgs),
-    /// Import a Scoopfile (pending).
-    #[command(after_help = PENDING)]
+    /// Import buckets and apps from a Scoopfile. Configuration is ignored.
     Import { scoopfile: OsString },
     /// Show app information.
     #[command(

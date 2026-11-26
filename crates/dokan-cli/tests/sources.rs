@@ -322,6 +322,42 @@ fn depends_resolves_transitive_packages_in_install_order_and_home_reports_missin
 }
 
 #[test]
+fn scoopfile_import_ignores_config_and_export_uses_scoop_field_names() {
+    let fixture = TempDir::new().unwrap();
+    let root = fixture.path().join("dokan root");
+    let source = fixture.path().join("bucket");
+    fs::create_dir_all(&source).unwrap();
+    fs::write(source.join("tool.json"), r#"{"version":"1"}"#).unwrap();
+    let scoopfile = fixture.path().join("scoopfile.json");
+    fs::write(
+        &scoopfile,
+        serde_json::to_vec(&serde_json::json!({
+            "config": {"gh_token": "ignored-test-secret"},
+            "buckets": [{"Name": "local", "Source": source, "Updated": "", "Manifests": 1}],
+            "apps": []
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    success(run(&root, &["import".as_ref(), scoopfile.as_os_str()]));
+    success(run(&root, &["import".as_ref(), scoopfile.as_os_str()]));
+
+    let exported: Value =
+        serde_json::from_str(&success(cli(&root, &["export", "--config"]))).unwrap();
+    assert!(exported.get("config").is_none());
+    assert_eq!(
+        exported["buckets"],
+        serde_json::json!([{
+            "Name": "local",
+            "Source": source.canonicalize().unwrap().to_string_lossy(),
+            "Updated": "",
+            "Manifests": 1
+        }])
+    );
+    assert_eq!(exported["apps"], serde_json::json!([]));
+}
+
+#[test]
 fn bucket_list_counts_manifest_files_without_parsing_them() {
     let fixture = TempDir::new().unwrap();
     let root = fixture.path().join("dokan root");

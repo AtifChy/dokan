@@ -55,6 +55,10 @@ fn run(cli: Cli) -> Result<(), CliError> {
         Some(Command::Cat(args)) => commands::cat(cli.root, args),
         Some(Command::Depends(args)) => commands::depends(cli.root, args),
         Some(Command::Home(args)) => commands::home(cli.root, args),
+        Some(Command::Export(args)) => commands::export(cli.root, args),
+        Some(Command::Import { scoopfile }) => {
+            commands::import(cli.root, scoopfile, cli.powershell, &progress)
+        }
         Some(Command::Install(args)) => {
             commands::install(cli.root, args, cli.powershell, &progress)
         }

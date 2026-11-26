@@ -84,6 +84,16 @@ pub(crate) enum CliError {
 
     #[error("custom shim arguments must be valid UTF-8 text without line breaks or NUL")]
     InvalidShimArgument,
+
+    #[error("invalid Scoopfile '{}': {source}", dunce::simplified(path).display())]
+    ScoopfileJson {
+        path: std::path::PathBuf,
+        #[source]
+        source: serde_json::Error,
+    },
+
+    #[error("Scoopfile exceeds its size or entry-count limit")]
+    ScoopfileLimit,
 }
 
 impl CliError {
