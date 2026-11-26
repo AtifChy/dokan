@@ -478,8 +478,11 @@ without erasing those records. `tracing-indicatif` is
 not required for this explicit download renderer. Transfer observers receive borrowed
 labels, batch indices and numeric snapshots, never URLs, headers or payloads.
 Package observers additionally borrow completed results, bounded script output
-and diagnostics. Reporting I/O failures are retained until authorized work finishes,
-and never produce a successful summary.
+and diagnostics. Interactive installs show actual pre-install, installer and
+post-install phases as indented child rows beneath each package. Hook rows retain
+their elapsed time and show failure when the package hook fails. Reporting I/O
+failures are retained until authorized work finishes, and never produce a
+successful summary.
 Intermediate download snapshots are limited to ten per second per artifact.
 Bucket observers apply the same interval before invoking the renderer, preserving
 phase changes and final counts. Terminal redraws use a shared ten-per-second

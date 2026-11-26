@@ -77,11 +77,19 @@ struct Rows {
     fetch_ready: bool,
     fetch: HashMap<String, FetchRow>,
     suggestions: HashMap<String, String>,
+    hooks: HashMap<String, Vec<HookRow>>,
     active_package: Option<String>,
     operands: HashMap<PathBuf, String>,
     reported: HashSet<PathBuf>,
     bucket: HashMap<String, BucketRow>,
     finished: Vec<ProgressBar>,
+}
+
+struct HookRow {
+    phase: dokan_core::HookPhase,
+    started: Instant,
+    elapsed: Option<Duration>,
+    succeeded: bool,
 }
 
 /// Terminal attributes for manually composed committed and heading text.
@@ -870,6 +878,7 @@ impl Progress {
         rows.active_package = None;
         rows.operands.clear();
         rows.reported.clear();
+        rows.hooks.clear();
         rows.suggestions.clear();
     }
 }

@@ -355,6 +355,29 @@ impl Progress {
                 running,
             } => {
                 let key = sanitize(name);
+                if matches!(
+                    phase,
+                    dokan_core::HookPhase::PreInstall
+                        | dokan_core::HookPhase::Installer
+                        | dokan_core::HookPhase::PostInstall
+                ) {
+                    let hooks = rows.hooks.entry(key.clone()).or_default();
+                    if running {
+                        hooks.push(HookRow {
+                            phase,
+                            started: Instant::now(),
+                            elapsed: None,
+                            succeeded: false,
+                        });
+                    } else if let Some(hook) = hooks
+                        .iter_mut()
+                        .rev()
+                        .find(|hook| hook.phase == phase && hook.elapsed.is_none())
+                    {
+                        hook.elapsed = Some(hook.started.elapsed());
+                        hook.succeeded = true;
+                    }
+                }
                 let status = if running {
                     hook_label(phase)
                 } else if matches!(
@@ -379,7 +402,15 @@ impl Progress {
                     .cloned()
                     .or_else(|| rows.active_package.clone())
                     .unwrap_or_else(|| manifest.display().to_string());
+                let hook_key = rows.active_package.clone();
                 if let Some(key) = rows.active_package.take() {
+                    if result.is_err()
+                        && let Some(hook) = rows.hooks.get_mut(&key).and_then(|hooks| {
+                            hooks.iter_mut().rev().find(|hook| hook.elapsed.is_none())
+                        })
+                    {
+                        hook.elapsed = Some(hook.started.elapsed());
+                    }
                     let outcome = result
                         .as_ref()
                         .map(|_| ())
@@ -387,7 +418,11 @@ impl Progress {
                     self.settle_install(&mut rows, &key, outcome);
                 }
                 self.preserve_finished(&mut rows);
+                let hooks = hook_key.and_then(|key| rows.hooks.remove(&key));
                 drop(rows);
+                if let Some(hooks) = hooks {
+                    self.hook_report(hooks);
+                }
                 match result {
                     Ok(package) => self.package_report(package),
                     Err(error) => self.operation_error(Some(&operand), error),
@@ -432,6 +467,25 @@ impl Progress {
             InstallPackageEvent::Failed { name, reason } => {
                 self.settle_install(&mut rows, &key_of(name), Err(reason));
             }
+        }
+    }
+
+    /// Print hook results after the package row is committed and before its output.
+    fn hook_report(&self, hooks: Vec<HookRow>) {
+        for hook in hooks {
+            let mark = if hook.succeeded {
+                self.inner.palette.wrap(Style::new().dim().green(), "✓")
+            } else {
+                self.inner.palette.wrap(Style::new().dim().red(), "✘")
+            };
+            let elapsed = hook
+                .elapsed
+                .map(|duration| format!("{:.0}ms", duration.as_secs_f64() * 1000.0))
+                .unwrap_or_default();
+            self.message(&format!(
+                "    {mark} {:<15} {elapsed}",
+                hook_label(hook.phase)
+            ));
         }
     }
     /// Commit a finished install row so only remaining or future rows redraw.
@@ -482,9 +536,9 @@ fn key_of(name: &str) -> String {
 /// Keep the phase labels independent of PowerShell serialization and CLI argument types.
 fn hook_label(phase: dokan_core::HookPhase) -> &'static str {
     match phase {
-        dokan_core::HookPhase::PreInstall => "pre_install",
+        dokan_core::HookPhase::PreInstall => "pre-install",
         dokan_core::HookPhase::Installer => "installer",
-        dokan_core::HookPhase::PostInstall => "post_install",
+        dokan_core::HookPhase::PostInstall => "post-install",
         dokan_core::HookPhase::PreUninstall => "pre_uninstall",
         dokan_core::HookPhase::Uninstaller => "uninstaller",
         dokan_core::HookPhase::PostUninstall => "post_uninstall",

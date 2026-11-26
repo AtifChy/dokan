@@ -1118,6 +1118,34 @@ fn borrowed_failure_report_uses_operand_and_commits_once() {
     assert!(!text.contains("Done in"), "{text}");
 }
 
+/// A failed install keeps its started hook visible as a failed child row.
+#[test]
+fn failed_install_hook_is_reported_under_its_package() {
+    let (progress, term) = progress();
+    let session = progress.session();
+    let manifest = Path::new("app.json");
+    let observe = progress.package_observer().unwrap();
+    observe(InstallPackageEvent::Installing { name: "app" });
+    observe(InstallPackageEvent::Hook {
+        name: "app",
+        phase: dokan_core::HookPhase::PreInstall,
+        running: true,
+    });
+    let result = Err(dokan_core::InstallError::Unsupported {
+        reason: "hook failed",
+    });
+    observe(InstallPackageEvent::Report {
+        manifest,
+        result: &result,
+    });
+    session.finish_with(Outcome::Failed(BatchAction::Install));
+    let text = term.contents();
+    let package = text.find("✘ app").unwrap();
+    let hook = text.find("✘ pre-install").unwrap();
+    assert!(package < hook, "{text}");
+    assert!(text.contains("    ✘ pre-install"), "{text}");
+}
+
 /// A cancelled package report keeps a bare row and leaves the run-wide line to the CLI.
 #[test]
 fn cancelled_package_report_commits_a_row_without_repeating_the_reason() {
