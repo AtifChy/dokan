@@ -296,7 +296,7 @@ pub(in crate::install) async fn replace(
                     return Err(error);
                 }
             };
-            session
+            let notes = session
                 .notes(crate::PhaseContext {
                     dir: dunce::simplified(
                         &root
@@ -320,6 +320,7 @@ pub(in crate::install) async fn replace(
             ));
             let mut installed = transaction.commit(effective.as_ref().unwrap_or(original))?;
             installed.script_output = captured.take();
+            installed.notes = notes.filter(|note| !note.is_empty()).into_iter().collect();
             return Ok(installed);
         }
         root.lifecycle_commands(

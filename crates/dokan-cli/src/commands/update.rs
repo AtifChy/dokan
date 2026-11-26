@@ -202,6 +202,13 @@ pub(crate) fn update(
                         writeln!(stderr, "warning: script output was truncated")?;
                     }
                 }
+                for note in &value.notes {
+                    stdout.write_all(b"note: ")?;
+                    stdout.write_all(note.as_bytes())?;
+                    if !note.ends_with(['\r', '\n']) {
+                        writeln!(stdout)?;
+                    }
+                }
                 if !args.quiet {
                     if changed {
                         writeln!(

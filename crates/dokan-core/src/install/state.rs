@@ -74,6 +74,7 @@ pub struct InstalledPackage {
     pub shims_directory: PathBuf,
     pub notices: Vec<String>,
     pub script_output: Option<crate::ProcessOutput>,
+    pub notes: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -652,6 +653,7 @@ impl InstallStore {
             shims_directory: self.shims(),
             notices: Vec::new(),
             script_output: None,
+            notes: Vec::new(),
         })
     }
 

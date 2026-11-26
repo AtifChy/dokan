@@ -370,6 +370,13 @@ pub(crate) fn install(
                             writeln!(stderr, "warning: script output was truncated")?;
                         }
                     }
+                    for note in &package.notes {
+                        stdout.write_all(b"note: ")?;
+                        stdout.write_all(note.as_bytes())?;
+                        if !note.ends_with(['\r', '\n']) {
+                            writeln!(stdout)?;
+                        }
+                    }
                     writeln!(
                         stdout,
                         "Installed {} {}",

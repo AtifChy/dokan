@@ -12,7 +12,6 @@ pub(super) const PREFIX_COLUMNS: usize = 4;
 pub(super) enum PrefixStyle {
     Success,
     Failure,
-    Suggestion,
 }
 
 /// Keep decorative prefixes subdued while making failure diagnostics fully readable.
@@ -216,7 +215,6 @@ fn write_block(output: &mut impl Write, bytes: &[u8], style: BlockStyle) -> io::
             output.write_all(match style.prefix {
                 PrefixStyle::Success => b"\x1b[2m",
                 PrefixStyle::Failure => b"\x1b[2;31m",
-                PrefixStyle::Suggestion => b"\x1b[2;33m",
             })?;
         }
         output.write_all("│".as_bytes())?;
@@ -429,22 +427,6 @@ mod tests {
         assert_eq!(
             error,
             b"  \x1b[2;31m\xe2\x94\x82\x1b[0m \x1b[2merror: not installed\x1b[0m\n"
-        );
-
-        let mut suggestion = Vec::new();
-        write_block(
-            &mut suggestion,
-            b"suggest: feature: helper",
-            BlockStyle {
-                colors: true,
-                prefix: PrefixStyle::Suggestion,
-                dim_text: false,
-            },
-        )
-        .unwrap();
-        assert_eq!(
-            suggestion,
-            b"  \x1b[2;33m\xe2\x94\x82\x1b[0m suggest: feature: helper\x1b[0m\n"
         );
     }
 }

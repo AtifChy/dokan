@@ -77,6 +77,8 @@ struct Rows {
     fetch_ready: bool,
     fetch: HashMap<String, FetchRow>,
     suggestions: HashMap<String, String>,
+    footer_suggestions: Vec<(String, String)>,
+    footer_notes: Vec<(String, String)>,
     hooks: HashMap<String, Vec<HookRow>>,
     active_package: Option<String>,
     operands: HashMap<PathBuf, String>,
@@ -120,6 +122,45 @@ impl Palette {
 /// Strip control characters from borrowed manifest strings before display.
 fn sanitize(value: &str) -> String {
     value.chars().filter(|c| !c.is_control()).collect()
+}
+
+/// Merge package suggestion groups into stable target rows and one install command.
+fn suggestion_footer(suggestions: &[(String, String)]) -> Vec<String> {
+    let mut targets = std::collections::BTreeMap::<String, (String, Vec<String>)>::new();
+    for (source, groups) in suggestions {
+        for group in groups.split("; ") {
+            let Some((description, names)) = group.split_once(": ") else {
+                continue;
+            };
+            for name in names.split(", ").filter(|name| !name.is_empty()) {
+                let entry = targets
+                    .entry(name.to_owned())
+                    .or_insert_with(|| (description.to_owned(), Vec::new()));
+                if !entry.1.contains(source) {
+                    entry.1.push(source.clone());
+                }
+            }
+        }
+    }
+    if targets.is_empty() {
+        return Vec::new();
+    }
+    let width = targets
+        .keys()
+        .map(|name| console::measure_text_width(name))
+        .max()
+        .unwrap_or_default();
+    let mut lines = targets
+        .iter()
+        .map(|(name, (description, sources))| {
+            format!("  {name:<width$}  {description} ({})", sources.join(", "))
+        })
+        .collect::<Vec<_>>();
+    lines.push(format!(
+        "  Install with: dokan install {}",
+        targets.keys().cloned().collect::<Vec<_>>().join(" ")
+    ));
+    lines
 }
 
 /// Binary byte sizes with two decimals, matching the reference layout.
@@ -413,39 +454,6 @@ impl Progress {
         }
     }
 
-    /// Show recipe suggestions above the error in subdued yellow when colors are enabled.
-    fn suggestion(&self, text: &str) {
-        if !self.inner.enabled {
-            return;
-        }
-        {
-            let mut rows = self
-                .inner
-                .rows
-                .lock()
-                .unwrap_or_else(|error| error.into_inner());
-            self.preserve_finished(&mut rows);
-        }
-        let text = self.inner.palette.wrap(
-            Style::new().yellow().dim(),
-            &format!("suggest: {}", sanitize(text)),
-        );
-        self.inner
-            .output
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .raw(
-                &self.inner.multi,
-                text.as_bytes(),
-                true,
-                output::BlockStyle {
-                    colors: self.inner.palette.colors,
-                    prefix: output::PrefixStyle::Suggestion,
-                    dim_text: false,
-                },
-            );
-    }
-
     /// Keep dim warning details beneath the result without marking it as a failure.
     pub fn warning(&self, text: &str) {
         self.detail(&format!("warning: {text}"), true);
@@ -615,15 +623,20 @@ impl Progress {
 
     /// Keep output, integrity notices and cache warnings beside their package result.
     fn package_report(&self, package: &dokan_core::InstalledPackage) {
-        let suggestion = self
-            .inner
-            .rows
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .suggestions
-            .remove(&package.record.name);
-        if let Some(suggestion) = suggestion {
-            self.suggestion(&suggestion);
+        {
+            let mut rows = self
+                .inner
+                .rows
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            if let Some(suggestion) = rows.suggestions.remove(&package.record.name) {
+                rows.footer_suggestions
+                    .push((package.record.name.clone(), suggestion));
+            }
+            for note in &package.notes {
+                rows.footer_notes
+                    .push((package.record.name.clone(), note.clone()));
+            }
         }
         if let Some(output) = &package.script_output {
             self.process_output(output, true);
@@ -881,6 +894,8 @@ impl Progress {
         rows.reported.clear();
         rows.hooks.clear();
         rows.suggestions.clear();
+        rows.footer_suggestions.clear();
+        rows.footer_notes.clear();
     }
 }
 
@@ -897,6 +912,18 @@ impl Session {
 
     /// Print persistent outcome lines only on interactive stderr.
     pub fn finish_with(self, outcome: Outcome<'_>) {
+        let (notes, suggestions) = {
+            let mut rows = self
+                .progress
+                .inner
+                .rows
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            (
+                std::mem::take(&mut rows.footer_notes),
+                std::mem::take(&mut rows.footer_suggestions),
+            )
+        };
         self.progress.clear();
         if self.progress.inner.enabled {
             let palette = self.progress.inner.palette;
@@ -920,6 +947,30 @@ impl Session {
             } else {
                 line
             });
+            if !notes.is_empty() {
+                self.progress.message(":: Notes");
+                for (name, note) in notes {
+                    self.progress.message(&format!("  {}", sanitize(&name)));
+                    for line in note.split('\n') {
+                        self.progress
+                            .message(&format!("    │ {}", sanitize(line.trim_end_matches('\r'))));
+                    }
+                }
+            }
+            if !suggestions.is_empty() {
+                let lines = suggestion_footer(&suggestions);
+                if !lines.is_empty() {
+                    self.progress.message(":: Suggestions");
+                    for line in lines {
+                        let line = self
+                            .progress
+                            .inner
+                            .palette
+                            .wrap(Style::new().yellow().dim(), &sanitize(&line));
+                        self.progress.message(&line);
+                    }
+                }
+            }
         }
     }
 }

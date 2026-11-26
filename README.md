@@ -484,7 +484,8 @@ their elapsed time, show failure when the package hook fails, and include bounde
 text returned by that script. Worker stdout/stderr and native-process output remain
 package-level because their source cannot be reliably identified. Redirected output
 keeps the plain reporting path. Reporting I/O failures are retained until authorized
-work finishes, and never produce a successful summary.
+work finishes, and never produce a successful summary. Expanded notes and
+deduplicated suggestions from successful packages follow the elapsed-time summary.
 Intermediate download snapshots are limited to ten per second per artifact.
 Bucket observers apply the same interval before invoking the renderer, preserving
 phase changes and final counts. Terminal redraws use a shared ten-per-second

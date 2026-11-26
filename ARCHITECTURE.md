@@ -39,7 +39,8 @@ The search database is rebuildable metadata. Portable installed records and
 activation journals are authoritative state. Owned native EXE/COM command
 integration, all six script phases, persistence, user env_set, owned recipe PATH entries,
 shortcuts and module junctions are implemented in the core. Cookie mapping and expanded
-notes also run through the executor. Shortcut/module destinations are explicit caller
+notes also run through the executor; notes return as bounded result data rather than
+being mixed into captured script output. Shortcut/module destinations are explicit caller
 inputs. The CLI selects per-user destinations without creating unused folders. Native installer files and mutating
 helpers remain pending. `dokan-shim` contains a shared binary sidecar format and
 an independent launcher binary. The core depends on its library. The launcher

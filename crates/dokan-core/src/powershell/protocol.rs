@@ -50,6 +50,11 @@ pub(super) enum Response {
         text: String,
         truncated: bool,
     },
+    Notes {
+        id: u64,
+        text: String,
+        truncated: bool,
+    },
     Hello {
         protocol: u32,
         nonce: String,

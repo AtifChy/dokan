@@ -1239,15 +1239,42 @@ fn preflight_install_failure_has_a_progress_row() {
     assert!(text.contains("Failed to install 1 package in "), "{text}");
 }
 
-/// Suggestion labels use the required lowercase spelling.
+/// Notes and deduplicated suggestions follow the elapsed-time summary.
 #[test]
-fn suggestion_label_is_lowercase() {
+fn install_footer_orders_notes_and_suggestions_after_summary() {
     let (progress, term) = progress();
     let session = progress.session();
-    progress.suggestion("feature: helper");
-    session.finish_with(Outcome::Sources);
-
-    assert!(term.contents().contains("suggest: feature: helper"));
+    {
+        let mut rows = progress.inner.rows.lock().unwrap();
+        rows.footer_notes
+            .push(("luarocks".into(), "Add ~/.luarocks/bin to PATH".into()));
+        rows.footer_suggestions.extend([
+            ("luarocks".into(), "text editor: neovim".into()),
+            (
+                "lua-lsp".into(),
+                "text editor: neovim; formatter: stylua".into(),
+            ),
+        ]);
+    }
+    session.finish_with(Outcome::Install {
+        installed: 4,
+        reused: 0,
+        failed: 0,
+    });
+    let text = term.contents();
+    let summary = text.find("Installed 4 packages").unwrap();
+    let notes = text.find(":: Notes").unwrap();
+    let suggestions = text.find(":: Suggestions").unwrap();
+    assert!(summary < notes && notes < suggestions, "{text}");
+    assert!(
+        text.contains("neovim  text editor (luarocks, lua-lsp)"),
+        "{text}"
+    );
+    assert!(
+        text.contains("Install with: dokan install neovim stylua"),
+        "{text}"
+    );
+    assert_eq!(text.matches("neovim").count(), 2, "{text}");
 }
 
 /// Reporting failures do not stop subsequent work or produce a successful summary.

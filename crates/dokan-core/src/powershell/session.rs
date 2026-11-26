@@ -516,7 +516,10 @@ impl PowerShellSession {
     }
 
     /// Expand notes in the retained recipe scope and capture their authored line breaks in stdout.
-    pub async fn notes(&mut self, context: PhaseContext) -> Result<(), PowerShellSessionError> {
+    pub async fn notes(
+        &mut self,
+        context: PhaseContext,
+    ) -> Result<Option<String>, PowerShellSessionError> {
         if self.closed {
             return Err(self.error(SessionFailure::Closed));
         }
@@ -541,7 +544,18 @@ impl PowerShellSession {
                 .exchange(&protocol::Request::Notes { id: self.id }, deadline, None)
                 .await?
             {
-                protocol::Response::Complete { id } if id == self.id => Ok(()),
+                protocol::Response::Complete { id } if id == self.id => Ok(None),
+                protocol::Response::Notes {
+                    id,
+                    text,
+                    truncated,
+                } if id == self.id => {
+                    let mut text = text;
+                    if truncated {
+                        text.push_str("\nwarning: expanded notes were truncated");
+                    }
+                    Ok(Some(text))
+                }
                 protocol::Response::Failed { error, .. } => Err(SessionFailure::Script(error)),
                 _ => Err(SessionFailure::Protocol("unexpected notes response")),
             }
@@ -549,9 +563,9 @@ impl PowerShellSession {
         .await;
         cancellation.0 = None;
         match result {
-            Ok(()) => {
+            Ok(notes) => {
                 self.closed = false;
-                Ok(())
+                Ok(notes)
             }
             Err(error) => Err(self.fail(error).await),
         }

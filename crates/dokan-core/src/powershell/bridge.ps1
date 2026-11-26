@@ -143,12 +143,18 @@ function Invoke-DokanOperation($DokanContext, $DokanSource) {
         $script:DokanHelperId = 0
         try {
             if ($DokanRequest.type -eq 'notes') {
+                $DokanNotes = ''
                 if ($manifest.notes) {
                     $DokanNotes = $ExecutionContext.InvokeCommand.ExpandString(($manifest.notes -join "`r`n"))
-                    Write-Output "note: $DokanNotes"
                 }
-                Write-DokanFrame @{ type = 'complete'
-                    id = $DokanRequest.id }
+                $DokanTruncated = $DokanNotes.Length -gt 8192
+                if ($DokanTruncated) { $DokanNotes = $DokanNotes.Substring(0, 8192) }
+                Write-DokanFrame @{
+                    type = 'notes'
+                    id = $DokanRequest.id
+                    text = $DokanNotes
+                    truncated = $DokanTruncated
+                }
                 continue
             }
             if ($DokanRequest.type -eq 'environment') {
