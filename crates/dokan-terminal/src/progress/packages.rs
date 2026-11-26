@@ -489,30 +489,47 @@ impl Progress {
     }
 
     /// Print hook results after the package row is committed and before its output.
-    fn hook_report(&self, hooks: Vec<HookRow>) {
+    pub(super) fn hook_report(&self, hooks: Vec<HookRow>) {
+        let max_label = self
+            .inner
+            .rows
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .max_label;
         for hook in hooks {
             let mark = if hook.succeeded {
-                self.inner.palette.wrap(Style::new().dim().green(), "✓")
+                self.inner.palette.wrap(Style::new().green(), "✔")
             } else {
-                self.inner.palette.wrap(Style::new().dim().red(), "✘")
+                self.inner.palette.wrap(Style::new().red(), "✘")
             };
             let elapsed = hook
                 .elapsed
-                .map(|duration| format!("{:.0}ms", duration.as_secs_f64() * 1000.0))
+                .map(|duration| {
+                    self.inner
+                        .palette
+                        .dim(&format!("{:.0}ms", duration.as_secs_f64() * 1000.0))
+                })
                 .unwrap_or_default();
-            self.message(&format!(
-                "    {mark} {:<15} {elapsed}",
-                hook_label(hook.phase)
-            ));
+            let hook_label = hook_label(hook.phase);
+            let hook_layout = self.layout(max_label.saturating_sub(2));
+            let line = hook_layout.batch_line(
+                self.inner.palette,
+                hook_label,
+                "",
+                max_label.saturating_sub(2),
+                None,
+                &elapsed,
+            );
+            self.message(&format!("    {mark} {line}"));
             for (text, truncated) in hook.output {
                 for line in text.split('\n') {
                     self.message(&format!(
-                        "      │ {}",
+                        "        │ {}",
                         sanitize(line.trim_end_matches('\r'))
                     ));
                 }
                 if truncated {
-                    self.message("      │ warning: hook output was truncated");
+                    self.message("        │ warning: hook output was truncated");
                 }
             }
         }

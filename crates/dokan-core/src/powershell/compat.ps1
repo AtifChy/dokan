@@ -33,7 +33,7 @@ function Invoke-HookScript {
         if ($DokanHasStatus) { Write-DokanHookStatus $true }
         if ($script:DokanShowHookStatus) { Write-Host "Running $HookType script... " -NoNewline }
         if ($script:DokanCaptureHookOutput) {
-            $DokanOutput = @(Invoke-Command ([scriptblock]::Create($script -join "`r`n")))
+            $DokanOutput = @(Invoke-Command ([scriptblock]::Create($script -join "`r`n")) 6>&1)
             foreach ($DokanLine in $DokanOutput) {
                 $DokanText = [string] $DokanLine
                 $DokanTruncated = $DokanText.Length -gt 8192

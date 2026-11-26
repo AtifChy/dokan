@@ -1152,7 +1152,40 @@ fn failed_install_hook_is_reported_under_its_package() {
     assert!(package < hook, "{text}");
     assert!(hook < output, "{text}");
     assert!(text.contains("    ✘ pre-install"), "{text}");
-    assert!(text.contains("      │ hook text"), "{text}");
+    assert!(text.contains("        │ hook text"), "{text}");
+}
+
+/// Hook results reuse package detail columns and success marks.
+#[test]
+fn hook_rows_align_details_with_package_rows() {
+    let (progress, term) = progress();
+    let session = progress.session();
+    progress.inner.rows.lock().unwrap().max_label = LABEL_WIDTH;
+    progress.hook_report(vec![HookRow {
+        phase: dokan_core::HookPhase::PreInstall,
+        started: Instant::now(),
+        elapsed: Some(Duration::from_millis(46)),
+        succeeded: true,
+        output: Vec::new(),
+    }]);
+    session.finish_with(Outcome::Sources);
+
+    let text = term.contents();
+    let hook = text
+        .lines()
+        .find(|line| line.contains("pre-install"))
+        .unwrap();
+    assert!(hook.contains("✔"), "{hook}");
+    let package_detail = batch_success_line(
+        Palette { colors: false },
+        RowLayout::new(LABEL_WIDTH, 80),
+        "luarocks",
+        "3.13.0",
+        LABEL_WIDTH,
+        None,
+        Some(Duration::from_secs_f64(1.8)),
+    );
+    assert_eq!(hook.find("46ms"), package_detail.find("1.8s"), "{hook}");
 }
 
 /// A cancelled package report keeps a bare row and leaves the run-wide line to the CLI.

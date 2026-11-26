@@ -293,7 +293,7 @@ async fn hook_output_observer_receives_bounded_script_text() {
         let root = TempDir::new().unwrap();
         let manifest = LoadedManifest::from_slice(
             "fixture",
-            br#"{"version":"1","pre_install":["Write-Output 'hook text'"]}"#,
+            br#"{"version":"1","pre_install":["Write-Host 'host text'","Write-Output 'hook text'"]}"#,
         )
         .unwrap();
         let mut session = PowerShellSession::start(
@@ -321,9 +321,14 @@ async fn hook_output_observer_receives_bounded_script_text() {
         let output = session.shutdown().await.unwrap();
         assert_eq!(
             *observed.lock().unwrap(),
-            [(HookPhase::PreInstall, "hook text".to_owned(), false)]
+            [
+                (HookPhase::PreInstall, "host text".to_owned(), false),
+                (HookPhase::PreInstall, "hook text".to_owned(), false)
+            ]
         );
-        assert!(!String::from_utf8_lossy(&output.stdout.tail).contains("hook text"));
+        let stdout = String::from_utf8_lossy(&output.stdout.tail);
+        assert!(!stdout.contains("host text"));
+        assert!(!stdout.contains("hook text"));
     }
 }
 
