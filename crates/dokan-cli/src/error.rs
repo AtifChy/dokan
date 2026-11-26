@@ -58,6 +58,12 @@ pub(crate) enum CliError {
     #[error("remote manifest URLs are not supported.")]
     RemoteManifest,
 
+    #[error("package '{0}' does not declare a homepage")]
+    HomepageMissing(String),
+
+    #[error("package '{package}' has an invalid homepage URL: {reason}")]
+    InvalidHomepage { package: String, reason: String },
+
     #[error("package names must be UTF-8")]
     PackageNameEncoding,
 

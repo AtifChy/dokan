@@ -671,6 +671,9 @@ roll back a whole command or undo arbitrary external script effects. Completed
 dependency updates and downloaded cache entries survive a later failure or
 cancellation. Removed dependencies remain installed.
 
+`depends APP` prints the resolved dependency closure in install order as a table.
+`home APP` opens the manifest's HTTP(S) homepage in the Windows default browser.
+
 Output shows old-to-new versions for changed packages. Summaries count only
 updates, new dependencies and failures, including blocked work. An update with
 nothing to do prints `Everything is up to date`. Quiet mode retains recipe

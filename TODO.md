@@ -387,11 +387,11 @@ Every unchecked runtime row needs implementation and command-level tests.
 | `completions` | `powershell` or `nushell` | Print a static shell completion script |
 | `config` | Defined. read/set syntax needs repair | Pending |
 | `create` | Defined | Pending |
-| `depends` | Defined | Pending |
+| `depends` | Defined | Resolve registered/local manifest dependencies transitively in install order. Current dependency fields are architecture-independent |
 | `download` | Defined | Pending |
 | `export` | Defined | Pending |
 | `hold` | Defined | Pending |
-| `home` | Defined | Pending |
+| `home` | Defined | Open the selected manifest's validated HTTP(S) homepage on Windows |
 | `import` | Defined | Pending |
 | `info` | Defined | Aligned text/JSON summaries for registered/local manifests, matching installed state, and verbose details |
 | `install` | Defined | Explicit dependency graphs of supported ZIP/plain-file recipes, installed dependency reuse and owned native EXE/COM shims |

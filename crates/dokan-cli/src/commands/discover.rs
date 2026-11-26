@@ -6,14 +6,17 @@ use std::{
 };
 
 use console::Style;
-use dokan_core::{ArtifactCache, CatalogLimits, InstallStore, InstalledPackage, LoadedManifest};
+use dokan_core::{
+    ArtifactCache, CatalogLimits, InstallStore, InstalledPackage, LoadedManifest, PackageSpec,
+};
 
 use crate::{
-    cli::{AppArgs, InfoArgs},
+    cli::{AppArgs, DependsArgs, InfoArgs},
     commands::{complete, warnings},
     error::CliError,
     info::render_info,
     root::store,
+    table,
 };
 
 pub(crate) fn search(
@@ -228,4 +231,124 @@ pub(crate) fn cat(root: Option<PathBuf>, args: AppArgs) -> Result<(), CliError> 
     writeln!(out)?;
 
     Ok(())
+}
+
+/// Resolve and print transitive dependencies in dependency-first order.
+pub(crate) fn depends(root: Option<PathBuf>, args: DependsArgs) -> Result<(), CliError> {
+    let recipe = recipe(root.clone(), &args.app)?;
+    let requested = recipe
+        .manifest
+        .manifest()
+        .depends
+        .as_ref()
+        .map(|dependencies| dependencies.as_slice())
+        .unwrap_or_default()
+        .iter()
+        .map(|dependency| dependency.parse::<PackageSpec>())
+        .collect::<Result<Vec<_>, _>>()?;
+    let rows = if requested.is_empty() {
+        Vec::new()
+    } else {
+        let repository = crate::root::store(root)?.repository()?;
+        repository
+            .resolve(&requested)?
+            .packages()
+            .iter()
+            .map(|package| {
+                [
+                    package.id().bucket().to_owned(),
+                    package.id().name().to_owned(),
+                ]
+            })
+            .collect()
+    };
+    table::write_rows(
+        &mut io::stdout().lock(),
+        ["Source", "Name"],
+        rows,
+        table::stdout_output(),
+    )?;
+    Ok(())
+}
+
+/// Validate a manifest homepage before passing it to the operating-system browser.
+fn homepage_url(package: &str, homepage: Option<&str>) -> Result<url::Url, CliError> {
+    let homepage = homepage.ok_or_else(|| CliError::HomepageMissing(package.to_owned()))?;
+    let url = url::Url::parse(homepage).map_err(|error| CliError::InvalidHomepage {
+        package: package.to_owned(),
+        reason: error.to_string(),
+    })?;
+    if !matches!(url.scheme(), "http" | "https")
+        || url.host_str().is_none()
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        return Err(CliError::InvalidHomepage {
+            package: package.to_owned(),
+            reason: "expected an HTTP or HTTPS URL without credentials".to_owned(),
+        });
+    }
+    Ok(url)
+}
+
+/// Open the selected package's HTTP(S) homepage in the system browser.
+pub(crate) fn home(root: Option<PathBuf>, args: AppArgs) -> Result<(), CliError> {
+    let recipe = recipe(root, &args.app)?;
+    let package = recipe.manifest.name();
+    let url = homepage_url(package, recipe.manifest.manifest().homepage.as_deref())?;
+    #[cfg(windows)]
+    {
+        std::process::Command::new("explorer.exe")
+            .arg(url.as_str())
+            .spawn()?;
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = url;
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "opening package homepages is only supported on Windows",
+        )
+        .into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn homepage_url_accepts_http_and_https_but_rejects_unsafe_targets() {
+        assert_eq!(
+            homepage_url("app", Some("https://example.test/path"))
+                .unwrap()
+                .as_str(),
+            "https://example.test/path"
+        );
+        assert_eq!(
+            homepage_url("app", Some("http://example.test"))
+                .unwrap()
+                .scheme(),
+            "http"
+        );
+        assert!(matches!(
+            homepage_url("app", None),
+            Err(CliError::HomepageMissing(_))
+        ));
+        for invalid in [
+            "javascript:alert(1)",
+            "file:///C:/Windows",
+            "https://user:pass@example.test",
+            "not a URL",
+        ] {
+            assert!(
+                matches!(
+                    homepage_url("app", Some(invalid)),
+                    Err(CliError::InvalidHomepage { .. })
+                ),
+                "{invalid}"
+            );
+        }
+    }
 }

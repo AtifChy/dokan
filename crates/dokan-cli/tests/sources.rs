@@ -281,6 +281,47 @@ fn native_bucket_to_search_info_cat_refresh_and_remove_workflow() {
 }
 
 #[test]
+fn depends_resolves_transitive_packages_in_install_order_and_home_reports_missing_url() {
+    let fixture = TempDir::new().unwrap();
+    let root = fixture.path().join("dokan root");
+    let source = fixture.path().join("bucket");
+    fs::create_dir_all(&source).unwrap();
+    fs::write(
+        source.join("app.json"),
+        r#"{"version":"1","depends":["beta"]}"#,
+    )
+    .unwrap();
+    fs::write(
+        source.join("beta.json"),
+        r#"{"version":"1","depends":["gamma"]}"#,
+    )
+    .unwrap();
+    fs::write(source.join("gamma.json"), r#"{"version":"1"}"#).unwrap();
+    success(run(
+        &root,
+        &[
+            "bucket".as_ref(),
+            "add".as_ref(),
+            "local".as_ref(),
+            source.as_os_str(),
+            "--local".as_ref(),
+        ],
+    ));
+
+    let dependencies = success(cli(&root, &["depends", "local/app"]));
+    let rows = table_rows(&dependencies);
+    assert_eq!(rows[0], ["Source", "Name"]);
+    assert_eq!(rows[1], ["local", "gamma"]);
+    assert_eq!(rows[2], ["local", "beta"]);
+    let architecture_dependencies =
+        success(cli(&root, &["depends", "local/app", "--arch", "64bit"]));
+    assert_eq!(architecture_dependencies, dependencies);
+    let error = cli(&root, &["home", "local/app"]);
+    assert!(!error.status.success());
+    assert!(String::from_utf8_lossy(&error.stderr).contains("does not declare a homepage"));
+}
+
+#[test]
 fn bucket_list_counts_manifest_files_without_parsing_them() {
     let fixture = TempDir::new().unwrap();
     let root = fixture.path().join("dokan root");

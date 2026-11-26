@@ -90,8 +90,7 @@ pub(crate) enum Command {
     /// Create a package manifest from a URL (pending).
     #[command(after_help = PENDING)]
     Create { url: String },
-    /// List dependencies in installation order (pending).
-    #[command(after_help = PENDING)]
+    /// List dependencies in installation order.
     Depends(DependsArgs),
     /// Download packages into the cache (pending).
     #[command(after_help = PENDING)]
@@ -102,8 +101,7 @@ pub(crate) enum Command {
     /// Hold packages to disable updates (pending).
     #[command(after_help = PENDING)]
     Hold(HoldArgs),
-    /// Open a package's homepage (pending).
-    #[command(after_help = PENDING)]
+    /// Open a package's homepage.
     Home(AppArgs),
     /// Import a Scoopfile (pending).
     #[command(after_help = PENDING)]
@@ -267,6 +265,7 @@ pub(crate) enum ConfigAction {
 #[derive(Debug, Args)]
 pub(crate) struct DependsArgs {
     pub app: OsString,
+    /// Architecture for Scoop CLI compatibility; dependency lists are currently architecture-independent.
     #[arg(short, long)]
     pub arch: Option<Architecture>,
 }

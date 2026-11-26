@@ -16,7 +16,7 @@ use std::io::{self, Write};
 pub(crate) use bucket::bucket;
 pub(crate) use cache::cache;
 pub(crate) use cleanup::cleanup;
-pub(crate) use discover::{cat, info, search};
+pub(crate) use discover::{cat, depends, home, info, search};
 use dokan_core::{BucketStore, CatalogLimits};
 pub(crate) use install::{install, list, prefix, uninstall};
 pub(crate) use shim::{shim, which};

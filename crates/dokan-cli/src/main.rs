@@ -53,6 +53,8 @@ fn run(cli: Cli) -> Result<(), CliError> {
         Some(Command::Status(args)) => commands::status(cli.root, args, &progress),
         Some(Command::Info(args)) => commands::info(cli.root, args),
         Some(Command::Cat(args)) => commands::cat(cli.root, args),
+        Some(Command::Depends(args)) => commands::depends(cli.root, args),
+        Some(Command::Home(args)) => commands::home(cli.root, args),
         Some(Command::Install(args)) => {
             commands::install(cli.root, args, cli.powershell, &progress)
         }
