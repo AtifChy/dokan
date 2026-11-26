@@ -109,7 +109,9 @@ impl RowLayout {
 
         let label_columns = max_label.max(label_width(name, version));
         let prefix = 4 + label_columns;
-        let show_gauge = prefix + BAR_GAP + BAR_WIDTH + 2 + MIN_DETAIL_WIDTH <= self.terminal;
+        const DETAIL_GAP: usize = 2;
+        let show_gauge =
+            prefix + BAR_GAP + BAR_WIDTH + DETAIL_GAP + MIN_DETAIL_WIDTH <= self.terminal;
         let mut line = super::batch_label(palette, name, version, label_columns);
 
         if show_gauge {
@@ -119,18 +121,18 @@ impl RowLayout {
             } else {
                 line.push_str(&" ".repeat(BAR_WIDTH));
             }
-            line.push_str("  ");
+            line.push_str(&" ".repeat(DETAIL_GAP));
         } else {
-            line.push_str("  ");
+            line.push_str(&" ".repeat(DETAIL_GAP));
         }
 
         let detail_columns = console::measure_text_width(detail);
         let available = self.terminal.saturating_sub(
             prefix
                 + if show_gauge {
-                    BAR_GAP + BAR_WIDTH + 2
+                    BAR_GAP + BAR_WIDTH + DETAIL_GAP
                 } else {
-                    2
+                    DETAIL_GAP
                 },
         );
         if detail_columns <= available {

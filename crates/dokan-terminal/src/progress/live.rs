@@ -1,8 +1,8 @@
 //! Transient rows and append-only results for observed work.
 
 use super::{
-    Progress, ProgressBar, Rows, Style, batch_failure_line, batch_success_line, failure_line,
-    label_width, output, sanitize, success_line,
+    LABEL_WIDTH, Progress, ProgressBar, Rows, Style, batch_failure_line, batch_success_line,
+    failure_line, label_width, output, sanitize, success_line,
 };
 
 #[derive(Clone, Hash, PartialEq, Eq)]
@@ -72,11 +72,27 @@ impl Progress {
             LiveFormat::BucketBatch => {
                 rows.bucket_max_label = rows
                     .bucket_max_label
+                    .max(if (self.inner.width)() >= 100 {
+                        LABEL_WIDTH
+                    } else {
+                        0
+                    })
                     .max(console::measure_text_width(&label));
                 rows.bucket_max_label
             }
             LiveFormat::PackageBatch | LiveFormat::Standard => {
-                rows.max_label = rows.max_label.max(label_width(&label, version));
+                rows.max_label = rows
+                    .max_label
+                    .max(if format == LiveFormat::PackageBatch {
+                        if (self.inner.width)() >= 100 {
+                            LABEL_WIDTH
+                        } else {
+                            0
+                        }
+                    } else {
+                        0
+                    })
+                    .max(label_width(&label, version));
                 rows.max_label
             }
         };

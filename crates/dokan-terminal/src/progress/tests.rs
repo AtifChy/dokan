@@ -78,7 +78,10 @@ fn batch_live_rows_use_a_fixed_gauge_and_status_column() {
 
         let rows = rows(&progress);
         assert_eq!(rows.max_label, 0);
-        assert_eq!(rows.bucket_max_label, 10);
+        assert_eq!(
+            rows.bucket_max_label,
+            if width == 120 { LABEL_WIDTH } else { 10 }
+        );
         let messages = [0, 1, 2].map(|id| {
             rows.live[&live::LiveId::Batch(id)]
                 .bar
@@ -97,7 +100,11 @@ fn batch_live_rows_use_a_fixed_gauge_and_status_column() {
                 let track = message.find('━').unwrap();
                 console::measure_text_width(&message[..track])
             });
-            assert_eq!(track_columns, [18, 18], "{messages:?}");
+            assert_eq!(
+                track_columns,
+                [LABEL_WIDTH + 8, LABEL_WIDTH + 8],
+                "{messages:?}"
+            );
             let status_columns = messages.each_ref().map(|message| {
                 let status = ["receiving 940/940", "connecting", "receiving 1509/1509"]
                     .into_iter()
@@ -108,11 +115,11 @@ fn batch_live_rows_use_a_fixed_gauge_and_status_column() {
             assert_eq!(status_columns[0], status_columns[1], "{messages:?}");
             assert_eq!(status_columns[1], status_columns[2], "{messages:?}");
 
-            let completed = RowLayout::new(10, usize::from(width)).batch_line(
+            let completed = RowLayout::new(LABEL_WIDTH, usize::from(width)).batch_line(
                 Palette { colors: false },
                 "main",
                 "",
-                10,
+                LABEL_WIDTH,
                 None,
                 "1.2s",
             );
@@ -1337,6 +1344,31 @@ fn bucket_and_package_columns_share_minimum_and_unicode_width_rules() {
     assert_eq!(gauge_column(&package), width + 1);
 }
 
+/// Package batch details keep the same fixed column across fetch and install rows.
+#[test]
+fn package_batch_detail_column_stays_aligned() {
+    let palette = Palette { colors: false };
+    let layout = RowLayout::new(LABEL_WIDTH, 160);
+    let fetched = layout.batch_line(palette, "bat", "0.26.1", LABEL_WIDTH, None, "3.45 MiB");
+    let installing = layout.batch_line(
+        palette,
+        "bat",
+        "0.26.1 -> 0.26.1",
+        LABEL_WIDTH,
+        None,
+        "1.2s",
+    );
+    let detail_column =
+        |line: &str, detail: &str| console::measure_text_width(&line[..line.find(detail).unwrap()]);
+    let expected = LABEL_WIDTH + 8 + 30 + 2;
+    assert_eq!(detail_column(&fetched, "3.45 MiB"), expected, "{fetched:?}");
+    assert_eq!(
+        detail_column(&installing, "1.2s"),
+        expected,
+        "{installing:?}"
+    );
+}
+
 fn rows(progress: &Progress) -> std::sync::MutexGuard<'_, Rows> {
     progress.inner.rows.lock().unwrap()
 }
@@ -1681,7 +1713,14 @@ fn consecutive_sessions_reset_batch_alignment_and_waiting_rows() {
             downloads: 0,
         });
         progress.phase_observer().unwrap()(InstallPhase::Installing);
-        assert_eq!(rows(&progress).max_label, name.len() + 2);
+        assert_eq!(
+            rows(&progress).max_label,
+            (name.len() + 2).max(if (progress.inner.width)() >= 100 {
+                LABEL_WIDTH
+            } else {
+                0
+            })
+        );
         assert!(rows(&progress).fetch[name].committed);
         drop(session);
     }

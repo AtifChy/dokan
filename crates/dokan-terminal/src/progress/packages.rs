@@ -314,7 +314,14 @@ impl Progress {
             } => {
                 let name = sanitize(name);
                 let version = sanitize(version);
-                rows.max_label = rows.max_label.max(label_width(&name, &version));
+                rows.max_label = rows
+                    .max_label
+                    .max(if (self.inner.width)() >= 100 {
+                        LABEL_WIDTH
+                    } else {
+                        0
+                    })
+                    .max(label_width(&name, &version));
                 rows.labels.push((name.clone(), version.clone()));
                 let row = FetchRow::new(
                     ProgressBar::hidden(),
