@@ -304,6 +304,7 @@ fn context(root: &Path, architecture: Architecture, global: bool) -> HookContext
         url: Some("https://example.invalid/fixture.json".into()),
         filenames: vec!["archive with spaces.zip".into()],
         install_info: json!({"architecture": architecture}),
+        installed_versions: [("lua".into(), "5.5.0".into())].into(),
     }
 }
 

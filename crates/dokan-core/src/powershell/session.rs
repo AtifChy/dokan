@@ -65,6 +65,7 @@ pub struct HookContext {
     pub url: Option<String>,
     pub filenames: Vec<String>,
     pub install_info: Value,
+    pub installed_versions: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]

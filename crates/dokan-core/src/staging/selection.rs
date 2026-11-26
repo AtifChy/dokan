@@ -34,7 +34,9 @@ pub(super) fn prepare(
                 resource: "total entry path bytes",
             })?;
         let parts = components(&name, directory, limits)?;
-        raw_paths.insert(&parts, directory, limits)?;
+        if raw_paths.insert(&parts, directory, limits)? {
+            return Err(StagingError::Collision { name: name.clone() });
+        }
         let selected = match &wrapper {
             None => &parts[..],
             Some(wrapper) => {
@@ -63,7 +65,7 @@ pub(super) fn prepare(
         output.extend_from_slice(selected);
         // Composition can exceed limits even when both inputs individually fit.
         let output = components(&output.join("/"), false, limits)?;
-        paths.insert(&output, directory, limits)?;
+        let duplicate = paths.insert(&output, directory, limits)?;
         if size > limits.max_file_bytes {
             return Err(StagingError::Limit {
                 resource: "expanded file bytes",
@@ -81,6 +83,7 @@ pub(super) fn prepare(
             index,
             relative: relative(&output),
             directory,
+            duplicate,
             size,
         });
     }

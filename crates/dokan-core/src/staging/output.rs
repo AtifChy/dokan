@@ -15,6 +15,27 @@ pub(super) fn create_directories(root: &Path, relative: &Path) -> Result<(), Sta
     Ok(())
 }
 
+/// Compare staged files in bounded chunks, stopping promptly when staging is cancelled.
+pub(super) fn files_equal(
+    left: &mut impl Read,
+    right: &mut impl Read,
+    cancel: &CancellationToken,
+) -> Result<bool, StagingError> {
+    let mut left_buffer = [0; 64 * 1024];
+    let mut right_buffer = [0; 64 * 1024];
+    loop {
+        check_cancel(cancel)?;
+        let left_count = left.read(&mut left_buffer).map_err(StagingError::Input)?;
+        let right_count = right.read(&mut right_buffer).map_err(StagingError::Input)?;
+        if left_count != right_count || left_buffer[..left_count] != right_buffer[..right_count] {
+            return Ok(false);
+        }
+        if left_count == 0 {
+            return Ok(true);
+        }
+    }
+}
+
 #[expect(
     clippy::too_many_arguments,
     reason = "one copy loop shares the per-package budgets"

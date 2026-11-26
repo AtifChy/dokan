@@ -18,7 +18,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use output::{copy_entry, create_directories};
+use output::{copy_entry, create_directories, files_equal};
 use tempfile::TempDir;
 use tokio_util::sync::CancellationToken;
 use zip::{
@@ -160,6 +160,7 @@ struct Entry {
     index: usize,
     relative: PathBuf,
     directory: bool,
+    duplicate: bool,
     size: u64,
 }
 
@@ -553,7 +554,7 @@ fn stage_inner(
                     resource: "total entry path bytes",
                 })?;
             let parts = components(name, false, &limits)?;
-            paths.insert(&parts, false, &limits)?;
+            let duplicate = paths.insert(&parts, false, &limits)?;
             if outcome.bytes_processed() > limits.max_file_bytes {
                 return Err(StagingError::Limit {
                     resource: "expanded file bytes",
@@ -572,6 +573,7 @@ fn stage_inner(
                     index: 0,
                     relative: relative(&parts),
                     directory: false,
+                    duplicate,
                     size: outcome.bytes_processed(),
                 }],
             });
@@ -605,6 +607,77 @@ fn stage_inner(
                 },
             )?;
             if entry.directory {
+                continue;
+            }
+            if entry.duplicate {
+                let mut duplicate =
+                    tempfile::tempfile_in(stage.path()).map_err(StagingError::Input)?;
+                let mut duplicate_report = StagingReport {
+                    archives: 0,
+                    files: 0,
+                    directories: 0,
+                    bytes: 0,
+                    unverified_artifacts: Vec::new(),
+                    required_capabilities: Vec::new(),
+                };
+                match &mut prepared.content {
+                    Content::File(file) => {
+                        file.seek(SeekFrom::Start(0)).map_err(StagingError::Input)?;
+                        copy_entry(
+                            file,
+                            &mut duplicate,
+                            &entry,
+                            prepared.index,
+                            &destination,
+                            &mut duplicate_report,
+                            &limits,
+                            cancel,
+                        )?;
+                    }
+                    Content::Indexed { file, offsets } => {
+                        file.seek(SeekFrom::Start(offsets[entry.index]))
+                            .map_err(StagingError::Input)?;
+                        copy_entry(
+                            &mut file.take(entry.size),
+                            &mut duplicate,
+                            &entry,
+                            prepared.index,
+                            &destination,
+                            &mut duplicate_report,
+                            &limits,
+                            cancel,
+                        )?;
+                    }
+                    Content::Zip(archive) => {
+                        let mut input =
+                            archive
+                                .by_index(entry.index)
+                                .map_err(|source| StagingError::Zip {
+                                    artifact: prepared.index,
+                                    source,
+                                })?;
+                        copy_entry(
+                            &mut input,
+                            &mut duplicate,
+                            &entry,
+                            prepared.index,
+                            &destination,
+                            &mut duplicate_report,
+                            &limits,
+                            cancel,
+                        )?;
+                    }
+                }
+                duplicate
+                    .seek(SeekFrom::Start(0))
+                    .map_err(StagingError::Input)?;
+                let mut existing = File::open(&destination)
+                    .map_err(|source| output_error("open duplicate file", &destination, source))?;
+                if !files_equal(&mut duplicate, &mut existing, cancel)? {
+                    return Err(StagingError::Collision {
+                        name: entry.relative.display().to_string(),
+                    });
+                }
                 continue;
             }
             let mut output = OpenOptions::new()
@@ -746,6 +819,7 @@ mod tests {
             index: 0,
             relative: PathBuf::from("test"),
             directory: false,
+            duplicate: false,
             size: 1_000_000,
         };
         let mut report = StagingReport {

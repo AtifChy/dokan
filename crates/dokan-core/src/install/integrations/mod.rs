@@ -80,6 +80,20 @@ pub(super) fn relative(value: &str) -> Result<PathBuf, StateError> {
         .collect())
 }
 
+/// Validate existing PATH ancestors while allowing targets the package creates later.
+fn path_directory(payload: &Path, relative: &Path) -> Result<(), StateError> {
+    let mut path = payload.to_owned();
+    for component in relative.components() {
+        path.push(component);
+        match owned::metadata(&path)? {
+            Some(metadata) if metadata.is_dir() => {}
+            Some(_) => return Err(owned::invalid(&path, "expected an ordinary directory")),
+            None => return Ok(()),
+        }
+    }
+    Ok(())
+}
+
 /// Validate existing ancestors of an explicit destination without following reparse points.
 fn destination(path: &Path) -> Result<(), StateError> {
     if !path.is_absolute()
@@ -335,7 +349,7 @@ pub(super) fn prepare(
         let mut values = Vec::new();
         for entry in entries.as_slice() {
             let relative = relative(entry)?;
-            owned::directory(&base.join(super::state::PAYLOAD_DIR).join(&relative))?;
+            path_directory(&base.join(super::state::PAYLOAD_DIR), &relative)?;
             values.push(
                 dunce::simplified(&current.join(relative))
                     .to_string_lossy()

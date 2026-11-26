@@ -116,6 +116,10 @@ function Invoke-DokanOperation($DokanContext, $DokanSource) {
     $cachedir = $DokanContext.cache_dir
     $configFile = $DokanContext.config_file
     $scoopConfig = $DokanContext.config
+    $script:DokanInstalledVersions = @{}
+    foreach ($DokanInstalled in $DokanContext.installed_versions.PSObject.Properties) {
+        $script:DokanInstalledVersions[$DokanInstalled.Name] = [string] $DokanInstalled.Value
+    }
     $ErrorActionPreference = 'Continue'
     $DokanLastId = 0
     while ($true) {

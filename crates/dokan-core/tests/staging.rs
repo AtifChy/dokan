@@ -963,6 +963,42 @@ fn cross_archive_and_plain_file_collisions_do_not_overwrite() {
 }
 
 #[test]
+fn identical_cross_archive_files_are_reused_but_different_contents_collide() {
+    let parent = tempfile::tempdir().unwrap();
+    let first = archive(&[("lua55.dll", b"same bytes")], CompressionMethod::Stored);
+    let second = archive(&[("lua55.dll", b"same bytes")], CompressionMethod::Deflated);
+    let staged = run(
+        document(&["first.zip", "second.zip"]),
+        &[first, second],
+        parent.path(),
+        StagingLimits::default(),
+        &CancellationToken::new(),
+    )
+    .unwrap();
+    assert_eq!(
+        fs::read(staged.path().join("lua55.dll")).unwrap(),
+        b"same bytes"
+    );
+    assert_eq!(staged.report().files, 1);
+    drop(staged);
+    clean(parent.path());
+
+    let first = archive(&[("lua55.dll", b"first")], CompressionMethod::Stored);
+    let second = archive(&[("lua55.dll", b"other")], CompressionMethod::Stored);
+    assert!(matches!(
+        run(
+            document(&["first.zip", "second.zip"]),
+            &[first, second],
+            parent.path(),
+            StagingLimits::default(),
+            &CancellationToken::new(),
+        ),
+        Err(StagingError::Collision { .. })
+    ));
+    clean(parent.path());
+}
+
+#[test]
 fn wrapper_selection_requires_a_directory_and_matches_windows_case() {
     let parent = tempfile::tempdir().unwrap();
     let bytes = archive(

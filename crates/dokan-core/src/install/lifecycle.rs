@@ -202,6 +202,11 @@ fn context(
             .map(|a| a.source.filename().to_owned())
             .collect(),
         install_info: serde_json::json!({"architecture": record.architecture, "bucket": record.bucket, "url": record.bucket.is_none().then_some(source)}),
+        installed_versions: root
+            .list_locked()?
+            .into_iter()
+            .map(|package| (package.record.name, package.record.version))
+            .collect(),
     })
 }
 

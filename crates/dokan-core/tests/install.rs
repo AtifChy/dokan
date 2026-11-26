@@ -253,6 +253,52 @@ async fn path_entries_have_individual_owners_and_preserve_foreign_edits() {
     );
 }
 
+/// Persistent PATH targets may be created after install and stored beneath a mapped directory.
+#[cfg(windows)]
+#[tokio::test]
+async fn path_entries_can_point_into_a_new_persistent_directory() {
+    let archive = zip();
+    let server = Server::start(archive.clone()).await;
+    let fixture = tempfile::tempdir().unwrap();
+    let registry = RegistryFixture::new(fixture.path());
+    let root = InstallStore::initialize(&fixture.path().join("root")).unwrap();
+    let source = manifest(
+        fixture.path(),
+        "luarocks",
+        json!({
+            "version":"3.13.0",
+            "url":server.url("/app.zip"),
+            "hash":hash(&archive),
+            "extract_dir":"release",
+            "persist":"rocks",
+            "env_add_path":"rocks\\bin"
+        }),
+    );
+    let mut options = InstallOptions::new(Architecture::X64);
+    options.downloads.proxy = ProxyPolicy::Disabled;
+    options.user_environment = Some(registry.target());
+    let mut runner = PortableInstaller::new(options).unwrap();
+    let installed = runner
+        .install(&root, vec![source], &CancellationToken::new())
+        .await
+        .unwrap()
+        .pop()
+        .unwrap()
+        .result
+        .unwrap();
+    let registered_path = dunce::simplified(&installed.prefix.join("rocks/bin"))
+        .to_string_lossy()
+        .into_owned();
+    let path: String = registry.open().get_value("PATH").unwrap();
+    assert!(path.contains(&registered_path), "{path}");
+    assert!(installed.prefix.join("rocks").is_dir());
+    assert!(!installed.prefix.join("rocks/bin").exists());
+    runner
+        .uninstall(&root, "luarocks", false, &CancellationToken::new())
+        .await
+        .unwrap();
+}
+
 /// Install common native integrations before post-install and expand notes in the same retained scope.
 #[cfg(windows)]
 #[tokio::test]

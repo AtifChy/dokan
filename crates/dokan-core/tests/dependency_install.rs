@@ -825,6 +825,7 @@ async fn dependency_hooks_use_owned_commands_and_environment_and_cannot_change_e
             &fixture.bodies.lock().unwrap()["/worker.exe"],
         ));
         fixture.edit("main", "dependency", "hash", json!(body_hash));
+        fixture.edit("main", "dependency", "version", json!("5.5.0"));
         fixture.edit(
             "main",
             "dependency",
@@ -849,6 +850,12 @@ async fn dependency_hooks_use_owned_commands_and_environment_and_cannot_change_e
         );
         fixture.write("main", "app", json!("dependency"));
         fixture.edit("main", "app", "pre_install", json!([
+            "$version = Select-CurrentVersion -AppName 'dependency' -Global:$false",
+            "if ($version -ne '5.5.0') { throw \"wrong dependency version: $version\" }",
+            "$lua = versiondir 'dependency' 'current' $global",
+            "if (-not (Test-Path -LiteralPath $lua)) { throw 'dependency version directory missing' }",
+            "$luaVersion = $version -replace '^(\\d.\\d).*', '$1'",
+            "Set-Content -LiteralPath (Join-Path $dir 'lua-rocks-config.lua') -Value \"version=$version`nshort=$luaVersion`npath=$lua\"",
             "$env:DOKAN_DEPENDENCY_RESULT = Join-Path $dir 'seen.txt'",
             "& dependency-command --exact dependency_command_fixture --nocapture",
             "if ($LASTEXITCODE -ne 0) { throw 'dependency command failed' }",
@@ -904,6 +911,25 @@ async fn dependency_hooks_use_owned_commands_and_environment_and_cannot_change_e
             )
             .unwrap(),
             "committed"
+        );
+        let generated_config = fs::read_to_string(
+            fixture
+                .root
+                .find("app")
+                .unwrap()
+                .unwrap()
+                .prefix
+                .join("lua-rocks-config.lua"),
+        )
+        .unwrap();
+        assert!(
+            generated_config.contains("version=5.5.0"),
+            "{generated_config}"
+        );
+        assert!(generated_config.contains("short=5.5"), "{generated_config}");
+        assert!(
+            generated_config.contains(r"\apps\dependency\current"),
+            "{generated_config}"
         );
         assert!(fixture.root.find("mutating").unwrap().is_none());
         assert!(

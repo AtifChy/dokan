@@ -210,6 +210,20 @@ function shimdir($global) { "$(basedir $global)\shims" }
 function modulesdir($global) { "$(basedir $global)\modules" }
 function appdir($app, $global) { "$(appsdir $global)\$app" }
 function versiondir($app, $version, $global) { "$(appdir $app $global)\$version" }
+function Select-CurrentVersion {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true, Position = 0, ValueFromPipeline = $true)]
+        [Alias('App')]
+        [string] $AppName,
+        [Parameter(Position = 1)]
+        [switch] $Global
+    )
+    process {
+        $DokanPackageName = ($AppName -split '/|\\')[-1]
+        return $script:DokanInstalledVersions[$DokanPackageName]
+    }
+}
 function persistdir($app, $global) { "$(basedir $global)\persist\$app" }
 # Replace literal placeholders without evaluating manifest argument text.
 function substitute($entity, [Hashtable] $params, [Bool]$regexEscape = $false) {

@@ -102,8 +102,9 @@ impl Paths {
         parts: &[String],
         directory: bool,
         limits: &StagingLimits,
-    ) -> Result<(), StagingError> {
+    ) -> Result<bool, StagingError> {
         let mut spelling = String::new();
+        let mut duplicate_file = false;
         for (index, part) in parts.iter().enumerate() {
             if index > 0 {
                 spelling.push('/')
@@ -121,8 +122,11 @@ impl Paths {
                     .flatten()
             });
             if let Some((previous, previous_dir)) = existing {
-                if previous != &spelling || !previous_dir || !is_dir {
+                if previous != &spelling || *previous_dir != is_dir {
                     return Err(StagingError::Collision { name: spelling });
+                }
+                if index + 1 == parts.len() && !is_dir {
+                    duplicate_file = true;
                 }
             } else {
                 if self.nodes.len() >= limits.max_output_nodes {
@@ -134,7 +138,7 @@ impl Paths {
                 self.nodes.insert(key, (spelling.clone(), is_dir));
             }
         }
-        Ok(())
+        Ok(duplicate_file)
     }
 
     pub fn directory_count(&self) -> usize {
