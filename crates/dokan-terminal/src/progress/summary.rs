@@ -158,23 +158,10 @@ impl Outcome<'_> {
             } else {
                 message
             };
-            if available == 0
-                && unknown == 0
-                && failed == 0
-                && buckets_failed == 0
-                && buckets_outdated > 0
-            {
-                return format!(
-                    "{} in {:.1}s",
-                    palette.wrap(style, &message),
-                    elapsed.as_secs_f64()
-                );
-            }
             return format!(
-                "{} {} ({})",
-                palette.wrap(style.clone(), "●"),
+                "{} {}",
                 palette.wrap(style, &message),
-                palette.dim(&format!("{:.1}s", elapsed.as_secs_f64()))
+                palette.dim(&format!("in {:.1}s", elapsed.as_secs_f64()))
             );
         }
         if let Self::Update {
@@ -545,6 +532,26 @@ mod tests {
             ),
             (
                 Outcome::CheckUpdates {
+                    available: 1,
+                    unknown: 0,
+                    failed: 0,
+                    buckets_failed: 0,
+                    buckets_outdated: 0,
+                },
+                "Found 1 available update in 2.4s",
+            ),
+            (
+                Outcome::CheckUpdates {
+                    available: 2,
+                    unknown: 0,
+                    failed: 0,
+                    buckets_failed: 0,
+                    buckets_outdated: 0,
+                },
+                "Found 2 available updates in 2.4s",
+            ),
+            (
+                Outcome::CheckUpdates {
                     available: 0,
                     unknown: 0,
                     failed: 0,
@@ -681,6 +688,19 @@ mod tests {
             "{check:?}"
         );
         assert!(check.contains("\x1b[2min 2.4s\x1b[0m"), "{check:?}");
+        let available = Outcome::CheckUpdates {
+            available: 1,
+            unknown: 0,
+            failed: 0,
+            buckets_failed: 0,
+            buckets_outdated: 0,
+        }
+        .line(palette, Duration::from_millis(2400));
+        assert!(
+            available.contains("\x1b[32mFound 1 available update\x1b[0m"),
+            "{available:?}"
+        );
+        assert!(available.contains("\x1b[2min 2.4s\x1b[0m"), "{available:?}");
         let partial = Outcome::Batch {
             action: BatchAction::Install,
             succeeded: 1,
