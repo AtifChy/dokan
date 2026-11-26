@@ -34,8 +34,8 @@ const MAX_DATABASE_BYTES: u64 = 512 * 1024 * 1024;
 const MAX_ROW_BYTES: usize = 2 * 1024 * 1024;
 const MAX_CACHE_ROWS: usize = 50_000;
 const MAX_CATALOG_BYTES: usize = 128 * 1024 * 1024;
-// Version 2 stores exactly one metadata result per row, replacing two Options.
-const INDEX_SCHEMA: u32 = 2;
+// Version 3 also records whether the indexed revision contains invalid manifests.
+const INDEX_SCHEMA: u32 = 3;
 
 #[derive(Debug, Default, Clone, Copy)]
 pub struct CatalogCacheStats {
@@ -146,6 +146,7 @@ struct IndexState {
     inventory: String,
     revision: Option<String>,
     count: usize,
+    errors: usize,
 }
 #[derive(Serialize, Deserialize)]
 struct Row {
@@ -257,6 +258,7 @@ impl<'a> Snapshot<'a> {
             inventory: self.inventory.clone(),
             revision: self.revision.clone(),
             count: self.files.len(),
+            errors: 0,
         })
     }
     fn current(&self, state: &IndexState) -> bool {
@@ -549,6 +551,7 @@ fn rebuild(
         matches: Vec::new(),
         errors: Vec::new(),
     };
+    let mut error_count = 0;
     let mut replacements = Vec::new();
     for (path, file) in &snapshot.files {
         let reusable = previous_rows.get(path).is_some_and(|row| {
@@ -572,13 +575,14 @@ fn rebuild(
             stats.parsed += 1;
             row
         };
-        if regex.is_none()
-            && let Err(message) = &row.metadata
-        {
-            report.errors.push(Error::CachedSearchDiagnostic {
-                package: file.location.id.to_string(),
-                message: message.clone(),
-            });
+        if let Err(message) = &row.metadata {
+            error_count += 1;
+            if regex.is_none() {
+                report.errors.push(Error::CachedSearchDiagnostic {
+                    package: file.location.id.to_string(),
+                    message: message.clone(),
+                });
+            }
         }
     }
     let transaction = database.begin_write().map_err(db)?;
@@ -607,7 +611,9 @@ fn rebuild(
                 return Err(SearchCacheError::Limit("encoded catalog bytes"));
             }
         }
-        let state = postcard::to_allocvec(&snapshot.state()?)?;
+        let mut state = snapshot.state()?;
+        state.errors = error_count;
+        let state = postcard::to_allocvec(&state)?;
         transaction
             .open_table(STATE)
             .map_err(db)?
@@ -687,6 +693,46 @@ fn cached(
         });
     }
     result
+}
+
+/// Reuse a validated managed index without walking manifests after a clean Git refresh.
+fn indexed_revision(store: &BucketStore, record: &BucketRecord) -> Option<CatalogCacheStats> {
+    let BucketSource::Git { .. } = &record.source else {
+        return None;
+    };
+    if !crate::package::valid_component(&record.name) {
+        return None;
+    }
+    let revision = record.revision.as_deref()?;
+    let source_directory = store.path(record).canonicalize().ok()?;
+    let indexed_directory = source_directory.to_str()?;
+    let cache_directory = directory(store, false).ok()?;
+    let path = cache_directory.join(format!("{}.{}", record.name, DATABASE_EXTENSION));
+    if !database_file(&path).ok()? {
+        return None;
+    }
+    let _lease = lease(
+        &cache_directory.join(format!("{}.{}", record.name, LOCK_EXTENSION)),
+        false,
+    )
+    .ok()?;
+    let database = builder().open_read_only(&path).ok()?;
+    let transaction = database.begin_read().ok()?;
+    let state = state(&transaction).ok()??;
+    transaction.open_table(ROWS).ok()?;
+    if state.schema != INDEX_SCHEMA
+        || state.directory != indexed_directory
+        || state.revision.as_deref() != Some(revision)
+        || state.errors != 0
+        || state.count > MAX_CACHE_ROWS
+    {
+        return None;
+    }
+    Some(CatalogCacheStats {
+        reused: state.count,
+        hits: 1,
+        ..Default::default()
+    })
 }
 
 fn run(
@@ -840,6 +886,32 @@ impl BucketStore {
             notices: result.notices,
             errors: result.report.errors,
         })
+    }
+
+    /// Reuse a clean managed Git index when its revision matches a successful update.
+    pub fn maintain_search_cache_after_update(
+        &self,
+        record: &BucketRecord,
+        limits: CatalogLimits,
+    ) -> Result<SearchCacheMaintenance, BucketError> {
+        self.maintain_search_cache_after_update_observed(record, limits, None)
+    }
+
+    /// Observe real reconciliation work while keeping unchanged Git index hits silent.
+    pub fn maintain_search_cache_after_update_observed(
+        &self,
+        record: &BucketRecord,
+        limits: CatalogLimits,
+        notify: Option<SearchCacheObserver>,
+    ) -> Result<SearchCacheMaintenance, BucketError> {
+        if let Some(stats) = indexed_revision(self, record) {
+            return Ok(SearchCacheMaintenance {
+                stats,
+                notices: Vec::new(),
+                errors: Vec::new(),
+            });
+        }
+        self.maintain_search_cache_observed(&record.name, limits, notify)
     }
 
     /// Unregistering a bucket excludes it immediately. Cleanup only touches its

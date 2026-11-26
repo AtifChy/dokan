@@ -227,7 +227,7 @@ fn outdated_schema_rebuilds_without_decoding_old_row_layout() {
     let (store, _) = local(fixture.path());
     store.search_cached(None, CatalogLimits::default()).unwrap();
     let mut state: State = postcard::from_bytes(&indexed_state(&store)).unwrap();
-    assert_eq!(state.schema, 2);
+    assert_eq!(state.schema, 3);
     state.schema = 1;
     {
         let database = redb::Database::open(cache(&store)).unwrap();
@@ -374,6 +374,53 @@ fn git(parent: &Path) -> (BucketStore, Repository, PathBuf) {
         )
         .unwrap();
     (store, repo, source)
+}
+
+#[test]
+fn successful_git_refresh_reuses_only_a_clean_error_free_revision_index() {
+    let fixture = tempfile::tempdir().unwrap();
+    let (store, repository, source) = git(fixture.path());
+    let initial = store
+        .maintain_search_cache("main", CatalogLimits::default())
+        .unwrap();
+    assert_eq!(initial.stats.parsed, 3);
+
+    let unchanged = store.update("main").unwrap();
+    let warm = store
+        .maintain_search_cache_after_update(&unchanged, CatalogLimits::default())
+        .unwrap();
+    assert_eq!(warm.stats.hits, 1);
+    assert_eq!(warm.stats.reused, 3);
+    assert_eq!(warm.stats.parsed, 0);
+
+    fs::write(cache(&store), b"corrupt cache").unwrap();
+    let repaired = store
+        .maintain_search_cache_after_update(&unchanged, CatalogLimits::default())
+        .unwrap();
+    assert_eq!(repaired.stats.rebuilds, 1);
+
+    write(&source.join("bucket/a.json"), r#"{"version":"2"}"#);
+    commit(&repository);
+    let changed = store.update("main").unwrap();
+    let reconciled = store
+        .maintain_search_cache_after_update(&changed, CatalogLimits::default())
+        .unwrap();
+    assert_eq!(reconciled.stats.parsed, 1);
+    assert_eq!(reconciled.stats.reused, 2);
+
+    write(&source.join("bucket/b.json"), "invalid JSON");
+    commit(&repository);
+    let malformed = store.update("main").unwrap();
+    let indexed_search = store.search_cached(None, CatalogLimits::default()).unwrap();
+    assert_eq!(indexed_search.report.errors.len(), 1);
+    let with_diagnostic = store
+        .maintain_search_cache_after_update(&malformed, CatalogLimits::default())
+        .unwrap();
+    assert_eq!(with_diagnostic.errors.len(), 1);
+    let repeat = store
+        .maintain_search_cache_after_update(&malformed, CatalogLimits::default())
+        .unwrap();
+    assert_eq!(repeat.errors.len(), 1);
 }
 
 #[test]

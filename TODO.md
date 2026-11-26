@@ -175,7 +175,7 @@ work. it is not implied by the parsing checkboxes above.
 - [x] Bound source reads across indexing/fallback. keep database, row and aggregate byte limits distinct.
 - [x] Test cold/warm parity, locked-source hits, outdated-schema rebuilds, changed/deleted/renamed paths, corruption, limits and junctions.
 - [x] Wire cached CLI search and refresh/cleanup of derived metadata after bucket changes.
-- [x] Share source sync and index maintenance across all update forms, including local indexes. Observe actual cache work, expose a conditional indexing phase and verify immediate warm caches after changed-source publication.
+- [x] Share source sync and index maintenance across all update forms. Reuse a clean, error-free managed Git index when its revision is unchanged; reconcile changed, missing, malformed and local indexes normally. Observe actual cache work and expose a conditional indexing phase.
 - [x] Restore persistent cached search after the direct-scan experiment, preserving CLI styling. Add inventory/index timings and an opt-in release comparison.
 - [ ] Add cache disk quota/age policy and corrupt-database quarantine cleanup.
 

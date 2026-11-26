@@ -296,7 +296,7 @@ recipes or runs hooks. Malformed JSON/read failures remain diagnostics alongside
 valid results. Flat manifests win over nested names. nested ambiguity is an error.
 
 `BucketStore::search_cached` uses redb (`std`) and postcard (`alloc`) for derived
-per-bucket metadata under `cache/search/<bucket>.redb`. Warm calls enumerate file
+per-bucket metadata under `cache/search/<bucket>.redb`. Warm searches enumerate file
 metadata but never open recipe files. Git tree diffs and size/modified/created
 stamps select changed rows to parse. rows and indexed revision commit together.
 `refresh_search_cache` explicitly reconciles one bucket, independently of other
@@ -305,13 +305,18 @@ Core bucket add/update do not implicitly index. The CLI calls those cache APIs
 explicitly after source changes.
 Bare update, package updates and bucket update share one CLI source-refresh
 routine. After bounded Git synchronization it reconciles available indexes in
-registration order, including local registrations on all-source updates. The
-optional core `SearchCacheObserver` reports actual reconciliation and its result,
-while warm cache hits emit no events. Cache failures remain qualified warnings.
+registration order, including local registrations on all-source updates. A clean,
+successfully refreshed managed bucket whose indexed revision is unchanged skips
+manifest inventory and row validation. Missing, changed, malformed and local
+indexes retain ordinary reconciliation and diagnostics. The optional core
+`SearchCacheObserver` reports actual reconciliation and its result, while revision
+hits emit no events. Cache failures remain qualified warnings.
 
 Index maintenance uses `maintain_search_cache` and its observed variant to return
-statistics, notices and diagnostics without constructing search matches. Existing
-refresh APIs retain their search-report behavior for core callers.
+statistics, notices and diagnostics without constructing search matches. The
+after-update variants accept a successful Git refresh record and can reuse its
+unchanged, error-free index without an inventory walk. Existing refresh APIs retain
+their search-report behavior for core callers.
 
 
 Corrupt caches rebuild. unavailable/busy caches warn through returned notices and
@@ -319,8 +324,8 @@ fall back to fresh metadata scans. Source I/O failures abort publication, and a
 source change during indexing preserves the committed cache. The file-stamp
 policy detects ordinary edits, not deliberate edits preserving size/timestamps.
 Future installation must reread/validate source. One bounded reader accounts for
-actual source bytes across indexing and fallback. Cache schema 2 rebuilds older
-rows. its version is independent of manifest-info and artifact-plan report schemas.
+actual source bytes across indexing and fallback. Cache schema 3 rebuilds older
+rows. Its version is independent of manifest-info and artifact-plan report schemas.
 redb has an 8 MiB page-cache budget per opened bucket, plus inventory/decoded
 allocations. no total heap cap or performance claim is implied. Cache disk quota,
 quarantine cleanup and immutable source generations remain pending.

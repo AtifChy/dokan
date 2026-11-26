@@ -51,8 +51,10 @@ default remains unmeasured.
 Core metadata search now supports modern/legacy/nested
 layouts and a rebuildable redb/postcard cache. A shared reader bounds actual
 source reads across indexing/fallback, while Git diffs and file stamps select
-changed rows. Metadata and revision publish in one transaction. incompatible
-schema-1 caches rebuild as schema 2. Search does not validate installation recipes.
+changed rows. Metadata and revision publish in one transaction. Incompatible
+indexes rebuild as schema 3. After a successful clean managed refresh, unchanged
+error-free Git revisions skip index inventory and row validation. Search does not
+validate installation recipes.
 CLI bucket/search/info/cat wiring and root precedence are implemented and tested.
 Apply future CLI additions directly with their relevant core integrations. Unpublished bucket
 clones and registry temporary files now use `temp/buckets`, with cooperative

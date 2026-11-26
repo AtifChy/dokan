@@ -113,14 +113,20 @@ finish before returning. Checkout errors or abrupt exit can leave partial change
 and dirty state, which is reported without automatic reset.
 One CLI source-refresh routine uses four workers for bare/package update and bucket
 update, then reconciles available indexes sequentially, including local indexes in
-all-source selections. Optional typed cache observations bracket actual reconciliation
-and distinguish its publication result from fallback scans. Warm checks are silent,
+all-source selections. A successful clean Git refresh can reuse an error-free index
+at the same revision without walking manifest inventory or cache rows. Missing,
+changed, malformed and local indexes use ordinary reconciliation. Optional typed
+cache observations bracket actual reconciliation and distinguish its publication
+result from fallback scans. Warm checks are silent,
 so the separate indexing phase appears only for real work. Failed Git sources retain their ordered unavailable
 entries for package resolution. Waiting index rows do not tick. Core concurrency
 is caller-selected and independent of per-bucket budgets, with no performance
 claim. Transfer and fetched-tree metadata budgets remain enforced. Refresh relies
 on Git for content integrity, without whole-workspace content verification.
 Workspace budgets remain relevant to add/remove transactions and recovery.
+The separate bucket-status API serializes fetch-only remote checks under the
+bucket lease, reports whether upstream has commits beyond HEAD, and leaves the
+checkout, registry revision and search index unchanged.
 Unpublished clone and registry temporary files live under `temp/buckets` on the
 same filesystem as their destinations. Bucket add accepts an explicit cancellation
 token. The CLI registers Ctrl+C before starting the blocking worker and awaits
@@ -533,9 +539,10 @@ fields do not hide metadata. One reader enforces actual read bytes across all
 selected buckets, incremental indexing and uncached fallback.
 
 Per-bucket databases live in `cache/search/<name>.redb`. State records include source
-directory, inventory fingerprint, actual Git revision and schema. Schema 2 rows
-hold exactly one `Result<Fields, String>` instead of independent optional metadata
-and diagnostic fields. schema 1 is rebuilt before old rows are decoded. Queries
+directory, inventory fingerprint, actual Git revision and schema. Schema 3 state
+also records whether indexed manifests had diagnostics; older indexes rebuild.
+Rows hold exactly one `Result<Fields, String>` instead of independent optional metadata
+and diagnostic fields. Queries
 and updates share row decoding/size guards. Git diffs force changed paths to be
 reparsed even if stamps match. ordinary local edits use size/mtime/creation time.
 Timestamp-preserving edits are not cryptographically detected. Mutable sources

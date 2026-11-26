@@ -164,19 +164,27 @@ pub(super) fn refresh(
         if cancel.is_cancelled() {
             break;
         }
-        outcome.index = Some(
-            store
-                .maintain_search_cache_observed(
-                    &outcome.name,
-                    CatalogLimits::default(),
-                    Some(observer.clone()),
-                )
-                .map(|cached| IndexReport {
-                    stats: cached.stats,
-                    notices: cached.notices,
-                    errors: cached.errors,
-                }),
-        );
+        let Ok(record) = &outcome.result else {
+            continue;
+        };
+        let maintenance = if matches!(record.source, BucketSource::Git { .. }) {
+            store.maintain_search_cache_after_update_observed(
+                record,
+                CatalogLimits::default(),
+                Some(observer.clone()),
+            )
+        } else {
+            store.maintain_search_cache_observed(
+                &outcome.name,
+                CatalogLimits::default(),
+                Some(observer.clone()),
+            )
+        };
+        outcome.index = Some(maintenance.map(|cached| IndexReport {
+            stats: cached.stats,
+            notices: cached.notices,
+            errors: cached.errors,
+        }));
         if let Some(Ok(index)) = &outcome.index {
             tracing::debug!(bucket = %outcome.name, parsed = index.stats.parsed, reused = index.stats.reused, "Source index checked");
         }
