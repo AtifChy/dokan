@@ -523,13 +523,17 @@ impl Progress {
             self.message(&format!("    {mark} {line}"));
             for (text, truncated) in hook.output {
                 for line in text.split('\n') {
-                    self.message(&format!(
-                        "        │ {}",
-                        sanitize(line.trim_end_matches('\r'))
-                    ));
+                    let marker = self.inner.palette.dim("│");
+                    let text = self
+                        .inner
+                        .palette
+                        .dim(&sanitize(line.trim_end_matches('\r')));
+                    self.message(&format!("    {marker} {text}"));
                 }
                 if truncated {
-                    self.message("        │ warning: hook output was truncated");
+                    let marker = self.inner.palette.dim("│");
+                    let warning = self.inner.palette.dim("warning: hook output was truncated");
+                    self.message(&format!("    {marker} {warning}"));
                 }
             }
         }

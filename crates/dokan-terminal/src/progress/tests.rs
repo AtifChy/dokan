@@ -1152,7 +1152,7 @@ fn failed_install_hook_is_reported_under_its_package() {
     assert!(package < hook, "{text}");
     assert!(hook < output, "{text}");
     assert!(text.contains("    ✘ pre-install"), "{text}");
-    assert!(text.contains("        │ hook text"), "{text}");
+    assert!(text.contains("    │ hook text"), "{text}");
 }
 
 /// Hook results reuse package detail columns and success marks.
