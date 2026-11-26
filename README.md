@@ -192,8 +192,9 @@ preserve that timestamp. In `bucket list`, it uses the committer time of the
 recorded Git revision, so an unchanged refresh retains the same date. Local
 buckets and older records without a timestamp show `-`. The CLI displays dates
 in the system time zone as `YYYY-MM-DD HH:MM`. Installed rows contain name,
-version, source and updated date. Bucket
-rows contain name, source, revision and updated date.
+version, source and updated date. Bucket rows contain name, source, discovered
+manifest count and updated date. Counts follow catalog discovery rules, include
+files with invalid JSON, and do not parse manifest contents.
 
 `list`, `bucket list` and `bucket known` render rounded tables with colored
 headers on terminal stdout. Redirected stdout uses uncolored ASCII borders and

@@ -3,7 +3,9 @@ use std::{
     path::PathBuf,
 };
 
-use dokan_core::{BucketRecord, BucketSource, BucketStore, CancellationToken, KNOWN_BUCKETS};
+use dokan_core::{
+    BucketRecord, BucketSource, BucketStore, CancellationToken, CatalogLimits, KNOWN_BUCKETS,
+};
 
 use crate::{
     cli::{BucketAction, BucketArgs},
@@ -117,17 +119,26 @@ pub(crate) fn bucket(
                     "No buckets registered. Add one with 'dokan bucket add main'."
                 )?;
             } else {
+                let manifest_counts: std::collections::HashMap<_, _> = store
+                    .repository()?
+                    .manifest_counts(CatalogLimits::default())?
+                    .into_iter()
+                    .collect();
                 let output = table::stdout_output();
-                let headers = ["Name", "Source", "Revision", "Updated"];
+                let headers = ["Name", "Source", "Manifests", "Updated"];
                 let rows = records.into_iter().map(|record| {
                     let source = match record.source {
                         BucketSource::Git { repository } => repository,
                         BucketSource::Local { path } => path,
                     };
+                    let manifests = manifest_counts
+                        .get(&record.name.to_ascii_lowercase())
+                        .copied()
+                        .unwrap_or_default();
                     [
                         record.name,
                         dunce::simplified(&source).display().to_string(),
-                        record.revision.as_deref().unwrap_or("local").to_string(),
+                        manifests.to_string(),
                         table::updated_stamp(record.updated_at),
                     ]
                 });

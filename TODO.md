@@ -53,7 +53,7 @@ installation behavior. Keep this file as the single completion checklist.
 - [x] Show phase-specific bucket-sync gauges on each existing parallel refresh row, retaining spinners for unknown totals and preserving compact layouts and final discovery history.
 - [x] Commit each refresh row as its bucket finishes, in completion order, with that bucket's own time and its `error: name: reason` line directly beneath a failed row.
 - [x] Stop update, bucket update, install and uninstall after Ctrl+C. Acknowledge update cancellation immediately, mark active bucket rows as cancelling, distinguish stopped rows from failures, omit cancellation summaries, preserve completed results, and exit nonzero without starting later phases.
-- [x] Render list, bucket list and known buckets with rounded terminal tables and uncolored ASCII tables with headers when redirected. Preserve natural redirected widths, Unicode values and empty-result behavior.
+- [x] Render list, bucket list and known buckets with rounded terminal tables and uncolored ASCII tables with headers when redirected. Show discovered manifest counts for buckets; preserve natural redirected widths, Unicode values and empty-result behavior.
 - [x] Ignore build output and scratch/staging files.
 - [x] Initial Conventional Commit.
 - [x] Remove unused CLI error variants and pass workspace-wide strict Clippy.

@@ -194,19 +194,11 @@ fn native_bucket_to_search_info_cat_refresh_and_remove_workflow() {
     .to_string();
     let rows = table_rows(&listing);
     assert_eq!(rows.len(), 2);
-    assert_eq!(rows[0], ["Name", "Source", "Revision", "Updated"]);
+    assert_eq!(rows[0], ["Name", "Source", "Manifests", "Updated"]);
     assert_eq!(rows[1].len(), 4);
     assert_eq!(rows[1][0], "main");
     assert_eq!(rows[1][3], stamp);
-    assert_eq!(
-        rows[1][2],
-        repo.head()
-            .unwrap()
-            .peel_to_commit()
-            .unwrap()
-            .id()
-            .to_string()
-    );
+    assert_eq!(rows[1][2], "1");
     assert!(root.join("cache/search/main.redb").is_file());
     let result: Value =
         serde_json::from_str(&success(cli(&root, &["search", "^rg$", "--json"]))).unwrap();
@@ -286,6 +278,33 @@ fn native_bucket_to_search_info_cat_refresh_and_remove_workflow() {
     assert!(!root.join("buckets/main").exists());
     assert!(!root.join("cache/search/main.redb").exists());
     assert!(!cli(&root, &["info", "ripgrep"]).status.success());
+}
+
+#[test]
+fn bucket_list_counts_manifest_files_without_parsing_them() {
+    let fixture = TempDir::new().unwrap();
+    let root = fixture.path().join("dokan root");
+    let source = fixture.path().join("local bucket");
+    fs::create_dir_all(&source).unwrap();
+    fs::write(source.join("valid.json"), br#"{"version":"1"}"#).unwrap();
+    fs::write(source.join("invalid.json"), "not JSON").unwrap();
+    fs::write(source.join("notes.txt"), "not a manifest").unwrap();
+    success(run(
+        &root,
+        &[
+            OsStr::new("bucket"),
+            OsStr::new("add"),
+            OsStr::new("local"),
+            source.as_os_str(),
+            OsStr::new("--local"),
+        ],
+    ));
+
+    let listing = success(cli(&root, &["bucket", "list"]));
+    let rows = table_rows(&listing);
+    assert_eq!(rows[0], ["Name", "Source", "Manifests", "Updated"]);
+    assert_eq!(rows[1][0], "local");
+    assert_eq!(rows[1][2], "2");
 }
 
 #[test]
@@ -420,7 +439,7 @@ fn external_local_buckets_errors_and_root_precedence_are_observable() {
     let rows = table_rows(&listing);
     assert_eq!(rows.len(), 2);
     assert_eq!(rows[1].len(), 4);
-    assert_eq!(&rows[1][2..], ["local", "-"]);
+    assert_eq!(&rows[1][2..], ["1", "-"]);
     let env_output = Command::new(env!("CARGO_BIN_EXE_dokan"))
         .env("DOKAN_ROOT", &root)
         .args(["info", "local/good"])

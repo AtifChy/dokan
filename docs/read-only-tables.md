@@ -4,9 +4,11 @@ This is the original implementation guide for `list`, `bucket list` and `bucket 
 prepared against commit `464da79`. The active CLI now uses rounded tables with
 green headers on terminals and uncolored ASCII tables with headers when redirected. Its `list`
 columns are Name, Version, Source and Updated. Its `bucket list` columns are
-Name, Source, Revision and Updated. Both format stored UTC timestamps in the
-system time zone, using `-` for unknown dates. See [README.md](../README.md)
-for timestamp semantics. The steps and examples below describe the earlier design.
+Name, Source, Manifests and Updated. The manifest count follows catalog discovery
+rules and does not parse manifest contents. Both tables format stored UTC
+timestamps in the system time zone, using `-` for unknown dates. See
+[README.md](../README.md) for timestamp semantics. The steps and examples below
+describe the earlier design.
 The original implementation and tests were validated in an ignored reference
 checkout under `work/read-only-tables/reference`. The historical steps below
 cover that table renderer, before the timestamp metadata was added to the core.

@@ -241,6 +241,18 @@ pub(crate) fn bucket_catalog(
 }
 
 impl LocalRepository {
+    /// Count discovered manifests per bucket without opening or parsing their contents.
+    pub fn manifest_counts(&self, limits: CatalogLimits) -> Result<Vec<(String, usize)>, Error> {
+        let mut budget = Budget::default();
+        self.buckets
+            .iter()
+            .map(|bucket| {
+                let count = scan(bucket, limits, &mut budget, false)?.len();
+                Ok((bucket.name.clone(), count))
+            })
+            .collect()
+    }
+
     /// Case-insensitive Rust regex over qualified names and binary
     /// basenames/aliases in generic and architecture-specific fields. No network,
     /// process execution, full manifest loading or installation validation.
