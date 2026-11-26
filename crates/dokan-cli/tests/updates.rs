@@ -190,8 +190,36 @@ async fn active_cli_refreshes_then_updates_named_all_and_wildcard_with_truthful_
     ));
     assert_eq!(text, "Updated 4 packages\n");
     assert_eq!(count.load(Ordering::SeqCst), before + 4);
-    fs::write(root.join("buckets/main/dirty"), b"keep local edit").unwrap();
+
+    // Keep the origin path valid while making the repository unreachable to Git.
+    drop(repo);
+    let parked = fixture.path().join("parked");
+    fs::rename(&managed, &parked).unwrap();
+    fs::create_dir(&managed).unwrap();
+    let output = cli(&root, &["update".as_ref()]);
+    assert!(!output.status.success());
+    let text = String::from_utf8(output.stdout).unwrap();
+    let errors = String::from_utf8(output.stderr).unwrap();
+    let incomplete = "Update check incomplete (1 bucket failed, 3 apps skipped)";
+    assert_eq!(text.trim_end(), incomplete);
+    assert_eq!(errors.matches("error: main:").count(), 1, "{errors}");
+    assert!(errors.contains("Git fetch failed"), "{errors}");
+    assert!(!errors.contains("unavailable after refresh"), "{errors}");
+
     recipe(&local, "good", "2", &url, json!(null));
+    let output = cli(&root, &["update".as_ref(), "--quiet".as_ref()]);
+    assert!(!output.status.success());
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        text.contains("good") && text.contains("Update available"),
+        "{text}"
+    );
+    assert!(text.trim_end().ends_with(incomplete), "{text}");
+    assert_eq!(count.load(Ordering::SeqCst), before + 4);
+    fs::remove_dir(&managed).unwrap();
+    fs::rename(&parked, &managed).unwrap();
+
+    fs::write(root.join("buckets/main/dirty"), b"keep local edit").unwrap();
     let output = cli(&root, &["update".as_ref(), "--all".as_ref()]);
     assert!(!output.status.success());
     let text = String::from_utf8(output.stdout).unwrap();

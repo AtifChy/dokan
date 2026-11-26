@@ -129,7 +129,7 @@ pub(super) fn refresh(
             repository.add_unavailable_bucket(&outcome.name)?;
         }
         if late_failure && let Err(error) = &outcome.result {
-            progress.error(&format!("error: {}: {error}", outcome.name));
+            progress.error(&sync_error(&outcome.name, error));
         }
     }
     // Cancellation stops the run before any search index work starts.
@@ -229,12 +229,31 @@ fn sync_observer(progress: &Progress) -> Option<BucketBatchObserver> {
                 // Only started operations receive a cancellation record.
                 Err(BucketError::Cancelled) => progress.live_cancelled(index),
                 Err(error) => {
-                    let detail = format!("error: {name}: {error}");
+                    let detail = sync_error(name, error);
                     progress.live_finish(index, name, Err(Some(&detail)));
                 }
             },
         }) as BucketBatchObserver
     })
+}
+
+/// Give recognized resolver failures a short reason while retaining other Git diagnostics.
+pub(super) fn sync_error(name: &str, error: &BucketError) -> String {
+    if let BucketError::Git {
+        operation: "fetch",
+        source,
+        ..
+    } = error
+    {
+        // git2 exposes libgit2's resolver messages without a separate DNS error code.
+        let message = source.message().trim_end();
+        if message.starts_with("failed to resolve address for ")
+            || message == "failed to send request: The server name or address could not be resolved"
+        {
+            return format!("error: {name}: could not resolve the remote host");
+        }
+    }
+    format!("error: {name}: {error}")
 }
 
 /// Show a gauge only when Git has supplied a total for this phase.
@@ -247,5 +266,41 @@ fn sync_count(progress: &Progress, id: usize, phase: &str, current: usize, total
         );
     } else {
         progress.live_update(id, &format!("{phase} {current}"), None);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// WinHTTP and socket DNS failures get the same reason without masking other failures.
+    #[test]
+    fn sync_error_distinguishes_dns_from_other_fetch_errors() {
+        for (class, message) in [
+            (
+                git2::ErrorClass::Os,
+                "failed to send request: The server name or address could not be resolved\r\n",
+            ),
+            (
+                git2::ErrorClass::Net,
+                "failed to resolve address for example.invalid: Name or service not known",
+            ),
+        ] {
+            let error = BucketError::Git {
+                bucket: "main".into(),
+                operation: "fetch",
+                source: git2::Error::new(git2::ErrorCode::GenericError, class, message),
+            };
+            assert_eq!(
+                sync_error("main", &error),
+                "error: main: could not resolve the remote host"
+            );
+        }
+        let error = BucketError::Git {
+            bucket: "main".into(),
+            operation: "fetch",
+            source: git2::Error::from_str("failed to send request: The operation timed out"),
+        };
+        assert!(sync_error("main", &error).contains("The operation timed out"));
     }
 }

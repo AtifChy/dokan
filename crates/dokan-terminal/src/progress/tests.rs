@@ -170,10 +170,13 @@ fn multiple_live_failures_survive_later_phases() {
         progress.live_finish(index, name, Err(Some(reason)));
     }
     progress.heading("Checking for updates");
-    session.finish_with(Outcome::Batch {
-        action: BatchAction::UpdateBuckets,
-        succeeded: 0,
-        failed: 2,
+    session.finish_with(Outcome::CheckUpdates {
+        available: 0,
+        unknown: 0,
+        failed: 0,
+        skipped: 5,
+        buckets_failed: 2,
+        buckets_outdated: 0,
     });
 
     let text = term.contents();
@@ -182,8 +185,9 @@ fn multiple_live_failures_survive_later_phases() {
         "error: main: local changes",
         "✘ extras",
         "error: extras: fetch failed",
+        "Update check incomplete (2 buckets failed, 5 apps skipped)",
     ] {
-        assert!(text.contains(marker), "{text}");
+        assert_eq!(text.matches(marker).count(), 1, "{text}");
     }
 }
 

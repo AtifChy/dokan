@@ -278,6 +278,7 @@ work. it is not implied by the parsing checkboxes above.
 - [x] Test root-level apps/shims paths and preservation of occupied namespaces/sibling data.
 - [x] Implement named/all portable updates with structured per-request and unique package outcomes, 1,024-package/16,384-edge graph limits and shared transfer budgets.
 - [x] Make bare `update` refresh sources and list newer installed-package versions without executing package operations.
+- [x] Report each failed source once, skip its apps during bare `update`, and report an incomplete check while still listing updates from available sources.
 - [x] Compare supported opaque version spellings against pinned Scoop fixtures. Skip equivalent/older sources, force equal-version roots without downgrades, and always refetch nightly packages.
 - [x] Journal old/new lifecycle boundaries and ownership-checked native replacement, with pre-commit rollback, post-commit completion and no script replay.
 - [x] Retain one previous generation, temporarily copy old non-persistent files only for removal hooks, and separate retryable retirement intent from active replacement intent.

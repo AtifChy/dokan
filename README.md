@@ -601,7 +601,9 @@ closures. Local-directory registrations remain local. Failed registrations stay
 unavailable for that command, preventing stale lookups or fallback to another
 bucket. Unaffected closures continue, and any refresh or requested-closure failure
 produces a nonzero exit status. Bare `update` refreshes sources and lists newer
-versions of installed packages without installing them. Nightly packages are shown
+versions of installed packages without installing them. If a bucket refresh fails,
+the check skips apps from that bucket, lists updates it found from other sources,
+and exits nonzero with an incomplete-check summary. Nightly packages are shown
 with freshness unknown. Use `update --all` to apply available updates.
 
 `dokan status` checks installed app versions and whether managed buckets have

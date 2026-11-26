@@ -96,39 +96,36 @@ pub(crate) fn status(
         if !progress.enabled() {
             writeln!(io::stdout().lock(), "No apps installed")?;
         }
-        super::update::AvailableUpdateRows {
-            rows: Vec::new(),
-            unknown: Vec::new(),
-            failed: 0,
-        }
+        super::update::AvailableUpdateRows::default()
     };
     let failed = checked.failed;
-    let (available, unknown) = if has_apps {
+    let outcome = if has_apps {
         match super::update::write_available_report(
             checked,
             buckets_failed,
             buckets_outdated,
             progress,
         ) {
-            Ok(counts) => counts,
+            Ok(outcome) => outcome,
             Err(error) => {
                 session.finish_with(Outcome::Failed(BatchAction::UpdatePackages));
                 return Err(error);
             }
         }
     } else {
-        (0, 0)
+        Outcome::CheckUpdates {
+            available: 0,
+            unknown: 0,
+            failed: 0,
+            skipped: 0,
+            buckets_failed,
+            buckets_outdated,
+        }
     };
     let report = progress
         .take_output_error()
         .map_or(Ok(()), |error| Err(error.into()));
-    session.finish_with(Outcome::CheckUpdates {
-        available,
-        unknown,
-        failed,
-        buckets_failed,
-        buckets_outdated,
-    });
+    session.finish_with(outcome);
     let failures = failed + buckets_failed;
     super::complete(
         report,

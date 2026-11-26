@@ -11,7 +11,7 @@ use dokan_core::{
     UpdateRequest, VerificationPolicy, compare_versions,
 };
 
-use super::sources::SourceResult;
+use super::sources::{SourceResult, sync_error};
 use crate::{
     cli::UpdateArgs,
     error::CliError,
@@ -154,22 +154,8 @@ pub(crate) fn update(
     let output = (|| -> io::Result<()> {
         let mut stdout = io::stdout().lock();
         let mut stderr = io::stderr().lock();
-        for outcome in refreshes {
-            if progress.enabled() {
-                continue;
-            }
-            for notice in outcome.warnings() {
-                writeln!(stderr, "warning: {notice}")?;
-            }
-            // Cancellation is reported once for the whole run, not per bucket.
-            if let Err(error) = &outcome.result
-                && !matches!(error, dokan_core::BucketError::Cancelled)
-            {
-                writeln!(stderr, "error: {}: {error}", outcome.name)?;
-            }
-            if !outcome.managed {
-                continue;
-            }
+        if !progress.enabled() {
+            write_refresh_diagnostics(&refreshes, &mut stderr)?;
         }
         let Some(report) = report else {
             if !progress.enabled() && !cancelled {
@@ -321,81 +307,69 @@ fn check_available(path: Option<PathBuf>, progress: &Progress) -> Result<(), Cli
         .iter()
         .filter(|outcome| outcome.result.is_err())
         .count();
-    for outcome in &refreshed.results {
-        for notice in outcome.warnings() {
-            if progress.enabled() {
-                progress.warning(&notice);
-            } else {
-                writeln!(stderr, "warning: {notice}")?;
-            }
-        }
-        if let Err(error) = &outcome.result {
-            if progress.enabled() {
-                progress.error(&format!("error: {}: {error}", outcome.name));
-            } else {
-                writeln!(stderr, "error: {}: {error}", outcome.name)?;
-            }
-        }
+    if !progress.enabled() {
+        write_refresh_diagnostics(&refreshed.results, &mut stderr)?;
     }
 
-    progress.heading("Checking for updates");
-    let apps = root.join("apps");
-    if !apps.is_dir() {
+    let (outcome, failed) = if !root.join("apps").is_dir() {
         if !progress.enabled() {
             writeln!(io::stdout().lock(), "No apps installed")?;
         }
-        session.finish_with(crate::progress::Outcome::CheckUpdates {
-            available: 0,
-            unknown: 0,
-            failed: 0,
-            buckets_failed: bucket_failures,
-            buckets_outdated: 0,
-        });
-        return super::complete(
-            progress
-                .take_output_error()
-                .map_or(Ok(()), |error| Err(error.into())),
-            (bucket_failures > 0).then_some(CliError::Partial {
-                count: bucket_failures,
-            }),
-        );
-    }
-
-    let checked = match installed_updates(&root, &refreshed.repository, progress, &mut stderr) {
-        Ok(checked) => checked,
-        Err(error) => {
-            session.finish_with(crate::progress::Outcome::Failed(
-                BatchAction::UpdatePackages,
-            ));
-            return Err(error);
-        }
-    };
-    let failed = checked.failed;
-    let (available, unknown_count) =
-        match write_available_report(checked, bucket_failures, 0, progress) {
-            Ok(counts) => counts,
+        (
+            Outcome::CheckUpdates {
+                available: 0,
+                unknown: 0,
+                failed: 0,
+                skipped: 0,
+                buckets_failed: bucket_failures,
+                buckets_outdated: 0,
+            },
+            0,
+        )
+    } else {
+        progress.heading("Checking for updates");
+        let checked = installed_updates(&root, &refreshed.repository, progress, &mut stderr)
+            .and_then(|checked| {
+                let failed = checked.failed;
+                write_available_report(checked, bucket_failures, 0, progress)
+                    .map(|outcome| (outcome, failed))
+            });
+        match checked {
+            Ok(outcome) => outcome,
             Err(error) => {
-                session.finish_with(crate::progress::Outcome::Failed(
-                    BatchAction::UpdatePackages,
-                ));
+                session.finish_with(Outcome::Failed(BatchAction::UpdatePackages));
                 return Err(error);
             }
-        };
+        }
+    };
+    session.finish_with(outcome);
     let report = progress
         .take_output_error()
         .map_or(Ok(()), |error| Err(error.into()));
-    session.finish_with(crate::progress::Outcome::CheckUpdates {
-        available,
-        unknown: unknown_count,
-        failed,
-        buckets_failed: bucket_failures,
-        buckets_outdated: 0,
-    });
     let failures = failed + bucket_failures;
     super::complete(
         report,
         (failures > 0).then_some(CliError::Partial { count: failures }),
     )
+}
+
+/// Emit refresh diagnostics for output modes that do not observe live source events.
+fn write_refresh_diagnostics(
+    refreshes: &[SourceResult],
+    stderr: &mut impl Write,
+) -> io::Result<()> {
+    for outcome in refreshes {
+        for notice in outcome.warnings() {
+            writeln!(stderr, "warning: {notice}")?;
+        }
+        // Cancellation is reported once for the whole run.
+        if let Err(error) = &outcome.result
+            && !matches!(error, dokan_core::BucketError::Cancelled)
+        {
+            writeln!(stderr, "{}", sync_error(&outcome.name, error))?;
+        }
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -405,10 +379,12 @@ enum CandidateVersion {
     Unknown,
 }
 
+#[derive(Default)]
 pub(super) struct AvailableUpdateRows {
-    pub rows: Vec<[String; 5]>,
-    pub unknown: Vec<[String; 5]>,
+    rows: Vec<[String; 5]>,
+    unknown: Vec<[String; 5]>,
     pub failed: usize,
+    skipped: usize,
 }
 
 /// Render update rows shared by status checks and bare update.
@@ -417,33 +393,44 @@ pub(super) fn write_available_report(
     bucket_failures: usize,
     buckets_outdated: usize,
     progress: &Progress,
-) -> Result<(usize, usize), CliError> {
+) -> Result<Outcome<'static>, CliError> {
     let AvailableUpdateRows {
         mut rows,
         unknown,
         failed,
+        skipped,
     } = checked;
-    let available = rows.len();
-    let unknown_count = unknown.len();
+    let outcome = Outcome::CheckUpdates {
+        available: rows.len(),
+        unknown: unknown.len(),
+        failed,
+        skipped,
+        buckets_failed: bucket_failures,
+        buckets_outdated,
+    };
     rows.extend(unknown);
+    let mut stdout = io::stdout().lock();
     if !rows.is_empty() {
         crate::table::write_rows(
-            &mut io::stdout().lock(),
+            &mut stdout,
             ["Name", "Installed", "Available", "Source", "Status"],
             rows,
             crate::table::stdout_output(),
         )?;
-    } else if failed == 0
-        && bucket_failures == 0
-        && buckets_outdated == 0
-        && unknown_count == 0
-        && !progress.enabled()
-    {
-        writeln!(io::stdout().lock(), "Everything is up to date")?;
-    } else if available == 0 && !progress.enabled() {
-        writeln!(io::stdout().lock(), "No available updates")?;
+    } else if !progress.enabled() && failed == 0 && bucket_failures == 0 && skipped == 0 {
+        let message = if buckets_outdated == 0 {
+            "Everything is up to date"
+        } else {
+            "No available updates"
+        };
+        writeln!(stdout, "{message}")?;
     }
-    Ok((available, unknown_count))
+    if !progress.enabled()
+        && let Some(message) = outcome.incomplete_check_wording()
+    {
+        writeln!(stdout, "{message}")?;
+    }
+    Ok(outcome)
 }
 
 /// Compare installed packages with manifests from the supplied local repository.
@@ -453,11 +440,7 @@ pub(super) fn installed_updates(
     progress: &Progress,
     stderr: &mut impl Write,
 ) -> Result<AvailableUpdateRows, CliError> {
-    let mut checked = AvailableUpdateRows {
-        rows: Vec::new(),
-        unknown: Vec::new(),
-        failed: 0,
-    };
+    let mut checked = AvailableUpdateRows::default();
 
     for package in InstallStore::list_readonly(root)? {
         let name = package.record.name;
@@ -478,6 +461,10 @@ pub(super) fn installed_updates(
         };
         let candidate = match candidate {
             Ok(version) => version,
+            Err(dokan_core::Error::BucketUnavailable { .. }) => {
+                checked.skipped += 1;
+                continue;
+            }
             Err(error) => {
                 checked.failed += 1;
                 write_check_error(progress, stderr, &name, &error.to_string())?;

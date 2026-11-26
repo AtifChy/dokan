@@ -39,6 +39,7 @@ pub enum Outcome<'a> {
         available: usize,
         unknown: usize,
         failed: usize,
+        skipped: usize,
         buckets_failed: usize,
         buckets_outdated: usize,
     },
@@ -69,11 +70,38 @@ pub enum Outcome<'a> {
 }
 
 impl Outcome<'_> {
+    /// Share incomplete-check wording between the live footer and plain output.
+    pub fn incomplete_check_wording(self) -> Option<String> {
+        let Self::CheckUpdates {
+            failed,
+            skipped,
+            buckets_failed,
+            ..
+        } = self
+        else {
+            return None;
+        };
+        let details = [
+            (failed, "check failed", "checks failed"),
+            (buckets_failed, "bucket failed", "buckets failed"),
+            (skipped, "app skipped", "apps skipped"),
+        ]
+        .into_iter()
+        .filter(|(count, ..)| *count > 0)
+        .map(|(count, one, many)| {
+            let detail = if count == 1 { one } else { many };
+            format!("{count} {detail}")
+        })
+        .collect::<Vec<_>>();
+        (!details.is_empty()).then(|| format!("Update check incomplete ({})", details.join(", ")))
+    }
+
     /// Reporting failures must not turn completed operations into a success footer.
     pub(super) fn reporting_failed(self) -> Self {
         match self {
             Self::CheckUpdates {
                 failed: 0,
+                skipped: 0,
                 buckets_failed: 0,
                 buckets_outdated: 0,
                 ..
@@ -103,30 +131,23 @@ impl Outcome<'_> {
         if let Self::CheckUpdates {
             available,
             unknown,
-            failed,
-            buckets_failed,
             buckets_outdated,
+            ..
         } = self
         {
-            if available == 0
-                && unknown == 0
-                && failed == 0
-                && buckets_failed == 0
-                && buckets_outdated == 0
-            {
+            let incomplete = self.incomplete_check_wording();
+            if available == 0 && unknown == 0 && buckets_outdated == 0 && incomplete.is_none() {
                 return format!(
                     "{} {}",
                     palette.wrap(Style::new().green(), "Everything is up to date"),
                     palette.dim(&format!("in {:.1}s", elapsed.as_secs_f64()))
                 );
             }
-            let style = if failed > 0 || buckets_failed > 0 {
-                Style::new().red()
-            } else {
-                Style::new().green()
-            };
             let message = if available == 0 && unknown == 0 {
-                "No available updates".to_owned()
+                incomplete
+                    .as_deref()
+                    .unwrap_or("No available updates")
+                    .to_owned()
             } else if available == 0 {
                 format!("No known updates ({unknown} freshness unknown)")
             } else {
@@ -149,14 +170,16 @@ impl Outcome<'_> {
             } else {
                 message
             };
-            let message = if failed > 0 || buckets_failed > 0 {
-                format!(
-                    "{message} ({failed} check{} failed, {buckets_failed} bucket{} failed)",
-                    if failed == 1 { "" } else { "s" },
-                    if buckets_failed == 1 { "" } else { "s" }
-                )
+            let style = if incomplete.is_some() {
+                Style::new().red()
             } else {
-                message
+                Style::new().green()
+            };
+            let message = match incomplete {
+                Some(incomplete) if available > 0 || unknown > 0 => {
+                    format!("{message}. {incomplete}")
+                }
+                _ => message,
             };
             return format!(
                 "{} {}",
@@ -535,6 +558,7 @@ mod tests {
                     available: 1,
                     unknown: 0,
                     failed: 0,
+                    skipped: 0,
                     buckets_failed: 0,
                     buckets_outdated: 0,
                 },
@@ -545,6 +569,7 @@ mod tests {
                     available: 2,
                     unknown: 0,
                     failed: 0,
+                    skipped: 0,
                     buckets_failed: 0,
                     buckets_outdated: 0,
                 },
@@ -555,6 +580,7 @@ mod tests {
                     available: 0,
                     unknown: 0,
                     failed: 0,
+                    skipped: 0,
                     buckets_failed: 0,
                     buckets_outdated: 0,
                 },
@@ -565,10 +591,33 @@ mod tests {
                     available: 0,
                     unknown: 0,
                     failed: 0,
+                    skipped: 0,
                     buckets_failed: 0,
                     buckets_outdated: 1,
                 },
                 "No available updates (1 bucket out of date) in 2.4s",
+            ),
+            (
+                Outcome::CheckUpdates {
+                    available: 0,
+                    unknown: 0,
+                    failed: 0,
+                    skipped: 8,
+                    buckets_failed: 4,
+                    buckets_outdated: 0,
+                },
+                "Update check incomplete (4 buckets failed, 8 apps skipped) in 2.4s",
+            ),
+            (
+                Outcome::CheckUpdates {
+                    available: 1,
+                    unknown: 0,
+                    failed: 0,
+                    skipped: 1,
+                    buckets_failed: 1,
+                    buckets_outdated: 0,
+                },
+                "Found 1 available update. Update check incomplete (1 bucket failed, 1 app skipped) in 2.4s",
             ),
             (
                 Outcome::Update {
@@ -679,6 +728,7 @@ mod tests {
             available: 0,
             unknown: 0,
             failed: 0,
+            skipped: 0,
             buckets_failed: 0,
             buckets_outdated: 0,
         }
@@ -692,6 +742,7 @@ mod tests {
             available: 1,
             unknown: 0,
             failed: 0,
+            skipped: 0,
             buckets_failed: 0,
             buckets_outdated: 0,
         }
