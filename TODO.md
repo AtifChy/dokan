@@ -399,7 +399,7 @@ Every unchecked runtime row needs implementation and command-level tests.
 | `reset` | Defined | Pending |
 | `search` | Defined | Cached metadata search with text/JSON output |
 | `shim` | Defined | List/info and custom EXE/COM/BAT/CMD/PowerShell add/rm; alter and global scope pending |
-| `status` | Defined | Pending |
+| `status` | Defined | Installed app versions and managed bucket upstream status; `--local` skips remote checks |
 | `unhold` | Defined | Pending |
 | `uninstall` | Defined | Ordered removal hooks, journaled native cleanup and optional purge |
 | `update` | Defined | Named/all/wildcard portable updates refresh managed buckets first. Bare invocation refreshes buckets. Self-update pending |

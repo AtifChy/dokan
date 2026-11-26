@@ -70,10 +70,12 @@ handling, source selection, exit status and logging subscriber configuration.
 `dokan-cli` runs local/bucket manifest info, bucket management, cached search,
 information, read-only package/custom shim listing/details and owned custom
 EXE/COM/BAT/CMD/PowerShell alias add/removal, portable
-install/list/prefix/removal/update, generation cleanup and download-cache
+install/list/prefix/status/removal/update, generation cleanup and download-cache
 show/removal. Named/all updates refresh managed buckets and maintain
 indexes before explicit core execution. Bare update refreshes managed buckets and
-lists available updates without executing package operations.
+lists available updates without executing package operations. Status fetches
+managed bucket refs to inspect upstream revisions without checking out changes or
+maintaining search indexes. `status --local` skips remote bucket checks.
 Other declared operations fail explicitly. CLI handlers select roots and render
 output, while core APIs receive explicit roots and recipes.
 CLI feature work is applied directly in `dokan-cli` with focused runtime tests.

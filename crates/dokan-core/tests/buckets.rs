@@ -175,6 +175,56 @@ fn batch_refresh_bounds_overlap_and_preserves_order_under_one_lease() {
     store.update("first").unwrap();
 }
 
+/// Status fetches upstream refs without changing the managed bucket checkout or record.
+#[test]
+fn remote_status_reports_ahead_bucket_without_checking_it_out() {
+    let fixture = TempDir::new().unwrap();
+    let repo = upstream(&fixture.path().join("upstream"));
+    let initial_revision = commit(&repo, "1");
+    let store = BucketStore::new(fixture.path().join("dokan"));
+    let record = store
+        .add(
+            "main",
+            BucketSource::Git {
+                repository: repo.workdir().unwrap().to_owned(),
+            },
+        )
+        .unwrap();
+    let checkout = store.path(&record);
+    let before = Repository::open(&checkout)
+        .unwrap()
+        .head()
+        .unwrap()
+        .target()
+        .unwrap();
+
+    commit(&repo, "2");
+    let checked = store
+        .check_remote_status(&CancellationToken::new())
+        .unwrap();
+
+    assert_eq!(checked.len(), 1);
+    assert_eq!(checked[0].name, "main");
+    assert!(checked[0].result.as_ref().unwrap());
+    assert_eq!(
+        Repository::open(&checkout)
+            .unwrap()
+            .head()
+            .unwrap()
+            .target()
+            .unwrap(),
+        before
+    );
+    assert_eq!(
+        fs::read_to_string(checkout.join("bucket/app.json")).unwrap(),
+        r#"{"version":"1","bin":"app.exe","post_install":"throw 'never run'"}"#
+    );
+    assert_eq!(
+        store.list().unwrap()[0].revision.as_deref(),
+        Some(initial_revision.as_str())
+    );
+}
+
 /// Setup validation happens before storage creation, including canonical duplicate detection.
 #[test]
 fn batch_refresh_validates_targets_before_mutation() {

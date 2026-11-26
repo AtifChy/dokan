@@ -10,7 +10,7 @@ use std::{
 };
 
 use dokan_core::{BucketSource, BucketStore, InstallStore};
-use git2::{Repository, Signature};
+use git2::{Repository, RepositoryInitOptions, Signature};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 
@@ -128,6 +128,27 @@ async fn active_cli_refreshes_then_updates_named_all_and_wildcard_with_truthful_
     recipe(&managed, "new", "1", &url, json!(null));
     recipe(&managed, "app", "2", &url, json!(["dep", "new"]));
     commit(&repo);
+    let status = cli(&root, &["status".as_ref()]);
+    assert!(
+        status.status.success(),
+        "{}",
+        String::from_utf8_lossy(&status.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&status.stderr).contains("bucket is out of date"),
+        "{}",
+        String::from_utf8_lossy(&status.stderr)
+    );
+    assert_eq!(
+        InstallStore::open(&root)
+            .unwrap()
+            .find("app")
+            .unwrap()
+            .unwrap()
+            .record
+            .version,
+        "1"
+    );
     let before_preview = count.load(Ordering::SeqCst);
     let preview = success(cli(&root, &["update".as_ref()]));
     assert!(preview.contains("app"), "{preview}");
@@ -243,6 +264,84 @@ async fn active_cli_refreshes_then_updates_named_all_and_wildcard_with_truthful_
         assert!(!output.status.success(), "{args:?}");
     }
     server.abort();
+}
+
+/// Status probes managed bucket remotes without checking out their newer revisions.
+#[test]
+fn status_checks_remote_bucket_state_and_local_skips_remote() {
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path().join("root");
+    let upstream = fixture.path().join("upstream");
+    let mut options = RepositoryInitOptions::new();
+    options.initial_head("main");
+    let repository = Repository::init_opts(&upstream, &options).unwrap();
+    fs::write(
+        upstream.join("app.json"),
+        br#"{"version":"1","url":"https://example.invalid/app.zip","hash":"00"}"#,
+    )
+    .unwrap();
+    commit(&repository);
+
+    let buckets = BucketStore::new(&root);
+    let record = buckets
+        .add(
+            "main",
+            BucketSource::Git {
+                repository: upstream.clone(),
+            },
+        )
+        .unwrap();
+    InstallStore::initialize(&root).unwrap();
+    let checkout = buckets.path(&record);
+    let installed_revision = Repository::open(&checkout)
+        .unwrap()
+        .head()
+        .unwrap()
+        .target()
+        .unwrap();
+
+    fs::write(
+        upstream.join("app.json"),
+        br#"{"version":"2","url":"https://example.invalid/app.zip","hash":"00"}"#,
+    )
+    .unwrap();
+    commit(&repository);
+
+    let output = cli(&root, &["status".as_ref()]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("1 bucket is out of date"),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        Repository::open(&checkout)
+            .unwrap()
+            .head()
+            .unwrap()
+            .target()
+            .unwrap(),
+        installed_revision
+    );
+    assert_eq!(buckets.list().unwrap()[0].revision, record.revision);
+
+    Repository::open(&checkout)
+        .unwrap()
+        .remote_set_url(
+            "origin",
+            fixture.path().join("missing-remote").to_str().unwrap(),
+        )
+        .unwrap();
+    let local = cli(&root, &["status".as_ref(), "--local".as_ref()]);
+    assert!(
+        local.status.success(),
+        "{}",
+        String::from_utf8_lossy(&local.stderr)
+    );
 }
 
 /// An unavailable external local source remains a failure even when no package failed.

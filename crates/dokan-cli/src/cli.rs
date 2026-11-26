@@ -136,8 +136,10 @@ pub(crate) enum Command {
         after_help = "List and inspect installed aliases. Add/remove custom EXE, COM, BAT, CMD and PowerShell aliases with owned files. Provider switching and global scope are not supported yet."
     )]
     Shim(ShimArgs),
-    /// Show installed package status (pending).
-    #[command(after_help = PENDING)]
+    /// Show installed app and bucket status.
+    #[command(
+        after_help = "Checks installed app versions and whether managed buckets have upstream changes. Use --local to skip remote checks."
+    )]
     Status(StatusArgs),
     /// Remove package update holds (pending).
     #[command(after_help = PENDING)]
@@ -371,6 +373,7 @@ pub(crate) enum ShimAction {
 
 #[derive(Debug, Args)]
 pub(crate) struct StatusArgs {
+    /// Skip remote checks and use local manifests and bucket state only.
     #[arg(short, long)]
     pub local: bool,
 }

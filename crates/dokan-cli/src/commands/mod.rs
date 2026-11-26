@@ -8,6 +8,7 @@ mod integrations;
 mod powershell;
 mod shim;
 mod sources;
+mod status;
 mod update;
 
 use std::io::{self, Write};
@@ -19,6 +20,7 @@ pub(crate) use discover::{cat, info, search};
 use dokan_core::{BucketStore, CatalogLimits};
 pub(crate) use install::{install, list, prefix, uninstall};
 pub(crate) use shim::{shim, which};
+pub(crate) use status::status;
 pub(crate) use update::update;
 
 use crate::error::CliError;

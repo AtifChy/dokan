@@ -40,6 +40,7 @@ pub enum Outcome<'a> {
         unknown: usize,
         failed: usize,
         buckets_failed: usize,
+        buckets_outdated: usize,
     },
     Update {
         updated: usize,
@@ -74,6 +75,7 @@ impl Outcome<'_> {
             Self::CheckUpdates {
                 failed: 0,
                 buckets_failed: 0,
+                buckets_outdated: 0,
                 ..
             } => Self::Failed(BatchAction::UpdatePackages),
             Self::Update {
@@ -103,9 +105,15 @@ impl Outcome<'_> {
             unknown,
             failed,
             buckets_failed,
+            buckets_outdated,
         } = self
         {
-            if available == 0 && unknown == 0 && failed == 0 && buckets_failed == 0 {
+            if available == 0
+                && unknown == 0
+                && failed == 0
+                && buckets_failed == 0
+                && buckets_outdated == 0
+            {
                 return format!(
                     "{} {}",
                     palette.wrap(Style::new().green(), "Everything is up to date"),
@@ -132,6 +140,15 @@ impl Outcome<'_> {
             } else {
                 message
             };
+            let message = if buckets_outdated > 0 {
+                format!(
+                    "{message} ({} bucket{} out of date)",
+                    buckets_outdated,
+                    if buckets_outdated == 1 { "" } else { "s" }
+                )
+            } else {
+                message
+            };
             let message = if failed > 0 || buckets_failed > 0 {
                 format!(
                     "{message} ({failed} check{} failed, {buckets_failed} bucket{} failed)",
@@ -141,6 +158,18 @@ impl Outcome<'_> {
             } else {
                 message
             };
+            if available == 0
+                && unknown == 0
+                && failed == 0
+                && buckets_failed == 0
+                && buckets_outdated > 0
+            {
+                return format!(
+                    "{} in {:.1}s",
+                    palette.wrap(style, &message),
+                    elapsed.as_secs_f64()
+                );
+            }
             return format!(
                 "{} {} ({})",
                 palette.wrap(style.clone(), "●"),
@@ -520,8 +549,19 @@ mod tests {
                     unknown: 0,
                     failed: 0,
                     buckets_failed: 0,
+                    buckets_outdated: 0,
                 },
                 "Everything is up to date in 2.4s",
+            ),
+            (
+                Outcome::CheckUpdates {
+                    available: 0,
+                    unknown: 0,
+                    failed: 0,
+                    buckets_failed: 0,
+                    buckets_outdated: 1,
+                },
+                "No available updates (1 bucket out of date) in 2.4s",
             ),
             (
                 Outcome::Update {
@@ -633,6 +673,7 @@ mod tests {
             unknown: 0,
             failed: 0,
             buckets_failed: 0,
+            buckets_outdated: 0,
         }
         .line(palette, Duration::from_millis(2400));
         assert!(

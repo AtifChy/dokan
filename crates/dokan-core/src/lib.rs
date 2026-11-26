@@ -21,8 +21,8 @@ mod verification;
 mod version;
 pub use buckets::{
     BucketBatchEvent, BucketBatchObserver, BucketError, BucketEvent, BucketLimits, BucketObserver,
-    BucketRecord, BucketSource, BucketStore, BucketUpdateOptions, BucketUpdateResult,
-    KNOWN_BUCKETS, MAX_BUCKETS,
+    BucketRecord, BucketSource, BucketStatusResult, BucketStore, BucketUpdateOptions,
+    BucketUpdateResult, KNOWN_BUCKETS, MAX_BUCKETS,
 };
 pub use cache::{
     ArtifactCache, CacheBypassReason, CacheEntry, CacheError, CacheKey, CacheLookup, CacheMode,

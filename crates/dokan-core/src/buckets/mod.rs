@@ -1,10 +1,11 @@
 //! Persistent bucket registrations under an explicit, caller-owned dokan root.
-//! Git work is blocking and only performed by explicit add/update/remove calls.
+//! Git work is blocking and only performed by explicit add/status/update/remove calls.
 //! Listing/constructing repositories never synchronizes Git. Roots must be private and stable.
 
 mod batch;
 mod git;
 mod progress;
+mod status;
 mod storage;
 mod transaction;
 mod work;
@@ -19,6 +20,7 @@ use crate::{CancellationToken, LocalRepository, package::valid_component};
 pub const MAX_BUCKETS: usize = 256;
 pub use batch::{BucketBatchEvent, BucketBatchObserver, BucketUpdateOptions, BucketUpdateResult};
 pub use progress::{BucketEvent, BucketObserver};
+pub use status::BucketStatusResult;
 
 use crate::layout::BUCKETS_DIR;
 const CHECKOUT_DIR: &str = "checkout";

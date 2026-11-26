@@ -137,8 +137,9 @@ Script commands require the standalone launcher and explicitly supplied engines.
 `info .\app.json --json` reads a local manifest without executing scripts or
 downloading artifacts. Omit `--json` for readable output. The CLI also supports
 bucket management, cached search, local/bucket `info` and `cat`, and portable
-`install`, `list`, `prefix`, `uninstall`, package `update`, inactive-version `cleanup`, and download
-cache `show`/`rm`. Cache listings group human-readable sizes by app and version,
+`install`, `list`, `prefix`, `status`, `uninstall`, package `update`,
+inactive-version `cleanup`, and download cache `show`/`rm`. Cache listings group
+human-readable sizes by app and version,
 show unattributed files separately, and count shared blobs once in the total.
 Text `info` uses an aligned, borderless summary with installed version, update
 availability, manifest modification time, commands, environment, dependencies
@@ -151,8 +152,11 @@ also removes stale cache references while
 preserving the active version and blobs shared with other apps. Global cleanup is
 not supported. Bare `update` refreshes managed buckets and lists available
 package updates without installing them. Use `update --all` to apply all updates.
-Self-update and remaining declared commands return an explicit unsupported-operation
-error. `which` resolves installed shims and commands on the caller's PATH. There is
+`status` checks installed apps against local manifests and fetches managed bucket
+refs to report upstream changes without checking out bucket updates or rebuilding
+search indexes. `status --local` skips remote bucket checks. Self-update and
+remaining declared commands return an explicit unsupported-operation error.
+`which` resolves installed shims and commands on the caller's PATH. There is
 no `plan` CLI command. CLI features are implemented directly in `dokan-cli` alongside
 the relevant core capabilities and regression tests.
 
@@ -599,6 +603,11 @@ bucket. Unaffected closures continue, and any refresh or requested-closure failu
 produces a nonzero exit status. Bare `update` refreshes sources and lists newer
 versions of installed packages without installing them. Nightly packages are shown
 with freshness unknown. Use `update --all` to apply available updates.
+
+`dokan status` checks installed app versions and whether managed buckets have
+upstream commits. It fetches remote refs but does not check out bucket changes or
+maintain search indexes. Use `status --local` to skip remote checks and compare
+against the existing local manifests only.
 
 Core callers use `PortableInstaller::update_requests` with an explicit store,
 repository, `UpdateRequest` targets, `UpdateOptions`, execution settings and

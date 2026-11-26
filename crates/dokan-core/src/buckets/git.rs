@@ -445,6 +445,44 @@ fn origin<'repo>(
     Ok(remote)
 }
 
+/// Fetch remote refs and report whether upstream contains commits beyond HEAD.
+pub(super) fn check_remote_status(
+    bucket: &str,
+    checkout: &Path,
+    limits: BucketLimits,
+    cancel: &CancellationToken,
+) -> Result<bool, BucketError> {
+    let repo = open(bucket, checkout)?;
+    let head = repo
+        .head()
+        .and_then(|head| head.peel_to_commit())
+        .map_err(|source| BucketError::Git {
+            bucket: bucket.to_owned(),
+            operation: "read HEAD",
+            source,
+        })?;
+
+    check_cancelled(cancel)?;
+    let mut remote = origin(bucket, &repo)?;
+    remote
+        .fetch(
+            &[] as &[&str],
+            Some(&mut fetch_options(limits, cancel, None)),
+            None,
+        )
+        .map_err(|source| clone_error(bucket, "fetch", source, cancel))?;
+
+    let upstream = upstream_id(bucket, &repo)?;
+    let (_, behind) = repo
+        .graph_ahead_behind(head.id(), upstream)
+        .map_err(|source| BucketError::Git {
+            bucket: bucket.to_owned(),
+            operation: "compare remote history",
+            source,
+        })?;
+    Ok(behind > 0)
+}
+
 /// Fetch and safely fast-forward the active repository without custom staging.
 pub(super) fn update(
     bucket: &str,

@@ -2,13 +2,13 @@
 use std::{
     cmp::Ordering,
     io::{self, Write},
-    path::PathBuf,
+    path::{Path, PathBuf},
 };
 
 use dokan_core::{
-    Architecture, CacheMode, CancellationToken, InstallStore, LoadedManifest, PackageSpec,
-    PortableInstaller, UpdateBatchReport, UpdateOptions, UpdatePackageOutcome, UpdateRequest,
-    VerificationPolicy, compare_versions,
+    Architecture, CacheMode, CancellationToken, InstallStore, LoadedManifest, LocalRepository,
+    PackageSpec, PortableInstaller, UpdateBatchReport, UpdateOptions, UpdatePackageOutcome,
+    UpdateRequest, VerificationPolicy, compare_versions,
 };
 
 use super::sources::SourceResult;
@@ -349,6 +349,7 @@ fn check_available(path: Option<PathBuf>, progress: &Progress) -> Result<(), Cli
             unknown: 0,
             failed: 0,
             buckets_failed: bucket_failures,
+            buckets_outdated: 0,
         });
         return super::complete(
             progress
@@ -360,99 +361,39 @@ fn check_available(path: Option<PathBuf>, progress: &Progress) -> Result<(), Cli
         );
     }
 
-    let mut failed = 0;
-    let mut rows = Vec::new();
-    let mut unknown = Vec::new();
-    let result = (|| -> Result<(), CliError> {
-        let installed = InstallStore::list_readonly(&root)?;
-        let repository = refreshed.repository;
-        for package in installed {
-            let name = package.record.name;
-            let source = package
-                .record
-                .bucket
-                .as_deref()
-                .unwrap_or("local")
-                .to_owned();
-            let candidate = if let Some(bucket) = package.record.bucket.as_deref() {
-                let spec: PackageSpec = format!("{bucket}/{name}").parse()?;
-                repository
-                    .load(&spec)
-                    .map(|loaded| loaded.manifest().manifest().version.clone())
-            } else {
-                LoadedManifest::from_path(&package.record.source_manifest)
-                    .map(|manifest| manifest.manifest().version.clone())
-            };
-            let candidate = match candidate {
-                Ok(version) => version,
-                Err(error) => {
-                    failed += 1;
-                    write_check_error(progress, &mut stderr, &name, &error.to_string())?;
-                    continue;
-                }
-            };
-            let current = &package.record.version;
-            match check_candidate_version(current, &candidate) {
-                Ok(CandidateVersion::Newer) => rows.push([
-                    name,
-                    current.clone(),
-                    candidate,
-                    source,
-                    "Update available".to_owned(),
-                ]),
-                Ok(CandidateVersion::Current) => {}
-                Ok(CandidateVersion::Unknown) => unknown.push([
-                    name,
-                    current.clone(),
-                    candidate,
-                    source,
-                    "Freshness unknown".to_owned(),
-                ]),
-                Err(error) => {
-                    failed += 1;
-                    write_check_error(progress, &mut stderr, &name, &error)?;
-                }
+    let checked = match installed_updates(&root, &refreshed.repository, progress, &mut stderr) {
+        Ok(checked) => checked,
+        Err(error) => {
+            session.finish_with(crate::progress::Outcome::Failed(
+                BatchAction::UpdatePackages,
+            ));
+            return Err(error);
+        }
+    };
+    let failed = checked.failed;
+    let (available, unknown_count) =
+        match write_available_report(checked, bucket_failures, 0, progress) {
+            Ok(counts) => counts,
+            Err(error) => {
+                session.finish_with(crate::progress::Outcome::Failed(
+                    BatchAction::UpdatePackages,
+                ));
+                return Err(error);
             }
-        }
-        Ok(())
-    })();
-    if let Err(error) = result {
-        session.finish_with(crate::progress::Outcome::Failed(
-            BatchAction::UpdatePackages,
-        ));
-        return Err(error);
-    }
-    let available = rows.len();
-    let unknown_count = unknown.len();
-    rows.extend(unknown);
-    let report = (|| -> Result<(), CliError> {
-        if !rows.is_empty() {
-            crate::table::write_rows(
-                &mut io::stdout().lock(),
-                ["Name", "Installed", "Available", "Source", "Status"],
-                rows,
-                crate::table::stdout_output(),
-            )?;
-        } else if failed == 0 && bucket_failures == 0 && unknown_count == 0 && !progress.enabled() {
-            writeln!(io::stdout().lock(), "Everything is up to date")?;
-        } else if available == 0 && !progress.enabled() {
-            writeln!(io::stdout().lock(), "No available updates")?;
-        }
-        Ok(())
-    })();
+        };
+    let report = progress
+        .take_output_error()
+        .map_or(Ok(()), |error| Err(error.into()));
     session.finish_with(crate::progress::Outcome::CheckUpdates {
         available,
         unknown: unknown_count,
         failed,
         buckets_failed: bucket_failures,
+        buckets_outdated: 0,
     });
     let failures = failed + bucket_failures;
     super::complete(
-        report.and_then(|()| {
-            progress
-                .take_output_error()
-                .map_or(Ok(()), |error| Err(error.into()))
-        }),
+        report,
         (failures > 0).then_some(CliError::Partial { count: failures }),
     )
 }
@@ -462,6 +403,112 @@ enum CandidateVersion {
     Newer,
     Current,
     Unknown,
+}
+
+pub(super) struct AvailableUpdateRows {
+    pub rows: Vec<[String; 5]>,
+    pub unknown: Vec<[String; 5]>,
+    pub failed: usize,
+}
+
+/// Render update rows shared by status checks and bare update.
+pub(super) fn write_available_report(
+    checked: AvailableUpdateRows,
+    bucket_failures: usize,
+    buckets_outdated: usize,
+    progress: &Progress,
+) -> Result<(usize, usize), CliError> {
+    let AvailableUpdateRows {
+        mut rows,
+        unknown,
+        failed,
+    } = checked;
+    let available = rows.len();
+    let unknown_count = unknown.len();
+    rows.extend(unknown);
+    if !rows.is_empty() {
+        crate::table::write_rows(
+            &mut io::stdout().lock(),
+            ["Name", "Installed", "Available", "Source", "Status"],
+            rows,
+            crate::table::stdout_output(),
+        )?;
+    } else if failed == 0
+        && bucket_failures == 0
+        && buckets_outdated == 0
+        && unknown_count == 0
+        && !progress.enabled()
+    {
+        writeln!(io::stdout().lock(), "Everything is up to date")?;
+    } else if available == 0 && !progress.enabled() {
+        writeln!(io::stdout().lock(), "No available updates")?;
+    }
+    Ok((available, unknown_count))
+}
+
+/// Compare installed packages with manifests from the supplied local repository.
+pub(super) fn installed_updates(
+    root: &Path,
+    repository: &LocalRepository,
+    progress: &Progress,
+    stderr: &mut impl Write,
+) -> Result<AvailableUpdateRows, CliError> {
+    let mut checked = AvailableUpdateRows {
+        rows: Vec::new(),
+        unknown: Vec::new(),
+        failed: 0,
+    };
+
+    for package in InstallStore::list_readonly(root)? {
+        let name = package.record.name;
+        let source = package
+            .record
+            .bucket
+            .as_deref()
+            .unwrap_or("local")
+            .to_owned();
+        let candidate = if let Some(bucket) = package.record.bucket.as_deref() {
+            let spec: PackageSpec = format!("{bucket}/{name}").parse()?;
+            repository
+                .load(&spec)
+                .map(|loaded| loaded.manifest().manifest().version.clone())
+        } else {
+            LoadedManifest::from_path(&package.record.source_manifest)
+                .map(|manifest| manifest.manifest().version.clone())
+        };
+        let candidate = match candidate {
+            Ok(version) => version,
+            Err(error) => {
+                checked.failed += 1;
+                write_check_error(progress, stderr, &name, &error.to_string())?;
+                continue;
+            }
+        };
+        let current = &package.record.version;
+        match check_candidate_version(current, &candidate) {
+            Ok(CandidateVersion::Newer) => checked.rows.push([
+                name,
+                current.clone(),
+                candidate,
+                source,
+                "Update available".to_owned(),
+            ]),
+            Ok(CandidateVersion::Current) => {}
+            Ok(CandidateVersion::Unknown) => checked.unknown.push([
+                name,
+                current.clone(),
+                candidate,
+                source,
+                "Freshness unknown".to_owned(),
+            ]),
+            Err(error) => {
+                checked.failed += 1;
+                write_check_error(progress, stderr, &name, &error)?;
+            }
+        }
+    }
+
+    Ok(checked)
 }
 
 /// Apply the updater's ordering contract while keeping nightly freshness explicit.

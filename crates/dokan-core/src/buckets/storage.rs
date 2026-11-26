@@ -159,6 +159,45 @@ pub(super) struct Writer {
     _lease: File,
 }
 
+pub(super) struct StatusLease {
+    pub root: PathBuf,
+    _lease: File,
+}
+
+/// Serialize remote-ref probes without creating storage or recovering transactions.
+pub(super) fn status_lease(root: &Path) -> Result<StatusLease, BucketError> {
+    super::transaction::check_read(root)?;
+    let root = root
+        .canonicalize()
+        .map_err(|e| io_error("resolve dokan root", root, e))?;
+    let state = root.join(STATE_DIR);
+    directory(&state)?;
+    let path = state.join(LOCK_FILE);
+    if metadata(&path)?.is_none() {
+        return Err(io_error(
+            "open bucket lock",
+            &path,
+            io::Error::from(io::ErrorKind::NotFound),
+        ));
+    }
+    let lease = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&path)
+        .map_err(|e| io_error("open bucket lock", &path, e))?;
+    match lease.try_lock() {
+        Ok(()) => {
+            super::transaction::check_read(&root)?;
+            Ok(StatusLease {
+                root,
+                _lease: lease,
+            })
+        }
+        Err(TryLockError::WouldBlock) => Err(BucketError::Busy { path }),
+        Err(TryLockError::Error(source)) => Err(io_error("lock bucket storage", &path, source)),
+    }
+}
+
 /// Lock bucket mutations before recovering abandoned temporary work.
 pub(super) fn writer(root: &Path) -> Result<Writer, BucketError> {
     fs::create_dir_all(root).map_err(|e| io_error("create dokan root", root, e))?;
