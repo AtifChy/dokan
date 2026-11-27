@@ -319,14 +319,16 @@ work. it is not implied by the parsing checkboxes above.
 - [x] Build separate native EXE/COM shims with aliases, fixed arguments and raw argument forwarding.
 - [x] Preserve valid Windows shim stdio and redirect stale standard handles to NUL.
 - [x] Package the Windows shim under 25 KiB with a bounded launch-only UTF-16 sidecar.
-- [x] Track native command ownership, reject conflicts and remove only matching command files.
+- [x] Track native command ownership, reject foreign conflicts and remove only matching command files.
 - [x] Test abrupt exits, partial shim pairs, changed command files and redirected current links.
 - [x] Exercise bucket ZIP install, two native aliases, conflicts, uninstall and offline cache reinstall through the CLI.
 - [x] Add owned batch and PowerShell command wrappers with pipeline forwarding, literal fixed arguments, exit codes and `$persist_dir` substitution.
 - [x] Resolve payload, absolute external and caller PATH/PATHEXT targets without adopting external files. Verify wrapper ownership through update and uninstall.
 - [x] Reject incompatible schema-3 installed records without removing data. Schema 4 records wrapper fingerprints and external references.
 - [x] Add read-only shim listing/details and custom EXE/COM/BAT/CMD/PowerShell aliases with owned, recoverable add/removal.
-- [ ] Add package/custom provider switching, alternatives, and conflict backup/restore.
+- [x] Let a newly installed package take over an installed package's aliases while retaining the previous provider.
+- [x] Add journaled `shim alter NAME --provider APP`, expose package alternatives in shim details and restore an alternative when the selected provider is removed.
+- [ ] Preserve provider selection through package updates and alias changes, and cover interrupted update transitions.
 - [x] Implement persistent file/directory mappings, saved-data precedence, backups and uninstall/purge.
 - [x] Expand user env_set in PowerShell scope and apply/remove registry values with conditional ownership undo.
 - [x] Apply/remove user recipe PATH entries with individual ownership, preserving preexisting paths, other packages and later edits.

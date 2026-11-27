@@ -245,22 +245,62 @@ async fn bucket_zip_install_run_aliases_conflict_and_uninstall_complete_the_nati
         assert_eq!(&actual[4..], arguments);
     }
     let conflict = cli(&root, &["install".as_ref(), "local/conflict".as_ref()]);
-    assert!(!conflict.status.success());
-    assert!(String::from_utf8_lossy(&conflict.stderr).contains("already owned"));
+    assert!(success(conflict).contains("Installed conflict opaque+release"));
     assert_eq!(hits.load(Ordering::SeqCst), 1);
     assert!(shimdir.join("demo.exe").exists());
+    let located = success(cli(&root, &["which".as_ref(), "demo".as_ref()]));
+    assert_eq!(
+        resolved(std::path::Path::new(located.trim())),
+        resolved(&root.join("apps/conflict/current/tool.exe"))
+    );
+    let details = success(cli(
+        &root,
+        &["shim".as_ref(), "info".as_ref(), "demo".as_ref()],
+    ));
+    assert!(details.contains("Source") && details.contains(": conflict"));
+    assert!(details.contains("Alternatives") && details.contains("demo"));
+    success(cli(
+        &root,
+        &[
+            "shim".as_ref(),
+            "alter".as_ref(),
+            "demo".as_ref(),
+            "--provider".as_ref(),
+            "demo".as_ref(),
+        ],
+    ));
+    let located = success(cli(&root, &["which".as_ref(), "demo".as_ref()]));
+    assert_eq!(
+        resolved(std::path::Path::new(located.trim())),
+        resolved(&prefix.join("tool.exe"))
+    );
+    success(cli(
+        &root,
+        &[
+            "shim".as_ref(),
+            "alter".as_ref(),
+            "demo".as_ref(),
+            "--provider".as_ref(),
+            "conflict".as_ref(),
+        ],
+    ));
     success(cli(&root, &["uninstall".as_ref(), "demo".as_ref()]));
+    for alias in ["demo", "demo-alias"] {
+        assert!(shimdir.join(format!("{alias}.exe")).exists());
+        assert!(shimdir.join(format!("{alias}.shim")).exists());
+    }
+    assert!(!prefix.parent().unwrap().exists());
+    success(cli(&root, &["uninstall".as_ref(), "conflict".as_ref()]));
     for alias in ["demo", "demo-alias"] {
         assert!(!shimdir.join(format!("{alias}.exe")).exists());
         assert!(!shimdir.join(format!("{alias}.shim")).exists());
     }
-    assert!(!prefix.parent().unwrap().exists());
     assert!(success(cli(&root, &["list".as_ref()])).is_empty());
     assert!(root.join("cache/artifacts").exists());
-    server.abort();
     success(cli(&root, &["install".as_ref(), "local/conflict".as_ref()]));
     assert!(shimdir.join("demo.exe").exists());
     success(cli(&root, &["uninstall".as_ref(), "conflict".as_ref()]));
+    server.abort();
     let foreign_add = cli(
         &root,
         &[

@@ -21,6 +21,7 @@ const ACTIVATIONS_DIR: &str = "activations";
 const REMOVALS_DIR: &str = "removals";
 const INSTALL_WORK_DIR: &str = "install";
 const JOURNAL_FILE: &str = "journal.json";
+const SHIM_SWITCH_JOURNAL: &str = "shim-switch.json";
 const LOCK_FILE: &str = "lock";
 pub(super) const PAYLOAD_DIR: &str = "payload";
 pub(super) const GENERATIONS_DIR: &str = "generations";
@@ -128,6 +129,14 @@ struct Journal {
     purge: bool,
     #[serde(default)]
     hook: Option<(crate::HookPhase, bool)>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ShimSwitchJournal {
+    schema_version: u32,
+    alias: String,
+    provider: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -314,6 +323,19 @@ impl InstallStore {
         root.list_locked()
     }
 
+    /// Inspect the selected package provider without creating state or running recovery.
+    pub fn selected_shim_provider_readonly(
+        path: &Path,
+        alias: &str,
+    ) -> Result<Option<String>, StateError> {
+        let root = Self::open_base(path)?;
+        directory(&root.state())?;
+        directory(&root.apps())?;
+        let _operation = root.shared_lock_if_present(OPERATION_LOCK)?;
+        let _writer = root.shared_lock_if_present(LOCK_FILE)?;
+        root.selected_shim_provider_locked(&name(alias)?)
+    }
+
     /// Read owned custom aliases without creating storage or recovering pending work.
     pub fn custom_shims_readonly(path: &Path) -> Result<Vec<super::CustomShim>, StateError> {
         let root = Self::open_base(path)?;
@@ -465,6 +487,9 @@ impl InstallStore {
     }
     fn journal(&self) -> PathBuf {
         self.state().join(JOURNAL_FILE)
+    }
+    fn shim_switch_journal(&self) -> PathBuf {
+        self.state().join(SHIM_SWITCH_JOURNAL)
     }
     fn removal_journal(&self, package: &str) -> PathBuf {
         self.removals().join(format!("{package}.json"))
@@ -706,6 +731,7 @@ impl InstallStore {
         updated |= recovered_activations;
         updated |= self.recover_removals_locked()?;
         updated |= super::work::recover(self, &protected_workspaces)?;
+        updated |= self.recover_shim_switch_locked()?;
         Ok(updated)
     }
     fn validate_journal(&self, path: &Path, journal: &Journal) -> Result<(), StateError> {
@@ -883,10 +909,19 @@ impl InstallStore {
                             }
                             super::integrations::remove(&record)?;
                         }
-                        super::shims::remove(
+                        let providers = if record.shims.is_empty() {
+                            Vec::new()
+                        } else {
+                            self.list_locked()?
+                                .into_iter()
+                                .filter(|installed| installed.record.name != journal.name)
+                                .collect::<Vec<_>>()
+                        };
+                        super::shims::remove_install(
                             &self.shims(),
                             &record.shims,
                             record.shim_launcher_sha256.as_deref(),
+                            &providers,
                         )?;
                         super::current::unpublish(
                             &current,
@@ -950,11 +985,17 @@ impl InstallStore {
                 checkpoint(Boundary::InstallRenamed)?;
                 super::current::publish(&current, &temporary, &selected.join(PAYLOAD_DIR))?;
                 checkpoint(Boundary::InstallLinked)?;
-                super::shims::publish(
+                let providers = self
+                    .list_locked()?
+                    .into_iter()
+                    .filter(|installed| installed.record.name != journal.name)
+                    .collect::<Vec<_>>();
+                super::shims::takeover(
                     &self.shims(),
                     &selected,
                     &package.record.shims,
                     package.record.shim_launcher_sha256.as_deref(),
+                    &providers,
                 )?;
                 checkpoint(Boundary::InstallShimsPublished)?;
                 if let Some(target) = &package.record.environment_target {
@@ -1029,10 +1070,19 @@ impl InstallStore {
                             target.remove(&package.record.environment)?;
                         }
                         super::integrations::remove(&package.record)?;
-                        super::shims::remove(
+                        let providers = if package.record.shims.is_empty() {
+                            Vec::new()
+                        } else {
+                            self.list_locked()?
+                                .into_iter()
+                                .filter(|installed| installed.record.name != journal.name)
+                                .collect::<Vec<_>>()
+                        };
+                        super::shims::remove_provider(
                             &self.shims(),
                             &package.record.shims,
                             package.record.shim_launcher_sha256.as_deref(),
+                            &providers,
                         )?;
                         checkpoint(Boundary::UninstallShimsRemoved)?;
                     }
@@ -1087,6 +1137,140 @@ impl InstallStore {
             return Ok(None);
         }
         self.read_package(&path, &package).map(Some)
+    }
+
+    /// Select an installed package as the active provider for one command alias.
+    pub fn set_shim_provider(&self, alias: &str, provider: &str) -> Result<(), StateError> {
+        let _operation = self.operation_lock()?;
+        let alias = name(alias)?;
+        let provider = name(provider)?;
+        self.check_layout()?;
+        let _writer = self.lock()?;
+        owned::recover_metadata(&self.work())?;
+        self.recover_locked()?;
+
+        let packages = self.list_locked()?;
+        let selected = packages
+            .iter()
+            .find(|package| package.record.name == provider)
+            .ok_or_else(|| StateError::NotInstalled {
+                name: provider.clone(),
+            })?;
+        if !selected.record.shims.iter().any(|shim| shim.name == alias) {
+            return Err(invalid(
+                &selected.prefix,
+                "package does not provide the requested command",
+            ));
+        }
+
+        let journal = ShimSwitchJournal {
+            schema_version: STATE_SCHEMA,
+            alias,
+            provider,
+        };
+        owned::publish_json(&self.shim_switch_journal(), &journal, &self.work())?;
+        self.recover_shim_switch_locked()?;
+        Ok(())
+    }
+
+    /// Return the package whose recorded command fingerprints are currently published.
+    pub fn selected_shim_provider(&self, alias: &str) -> Result<Option<String>, StateError> {
+        let _operation = self.operation_lock()?;
+        let alias = name(alias)?;
+        self.check_layout()?;
+        let _writer = self.lock()?;
+        owned::recover_metadata(&self.work())?;
+        self.recover_locked()?;
+        self.selected_shim_provider_locked(&alias)
+    }
+
+    fn selected_shim_provider_locked(&self, alias: &str) -> Result<Option<String>, StateError> {
+        let mut selected = None;
+        for package in self.list_locked()? {
+            let Some(shim) = package.record.shims.iter().find(|shim| shim.name == alias) else {
+                continue;
+            };
+            if super::shims::published_matches(
+                &self.shims(),
+                shim,
+                package.record.shim_launcher_sha256.as_deref(),
+            )? && selected.replace(package.record.name).is_some()
+            {
+                return Err(invalid(
+                    &self.shims().join(format!("{alias}.shim")),
+                    "multiple installed packages own the active command",
+                ));
+            }
+        }
+        Ok(selected)
+    }
+
+    /// Complete an explicit provider switch from its durable intent.
+    fn recover_shim_switch_locked(&self) -> Result<bool, StateError> {
+        let path = self.shim_switch_journal();
+        if metadata(&path)?.is_none() {
+            return Ok(false);
+        }
+        let journal: ShimSwitchJournal = owned::json(&path, RECORD_LIMIT)?;
+        if journal.schema_version != STATE_SCHEMA
+            || name(&journal.alias)? != journal.alias
+            || name(&journal.provider)? != journal.provider
+        {
+            return Err(invalid(&path, "invalid/unsupported shim switch journal"));
+        }
+        let packages = self.list_locked()?;
+        let target = packages
+            .iter()
+            .find(|package| package.record.name == journal.provider)
+            .ok_or_else(|| StateError::NotInstalled {
+                name: journal.provider.clone(),
+            })?;
+        let target_shim = target
+            .record
+            .shims
+            .iter()
+            .find(|shim| shim.name == journal.alias)
+            .ok_or_else(|| invalid(&path, "selected package no longer provides the command"))?;
+
+        let mut owners = Vec::new();
+        for package in &packages {
+            if let Some(shim) = package
+                .record
+                .shims
+                .iter()
+                .find(|shim| shim.name == journal.alias)
+                && super::shims::partial_published_matches(
+                    &self.shims(),
+                    shim,
+                    package.record.shim_launcher_sha256.as_deref(),
+                )?
+            {
+                owners.push((package, shim));
+            }
+        }
+        if owners.len() > 1 {
+            return Err(invalid(
+                &path,
+                "multiple installed packages own the active command",
+            ));
+        }
+        if let Some((owner, shim)) = owners.first()
+            && owner.record.name != target.record.name
+        {
+            super::shims::remove(
+                &self.shims(),
+                std::slice::from_ref(shim),
+                owner.record.shim_launcher_sha256.as_deref(),
+            )?;
+        }
+        super::shims::publish(
+            &self.shims(),
+            &self.generation_path(&target.record.name, &target.record.generation),
+            std::slice::from_ref(target_shim),
+            target.record.shim_launcher_sha256.as_deref(),
+        )?;
+        fs::remove_file(&path).map_err(|source| error("complete shim switch", &path, source))?;
+        Ok(true)
     }
 
     /// Change the active generation's update hold without changing its identity or timestamp.
@@ -1164,6 +1348,27 @@ impl InstallStore {
         }
         packages.sort_by(|a, b| a.record.name.cmp(&b.record.name));
         Ok(packages)
+    }
+
+    /// Recheck shim takeover against installed providers while preserving foreign-file conflicts.
+    fn preflight_install_shims(
+        &self,
+        package: &str,
+        records: &[super::InstalledShim],
+    ) -> Result<(), StateError> {
+        let providers = self
+            .list_locked()?
+            .into_iter()
+            .filter(|installed| installed.record.name != package)
+            .collect::<Vec<_>>();
+        super::shims::preflight_install(
+            &self.shims(),
+            &records
+                .iter()
+                .map(|shim| shim.name.clone())
+                .collect::<Vec<_>>(),
+            &providers,
+        )
     }
 
     /// Refuse removal before scripts or native changes when another record needs this name.
@@ -1489,7 +1694,7 @@ impl InstallStore {
         (record.shims, record.shim_launcher_sha256) = super::shims::prepare(
             base, &payload, &current, &payload, manifest, record, launcher,
         )?;
-        super::shims::preflight(&self.shims(), &record.shims)?;
+        self.preflight_install_shims(&record.name, &record.shims)?;
         let bytes = serde_json::to_vec(record).map_err(|source| StateError::Json {
             path: base.to_owned(),
             source,
@@ -1527,7 +1732,7 @@ impl InstallStore {
                 .generation_path(&record.name, &record.generation)
                 .join(PAYLOAD_DIR),
         )?;
-        super::shims::publish(
+        super::shims::publish_unoccupied(
             &self.shims(),
             &self.generation_path(&record.name, &record.generation),
             &record.shims,
@@ -1627,7 +1832,7 @@ impl InstallStore {
             (record.shims, record.shim_launcher_sha256) = super::shims::prepare(
                 base, &payload, &current, &payload, manifest, record, launcher,
             )?;
-            super::shims::preflight(&self.shims(), &record.shims)?;
+            self.preflight_install_shims(&record.name, &record.shims)?;
         }
         let bytes = serde_json::to_vec(manifest.document()).map_err(|source| StateError::Json {
             path: base.to_owned(),
@@ -1819,7 +2024,7 @@ impl InstallStore {
         if metadata(&target)?.is_some() {
             return Err(StateError::AlreadyInstalled { name: record.name });
         }
-        super::shims::preflight(&self.shims(), &record.shims)?;
+        self.preflight_install_shims(&record.name, &record.shims)?;
         // Preparation may precede activation by a long time. Stamp only after preflight succeeds.
         record.updated_at = Some(jiff::Timestamp::now());
         let path = prepared.directory.path().join(RECORD_FILE);
@@ -1980,10 +2185,19 @@ impl InstallStore {
             return Err(StateError::NotInstalled { name: package });
         }
         let installed = self.read_package(&active, &package)?;
-        super::shims::verify_owned(
+        let providers = if installed.record.shims.is_empty() {
+            Vec::new()
+        } else {
+            self.list_locked()?
+                .into_iter()
+                .filter(|provider| provider.record.name != package)
+                .collect::<Vec<_>>()
+        };
+        super::shims::verify_provider_removal(
             &self.shims(),
             &installed.record.shims,
             installed.record.shim_launcher_sha256.as_deref(),
+            &providers,
         )?;
         if let Some(batch) = batch {
             let expected =
@@ -2115,10 +2329,19 @@ impl InstallStore {
         }
         let installed = self.read_package(&active, &package)?;
         self.check_dependents(&package)?;
-        super::shims::verify_owned(
+        let providers = if installed.record.shims.is_empty() {
+            Vec::new()
+        } else {
+            self.list_locked()?
+                .into_iter()
+                .filter(|provider| provider.record.name != package)
+                .collect::<Vec<_>>()
+        };
+        super::shims::verify_provider_removal(
             &self.shims(),
             &installed.record.shims,
             installed.record.shim_launcher_sha256.as_deref(),
+            &providers,
         )?;
         let manifest = self.installed_manifest(&installed)?;
         if super::lifecycle::has_uninstall_hooks(&manifest, installed.record.architecture) {

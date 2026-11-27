@@ -702,6 +702,7 @@ impl PortableInstaller {
                             &loaded,
                             architecture,
                             crate::install::shims::Inputs::from(&options),
+                            &worker_root.list()?,
                         )?;
                     }
                     if plan.downloads.len() > options.staging.max_artifacts {

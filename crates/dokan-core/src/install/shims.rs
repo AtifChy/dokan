@@ -401,12 +401,306 @@ fn available(root: &Path, name: &str) -> Result<(), StateError> {
 }
 
 /// Recheck command conflicts under the activation lock.
-pub(super) fn preflight(root: &Path, records: &[InstalledShim]) -> Result<(), StateError> {
+/// Allow replacement only when every occupied alias is fully owned by an installed package.
+pub(super) fn preflight_install(
+    root: &Path,
+    aliases: &[String],
+    providers: &[super::InstalledPackage],
+) -> Result<(), StateError> {
     directory(root)?;
-    for record in records {
-        available(root, &record.name)?;
+    for alias in aliases {
+        let path = root.join(format!("{alias}.exe"));
+        if !["exe", "shim", "cmd", "ps1"]
+            .into_iter()
+            .try_fold(false, |found, extension| {
+                Ok::<_, StateError>(
+                    found || metadata(&root.join(format!("{alias}.{extension}")))?.is_some(),
+                )
+            })?
+        {
+            continue;
+        }
+        let mut owners = 0;
+        for package in providers {
+            if let Some(shim) = package.record.shims.iter().find(|shim| shim.name == *alias)
+                && published_matches(root, shim, package.record.shim_launcher_sha256.as_deref())?
+            {
+                owners += 1;
+            }
+        }
+        if owners != 1 {
+            return Err(invalid(
+                &path,
+                "command is already owned or a foreign file exists",
+            ));
+        }
     }
     Ok(())
+}
+
+/// Replace each verified installed provider before publishing the new package's commands.
+pub(super) fn takeover(
+    root: &Path,
+    generation: &Path,
+    records: &[InstalledShim],
+    launcher_hash: Option<&str>,
+    providers: &[super::InstalledPackage],
+) -> Result<(), StateError> {
+    for record in records {
+        if !occupied(root, record)? {
+            continue;
+        }
+        let mut owners = Vec::new();
+        for package in providers {
+            if let Some(shim) = package
+                .record
+                .shims
+                .iter()
+                .find(|shim| shim.name == record.name)
+                && partial_published_matches(
+                    root,
+                    shim,
+                    package.record.shim_launcher_sha256.as_deref(),
+                )?
+            {
+                owners.push((package, shim));
+            }
+        }
+        if owners.len() == 1 {
+            let (package, owner) = owners[0];
+            remove(
+                root,
+                std::slice::from_ref(owner),
+                package.record.shim_launcher_sha256.as_deref(),
+            )?;
+        } else if owners.len() > 1 {
+            return Err(invalid(
+                &root.join(format!("{}.exe", record.name)),
+                "command is already owned or a foreign file exists",
+            ));
+        }
+    }
+    publish(root, generation, records, launcher_hash)
+}
+
+/// Remove only the active package provider and promote a retained alternative when available.
+pub(super) fn remove_provider(
+    root: &Path,
+    records: &[InstalledShim],
+    launcher_hash: Option<&str>,
+    providers: &[super::InstalledPackage],
+) -> Result<(), StateError> {
+    for record in records {
+        if partial_published_matches(root, record, launcher_hash)? {
+            remove(root, std::slice::from_ref(record), launcher_hash)?;
+        }
+
+        let mut alternatives = Vec::new();
+        let mut active_alternative = false;
+        for package in providers {
+            if let Some(shim) = package
+                .record
+                .shims
+                .iter()
+                .find(|shim| shim.name == record.name)
+            {
+                alternatives.push((package, shim));
+                if published_matches(root, shim, package.record.shim_launcher_sha256.as_deref())? {
+                    active_alternative = true;
+                }
+            }
+        }
+        alternatives.sort_by(|left, right| left.0.record.name.cmp(&right.0.record.name));
+        if !active_alternative && let Some((package, alternative)) = alternatives.first() {
+            publish(
+                root,
+                &provider_generation(root, package)?,
+                std::slice::from_ref(alternative),
+                package.record.shim_launcher_sha256.as_deref(),
+            )?;
+        } else if !active_alternative && occupied(root, record)? {
+            return Err(invalid(
+                &root.join(format!("{}.exe", record.name)),
+                "command ownership changed before package removal",
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Undo precommit publication without deleting aliases still owned by an existing provider.
+pub(super) fn remove_install(
+    root: &Path,
+    records: &[InstalledShim],
+    launcher_hash: Option<&str>,
+    providers: &[super::InstalledPackage],
+) -> Result<(), StateError> {
+    for record in records {
+        if partial_published_matches(root, record, launcher_hash)? {
+            remove(root, std::slice::from_ref(record), launcher_hash)?;
+            continue;
+        }
+        let mut owned_elsewhere = false;
+        for package in providers {
+            if let Some(shim) = package
+                .record
+                .shims
+                .iter()
+                .find(|shim| shim.name == record.name)
+                && published_matches(root, shim, package.record.shim_launcher_sha256.as_deref())?
+            {
+                owned_elsewhere = true;
+                break;
+            }
+        }
+        if !owned_elsewhere && occupied(root, record)? {
+            return Err(invalid(
+                &root.join(format!("{}.exe", record.name)),
+                "command ownership changed before installation rollback",
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn provider_generation(
+    root: &Path,
+    package: &super::InstalledPackage,
+) -> Result<PathBuf, StateError> {
+    let install_root = root
+        .parent()
+        .ok_or_else(|| invalid(root, "shim directory has no installation root"))?;
+    Ok(install_root
+        .join(super::state::APPS_DIR)
+        .join(&package.record.name)
+        .join(super::state::GENERATIONS_DIR)
+        .join(&package.record.generation))
+}
+
+/// Admit removal when each occupied alias is owned by this package or another installed provider.
+pub(super) fn verify_provider_removal(
+    root: &Path,
+    records: &[InstalledShim],
+    launcher_hash: Option<&str>,
+    providers: &[super::InstalledPackage],
+) -> Result<(), StateError> {
+    for record in records {
+        if published_matches(root, record, launcher_hash)? {
+            continue;
+        }
+        let mut owned_elsewhere = false;
+        for package in providers {
+            if let Some(shim) = package
+                .record
+                .shims
+                .iter()
+                .find(|shim| shim.name == record.name)
+                && published_matches(root, shim, package.record.shim_launcher_sha256.as_deref())?
+            {
+                owned_elsewhere = true;
+                break;
+            }
+        }
+        if !owned_elsewhere && occupied(root, record)? {
+            return Err(invalid(
+                &root.join(format!("{}.exe", record.name)),
+                "command ownership changed before package removal",
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn occupied(root: &Path, record: &InstalledShim) -> Result<bool, StateError> {
+    ["exe", "shim", "cmd", "ps1"]
+        .into_iter()
+        .try_fold(false, |occupied, extension| {
+            Ok(occupied || metadata(&root.join(format!("{}.{extension}", record.name)))?.is_some())
+        })
+}
+
+pub(super) fn published_matches(
+    root: &Path,
+    record: &InstalledShim,
+    launcher_hash: Option<&str>,
+) -> Result<bool, StateError> {
+    let Some(launcher_hash) = launcher_hash else {
+        return Ok(false);
+    };
+    let expected = [
+        ("exe", Some(launcher_hash)),
+        ("shim", Some(record.config_sha256.as_str())),
+        ("cmd", record.wrappers.get("cmd").map(String::as_str)),
+        ("ps1", record.wrappers.get("ps1").map(String::as_str)),
+    ];
+    for (extension, hash) in expected {
+        let path = root.join(format!("{}.{extension}", record.name));
+        let matches = match hash {
+            Some(hash) => fingerprint_matches(
+                &path,
+                hash,
+                if extension == "exe" {
+                    LAUNCHER_LIMIT
+                } else {
+                    SHIM_CONFIG_LIMIT
+                },
+            )?,
+            None => metadata(&path)?.is_none(),
+        };
+        if !matches {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+pub(super) fn partial_published_matches(
+    root: &Path,
+    record: &InstalledShim,
+    launcher_hash: Option<&str>,
+) -> Result<bool, StateError> {
+    let Some(launcher_hash) = launcher_hash else {
+        return Ok(false);
+    };
+    let expected = [
+        ("exe", Some(launcher_hash)),
+        ("shim", Some(record.config_sha256.as_str())),
+        ("cmd", record.wrappers.get("cmd").map(String::as_str)),
+        ("ps1", record.wrappers.get("ps1").map(String::as_str)),
+    ];
+    let mut config_matches = false;
+    for (extension, hash) in expected {
+        let path = root.join(format!("{}.{extension}", record.name));
+        if metadata(&path)?.is_none() {
+            continue;
+        }
+        let Some(hash) = hash else {
+            return Ok(false);
+        };
+        if !fingerprint_matches(
+            &path,
+            hash,
+            if extension == "exe" {
+                LAUNCHER_LIMIT
+            } else {
+                SHIM_CONFIG_LIMIT
+            },
+        )? {
+            return Ok(false);
+        }
+        if extension == "shim" {
+            config_matches = true;
+        }
+    }
+    Ok(config_matches)
+}
+
+/// Compare provider candidates without treating another provider's bytes as corruption.
+fn fingerprint_matches(path: &Path, digest: &str, limit: u64) -> Result<bool, StateError> {
+    if metadata(path)?.is_none() {
+        return Ok(false);
+    }
+    Ok(owned::digest(&owned::bytes(path, limit)?) == digest)
 }
 
 /// Validate known interpreter requirements before any download or lifecycle mutation.
@@ -447,6 +741,7 @@ pub(super) fn preflight_manifest(
     manifest: &LoadedManifest,
     arch: Architecture,
     inputs: Inputs<'_>,
+    providers: &[super::InstalledPackage],
 ) -> Result<(), StateError> {
     let requests = requested(manifest, arch)?;
     preflight_interpreters(&requests, inputs)?;
@@ -469,10 +764,14 @@ pub(super) fn preflight_manifest(
             ));
         }
         directory(root)?;
-        for request in requests {
-            available(root, &request.name)?;
-        }
-        Ok(())
+        preflight_install(
+            root,
+            &requests
+                .into_iter()
+                .map(|request| request.name)
+                .collect::<Vec<_>>(),
+            providers,
+        )
     }
 }
 
@@ -607,6 +906,38 @@ pub(super) fn publish(
 ) -> Result<(), StateError> {
     directory(root)?;
     for record in records {
+        let launcher_hash = launcher_hash
+            .ok_or_else(|| invalid(generation, "shim launcher fingerprint is missing"))?;
+        for (extension, expected, limit) in [
+            ("exe", Some(launcher_hash), LAUNCHER_LIMIT),
+            (
+                "shim",
+                Some(record.config_sha256.as_str()),
+                SHIM_CONFIG_LIMIT,
+            ),
+            (
+                "cmd",
+                record.wrappers.get("cmd").map(String::as_str),
+                SHIM_CONFIG_LIMIT,
+            ),
+            (
+                "ps1",
+                record.wrappers.get("ps1").map(String::as_str),
+                SHIM_CONFIG_LIMIT,
+            ),
+        ] {
+            let path = root.join(format!("{}.{extension}", record.name));
+            let exists = metadata(&path)?.is_some();
+            let matches_expected = match expected {
+                Some(hash) => matches(&path, hash, limit)?,
+                None => false,
+            };
+            if exists && !matches_expected {
+                return Err(invalid(&path, "unowned command exists"));
+            }
+        }
+    }
+    for record in records {
         let config = root.join(format!("{}.shim", record.name));
         let executable = root.join(format!("{}.exe", record.name));
         let config_exists = matches(&config, &record.config_sha256, SHIM_CONFIG_LIMIT)?;
@@ -645,6 +976,26 @@ pub(super) fn publish(
                 fs::hard_link(&staged, &destination)
                     .map_err(|source| error("publish script command", &destination, source))?;
             }
+        }
+    }
+    Ok(())
+}
+
+/// Make nonconflicting commands available during install hooks without taking over providers early.
+pub(super) fn publish_unoccupied(
+    root: &Path,
+    generation: &Path,
+    records: &[InstalledShim],
+    launcher_hash: Option<&str>,
+) -> Result<(), StateError> {
+    for record in records {
+        if !occupied(root, record)? {
+            publish(
+                root,
+                generation,
+                std::slice::from_ref(record),
+                launcher_hash,
+            )?;
         }
     }
     Ok(())

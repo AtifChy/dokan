@@ -45,8 +45,20 @@ pub(crate) fn shim(root: Option<PathBuf>, args: ShimArgs) -> Result<(), CliError
             args,
         } => add(root, &name, &command_path, &args),
         ShimAction::Rm { names } => remove(root, &names),
-        ShimAction::Alter { .. } => Err(CliError::CommandNotImplemented),
+        ShimAction::Alter { name, provider } => alter(root, &name, &provider),
     }
+}
+
+/// Switch a command alias to one of its installed package providers.
+fn alter(root: Option<PathBuf>, name: &str, provider: &str) -> Result<(), CliError> {
+    let root_path = crate::root::path(root)?;
+    super::install::ordinary_root(&root_path, false)?;
+    InstallStore::open(&root_path)?.set_shim_provider(name, provider)?;
+    writeln!(
+        io::stdout().lock(),
+        "Selected '{provider}' for shim '{name}'"
+    )?;
+    Ok(())
 }
 
 /// Print the resolved target for an installed shim or a command on PATH.
@@ -120,23 +132,47 @@ fn info(root: Option<PathBuf>, name: &str) -> Result<(), CliError> {
     let packages = packages(root.clone(), true)?.unwrap_or_default();
     let customs = custom_shims(root.clone(), true)?.unwrap_or_default();
     let shim_directory = crate::root::path(root.clone())?.join("shims");
-    let shim = packages
+    let mut providers = packages
         .iter()
         .flat_map(package_shims)
-        .chain(
+        .filter(|shim| shim.name.eq_ignore_ascii_case(name))
+        .collect::<Vec<_>>();
+    let selected = if providers.len() > 1 {
+        InstallStore::selected_shim_provider_readonly(&crate::root::path(root.clone())?, name)?
+    } else {
+        None
+    };
+    let alternatives = providers
+        .iter()
+        .map(|shim| shim.source.clone())
+        .collect::<Vec<_>>();
+    let selected_index = selected
+        .as_ref()
+        .and_then(|selected| providers.iter().position(|shim| &shim.source == selected));
+    let shim = selected_index
+        .map(|index| providers.remove(index))
+        .or_else(|| (!providers.is_empty()).then(|| providers.remove(0)))
+        .or_else(|| {
             customs
                 .iter()
-                .map(|record| custom_info(record, &shim_directory)),
-        )
-        .find(|shim| shim.name.eq_ignore_ascii_case(name))
+                .map(|record| custom_info(record, &shim_directory))
+                .find(|shim| shim.name.eq_ignore_ascii_case(name))
+        })
         .ok_or_else(|| CliError::ShimNotFound(name.to_owned()))?;
     let rows = [
         ("Name", shim.name),
         ("Path", display_path(&shim.path)),
         ("Target", display_path(&shim.target)),
-        ("Source", shim.source),
+        ("Source", shim.source.clone()),
         ("Type", shim.kind.to_owned()),
-        ("Alternatives", "-".to_owned()),
+        (
+            "Alternatives",
+            alternatives
+                .into_iter()
+                .filter(|provider| provider != &shim.source)
+                .collect::<Vec<_>>()
+                .join(", "),
+        ),
         ("IsGlobal", "false".to_owned()),
         ("IsHidden", shim.hidden.to_string()),
     ];
@@ -293,17 +329,16 @@ fn resolve_target(store: Option<&InstallStore>, command: &OsStr) -> Result<PathB
             return regular_target(&record.target);
         }
 
-        if let Some(package) = store.list()?.into_iter().find(|package| {
-            package
+        let selected = store.selected_shim_provider(name)?;
+        if let Some(package) = store
+            .list()?
+            .into_iter()
+            .find(|package| Some(package.record.name.as_str()) == selected.as_deref())
+            && let Some(record) = package
                 .record
                 .shims
                 .iter()
-                .any(|shim| shim.name.eq_ignore_ascii_case(name))
-        }) && let Some(record) = package
-            .record
-            .shims
-            .iter()
-            .find(|shim| shim.name.eq_ignore_ascii_case(name))
+                .find(|shim| shim.name.eq_ignore_ascii_case(name))
         {
             let target = if record.external {
                 record.target.clone()

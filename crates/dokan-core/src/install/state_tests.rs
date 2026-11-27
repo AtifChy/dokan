@@ -336,9 +336,16 @@ fn native_commands_capture_paths_and_reject_foreign_aliases_before_intent() {
         )
     );
     assert!(config.suffix.is_empty());
-    assert!(root.activate(prepared_commands(&root, "other")).is_err());
-    assert!(!root.journal().exists());
-    assert!(root.find("other").unwrap().is_none());
+    root.activate(prepared_commands(&root, "other")).unwrap();
+    assert_eq!(
+        root.selected_shim_provider("tool").unwrap().as_deref(),
+        Some("other")
+    );
+    root.uninstall("other").unwrap();
+    assert_eq!(
+        root.selected_shim_provider("tool").unwrap().as_deref(),
+        Some("tool")
+    );
     root.uninstall("tool").unwrap();
     fs::write(root.shims().join("tool.shim"), b"foreign config").unwrap();
     assert!(root.activate(prepared_commands(&root, "other")).is_err());
@@ -347,6 +354,44 @@ fn native_commands_capture_paths_and_reject_foreign_aliases_before_intent() {
         b"foreign config"
     );
     assert!(!root.journal().exists());
+}
+
+#[cfg(windows)]
+#[test]
+fn interrupted_provider_switch_recovers_from_its_journal() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = InstallStore::initialize(directory.path()).unwrap();
+    root.activate(prepared_commands(&root, "tool")).unwrap();
+    root.activate(prepared_commands(&root, "other")).unwrap();
+    let other = root.find("other").unwrap().unwrap();
+    assert_eq!(
+        root.selected_shim_provider("tool").unwrap().as_deref(),
+        Some("other")
+    );
+
+    owned::publish_json(
+        &root.shim_switch_journal(),
+        &ShimSwitchJournal {
+            schema_version: STATE_SCHEMA,
+            alias: "tool".to_owned(),
+            provider: "tool".to_owned(),
+        },
+        &root.work(),
+    )
+    .unwrap();
+    crate::install::shims::remove(
+        &root.shims(),
+        &other.record.shims,
+        other.record.shim_launcher_sha256.as_deref(),
+    )
+    .unwrap();
+
+    assert!(root.recover().unwrap());
+    assert_eq!(
+        root.selected_shim_provider("tool").unwrap().as_deref(),
+        Some("tool")
+    );
+    assert!(!root.shim_switch_journal().exists());
 }
 
 /// Resume config-only publication and executable-first removal without losing ownership.

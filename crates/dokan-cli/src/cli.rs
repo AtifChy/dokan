@@ -366,6 +366,8 @@ pub(crate) enum ShimAction {
     },
     Alter {
         name: String,
+        #[arg(long, value_name = "APP")]
+        provider: String,
     },
 }
 

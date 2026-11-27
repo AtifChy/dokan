@@ -164,8 +164,12 @@ the relevant core capabilities and regression tests.
 without running targets or recovering installation state. Patterns are
 case-insensitive Rust regular expressions. `shim add NAME COMMAND [-- ARG...]`
 and `shim rm NAME...` manage custom EXE, COM, BAT, CMD, and PowerShell aliases
-with durable ownership checks. Provider switching and global shim management
-remain unsupported.
+with durable ownership checks. When an installed package introduces an alias
+already provided by another installed package, the new package becomes active
+and the previous provider remains available. Use
+`shim alter NAME --provider APP` to select an installed provider explicitly.
+Uninstalling a provider restores a retained alternative when one exists. Custom
+and foreign shim conflicts and global shim management remain unsupported.
 
 Select a PowerShell engine for installation, update and removal with
 `--powershell PATH`, for example `dokan install app --powershell C:\Tools\pwsh.exe`.
