@@ -54,6 +54,10 @@ struct Journal {
     hook: Option<(crate::HookPhase, bool)>,
     owned_environment: Vec<super::super::EnvironmentChange>,
     foreign_environment: Vec<String>,
+    #[serde(default)]
+    old_selected_shims: Option<BTreeSet<String>>,
+    #[serde(default)]
+    new_selected_shims: Option<BTreeSet<String>>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -403,7 +407,21 @@ impl Transaction {
         }
         root.check_dependencies(context.dependencies, old.record.architecture)?;
         super::super::integrations::verify_owned(&old.record)?;
-        shims::verify_owned(
+        let providers = if old.record.shims.is_empty() {
+            Vec::new()
+        } else {
+            root.list_locked()?
+                .into_iter()
+                .filter(|package| package.record.name != old.record.name)
+                .collect::<Vec<_>>()
+        };
+        shims::verify_provider_removal(
+            &root.shims(),
+            &old.record.shims,
+            old.record.shim_launcher_sha256.as_deref(),
+            &providers,
+        )?;
+        let old_selected_shims = shims::active_aliases(
             &root.shims(),
             &old.record.shims,
             old.record.shim_launcher_sha256.as_deref(),
@@ -454,6 +472,8 @@ impl Transaction {
             hook: None,
             owned_environment,
             foreign_environment,
+            old_selected_shims: Some(old_selected_shims),
+            new_selected_shims: None,
         };
         let base = root.generation_path(&old.record.name, &journal.generation);
         owned::ensure_directory(&root.state().join(UPDATES_DIR))?;
@@ -526,13 +546,15 @@ impl Transaction {
 
     /// Retain old persistence references for post-uninstall, removing only its published native ownership.
     pub fn deactivate(&mut self) -> Result<(), StateError> {
-        self.phase(Phase::Deactivating)?;
         let _writer = self.root.lock()?;
         let old = &self.journal.old;
+        self.journal.phase = Phase::Deactivating;
+        self.save()?;
         super::super::integrations::remove(old)?;
+        let selected = old_selected_shims(&self.journal);
         shims::remove(
             &self.root.shims(),
-            &old.shims,
+            &selected_shims(&old.shims, &selected),
             old.shim_launcher_sha256.as_deref(),
         )?;
         unlink_current(&self.root, old)?;
@@ -544,14 +566,53 @@ impl Transaction {
 
     /// Publish the new path and command ownership after durable rollback admission.
     pub fn expose(&mut self) -> Result<PathBuf, StateError> {
-        self.phase(Phase::NewNative)?;
         let _writer = self.root.lock()?;
+        let providers = if self.record.shims.is_empty() {
+            Vec::new()
+        } else {
+            self.root.list_locked()?
+        };
+        let old_selected = old_selected_shims(&self.journal);
+        let old_aliases = self
+            .journal
+            .old
+            .shims
+            .iter()
+            .map(|shim| shim.name.as_str())
+            .collect::<BTreeSet<_>>();
+        let mut selected = BTreeSet::new();
+        for shim in &self.record.shims {
+            if old_selected.contains(&shim.name)
+                || (!old_aliases.contains(shim.name.as_str())
+                    && !shims::alias_occupied(&self.root.shims(), &shim.name)?)
+            {
+                selected.insert(shim.name.clone());
+            }
+        }
+        self.journal.new_selected_shims = Some(selected.clone());
+        self.journal.phase = Phase::NewNative;
+        self.save()?;
         publish_current(&self.root, &self.record)?;
-        shims::publish(
+        shims::select_provider(
             &self.root.shims(),
             &self.base,
-            &self.record.shims,
+            &selected_shims(&self.record.shims, &selected),
             self.record.shim_launcher_sha256.as_deref(),
+            &providers,
+        )?;
+        let dropped = self
+            .journal
+            .old
+            .shims
+            .iter()
+            .filter(|shim| old_selected.contains(&shim.name) && !selected.contains(&shim.name))
+            .cloned()
+            .collect::<Vec<_>>();
+        shims::remove_provider(
+            &self.root.shims(),
+            &dropped,
+            self.journal.old.shim_launcher_sha256.as_deref(),
+            &providers,
         )?;
         Ok(self.root.apps().join(&self.record.name).join(CURRENT_DIR))
     }
@@ -643,9 +704,30 @@ impl Transaction {
 /// Validate every identity before deriving update-owned paths or accepting recovery data.
 fn validate_journal(j: &Journal, path: &Path) -> Result<(), StateError> {
     state::validate_record(&j.old, &j.old.name, path)?;
+    let old_aliases = j
+        .old
+        .shims
+        .iter()
+        .map(|shim| shim.name.as_str())
+        .collect::<BTreeSet<_>>();
+    let old_selected_valid = j.old_selected_shims.as_ref().is_none_or(|selected| {
+        selected.len() <= 128
+            && selected.iter().all(|alias| {
+                state::name(alias).is_ok_and(|normalized| normalized == *alias)
+                    && old_aliases.contains(alias.as_str())
+            })
+    });
+    let new_selected_valid = j.new_selected_shims.as_ref().is_none_or(|selected| {
+        selected.len() <= 128
+            && selected
+                .iter()
+                .all(|alias| state::name(alias).is_ok_and(|normalized| normalized == *alias))
+    });
     if j.schema != UPDATE_SCHEMA
         || !state::generation(&j.generation)
         || j.generation == j.old.generation
+        || !old_selected_valid
+        || !new_selected_valid
         || !super::super::environment::valid(&j.owned_environment)
         || j.owned_environment.iter().any(|c| {
             !j.old
@@ -674,6 +756,45 @@ fn retirement_path(root: &InstallStore, name: &str) -> PathBuf {
 /// Derive a package-scoped update journal from a validated package identity.
 fn update_journal(root: &InstallStore, name: &str) -> PathBuf {
     root.state().join(UPDATES_DIR).join(format!("{name}.json"))
+}
+
+fn old_selected_shims(journal: &Journal) -> BTreeSet<String> {
+    journal.old_selected_shims.clone().unwrap_or_else(|| {
+        journal
+            .old
+            .shims
+            .iter()
+            .map(|shim| shim.name.clone())
+            .collect()
+    })
+}
+
+fn selected_shims(
+    records: &[super::super::InstalledShim],
+    selected: &BTreeSet<String>,
+) -> Vec<super::super::InstalledShim> {
+    records
+        .iter()
+        .filter(|shim| selected.contains(&shim.name))
+        .cloned()
+        .collect()
+}
+
+fn validate_selected_shims(
+    selected: &BTreeSet<String>,
+    records: &[super::super::InstalledShim],
+    path: &Path,
+) -> Result<(), StateError> {
+    if selected
+        .iter()
+        .any(|alias| !records.iter().any(|shim| shim.name == *alias))
+    {
+        return Err(owned::invalid(
+            path,
+            "selected shim is not in the package record",
+        ));
+    }
+    Ok(())
 }
 
 /// Save a bounded installed record before any corresponding native effects.
@@ -823,11 +944,37 @@ fn settle(root: &InstallStore, j: &Journal, journal_path: &Path) -> Result<(), S
         let package = root.read_generation(&new, &j.old.name)?;
         root.check_record_dependencies(&package.record)?;
         publish_current(root, &package.record)?;
-        shims::publish(
+        let providers = root.list_locked()?;
+        let selected = j.new_selected_shims.clone().unwrap_or_else(|| {
+            package
+                .record
+                .shims
+                .iter()
+                .map(|shim| shim.name.clone())
+                .collect()
+        });
+        validate_selected_shims(&selected, &package.record.shims, journal_path)?;
+        let new_selected = selected_shims(&package.record.shims, &selected);
+        let old_selected = old_selected_shims(j);
+        let dropped = j
+            .old
+            .shims
+            .iter()
+            .filter(|shim| old_selected.contains(&shim.name) && !selected.contains(&shim.name))
+            .cloned()
+            .collect::<Vec<_>>();
+        shims::remove_provider(
+            &root.shims(),
+            &dropped,
+            j.old.shim_launcher_sha256.as_deref(),
+            &providers,
+        )?;
+        shims::select_provider(
             &root.shims(),
             &new,
-            &package.record.shims,
+            &new_selected,
             package.record.shim_launcher_sha256.as_deref(),
+            &providers,
         )?;
         if let Some(target) = &package.record.environment_target {
             target.apply(&package.record.environment)?;
@@ -854,10 +1001,17 @@ fn settle(root: &InstallStore, j: &Journal, journal_path: &Path) -> Result<(), S
                 target.remove(&record.environment)?;
             }
             super::super::integrations::remove(&record)?;
-            shims::remove(
+            let providers = root.list_locked()?;
+            let selected = j
+                .new_selected_shims
+                .clone()
+                .unwrap_or_else(|| record.shims.iter().map(|shim| shim.name.clone()).collect());
+            validate_selected_shims(&selected, &record.shims, journal_path)?;
+            shims::remove_provider(
                 &root.shims(),
-                &record.shims,
+                &selected_shims(&record.shims, &selected),
                 record.shim_launcher_sha256.as_deref(),
+                &providers,
             )?;
             unlink_current(root, &record)?;
         }
@@ -870,11 +1024,14 @@ fn settle(root: &InstallStore, j: &Journal, journal_path: &Path) -> Result<(), S
         publish_current(root, &j.old)?;
         let old = root.generation_path(&j.old.name, &j.old.generation);
         super::super::integrations::publish(&j.old, &old)?;
-        shims::publish(
+        let providers = root.list_locked()?;
+        let old_selected = old_selected_shims(j);
+        shims::select_provider(
             &root.shims(),
             &old,
-            &j.old.shims,
+            &selected_shims(&j.old.shims, &old_selected),
             j.old.shim_launcher_sha256.as_deref(),
+            &providers,
         )?;
         if let Some(target) = &j.old.environment_target {
             target.restore_owned(&j.owned_environment)?;
@@ -1061,8 +1218,27 @@ mod tests {
     /// Stage inert native command files so recovery can validate actual shim ownership pairs.
     #[cfg(windows)]
     fn command_candidate(root: &InstallStore, version: &str) -> (LoadedManifest, StagedPackage) {
-        let loaded=LoadedManifest::from_slice("app",&serde_json::to_vec(&serde_json::json!({"version":version,"url":"https://example.test/app.exe","bin":"app.exe"})).unwrap()).unwrap();
-        let path = root.work().join("command-input.exe");
+        command_candidate_with_alias(root, "app", version, "app")
+    }
+
+    #[cfg(windows)]
+    fn command_candidate_with_alias(
+        root: &InstallStore,
+        name: &str,
+        version: &str,
+        alias: &str,
+    ) -> (LoadedManifest, StagedPackage) {
+        let loaded = LoadedManifest::from_slice(
+            name,
+            &serde_json::to_vec(&serde_json::json!({
+                "version":version,
+                "url":format!("https://example.test/{name}.exe"),
+                "bin":[[format!("{name}.exe"), alias]]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let path = root.work().join(format!("{name}-command-input.exe"));
         fs::write(&path, version.as_bytes()).unwrap();
         let stage = stage_package(
             &loaded.plan(Architecture::X64).unwrap(),
@@ -1073,6 +1249,74 @@ mod tests {
         )
         .unwrap();
         (loaded, stage)
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn interrupted_active_provider_update_restores_the_old_selected_generation() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = InstallStore::initialize(directory.path()).unwrap();
+        let launcher = root.work().join("shim-launcher.exe");
+        fs::write(&launcher, b"MZfixture launcher").unwrap();
+
+        for name in ["app", "alt"] {
+            let (manifest, stage) = command_candidate_with_alias(&root, name, "1", "shared");
+            let prepared = root
+                .prepare(
+                    stage,
+                    &manifest,
+                    root.path().join(format!("{name}.json")),
+                    Architecture::X64,
+                    Some(launcher.as_path()),
+                )
+                .unwrap();
+            root.activate(prepared).unwrap();
+        }
+        assert_eq!(
+            root.selected_shim_provider("shared").unwrap().as_deref(),
+            Some("alt")
+        );
+        let old = root.find("alt").unwrap().unwrap();
+        let (manifest, stage) = command_candidate_with_alias(&root, "alt", "2", "unique");
+        let mut transaction = Transaction::begin(
+            &root,
+            stage,
+            &manifest,
+            old.record.source_manifest.clone(),
+            &old,
+            InstallContext::default(),
+        )
+        .unwrap();
+        transaction.deactivate().unwrap();
+        root.lifecycle_commands(
+            &mut transaction.record,
+            &transaction.base,
+            &manifest,
+            Some(launcher.as_path()),
+        )
+        .unwrap();
+        root.prepare_integrations(
+            &mut transaction.record,
+            &transaction.base,
+            &manifest,
+            Some(launcher.as_path()),
+            None,
+            Default::default(),
+        )
+        .unwrap();
+        transaction.expose().unwrap();
+        drop(transaction);
+
+        assert!(root.recover().unwrap());
+        assert_eq!(
+            root.find("alt").unwrap().unwrap().record.generation,
+            old.record.generation
+        );
+        assert_eq!(
+            root.selected_shim_provider("shared").unwrap().as_deref(),
+            Some("alt")
+        );
+        assert_eq!(root.selected_shim_provider("unique").unwrap(), None);
     }
 
     /// Replace an owned JSON sidecar and its original launcher without rewriting either in place.

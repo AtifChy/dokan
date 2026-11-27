@@ -679,12 +679,18 @@ impl PortableInstaller {
                         });
                     }
                     if let Some(old) = replacement {
+                        let providers = worker_root
+                            .list()?
+                            .into_iter()
+                            .filter(|package| package.record.name != old.record.name)
+                            .collect::<Vec<_>>();
                         super::shims::preflight_update(
                             &worker_root.shims(),
                             &loaded,
                             architecture,
                             crate::install::shims::Inputs::from(&options),
                             &old.record,
+                            &providers,
                         )?;
                         if old.record.environment_target.as_ref().is_some_and(|t| {
                             options

@@ -91,6 +91,17 @@ impl Fixture {
         PortableInstaller::new(options).unwrap()
     }
 
+    #[cfg(windows)]
+    fn installer_with_shims(&self) -> PortableInstaller {
+        let launcher = self.directory.path().join("launcher.exe");
+        fs::write(&launcher, b"MZ fixture launcher").unwrap();
+        let mut options = InstallOptions::new(Architecture::X64);
+        options.downloads.proxy = ProxyPolicy::Disabled;
+        options.cache = dokan_core::CacheMode::Bypass;
+        options.shim_launcher = Some(launcher);
+        PortableInstaller::new(options).unwrap()
+    }
+
     /// Change one fixture property without reconstructing its other execution inputs.
     fn edit(&self, bucket: &str, name: &str, field: &str, value: Value) {
         let path = self
@@ -126,6 +137,116 @@ async fn install(f: &Fixture, names: &[&str]) {
         .await
         .unwrap();
     assert_eq!(report.failed_requests(), 0, "{report:?}");
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn updates_preserve_selected_shim_providers_and_promote_on_alias_removal() {
+    let f = Fixture::new().await;
+    f.write("main", "app", Value::Null);
+    f.write("main", "alt", Value::Null);
+    for name in ["app", "alt"] {
+        f.edit("main", name, "url", json!(format!("{}/{name}.exe", f.url)));
+        f.edit(
+            "main",
+            name,
+            "bin",
+            json!([[format!("{name}.exe"), "shared"]]),
+        );
+    }
+    let mut installer = f.installer_with_shims();
+    let report = installer
+        .install_requests(
+            &f.root,
+            f.repository(&["main"]),
+            ["app", "alt"]
+                .into_iter()
+                .map(|name| InstallRequest::Package(name.parse().unwrap()))
+                .collect(),
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(report.failed_requests(), 0, "{report:?}");
+    assert_eq!(
+        f.root.selected_shim_provider("shared").unwrap().as_deref(),
+        Some("alt")
+    );
+
+    f.edit("main", "app", "version", json!("2.0"));
+    let report = installer
+        .update_requests(
+            &f.root,
+            f.repository(&["main"]),
+            vec![UpdateRequest::Package("app".parse().unwrap())],
+            UpdateOptions::default(),
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(report.updated_count(), 1, "{report:?}");
+    assert_eq!(
+        f.root.selected_shim_provider("shared").unwrap().as_deref(),
+        Some("alt")
+    );
+
+    f.edit("main", "alt", "version", json!("2.0"));
+    let report = installer
+        .update_requests(
+            &f.root,
+            f.repository(&["main"]),
+            vec![UpdateRequest::Package("alt".parse().unwrap())],
+            UpdateOptions::default(),
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(report.updated_count(), 1, "{report:?}");
+    assert_eq!(
+        f.root.selected_shim_provider("shared").unwrap().as_deref(),
+        Some("alt")
+    );
+
+    f.edit("main", "alt", "version", json!("3.0"));
+    f.edit("main", "alt", "bin", json!([["alt.exe", "unique"]]));
+    let report = installer
+        .update_requests(
+            &f.root,
+            f.repository(&["main"]),
+            vec![UpdateRequest::Package("alt".parse().unwrap())],
+            UpdateOptions::default(),
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(report.updated_count(), 1, "{report:?}");
+    assert_eq!(
+        f.root.selected_shim_provider("shared").unwrap().as_deref(),
+        Some("app")
+    );
+    assert_eq!(
+        f.root.selected_shim_provider("unique").unwrap().as_deref(),
+        Some("alt")
+    );
+
+    f.edit("main", "alt", "version", json!("4.0"));
+    f.edit("main", "alt", "bin", Value::Null);
+    let report = installer
+        .update_requests(
+            &f.root,
+            f.repository(&["main"]),
+            vec![UpdateRequest::Package("alt".parse().unwrap())],
+            UpdateOptions::default(),
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(report.updated_count(), 1, "{report:?}");
+    assert_eq!(
+        f.root.selected_shim_provider("shared").unwrap().as_deref(),
+        Some("app")
+    );
+    assert_eq!(f.root.selected_shim_provider("unique").unwrap(), None);
 }
 
 /// Discovery-only updates keep their outcomes and verification without claiming package work.

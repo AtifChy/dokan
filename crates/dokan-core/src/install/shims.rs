@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashSet},
     fs,
     path::{Component, Path, PathBuf},
 };
@@ -386,21 +386,6 @@ pub(super) fn prepare(
     }
 }
 
-/// Reject conflicts for both files of a command before publishing journal intent.
-fn available(root: &Path, name: &str) -> Result<(), StateError> {
-    for extension in ["exe", "shim", "cmd", "ps1"] {
-        let path = root.join(format!("{name}.{extension}"));
-        if metadata(&path)?.is_some() {
-            return Err(invalid(
-                &path,
-                "command is already owned or a foreign file exists",
-            ));
-        }
-    }
-    Ok(())
-}
-
-/// Recheck command conflicts under the activation lock.
 /// Allow replacement only when every occupied alias is fully owned by an installed package.
 pub(super) fn preflight_install(
     root: &Path,
@@ -619,6 +604,14 @@ fn occupied(root: &Path, record: &InstalledShim) -> Result<bool, StateError> {
         })
 }
 
+pub(super) fn alias_occupied(root: &Path, alias: &str) -> Result<bool, StateError> {
+    ["exe", "shim", "cmd", "ps1"]
+        .into_iter()
+        .try_fold(false, |occupied, extension| {
+            Ok(occupied || metadata(&root.join(format!("{alias}.{extension}")))?.is_some())
+        })
+}
+
 pub(super) fn published_matches(
     root: &Path,
     record: &InstalledShim,
@@ -782,8 +775,8 @@ pub(super) fn preflight_update(
     arch: Architecture,
     inputs: Inputs<'_>,
     old: &super::InstalledRecord,
+    providers: &[super::InstalledPackage],
 ) -> Result<(), StateError> {
-    verify_owned(root, &old.shims, old.shim_launcher_sha256.as_deref())?;
     let requests = requested(manifest, arch)?;
     preflight_interpreters(&requests, inputs)?;
     if !requests.is_empty() {
@@ -798,8 +791,11 @@ pub(super) fn preflight_update(
             ));
         }
     }
+    let active = active_aliases(root, &old.shims, old.shim_launcher_sha256.as_deref())?;
     for request in requests {
-        if let Some(previous) = old.shims.iter().find(|shim| shim.name == request.name) {
+        if let Some(previous) = old.shims.iter().find(|shim| shim.name == request.name)
+            && active.contains(&request.name)
+        {
             for extension in ["cmd", "ps1"] {
                 if !previous.wrappers.contains_key(extension)
                     && metadata(&root.join(format!("{}.{extension}", request.name)))?.is_some()
@@ -810,14 +806,93 @@ pub(super) fn preflight_update(
                     ));
                 }
             }
-        } else {
-            available(root, &request.name)?;
+        } else if !old.shims.iter().any(|shim| shim.name == request.name) {
+            let aliases = [request.name.clone()];
+            preflight_install(root, &aliases, providers)?;
         }
+    }
+    verify_provider_removal(
+        root,
+        &old.shims,
+        old.shim_launcher_sha256.as_deref(),
+        providers,
+    )?;
+    Ok(())
+}
+
+pub(super) fn active_aliases(
+    root: &Path,
+    records: &[InstalledShim],
+    launcher_hash: Option<&str>,
+) -> Result<BTreeSet<String>, StateError> {
+    let mut active = BTreeSet::new();
+    for record in records {
+        if published_matches(root, record, launcher_hash)? {
+            active.insert(record.name.clone());
+        }
+    }
+    Ok(active)
+}
+
+/// Replace active package aliases while leaving other selected providers untouched.
+pub(super) fn select_provider(
+    root: &Path,
+    generation: &Path,
+    records: &[InstalledShim],
+    launcher_hash: Option<&str>,
+    providers: &[super::InstalledPackage],
+) -> Result<(), StateError> {
+    for record in records {
+        if partial_published_matches(root, record, launcher_hash)? {
+            publish(
+                root,
+                generation,
+                std::slice::from_ref(record),
+                launcher_hash,
+            )?;
+            continue;
+        }
+        let mut owners = Vec::new();
+        for package in providers {
+            if let Some(shim) = package
+                .record
+                .shims
+                .iter()
+                .find(|shim| shim.name == record.name)
+                && partial_published_matches(
+                    root,
+                    shim,
+                    package.record.shim_launcher_sha256.as_deref(),
+                )?
+            {
+                owners.push((package, shim));
+            }
+        }
+        if owners.len() > 1 {
+            return Err(invalid(
+                &root.join(format!("{}.shim", record.name)),
+                "multiple installed packages own the command",
+            ));
+        }
+        if let Some((package, owner)) = owners.first() {
+            remove(
+                root,
+                std::slice::from_ref(owner),
+                package.record.shim_launcher_sha256.as_deref(),
+            )?;
+        }
+        publish(
+            root,
+            generation,
+            std::slice::from_ref(record),
+            launcher_hash,
+        )?;
     }
     Ok(())
 }
 
 /// Check all command pairs without changing them, including partial-pair ownership rules.
+#[cfg(test)]
 pub(super) fn verify_owned(
     root: &Path,
     records: &[InstalledShim],

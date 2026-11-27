@@ -95,7 +95,7 @@ work. it is not implied by the parsing checkboxes above.
 | `url`, `hash` | Parsed sources, digests, bounded transfers and checked-only caching | Broader sources/names and CLI transfer execution |
 | `architecture` | Typed branches and inspection fallback | Host detection, explicit selection, emulation/fallback policy |
 | `depends`, `suggest` | Install/update closure execution, installed source/architecture reuse and removal protection. Suggestions aggregate after successful installation | Hold reconciliation, implicit helpers |
-| `bin` | Owned native, batch and PowerShell aliases, fixed arguments and external references | Provider alternatives and conflict backup/restore |
+| `bin` | Owned native, batch and PowerShell aliases, fixed arguments and external references | Broader compatibility coverage |
 | `persist` | File hard links, directory junctions, saved-data precedence, updates and uninstall/purge | Reset |
 | `env_add_path`, `env_set` | User env_set expansion, individually owned PATH entries and conditional registry undo | Global environment integration |
 | `extract_dir`, `extract_to`, `innosetup` | Native ZIP/ZIP64, tar/streams, 7z, CAB, MSI and Inno staging with archive-indexed slots | Unsupported native variants and external fallback remain explicit boundaries |
@@ -328,7 +328,7 @@ work. it is not implied by the parsing checkboxes above.
 - [x] Add read-only shim listing/details and custom EXE/COM/BAT/CMD/PowerShell aliases with owned, recoverable add/removal.
 - [x] Let a newly installed package take over an installed package's aliases while retaining the previous provider.
 - [x] Add journaled `shim alter NAME --provider APP`, expose package alternatives in shim details and restore an alternative when the selected provider is removed.
-- [ ] Preserve provider selection through package updates and alias changes, and cover interrupted update transitions.
+- [x] Preserve provider selection through package updates and alias changes, and recover interrupted provider transitions.
 - [x] Implement persistent file/directory mappings, saved-data precedence, backups and uninstall/purge.
 - [x] Expand user env_set in PowerShell scope and apply/remove registry values with conditional ownership undo.
 - [x] Apply/remove user recipe PATH entries with individual ownership, preserving preexisting paths, other packages and later edits.
@@ -396,12 +396,12 @@ Every unchecked runtime row needs implementation and command-level tests.
 | `home` | Defined | Open the selected manifest's validated HTTP(S) homepage on Windows |
 | `import` | Defined | Scoop-compatible local Scoopfile import. Ignores configuration, registers buckets first, and imports supported apps in bounded batches |
 | `info` | Defined | Aligned text/JSON summaries for registered/local manifests, matching installed state, and verbose details |
-| `install` | Defined | Explicit dependency graphs of supported ZIP/plain-file recipes, installed dependency reuse and owned native EXE/COM shims |
+| `install` | Defined | Explicit dependency graphs of supported ZIP/plain-file recipes, installed dependency reuse, owned native EXE/COM shims and retained package providers |
 | `list` | Defined | Portable installed records with held-package status |
 | `prefix` | Defined | Verified current link to the stable package payload |
 | `reset` | Defined | Pending |
 | `search` | Defined | Cached metadata search with text/JSON output |
-| `shim` | Defined | List/info and custom EXE/COM/BAT/CMD/PowerShell add/rm; alter and global scope pending |
+| `shim` | Defined | List/info, custom EXE/COM/BAT/CMD/PowerShell add/rm and journaled package-provider selection; global scope pending |
 | `status` | Defined | Installed app versions, held-package status, and managed bucket upstream status; `--local` skips remote checks |
 | `unhold` | Defined | Remove an installed-package update hold. Global and self-update holds are unsupported |
 | `uninstall` | Defined | Ordered removal hooks, journaled native cleanup and optional purge |
