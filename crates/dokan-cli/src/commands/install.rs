@@ -589,7 +589,7 @@ pub(crate) fn list(path: Option<PathBuf>, query: Option<String>) -> Result<(), C
     let output = table::stdout_output();
     let mut stdout = io::stdout().lock();
 
-    let headers = ["Name", "Version", "Source", "Updated"];
+    let headers = ["Name", "Version", "Source", "Updated", "Info"];
     let rows = installed
         .into_iter()
         .filter(|package| package.record.name.contains(&query))
@@ -604,12 +604,75 @@ pub(crate) fn list(path: Option<PathBuf>, query: Option<String>) -> Result<(), C
                     .unwrap_or("local")
                     .to_owned(),
                 updated_stamp(package.record.updated_at),
+                if package.record.held {
+                    "Held package".to_owned()
+                } else {
+                    String::new()
+                },
             ]
         });
 
     table::write_rows(&mut stdout, headers, rows, output)?;
 
     Ok(())
+}
+
+/// Set or remove package update holds without changing installed generations.
+pub(crate) fn hold(
+    path: Option<PathBuf>,
+    args: crate::cli::HoldArgs,
+    held: bool,
+) -> Result<(), CliError> {
+    if args.global {
+        return Err(CliError::UnsupportedOption(
+            "global package holds are not supported",
+        ));
+    }
+
+    let store = root(path)?;
+    let mut failures = 0;
+    let mut stdout = io::stdout().lock();
+    let mut stderr = io::stderr().lock();
+    for operand in args.apps {
+        let name = match operand.to_str() {
+            Some(name) => name,
+            None => {
+                failures += 1;
+                writeln!(stderr, "error: installed package names must be UTF-8")?;
+                continue;
+            }
+        };
+        match store.set_held(name, held) {
+            Ok(true) => writeln!(
+                stdout,
+                "{} {}",
+                name,
+                if held {
+                    "is now held and cannot be updated"
+                } else {
+                    "is no longer held and can be updated"
+                }
+            )?,
+            Ok(false) => writeln!(
+                stdout,
+                "{}",
+                if held {
+                    format!("'{name}' is already held")
+                } else {
+                    format!("'{name}' is not held")
+                }
+            )?,
+            Err(error) => {
+                failures += 1;
+                writeln!(stderr, "error: {name}: {error}")?;
+            }
+        }
+    }
+    if failures == 0 {
+        Ok(())
+    } else {
+        Err(CliError::Partial { count: failures })
+    }
 }
 
 /// Print the installed current path without unnecessary Windows namespace syntax.

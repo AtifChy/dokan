@@ -22,6 +22,7 @@ pub struct UpdateOptions {
 pub enum UpdateSkipReason {
     Equivalent,
     InstalledNewer,
+    Held,
 }
 
 #[derive(Debug)]

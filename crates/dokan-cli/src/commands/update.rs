@@ -178,6 +178,17 @@ pub(crate) fn update(
             let (installed, changed) = match package.outcome {
                 UpdatePackageOutcome::Updated(value) => (Some(value), true),
                 UpdatePackageOutcome::Installed(value) => (Some(value), false),
+                UpdatePackageOutcome::Unchanged {
+                    reason: dokan_core::UpdateSkipReason::Held,
+                    ..
+                } => {
+                    writeln!(
+                        stderr,
+                        "warning: {} is held and was not updated",
+                        package.name
+                    )?;
+                    (None, false)
+                }
                 UpdatePackageOutcome::Unchanged { .. } => (None, false),
                 UpdatePackageOutcome::Failed(error) | UpdatePackageOutcome::Blocked(error) => {
                     if let Some(output) = error.output() {
@@ -389,6 +400,7 @@ enum CandidateVersion {
 #[derive(Default)]
 pub(super) struct AvailableUpdateRows {
     rows: Vec<[String; 5]>,
+    held: Vec<[String; 5]>,
     unknown: Vec<[String; 5]>,
     pub failed: usize,
     skipped: usize,
@@ -403,6 +415,7 @@ pub(super) fn write_available_report(
 ) -> Result<Outcome<'static>, CliError> {
     let AvailableUpdateRows {
         mut rows,
+        held,
         unknown,
         failed,
         skipped,
@@ -416,6 +429,7 @@ pub(super) fn write_available_report(
         buckets_outdated,
     };
     rows.extend(unknown);
+    rows.extend(held);
     let mut stdout = io::stdout().lock();
     if !rows.is_empty() {
         crate::table::write_rows(
@@ -451,12 +465,46 @@ pub(super) fn installed_updates(
 
     for package in InstallStore::list_readonly(root)? {
         let name = package.record.name;
+        let held = package.record.held;
         let source = package
             .record
             .bucket
             .as_deref()
             .unwrap_or("local")
             .to_owned();
+        let current = &package.record.version;
+        if held {
+            let candidate = if let Some(bucket) = package.record.bucket.as_deref() {
+                let spec: PackageSpec = format!("{bucket}/{name}").parse()?;
+                repository
+                    .load(&spec)
+                    .map(|loaded| loaded.manifest().manifest().version.clone())
+            } else {
+                LoadedManifest::from_path(&package.record.source_manifest)
+                    .map(|manifest| manifest.manifest().version.clone())
+            }
+            .ok();
+            let available = candidate.as_deref().is_some_and(|candidate| {
+                check_candidate_version(current, candidate)
+                    .is_ok_and(|candidate| candidate == CandidateVersion::Newer)
+            });
+            checked.held.push([
+                name,
+                current.clone(),
+                if available {
+                    candidate.unwrap_or_default()
+                } else {
+                    String::new()
+                },
+                source,
+                if available {
+                    "Held (update available)".to_owned()
+                } else {
+                    "Held".to_owned()
+                },
+            ]);
+            continue;
+        }
         let candidate = if let Some(bucket) = package.record.bucket.as_deref() {
             let spec: PackageSpec = format!("{bucket}/{name}").parse()?;
             repository
@@ -478,7 +526,6 @@ pub(super) fn installed_updates(
                 continue;
             }
         };
-        let current = &package.record.version;
         match check_candidate_version(current, &candidate) {
             Ok(CandidateVersion::Newer) => checked.rows.push([
                 name,

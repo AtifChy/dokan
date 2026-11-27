@@ -384,6 +384,11 @@ impl Transaction {
         root.recover_locked()?;
         root.retry_retirement(&old.record.name)?;
         let active = root.read_package(&root.apps().join(&old.record.name), &old.record.name)?;
+        if active.record.held {
+            return Err(StateError::Held {
+                name: old.record.name.clone(),
+            });
+        }
         if active.record != old.record
             || (old.record.bucket.is_none() && source != old.record.source_manifest)
             || old

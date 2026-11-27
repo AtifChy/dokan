@@ -88,9 +88,13 @@ enum AppSource {
     Local(PathBuf),
 }
 
+#[derive(Clone)]
 struct PendingInstall {
     operand: OsString,
     architecture: Option<crate::cli::Architecture>,
+    name: String,
+    source: AppSource,
+    held: bool,
 }
 
 /// Export installed packages and buckets as Scoop-compatible JSON without writing configuration.
@@ -142,11 +146,14 @@ fn export_bucket(bucket: BucketRecord, counts: &HashMap<String, usize>) -> Expor
 /// Convert installed state to Scoop's app record, including a non-default architecture marker.
 fn export_app(package: InstalledPackage, default_architecture: Option<Architecture>) -> ExportApp {
     let record = package.record;
-    let info = if Some(record.architecture) != default_architecture {
-        architecture_name(record.architecture).to_owned()
-    } else {
-        String::new()
-    };
+    let mut markers = Vec::new();
+    if Some(record.architecture) != default_architecture {
+        markers.push(architecture_name(record.architecture));
+    }
+    if record.held {
+        markers.push("Held package");
+    }
+    let info = markers.join(", ");
     ExportApp {
         name: record.name,
         version: record.version,
@@ -323,6 +330,17 @@ pub(crate) fn import(
                 && requested_architecture
                     .is_none_or(|value| installed_package.record.architecture == value)
             {
+                if has_info(&app.info, "held package")
+                    && let Err(error) =
+                        InstallStore::open(&root).and_then(|store| store.set_held(&app.name, true))
+                {
+                    failures += 1;
+                    diagnostic(
+                        progress,
+                        &format!("error: {}: could not restore hold: {error}", app.name),
+                    )?;
+                    continue;
+                }
                 progress.warning(&format!(
                     "Skipping already installed package {} {}",
                     app.name, installed_package.record.version
@@ -340,18 +358,22 @@ pub(crate) fn import(
             continue;
         }
 
-        let operand = match source {
+        let operand = match &source {
             AppSource::Bucket(bucket) => OsString::from(format!("{bucket}/{}", app.name)),
-            AppSource::Local(path) => path.into_os_string(),
+            AppSource::Local(path) => path.clone().into_os_string(),
         };
         pending.push(PendingInstall {
             operand,
             architecture,
+            name: app.name,
+            source,
+            held: has_info(&app.info, "held package"),
         });
     }
 
     let batches = install_batches(pending);
     for (architecture, batch) in batches {
+        let held: Vec<_> = batch.iter().filter(|item| item.held).cloned().collect();
         let count = batch.len();
         let args = InstallArgs {
             apps: batch.into_iter().map(|item| item.operand).collect(),
@@ -368,6 +390,47 @@ pub(crate) fn import(
             Err(error) => {
                 failures += count;
                 diagnostic(progress, &format!("error: import batch failed: {error}"))?;
+            }
+        }
+        let store = match InstallStore::open(&root) {
+            Ok(store) => store,
+            Err(error) => {
+                for item in held {
+                    failures += 1;
+                    diagnostic(
+                        progress,
+                        &format!("error: {}: could not restore hold: {error}", item.name),
+                    )?;
+                }
+                continue;
+            }
+        };
+        for item in held {
+            let installed = match store.find(&item.name) {
+                Ok(Some(installed))
+                    if same_app_source(&installed.record, &item.source)
+                        && item.architecture.is_none_or(|architecture| {
+                            installed.record.architecture == architecture.into()
+                        }) =>
+                {
+                    installed
+                }
+                Ok(_) => continue,
+                Err(error) => {
+                    failures += 1;
+                    diagnostic(
+                        progress,
+                        &format!("error: {}: could not restore hold: {error}", item.name),
+                    )?;
+                    continue;
+                }
+            };
+            if let Err(error) = store.set_held(&installed.record.name, true) {
+                failures += 1;
+                diagnostic(
+                    progress,
+                    &format!("error: {}: could not restore hold: {error}", item.name),
+                )?;
             }
         }
     }
@@ -637,6 +700,9 @@ mod tests {
             .map(|index| PendingInstall {
                 operand: OsString::from(format!("main/app-{index}")),
                 architecture: Some(crate::cli::Architecture::X64),
+                name: format!("app-{index}"),
+                source: AppSource::Bucket("main".to_owned()),
+                held: false,
             })
             .collect();
         let batches = install_batches(pending);

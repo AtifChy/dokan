@@ -193,8 +193,10 @@ availability, bounded native version ordering, complete closure downloads and a
 separate replacement journal. Old/new sessions use the update operation, with
 program-file rollback copies only for removal hooks, persistent-data preservation,
 one previous generation and separately retryable retirement. Reset, historical
-selection, holds, cleanup commands and self-update remain pending. Claimed orphan
-preparations and operation workspaces now recover after process termination.
+selection, cleanup commands and self-update remain pending. Per-user package holds
+are persisted in installed records and excluded from named/all/forced updates.
+Claimed orphan preparations and operation workspaces now recover after process
+termination.
 Power-loss durability remains deferred.
 Use the real portable caller to refine artifact
 ownership and avoid redundant preparation, without weakening independent API
@@ -276,7 +278,7 @@ crash or claim completion before native commit and successful worker teardown.
 ## Phase 7: Complete Scoop-compatible command execution
 
 Wire core APIs into install/download/depends/info/list and then the remaining
-commands in [TODO.md](TODO.md). Add Git bucket synchronization, holds, search,
+commands in [TODO.md](TODO.md). Add Git bucket synchronization, search,
 cache management, import/export, aliases, diagnostics, and the remaining remote
 integrations. Add shell completions using the existing Clap tree when requested
 for that stage. Do not create a parallel command metadata/parser implementation.

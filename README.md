@@ -677,14 +677,17 @@ cancellation. Removed dependencies remain installed.
 `--config` is accepted but configuration is omitted. `import PATH` ignores any
 configuration section, adds listed buckets before importing apps, and preserves
 successful work when another entry fails. Existing apps from the same source are
-skipped. Global installs, held-package restoration, remote manifests and
-auto-generated historical versions are not supported.
+skipped. `hold APP...` and `unhold APP...` persist update holds on installed
+packages. Holds survive process restarts and Scoopfile export/import. Named,
+all-app and forced updates do not replace held packages; held dependencies remain
+usable at their installed generation. `--global` holds, global installs, remote
+manifests and auto-generated historical versions are not supported.
 
 Output shows old-to-new versions for changed packages. Summaries count only
 updates, new dependencies and failures, including blocked work. An update with
 nothing to do prints `Everything is up to date`. Quiet mode retains recipe
 output, warnings, errors and the summary while hiding progress and routine
-notices. Historical versions, reset, holds, global installation, `--independent`,
+notices. Historical versions, reset, global installation, `--independent`,
 cache age/quota policies and self-update remain deferred. No additional crates
 are needed for this slice.
 

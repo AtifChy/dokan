@@ -98,8 +98,8 @@ pub(crate) enum Command {
     /// Export installed packages and buckets in Scoopfile format.
     #[command(after_help = "Writes JSON to stdout. Configuration is not exported.")]
     Export(ExportArgs),
-    /// Hold packages to disable updates (pending).
-    #[command(after_help = PENDING)]
+    /// Hold installed packages to disable updates.
+    #[command(after_help = "Use --global to select global installs (not supported).")]
     Hold(HoldArgs),
     /// Open a package's homepage.
     Home(AppArgs),
@@ -138,8 +138,8 @@ pub(crate) enum Command {
         after_help = "Checks installed app versions and whether managed buckets have upstream changes. Use --local to skip remote checks."
     )]
     Status(StatusArgs),
-    /// Remove package update holds (pending).
-    #[command(after_help = PENDING)]
+    /// Remove installed package update holds.
+    #[command(after_help = "Use --global to select global installs (not supported).")]
     Unhold(HoldArgs),
     /// Uninstall apps.
     Uninstall(UninstallArgs),

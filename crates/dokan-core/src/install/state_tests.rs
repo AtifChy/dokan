@@ -518,6 +518,29 @@ fn activation_listing_prefix_and_removal_preserve_opaque_versions() {
 }
 
 #[test]
+fn hold_updates_only_active_record_and_is_idempotent() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = InstallStore::initialize(directory.path()).unwrap();
+    let installed = root.activate(prepared(&root, "Tool")).unwrap();
+    let generation = installed.record.generation.clone();
+    let timestamp = installed.record.updated_at;
+
+    assert!(root.set_held("TOOL", true).unwrap());
+    assert!(!root.set_held("tool", true).unwrap());
+    let held = root.find("tool").unwrap().unwrap();
+    assert!(held.record.held);
+    assert_eq!(held.record.generation, generation);
+    assert_eq!(held.record.updated_at, timestamp);
+
+    assert!(root.set_held("tool", false).unwrap());
+    assert!(!root.find("tool").unwrap().unwrap().record.held);
+    assert!(matches!(
+        root.set_held("missing", true),
+        Err(StateError::NotInstalled { .. })
+    ));
+}
+
+#[test]
 /// Reject foreign installation directories while preserving their contents.
 fn foreign_roots_names_and_unrecognized_entries_are_preserved() {
     let directory = tempfile::tempdir().unwrap();

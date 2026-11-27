@@ -285,7 +285,7 @@ work. it is not implied by the parsing checkboxes above.
 - [x] Preserve saved data, unknown active metadata, resolved dependency ownership and original environment undo values through successive updates.
 - [x] Implement explicit cleanup of inactive generations with durable retirement intent, preserving the active generation and saved data.
 - [ ] Implement downgrade, historical version selection and reset.
-- [ ] Preserve holds across updates.
+- [x] Persist installed-package holds, exclude held packages from named/all/forced updates, retain held dependencies, and preserve Scoopfile markers. Global and self-update holds remain unsupported.
 - [ ] Define global installation/elevation boundaries without silently changing user roots.
 - [x] Retain unknown installed-record fields and reject unsupported schema versions.
 - [x] Persist validated direct dependency identities with default-empty compatibility for old dependency-free records. Protect both uninstall paths before scripts, deletion and purge.
@@ -389,21 +389,21 @@ Every unchecked runtime row needs implementation and command-level tests.
 | `create` | Defined | Pending |
 | `depends` | Defined | Resolve registered/local manifest dependencies transitively in install order. Current dependency fields are architecture-independent |
 | `download` | Defined | Pending |
-| `export` | Defined | Scoop-compatible JSON for registered buckets and installed apps. `--config` is accepted but configuration is omitted |
-| `hold` | Defined | Pending |
+| `export` | Defined | Scoop-compatible JSON for registered buckets and installed apps, including held-package markers. `--config` is accepted but configuration is omitted |
+| `hold` | Defined | Persist an installed-package update hold. Global and self-update holds are unsupported |
 | `home` | Defined | Open the selected manifest's validated HTTP(S) homepage on Windows |
 | `import` | Defined | Scoop-compatible local Scoopfile import. Ignores configuration, registers buckets first, and imports supported apps in bounded batches |
 | `info` | Defined | Aligned text/JSON summaries for registered/local manifests, matching installed state, and verbose details |
 | `install` | Defined | Explicit dependency graphs of supported ZIP/plain-file recipes, installed dependency reuse and owned native EXE/COM shims |
-| `list` | Defined | Portable installed records |
+| `list` | Defined | Portable installed records with held-package status |
 | `prefix` | Defined | Verified current link to the stable package payload |
 | `reset` | Defined | Pending |
 | `search` | Defined | Cached metadata search with text/JSON output |
 | `shim` | Defined | List/info and custom EXE/COM/BAT/CMD/PowerShell add/rm; alter and global scope pending |
-| `status` | Defined | Installed app versions and managed bucket upstream status; `--local` skips remote checks |
-| `unhold` | Defined | Pending |
+| `status` | Defined | Installed app versions, held-package status, and managed bucket upstream status; `--local` skips remote checks |
+| `unhold` | Defined | Remove an installed-package update hold. Global and self-update holds are unsupported |
 | `uninstall` | Defined | Ordered removal hooks, journaled native cleanup and optional purge |
-| `update` | Defined | Named/all/wildcard portable updates refresh managed buckets first. Bare invocation refreshes buckets. Self-update pending |
+| `update` | Defined | Named/all/wildcard portable updates refresh managed buckets first and skip held packages. Bare invocation refreshes buckets. Self-update pending |
 | `virustotal` | Defined | Pending |
 | `which` | Defined | Resolve installed shims and caller PATH commands |
 

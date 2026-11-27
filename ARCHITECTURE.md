@@ -71,8 +71,8 @@ handling, source selection, exit status and logging subscriber configuration.
 `dokan-cli` runs local/bucket manifest info, bucket management, cached search,
 information, read-only package/custom shim listing/details and owned custom
 EXE/COM/BAT/CMD/PowerShell alias add/removal, portable
-install/list/prefix/status/removal/update, generation cleanup and download-cache
-show/removal. Named/all updates refresh managed buckets and maintain
+install/list/prefix/status/removal/update/hold/unhold, generation cleanup and
+download-cache show/removal. Named/all updates refresh managed buckets and maintain
 indexes before explicit core execution. Bare update refreshes managed buckets and
 lists available updates without executing package operations. Status fetches
 managed bucket refs to inspect upstream revisions without checking out changes or
@@ -382,7 +382,8 @@ flowchart LR
 Local source lookup, explicit dependency resolution, partial planning, native
 HTTP(S) transfers, checked caching, ZIP/plain-file staging and journaled activation
 exist. Dependency installation reconciles installed source identities and
-architecture. Update/hold reconciliation and broader integration remain planned.
+architecture. Per-user update holds are stored with installed records and honored
+by update resolution and generation replacement. Broader integration remains planned.
 Ordering follows lifecycle requirements.
 In particular, scripts/integration must be represented in the plan rather than
 bolted on after activation. Full Scoop hook ordering needs compatibility tests.
@@ -656,6 +657,13 @@ records lacking a bucket. Version strings remain opaque and are not compared for
 unversioned dependencies. Retained recipe/edge metadata is authoritative for a
 reused version, even after bucket recipes change. Every install path preserves
 bucket context, including recipes without hooks.
+Installed records also carry a default-false update hold. `InstallStore::set_held`
+changes only the active generation's record under operation/writer leases and
+atomic metadata replacement. Update resolution treats held packages as retained
+nodes with their installed dependency edges, including when their bucket source
+is unavailable. Replacement rechecks the active record under lock, so a hold set
+after planning still prevents activation. Global and self-update holds are not
+supported.
 
 Captured prerequisite generations are rechecked under the operation lease before
 dependent hooks or activation. The lease remains held until commit or rollback.
@@ -774,7 +782,7 @@ removal/publication, without claiming uninterrupted atomic visibility or
 terminating running apps.
 This does not provide command-wide atomicity, power-loss guarantees or rollback
 of persistent data and arbitrary external script effects. Historical selection,
-reset, holds, global updates and self-update remain deferred.
+reset, global holds/updates and self-update remain deferred.
 
 Rollback publication has its own durable phase so recovery can resume after old
 commands/current have returned and candidate deletion is partial. Hook starts

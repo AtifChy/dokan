@@ -73,6 +73,46 @@ impl Builder<'_> {
             });
             return Ok(index);
         }
+        if let Some(old) = &old
+            && old.record.held
+        {
+            if inherited.is_some_and(|arch| arch != old.record.architecture)
+                || request
+                    .bucket()
+                    .is_some_and(|bucket| old.record.bucket.as_deref() != Some(bucket))
+            {
+                let index = self.nodes.len();
+                self.names.insert(request.name().to_owned(), index);
+                self.nodes.push(Node {
+                    name: request.name().to_owned(),
+                    bucket: old.record.bucket.clone(),
+                    path: old.record.source_manifest.clone(),
+                    architecture: old.record.architecture,
+                    old: Some(old.clone()),
+                    manifest: None,
+                    skip: None,
+                    error: Some(InstallError::DependencyMismatch {
+                        name: request.to_string(),
+                    }),
+                    edges: Vec::new(),
+                });
+                return Ok(index);
+            }
+            let index = self.nodes.len();
+            self.names.insert(request.name().to_owned(), index);
+            self.nodes.push(Node {
+                name: request.name().to_owned(),
+                bucket: old.record.bucket.clone(),
+                path: old.record.source_manifest.clone(),
+                architecture: old.record.architecture,
+                old: Some(old.clone()),
+                manifest: None,
+                skip: Some(UpdateSkipReason::Held),
+                error: None,
+                edges: Vec::new(),
+            });
+            return Ok(index);
+        }
         if let Some(&index) = self.names.get(request.name()) {
             if old.is_none() {
                 match self.repository.locate(request, &mut self.catalogs) {

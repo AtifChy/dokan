@@ -94,6 +94,8 @@ pub enum StateError {
         name: String,
         dependents: Vec<String>,
     },
+    #[error("'{name}' is held and cannot be updated")]
+    Held { name: String },
     #[error("dependency '{name}' changed or is unavailable")]
     DependencyChanged { name: String },
 }

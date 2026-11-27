@@ -51,6 +51,8 @@ fn run(cli: Cli) -> Result<(), CliError> {
         Some(Command::Search { query, json }) => commands::search(cli.root, query, json),
         Some(Command::Shim(args)) => commands::shim(cli.root, args),
         Some(Command::Status(args)) => commands::status(cli.root, args, &progress),
+        Some(Command::Hold(args)) => commands::hold(cli.root, args, true),
+        Some(Command::Unhold(args)) => commands::hold(cli.root, args, false),
         Some(Command::Info(args)) => commands::info(cli.root, args),
         Some(Command::Cat(args)) => commands::cat(cli.root, args),
         Some(Command::Depends(args)) => commands::depends(cli.root, args),

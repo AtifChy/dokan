@@ -200,6 +200,70 @@ async fn unchanged_and_rejected_updates_emit_no_work_phases_but_changed_updates_
     );
 }
 
+#[tokio::test]
+async fn held_packages_skip_named_all_and_forced_updates_until_unheld() {
+    let f = Fixture::new().await;
+    f.write("main", "app", Value::Null);
+    install(&f, &["app"]).await;
+    let original = f.root.find("app").unwrap().unwrap();
+    f.root.set_held("app", true).unwrap();
+
+    let mut unavailable = LocalRepository::new();
+    unavailable.add_unavailable_bucket("main").unwrap();
+    let report = f
+        .installer()
+        .update_requests(
+            &f.root,
+            unavailable,
+            vec![UpdateRequest::All],
+            UpdateOptions::default(),
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(report.failed_requests(), 0);
+    assert_eq!(report.unchanged_count(), 1);
+
+    f.edit("main", "app", "version", json!("2.0"));
+
+    for (requests, force) in [
+        (vec![UpdateRequest::All], false),
+        (vec![UpdateRequest::Package("app".parse().unwrap())], true),
+    ] {
+        let report = f
+            .installer()
+            .update_requests(
+                &f.root,
+                f.repository(&["main"]),
+                requests,
+                UpdateOptions {
+                    force,
+                    ..UpdateOptions::default()
+                },
+                &CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(report.failed_requests(), 0);
+        assert_eq!(report.unchanged_count(), 1);
+        assert!(matches!(
+            report.packages[0].outcome,
+            dokan_core::UpdatePackageOutcome::Unchanged {
+                reason: dokan_core::UpdateSkipReason::Held,
+                ..
+            }
+        ));
+        let active = f.root.find("app").unwrap().unwrap();
+        assert_eq!(active.record.generation, original.record.generation);
+        assert!(active.record.held);
+    }
+
+    f.root.set_held("app", false).unwrap();
+    let report = update(&f, &["app"], false).await;
+    assert_eq!(report.updated_count(), 1);
+    assert!(!f.root.find("app").unwrap().unwrap().record.held);
+}
+
 /// Resolve every operand from the explicit fixture repository.
 async fn update(f: &Fixture, names: &[&str], force: bool) -> dokan_core::UpdateBatchReport {
     f.installer()

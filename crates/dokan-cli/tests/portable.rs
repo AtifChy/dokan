@@ -364,18 +364,55 @@ async fn cli_install_list_prefix_uninstall_and_offline_reinstall_complete_the_po
     assert_eq!(
         table_rows(&listing),
         [
-            vec!["Name", "Version", "Source", "Updated"],
-            vec!["portable", "1", "local", "2000-01-02 03:04"],
+            vec!["Name", "Version", "Source", "Updated", "Info"],
+            vec!["portable", "1", "local", "2000-01-02 03:04", ""],
         ]
     );
+    success(cli(&[
+        "--root".as_ref(),
+        root.as_os_str(),
+        "hold".as_ref(),
+        "portable".as_ref(),
+    ]));
+    let listing = success(cli(&["list".as_ref(), "--root".as_ref(), root.as_os_str()]));
+    assert_eq!(table_rows(&listing)[1][4], "Held package");
+    let exported: serde_json::Value = serde_json::from_str(&success(cli(&[
+        "--root".as_ref(),
+        root.as_os_str(),
+        "export".as_ref(),
+    ])))
+    .unwrap();
+    assert_eq!(exported["apps"][0]["Info"], "Held package");
+    let scoopfile = fixture.path().join("held-scoopfile.json");
+    fs::write(&scoopfile, serde_json::to_vec(&exported).unwrap()).unwrap();
+    success(cli(&[
+        "--root".as_ref(),
+        root.as_os_str(),
+        "import".as_ref(),
+        scoopfile.as_os_str(),
+    ]));
+    assert_eq!(
+        table_rows(&success(cli(&[
+            "list".as_ref(),
+            "--root".as_ref(),
+            root.as_os_str()
+        ])))[1][4],
+        "Held package"
+    );
+    success(cli(&[
+        "--root".as_ref(),
+        root.as_os_str(),
+        "unhold".as_ref(),
+        "portable".as_ref(),
+    ]));
     record.as_object_mut().unwrap().remove("updated_at");
     fs::write(&record_path, serde_json::to_vec(&record).unwrap()).unwrap();
     let listing = success(cli(&["list".as_ref(), "--root".as_ref(), root.as_os_str()]));
     assert_eq!(
         table_rows(&listing),
         [
-            vec!["Name", "Version", "Source", "Updated"],
-            vec!["portable", "1", "local", "-"],
+            vec!["Name", "Version", "Source", "Updated", "Info"],
+            vec!["portable", "1", "local", "-", ""],
         ]
     );
     assert!(
@@ -467,9 +504,9 @@ async fn cli_reports_partial_failure_and_preserves_independent_installations() {
     let listing = success(cli(&["--root".as_ref(), root.as_os_str(), "list".as_ref()]));
     let rows = table_rows(&listing);
     assert_eq!(rows.len(), 2);
-    assert_eq!(rows[0], ["Name", "Version", "Source", "Updated"]);
+    assert_eq!(rows[0], ["Name", "Version", "Source", "Updated", "Info"]);
     let cells = &rows[1];
-    assert_eq!(cells.len(), 4);
+    assert_eq!(cells.len(), 5);
     assert_eq!(&cells[..3], ["good", "1", "local"]);
     assert!(jiff::civil::DateTime::strptime("%Y-%m-%d %H:%M", cells[3]).is_ok());
     let output = cli(&[

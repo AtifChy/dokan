@@ -45,6 +45,8 @@ pub struct InstalledRecord {
     pub bucket: Option<String>,
     #[serde(default)]
     pub dependencies: Vec<PackageId>,
+    #[serde(default)]
+    pub held: bool,
     pub generation: String,
     pub manifest_sha256: String,
     pub unverified_artifacts: Vec<(usize, UnverifiedReason)>,
@@ -1086,6 +1088,45 @@ impl InstallStore {
         }
         self.read_package(&path, &package).map(Some)
     }
+
+    /// Change the active generation's update hold without changing its identity or timestamp.
+    pub fn set_held(&self, package: &str, held: bool) -> Result<bool, StateError> {
+        let _operation = self.operation_lock()?;
+        let package = name(package)?;
+        self.check_layout()?;
+        let _writer = self.lock()?;
+        owned::recover_metadata(&self.work())?;
+        self.recover_locked()?;
+
+        let base = self.apps().join(&package);
+        if metadata(&self.activation_journal(&package))?.is_some()
+            || self.has_pending_update(&package)?
+        {
+            return Err(StateError::RecoveryPending { name: package });
+        }
+        if metadata(&base)?.is_none() {
+            return Err(StateError::NotInstalled { name: package });
+        }
+
+        let mut installed = self.read_package(&base, &package)?;
+        if installed.record.held == held {
+            return Ok(false);
+        }
+        installed.record.held = held;
+        let path = self
+            .generation_path(&package, &installed.record.generation)
+            .join(RECORD_FILE);
+        let bytes = serde_json::to_vec(&installed.record).map_err(|source| StateError::Json {
+            path: path.clone(),
+            source,
+        })?;
+        if bytes.len() as u64 > RECORD_LIMIT {
+            return Err(invalid(&path, "installed record too large"));
+        }
+        owned::replace_bytes(&path, &bytes, &self.work())?;
+        Ok(true)
+    }
+
     pub fn list(&self) -> Result<Vec<InstalledPackage>, StateError> {
         let _operation = self.operation_lock()?;
         self.check_layout()?;
@@ -1273,6 +1314,7 @@ impl InstallStore {
             source_manifest: source,
             bucket: None,
             dependencies: Vec::new(),
+            held: false,
             generation,
             manifest_sha256: owned::digest(&captured),
             unverified_artifacts,
