@@ -66,6 +66,7 @@ fn run(cli: Cli) -> Result<(), CliError> {
         }
         Some(Command::List { query }) => commands::list(cli.root, query),
         Some(Command::Prefix(args)) => commands::prefix(cli.root, args),
+        Some(Command::Reset(args)) => commands::reset(cli.root, args),
         Some(Command::Which { command }) => commands::which(cli.root, &command),
         Some(Command::Uninstall(args)) => {
             commands::uninstall(cli.root, args, cli.powershell, &progress)

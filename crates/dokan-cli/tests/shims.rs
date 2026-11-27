@@ -118,6 +118,12 @@ async fn bucket_zip_install_run_aliases_conflict_and_uninstall_complete_the_nati
     assert!(success(cli(&root, &["shim".as_ref(), "list".as_ref()])).is_empty());
     let installed = cli(&root, &["install".as_ref(), "local/demo".as_ref()]);
     assert!(success(installed).contains("Installed demo opaque+release"));
+    fs::remove_file(root.join("shims/demo.exe")).unwrap();
+    assert_eq!(
+        success(cli(&root, &["reset".as_ref(), "demo".as_ref()])),
+        "Reset demo\n"
+    );
+    assert!(root.join("shims/demo.exe").is_file());
     let prefix = PathBuf::from(success(cli(&root, &["prefix".as_ref(), "demo".as_ref()])).trim());
     assert_eq!(resolved(&prefix), resolved(&root.join("apps/demo/current")));
     assert!(!prefix.as_os_str().to_string_lossy().starts_with(r"\\?\"));

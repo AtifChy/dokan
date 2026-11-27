@@ -284,7 +284,8 @@ work. it is not implied by the parsing checkboxes above.
 - [x] Retain one previous generation, temporarily copy old non-persistent files only for removal hooks, and separate retryable retirement intent from active replacement intent.
 - [x] Preserve saved data, unknown active metadata, resolved dependency ownership and original environment undo values through successive updates.
 - [x] Implement explicit cleanup of inactive generations with durable retirement intent, preserving the active generation and saved data.
-- [ ] Implement downgrade, historical version selection and reset.
+- [x] Add journaled `reset APP` to restore owned integrations from the active generation without replaying recipe hooks.
+- [ ] Implement downgrade and explicit selection of a retained local generation.
 - [x] Persist installed-package holds, exclude held packages from named/all/forced updates, retain held dependencies, and preserve Scoopfile markers. Global and self-update holds remain unsupported.
 - [ ] Define global installation/elevation boundaries without silently changing user roots.
 - [x] Retain unknown installed-record fields and reject unsupported schema versions.
@@ -399,7 +400,7 @@ Every unchecked runtime row needs implementation and command-level tests.
 | `install` | Defined | Explicit dependency graphs of supported ZIP/plain-file recipes, installed dependency reuse, owned native EXE/COM shims and retained package providers |
 | `list` | Defined | Portable installed records with held-package status |
 | `prefix` | Defined | Verified current link to the stable package payload |
-| `reset` | Defined | Pending |
+| `reset` | Defined | Reapply owned integrations from the active generation without running hooks |
 | `search` | Defined | Cached metadata search with text/JSON output |
 | `shim` | Defined | List/info, custom EXE/COM/BAT/CMD/PowerShell add/rm and journaled package-provider selection; global scope pending |
 | `status` | Defined | Installed app versions, held-package status, and managed bucket upstream status; `--local` skips remote checks |

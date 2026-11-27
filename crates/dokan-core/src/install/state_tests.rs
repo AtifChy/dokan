@@ -356,6 +356,72 @@ fn native_commands_capture_paths_and_reject_foreign_aliases_before_intent() {
     assert!(!root.journal().exists());
 }
 
+/// Restore a missing selected shim while leaving a different package provider active.
+#[cfg(windows)]
+#[test]
+fn reset_repairs_missing_commands_without_taking_over_another_provider() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = InstallStore::initialize(directory.path()).unwrap();
+    root.activate(prepared_commands(&root, "tool")).unwrap();
+    root.activate(prepared_commands(&root, "other")).unwrap();
+    fs::remove_file(root.shims().join("tool.exe")).unwrap();
+
+    root.reset("other").unwrap();
+    assert!(root.shims().join("tool.exe").exists());
+    assert_eq!(
+        root.selected_shim_provider("tool").unwrap().as_deref(),
+        Some("other")
+    );
+
+    root.reset("tool").unwrap();
+    assert_eq!(
+        root.selected_shim_provider("tool").unwrap().as_deref(),
+        Some("other")
+    );
+}
+
+/// Recover a reset intent after a selected command disappeared before repair.
+#[cfg(windows)]
+#[test]
+fn interrupted_reset_recovers_selected_commands() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = InstallStore::initialize(directory.path()).unwrap();
+    let package = root.activate(prepared_commands(&root, "tool")).unwrap();
+    fs::remove_file(root.shims().join("tool.exe")).unwrap();
+    let journal = Journal {
+        schema_version: STATE_SCHEMA,
+        operation: Operation::Reset,
+        name: "tool".to_owned(),
+        generation: package.record.generation.clone(),
+        purge: false,
+        hook: None,
+    };
+    owned::publish_json(&root.activation_journal("tool"), &journal, &root.work()).unwrap();
+
+    assert!(root.recover().unwrap());
+    assert!(root.shims().join("tool.exe").exists());
+    assert_eq!(
+        root.selected_shim_provider("tool").unwrap().as_deref(),
+        Some("tool")
+    );
+    assert!(!root.recover().unwrap());
+}
+
+/// Do not replace an unowned command or leave reset intent for a preflight conflict.
+#[cfg(windows)]
+#[test]
+fn reset_rejects_foreign_command_files_before_journaling() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = InstallStore::initialize(directory.path()).unwrap();
+    root.activate(prepared_commands(&root, "tool")).unwrap();
+    let foreign = root.shims().join("tool.shim");
+    fs::write(&foreign, b"foreign config").unwrap();
+
+    assert!(root.reset("tool").is_err());
+    assert_eq!(fs::read(foreign).unwrap(), b"foreign config");
+    assert!(!root.activation_journal("tool").exists());
+}
+
 /// Recheck lifecycle takeover under the writer lock and leave foreign files untouched.
 #[cfg(windows)]
 #[test]

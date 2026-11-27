@@ -160,6 +160,10 @@ remaining declared commands return an explicit unsupported-operation error.
 no `plan` CLI command. CLI features are implemented directly in `dokan-cli` alongside
 the relevant core capabilities and regression tests.
 
+`reset APP` re-applies owned commands and native integrations from the active
+generation without running recipe hooks. `reset --all` applies this to installed
+packages. Selecting an older retained generation is not yet supported.
+
 `shim list [REGEX...]` and `shim info NAME` inspect package and custom aliases
 without running targets or recovering installation state. Patterns are
 case-insensitive Rust regular expressions. `shim add NAME COMMAND [-- ARG...]`
@@ -693,7 +697,7 @@ Output shows old-to-new versions for changed packages. Summaries count only
 updates, new dependencies and failures, including blocked work. An update with
 nothing to do prints `Everything is up to date`. Quiet mode retains recipe
 output, warnings, errors and the summary while hiding progress and routine
-notices. Historical versions, reset, global installation, `--independent`,
+notices. Historical version selection, global installation, `--independent`,
 cache age/quota policies and self-update remain deferred. No additional crates
 are needed for this slice.
 
@@ -785,7 +789,7 @@ undoes native effects while keeping saved data. Failed early removal scripts kee
 the installation. A failed post-uninstall leaves the package removed and saved
 data intact, even with --purge. Native commit and successful purge intents recover
 without script execution. Arbitrary external script effects cannot be rolled back.
-Native installers, reset, global environment changes and mutating helper dispatch remain pending.
+Native installers, historical version selection, global environment changes and mutating helper dispatch remain pending.
 
 Build both executables and keep `dokan.exe` and `dokan-shim.exe` together:
 

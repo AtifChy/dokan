@@ -968,6 +968,73 @@ pub(super) fn select_provider(
     Ok(())
 }
 
+/// Repair a package's selected aliases without taking over another active provider.
+pub(super) fn reset_selected(
+    root: &Path,
+    generation: &Path,
+    records: &[InstalledShim],
+    launcher_hash: Option<&str>,
+    providers: &[super::InstalledPackage],
+) -> Result<(), StateError> {
+    let selected = reset_records(root, records, launcher_hash, providers)?;
+    publish(root, generation, &selected, launcher_hash)
+}
+
+/// Validate repairable aliases and choose only the currently active package's commands.
+pub(super) fn preflight_reset(
+    root: &Path,
+    records: &[InstalledShim],
+    launcher_hash: Option<&str>,
+    providers: &[super::InstalledPackage],
+) -> Result<(), StateError> {
+    reset_records(root, records, launcher_hash, providers).map(|_| ())
+}
+
+fn reset_records(
+    root: &Path,
+    records: &[InstalledShim],
+    launcher_hash: Option<&str>,
+    providers: &[super::InstalledPackage],
+) -> Result<Vec<InstalledShim>, StateError> {
+    let mut selected = Vec::new();
+    for record in records {
+        let already_selected = published_matches(root, record, launcher_hash)?;
+        let mut active_providers = 0;
+        for package in providers {
+            if let Some(shim) = package
+                .record
+                .shims
+                .iter()
+                .find(|shim| shim.name == record.name)
+                && published_matches(root, shim, package.record.shim_launcher_sha256.as_deref())?
+            {
+                active_providers += 1;
+            }
+        }
+        if active_providers > 1 || (already_selected && active_providers != 0) {
+            return Err(invalid(
+                &root.join(format!("{}.shim", record.name)),
+                "multiple installed packages own the command",
+            ));
+        }
+        if already_selected {
+            selected.push(record.clone());
+            continue;
+        }
+        if active_providers == 1 {
+            continue;
+        }
+        if occupied(root, record)? && !partial_published_matches(root, record, launcher_hash)? {
+            return Err(invalid(
+                &root.join(format!("{}.shim", record.name)),
+                "command is already owned or a foreign file exists",
+            ));
+        }
+        selected.push(record.clone());
+    }
+    Ok(selected)
+}
+
 /// Check all command pairs without changing them, including partial-pair ownership rules.
 #[cfg(test)]
 pub(super) fn verify_owned(

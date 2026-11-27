@@ -108,6 +108,7 @@ pub(super) struct InstallContext<'a> {
 #[serde(rename_all = "snake_case")]
 enum Operation {
     Install,
+    Reset,
     Uninstall,
     PreInstallStarted,
     PreInstallCompleted,
@@ -1010,6 +1011,42 @@ impl InstallStore {
                 )?;
                 checkpoint(Boundary::InstallPersistenceApplied)?;
             }
+            Operation::Reset => {
+                if !a || t {
+                    return Err(invalid(&active, "reset package layout is incomplete"));
+                }
+                self.package_layout(&active, Some(&journal.generation))?;
+                let package = self.read_generation(&selected, &journal.name)?;
+                if package.record.generation != journal.generation {
+                    return Err(invalid(&selected, "reset generation mismatch"));
+                }
+                self.check_record_dependencies(&package.record)?;
+                super::current::publish(&current, &temporary, &selected.join(PAYLOAD_DIR))?;
+                let providers = if package.record.shims.is_empty() {
+                    Vec::new()
+                } else {
+                    self.list_locked()?
+                        .into_iter()
+                        .filter(|installed| installed.record.name != journal.name)
+                        .collect::<Vec<_>>()
+                };
+                super::shims::reset_selected(
+                    &self.shims(),
+                    &selected,
+                    &package.record.shims,
+                    package.record.shim_launcher_sha256.as_deref(),
+                    &providers,
+                )?;
+                if let Some(target) = &package.record.environment_target {
+                    target.apply(&package.record.environment)?;
+                }
+                super::integrations::publish(&package.record, &selected)?;
+                super::persist::apply(
+                    &selected.join(PAYLOAD_DIR),
+                    &self.persist().join(&journal.name),
+                    &package.record.persistence,
+                )?;
+            }
             Operation::UninstallScriptsStarted => {
                 if !a || t {
                     return Err(invalid(&active, "uninstall preparation ownership mismatch"));
@@ -1118,6 +1155,53 @@ impl InstallStore {
         fs::remove_file(journal_path)
             .map_err(|source| error("complete journal", journal_path, source))?;
         Ok(())
+    }
+
+    /// Reapply the active generation's owned native integrations without running recipe hooks.
+    pub fn reset(&self, package: &str) -> Result<InstalledPackage, StateError> {
+        let _operation = self.operation_lock()?;
+        let package = name(package)?;
+        self.check_layout()?;
+        let _writer = self.lock()?;
+        owned::recover_metadata(&self.work())?;
+        self.recover_locked()?;
+
+        let active = self.apps().join(&package);
+        if metadata(&self.activation_journal(&package))?.is_some()
+            || self.has_pending_update(&package)?
+        {
+            return Err(StateError::RecoveryPending { name: package });
+        }
+        if metadata(&active)?.is_none() {
+            return Err(StateError::NotInstalled { name: package });
+        }
+        let installed = self.read_package(&active, &package)?;
+        self.check_record_dependencies(&installed.record)?;
+        if !installed.record.shims.is_empty() {
+            let providers = self
+                .list_locked()?
+                .into_iter()
+                .filter(|candidate| candidate.record.name != package)
+                .collect::<Vec<_>>();
+            super::shims::preflight_reset(
+                &self.shims(),
+                &installed.record.shims,
+                installed.record.shim_launcher_sha256.as_deref(),
+                &providers,
+            )?;
+        }
+        let journal = Journal {
+            schema_version: STATE_SCHEMA,
+            operation: Operation::Reset,
+            name: package.clone(),
+            generation: installed.record.generation.clone(),
+            purge: false,
+            hook: None,
+        };
+        let path = self.activation_journal(&package);
+        owned::publish_json(&path, &journal, &self.work())?;
+        self.settle_at(&journal, &path, |_| Ok(()))?;
+        self.read_package(&active, &package)
     }
 
     pub fn find(&self, package: &str) -> Result<Option<InstalledPackage>, StateError> {

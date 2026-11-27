@@ -119,8 +119,10 @@ pub(crate) enum Command {
     List { query: Option<String> },
     /// Show an app's install path.
     Prefix(AppArgs),
-    /// Restore package integration (pending).
-    #[command(after_help = PENDING)]
+    /// Restore package integrations.
+    #[command(
+        after_help = "Reapply owned commands and native integrations from the active installed generation. Recipe hooks are not run."
+    )]
     Reset(ResetArgs),
     /// Search available apps.
     Search {
