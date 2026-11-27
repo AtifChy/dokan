@@ -1869,6 +1869,20 @@ impl InstallStore {
         let current = self.apps().join(&record.name).join(CURRENT_DIR);
         let persist = self.persist().join(&record.name);
         let _writer = self.lock()?;
+        let providers = if record.shims.is_empty() {
+            Vec::new()
+        } else {
+            self.list_locked()?
+                .into_iter()
+                .filter(|package| package.record.name != record.name)
+                .collect::<Vec<_>>()
+        };
+        super::shims::preflight_takeover(
+            &self.shims(),
+            &record.shims,
+            record.shim_launcher_sha256.as_deref(),
+            &providers,
+        )?;
         owned::replace_json(
             &self.activation_journal(&record.name),
             &Journal {
@@ -1902,7 +1916,7 @@ impl InstallStore {
                 .join(format!("{CURRENT_PREFIX}{}", record.generation)),
             &payload,
         )?;
-        super::shims::publish(
+        super::shims::publish_unoccupied(
             &self.shims(),
             base,
             &record.shims,
@@ -1948,6 +1962,19 @@ impl InstallStore {
         owned::replace_bytes(&base.join(MANIFEST_FILE), &bytes, &self.work())?;
         owned::replace_bytes(&base.join(RECORD_FILE), &record_bytes, &self.work())?;
         let _writer = self.lock()?;
+        if !record.shims.is_empty() {
+            let providers = self
+                .list_locked()?
+                .into_iter()
+                .filter(|package| package.record.name != record.name)
+                .collect::<Vec<_>>();
+            super::shims::preflight_takeover(
+                &self.shims(),
+                &record.shims,
+                record.shim_launcher_sha256.as_deref(),
+                &providers,
+            )?;
+        }
         let journal = Journal {
             schema_version: STATE_SCHEMA,
             operation: Operation::Install,

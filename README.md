@@ -166,7 +166,9 @@ case-insensitive Rust regular expressions. `shim add NAME COMMAND [-- ARG...]`
 and `shim rm NAME...` manage custom EXE, COM, BAT, CMD, and PowerShell aliases
 with durable ownership checks. When an installed package introduces an alias
 already provided by another installed package, the new package becomes active
-and the previous provider remains available. Use
+and the previous provider remains available. Updates preserve that selection,
+keep newly conflicting aliases with their existing provider, and promote a
+retained provider if the selected package drops an alias. Use
 `shim alter NAME --provider APP` to select an installed provider explicitly.
 Uninstalling a provider restores a retained alternative when one exists. Custom
 and foreign shim conflicts and global shim management remain unsupported.

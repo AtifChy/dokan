@@ -423,6 +423,91 @@ pub(super) fn preflight_install(
     Ok(())
 }
 
+/// Revalidate lifecycle commands while holding the writer lock, before journaling publication.
+pub(super) fn preflight_takeover(
+    root: &Path,
+    records: &[InstalledShim],
+    launcher_hash: Option<&str>,
+    providers: &[super::InstalledPackage],
+) -> Result<(), StateError> {
+    directory(root)?;
+    for record in records {
+        if !occupied(root, record)? || partial_published_matches(root, record, launcher_hash)? {
+            continue;
+        }
+        let mut owners = 0;
+        for package in providers {
+            if let Some(shim) = package
+                .record
+                .shims
+                .iter()
+                .find(|shim| shim.name == record.name)
+                && published_matches(root, shim, package.record.shim_launcher_sha256.as_deref())?
+            {
+                owners += 1;
+            }
+        }
+        if owners != 1 {
+            return Err(invalid(
+                &root.join(format!("{}.exe", record.name)),
+                "command is already owned or a foreign file exists",
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Revalidate effective update aliases and return the aliases that remain selected.
+pub(super) fn preflight_update_selection(
+    root: &Path,
+    old: &[InstalledShim],
+    old_selected: &BTreeSet<String>,
+    records: &[InstalledShim],
+    launcher_hash: Option<&str>,
+    providers: &[super::InstalledPackage],
+) -> Result<BTreeSet<String>, StateError> {
+    directory(root)?;
+    let old_aliases = old
+        .iter()
+        .map(|shim| shim.name.as_str())
+        .collect::<HashSet<_>>();
+    let mut selected = BTreeSet::new();
+    for record in records {
+        let provisional = partial_published_matches(root, record, launcher_hash)?;
+        let occupied = occupied(root, record)?;
+        let mut owners = 0;
+        if occupied && !provisional {
+            for package in providers {
+                if let Some(shim) = package
+                    .record
+                    .shims
+                    .iter()
+                    .find(|shim| shim.name == record.name)
+                    && published_matches(
+                        root,
+                        shim,
+                        package.record.shim_launcher_sha256.as_deref(),
+                    )?
+                {
+                    owners += 1;
+                }
+            }
+            if owners != 1 {
+                return Err(invalid(
+                    &root.join(format!("{}.exe", record.name)),
+                    "command is already owned or a foreign file exists",
+                ));
+            }
+        }
+        if old_selected.contains(&record.name)
+            || (!old_aliases.contains(record.name.as_str()) && owners == 0)
+        {
+            selected.insert(record.name.clone());
+        }
+    }
+    Ok(selected)
+}
+
 /// Replace each verified installed provider before publishing the new package's commands.
 pub(super) fn takeover(
     root: &Path,
@@ -601,14 +686,6 @@ fn occupied(root: &Path, record: &InstalledShim) -> Result<bool, StateError> {
         .into_iter()
         .try_fold(false, |occupied, extension| {
             Ok(occupied || metadata(&root.join(format!("{}.{extension}", record.name)))?.is_some())
-        })
-}
-
-pub(super) fn alias_occupied(root: &Path, alias: &str) -> Result<bool, StateError> {
-    ["exe", "shim", "cmd", "ps1"]
-        .into_iter()
-        .try_fold(false, |occupied, extension| {
-            Ok(occupied || metadata(&root.join(format!("{alias}.{extension}")))?.is_some())
         })
 }
 

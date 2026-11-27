@@ -356,6 +356,142 @@ fn native_commands_capture_paths_and_reject_foreign_aliases_before_intent() {
     assert!(!root.journal().exists());
 }
 
+/// Recheck lifecycle takeover under the writer lock and leave foreign files untouched.
+#[cfg(windows)]
+#[test]
+fn lifecycle_takeover_revalidates_effective_shims_before_publication() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = InstallStore::initialize(directory.path()).unwrap();
+    root.activate(prepared_commands(&root, "old")).unwrap();
+
+    let manifest = LoadedManifest::from_slice(
+        "new",
+        br#"{"version":"1","url":"https://example.test/tool.exe","bin":[["tool.exe","tool"]]}"#,
+    )
+    .unwrap();
+    let launcher = root.work().join("lifecycle-launcher.exe");
+    fs::write(&launcher, b"MZ lifecycle fixture").unwrap();
+    let (_lease, mut record, base) = root
+        .begin_lifecycle(
+            lifecycle_stage(&root, &manifest),
+            &manifest,
+            PathBuf::from("source.json"),
+            Architecture::X64,
+        )
+        .unwrap();
+    root.lifecycle_commands(&mut record, &base, &manifest, Some(launcher.as_path()))
+        .unwrap();
+    root.environment_scope(&record).unwrap();
+    root.integrate_lifecycle(
+        &mut record,
+        &base,
+        &manifest,
+        Some(launcher.as_path()),
+        None,
+        BTreeMap::new(),
+    )
+    .unwrap();
+    root.finish_lifecycle(record, &base, &manifest).unwrap();
+    drop(_lease);
+    assert_eq!(
+        root.selected_shim_provider("tool").unwrap().as_deref(),
+        Some("new")
+    );
+    root.uninstall("new").unwrap();
+    assert_eq!(
+        root.selected_shim_provider("tool").unwrap().as_deref(),
+        Some("old")
+    );
+}
+
+/// Reject a foreign command that appears after hook preparation but before integration intent.
+#[cfg(windows)]
+#[test]
+fn lifecycle_takeover_rejects_foreign_shim_files_before_intent() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = InstallStore::initialize(directory.path()).unwrap();
+    let manifest = LoadedManifest::from_slice(
+        "new",
+        br#"{"version":"1","url":"https://example.test/tool.exe","bin":[["tool.exe","tool"]]}"#,
+    )
+    .unwrap();
+    let launcher = root.work().join("lifecycle-launcher.exe");
+    fs::write(&launcher, b"MZ lifecycle fixture").unwrap();
+    let (_lease, mut record, base) = root
+        .begin_lifecycle(
+            lifecycle_stage(&root, &manifest),
+            &manifest,
+            PathBuf::from("source.json"),
+            Architecture::X64,
+        )
+        .unwrap();
+    root.lifecycle_commands(&mut record, &base, &manifest, Some(launcher.as_path()))
+        .unwrap();
+    root.environment_scope(&record).unwrap();
+    let foreign = root.shims().join("tool.cmd");
+    fs::write(&foreign, b"foreign command").unwrap();
+
+    assert!(
+        root.integrate_lifecycle(
+            &mut record,
+            &base,
+            &manifest,
+            Some(launcher.as_path()),
+            None,
+            BTreeMap::new(),
+        )
+        .is_err()
+    );
+    let journal: Journal = owned::json(&root.activation_journal("new"), RECORD_LIMIT).unwrap();
+    assert!(matches!(journal.operation, Operation::PreInstallCompleted));
+    assert_eq!(fs::read(foreign).unwrap(), b"foreign command");
+}
+
+/// Revalidate shim ownership after hooks and before writing final install intent.
+#[cfg(windows)]
+#[test]
+fn lifecycle_takeover_revalidates_shims_at_final_commit() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = InstallStore::initialize(directory.path()).unwrap();
+    let manifest = LoadedManifest::from_slice(
+        "new",
+        br#"{"version":"1","url":"https://example.test/tool.exe","bin":[["tool.exe","tool"]]}"#,
+    )
+    .unwrap();
+    let launcher = root.work().join("lifecycle-launcher.exe");
+    fs::write(&launcher, b"MZ lifecycle fixture").unwrap();
+    let (_lease, mut record, base) = root
+        .begin_lifecycle(
+            lifecycle_stage(&root, &manifest),
+            &manifest,
+            PathBuf::from("source.json"),
+            Architecture::X64,
+        )
+        .unwrap();
+    root.lifecycle_commands(&mut record, &base, &manifest, Some(launcher.as_path()))
+        .unwrap();
+    root.environment_scope(&record).unwrap();
+    root.integrate_lifecycle(
+        &mut record,
+        &base,
+        &manifest,
+        Some(launcher.as_path()),
+        None,
+        BTreeMap::new(),
+    )
+    .unwrap();
+    let foreign = root.shims().join("tool.cmd");
+    fs::write(&foreign, b"foreign command").unwrap();
+
+    assert!(root.finish_lifecycle(record, &base, &manifest).is_err());
+    let journal: Journal = owned::json(&root.activation_journal("new"), RECORD_LIMIT).unwrap();
+    assert!(matches!(
+        journal.operation,
+        Operation::InstallIntegrationsStarted
+    ));
+    assert_eq!(fs::read(foreign).unwrap(), b"foreign command");
+}
+
 #[cfg(windows)]
 #[test]
 fn interrupted_provider_switch_recovers_from_its_journal() {
@@ -392,6 +528,34 @@ fn interrupted_provider_switch_recovers_from_its_journal() {
         Some("tool")
     );
     assert!(!root.shim_switch_journal().exists());
+}
+
+/// Complete a provider handoff interrupted immediately after shim publication.
+#[cfg(windows)]
+#[test]
+fn interrupted_install_provider_handoff_recovers_and_retains_the_previous_provider() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = InstallStore::initialize(directory.path()).unwrap();
+    root.activate(prepared_commands(&root, "tool")).unwrap();
+
+    root.activate_with(prepared_commands(&root, "other"), |point| {
+        if point == Boundary::InstallShimsPublished {
+            Err(interrupt())
+        } else {
+            Ok(())
+        }
+    })
+    .unwrap_err();
+    assert!(root.recover().unwrap());
+    assert_eq!(
+        root.selected_shim_provider("tool").unwrap().as_deref(),
+        Some("other")
+    );
+    root.uninstall("other").unwrap();
+    assert_eq!(
+        root.selected_shim_provider("tool").unwrap().as_deref(),
+        Some("tool")
+    );
 }
 
 /// Resume config-only publication and executable-first removal without losing ownership.

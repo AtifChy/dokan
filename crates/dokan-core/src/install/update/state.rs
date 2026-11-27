@@ -573,22 +573,14 @@ impl Transaction {
             self.root.list_locked()?
         };
         let old_selected = old_selected_shims(&self.journal);
-        let old_aliases = self
-            .journal
-            .old
-            .shims
-            .iter()
-            .map(|shim| shim.name.as_str())
-            .collect::<BTreeSet<_>>();
-        let mut selected = BTreeSet::new();
-        for shim in &self.record.shims {
-            if old_selected.contains(&shim.name)
-                || (!old_aliases.contains(shim.name.as_str())
-                    && !shims::alias_occupied(&self.root.shims(), &shim.name)?)
-            {
-                selected.insert(shim.name.clone());
-            }
-        }
+        let selected = shims::preflight_update_selection(
+            &self.root.shims(),
+            &self.journal.old.shims,
+            &old_selected,
+            &self.record.shims,
+            self.record.shim_launcher_sha256.as_deref(),
+            &providers,
+        )?;
         self.journal.new_selected_shims = Some(selected.clone());
         self.journal.phase = Phase::NewNative;
         self.save()?;
@@ -1317,6 +1309,64 @@ mod tests {
             Some("alt")
         );
         assert_eq!(root.selected_shim_provider("unique").unwrap(), None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn update_rejects_foreign_effective_alias_before_publication_and_recovers_old_provider() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = InstallStore::initialize(directory.path()).unwrap();
+        let launcher = root.work().join("shim-launcher.exe");
+        fs::write(&launcher, b"MZfixture launcher").unwrap();
+
+        for name in ["app", "alt"] {
+            let (manifest, stage) = command_candidate_with_alias(&root, name, "1", "shared");
+            let prepared = root
+                .prepare(
+                    stage,
+                    &manifest,
+                    root.path().join(format!("{name}.json")),
+                    Architecture::X64,
+                    Some(launcher.as_path()),
+                )
+                .unwrap();
+            root.activate(prepared).unwrap();
+        }
+        let old = root.find("alt").unwrap().unwrap();
+        let (manifest, stage) = command_candidate_with_alias(&root, "alt", "2", "unique");
+        let mut transaction = Transaction::begin(
+            &root,
+            stage,
+            &manifest,
+            old.record.source_manifest.clone(),
+            &old,
+            InstallContext::default(),
+        )
+        .unwrap();
+        transaction.deactivate().unwrap();
+        root.lifecycle_commands(
+            &mut transaction.record,
+            &transaction.base,
+            &manifest,
+            Some(launcher.as_path()),
+        )
+        .unwrap();
+        let foreign = root.shims().join("unique.cmd");
+        fs::write(&foreign, b"foreign command").unwrap();
+
+        assert!(transaction.expose().is_err());
+        assert_eq!(transaction.journal.phase, Phase::Deactivating);
+        drop(transaction);
+        assert!(root.recover().unwrap());
+        assert_eq!(
+            root.find("alt").unwrap().unwrap().record.generation,
+            old.record.generation
+        );
+        assert_eq!(
+            root.selected_shim_provider("shared").unwrap().as_deref(),
+            Some("alt")
+        );
+        assert_eq!(fs::read(foreign).unwrap(), b"foreign command");
     }
 
     /// Replace an owned JSON sidecar and its original launcher without rewriting either in place.

@@ -828,8 +828,13 @@ in the install record.
 
 Existing JSON sidecars retain their matching launcher until package replacement.
 Schema-4 installed records include wrapper fingerprints and external-reference
-identity. Incompatible development records fail without deleting data. Provider
-alternatives and conflict backup/restore remain pending. Persisting the shim
+identity. Incompatible development records fail without deleting data. Package
+providers are inferred from owned shim fingerprints rather than a separate
+selection registry. Install/update publication revalidates effective aliases
+under the writer lock, keeps an existing provider selected for newly conflicting
+aliases, and restores a retained provider when an active alias is removed or its
+package is uninstalled. Explicit provider changes use a recovery journal. Custom
+and foreign-file conflicts are preserved and rejected. Persisting the shim
 directory on `PATH` and applying recipe `env_add_path` are separate operations.
 
 `IntegrationTargets` supplies absolute shortcut and module directories. Missing
