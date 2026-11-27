@@ -154,15 +154,16 @@ not supported. Bare `update` refreshes managed buckets and lists available
 package updates without installing them. Use `update --all` to apply all updates.
 `status` checks installed apps against local manifests and fetches managed bucket
 refs to report upstream changes without checking out bucket updates or rebuilding
-search indexes. `status --local` skips remote bucket checks. Self-update and
+search indexes. `status --local` skips remote bucket checks. Self-update and other
 remaining declared commands return an explicit unsupported-operation error.
 `which` resolves installed shims and commands on the caller's PATH. There is
 no `plan` CLI command. CLI features are implemented directly in `dokan-cli` alongside
 the relevant core capabilities and regression tests.
 
 `reset APP` re-applies owned commands and native integrations from the active
-generation without running recipe hooks. `reset --all` applies this to installed
-packages. Selecting an older retained generation is not yet supported.
+generation without running recipe hooks. `reset APP@VERSION` selects an exact
+retained local version and restores its owned integrations without running hooks.
+`reset --all` reapplies integrations for installed packages.
 
 `shim list [REGEX...]` and `shim info NAME` inspect package and custom aliases
 without running targets or recovering installation state. Patterns are
@@ -697,7 +698,7 @@ Output shows old-to-new versions for changed packages. Summaries count only
 updates, new dependencies and failures, including blocked work. An update with
 nothing to do prints `Everything is up to date`. Quiet mode retains recipe
 output, warnings, errors and the summary while hiding progress and routine
-notices. Historical version selection, global installation, `--independent`,
+notices. Historical download/install selection, global installation, `--independent`,
 cache age/quota policies and self-update remain deferred. No additional crates
 are needed for this slice.
 
@@ -789,7 +790,7 @@ undoes native effects while keeping saved data. Failed early removal scripts kee
 the installation. A failed post-uninstall leaves the package removed and saved
 data intact, even with --purge. Native commit and successful purge intents recover
 without script execution. Arbitrary external script effects cannot be rolled back.
-Native installers, historical version selection, global environment changes and mutating helper dispatch remain pending.
+Native installers, remote historical version installation, global environment changes and mutating helper dispatch remain pending.
 
 Build both executables and keep `dokan.exe` and `dokan-shim.exe` together:
 

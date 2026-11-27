@@ -44,6 +44,23 @@ fn has_cache_row(text: &str, app: &str, version: &str, size: &str) -> bool {
         cells.len() == 5 && cells[1] == app && cells[2] == version && cells[3] == size
     })
 }
+
+#[test]
+fn reset_accepts_opaque_retained_version_operands() {
+    let fixture = tempfile::tempdir().unwrap();
+    InstallStore::initialize(fixture.path()).unwrap();
+    let output = cli(
+        fixture.path(),
+        &["reset".as_ref(), "my-app@opaque+release".as_ref()],
+    );
+    assert!(!output.status.success());
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("'my-app' is not installed"),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
 /// Commit only local fixture recipes, without a Git executable or live remote.
 fn commit(repo: &Repository) {
     let mut index = repo.index().unwrap();
@@ -170,6 +187,24 @@ async fn active_cli_refreshes_then_updates_named_all_and_wildcard_with_truthful_
         "{text}"
     );
     assert!(!text.contains('\u{1b}'));
+    assert_eq!(
+        success(cli(&root, &["reset".as_ref(), "app@1".as_ref()])),
+        "Reset app to 1\n"
+    );
+    assert_eq!(
+        InstallStore::open(&root)
+            .unwrap()
+            .find("app")
+            .unwrap()
+            .unwrap()
+            .record
+            .version,
+        "1"
+    );
+    assert_eq!(
+        success(cli(&root, &["reset".as_ref(), "app@2".as_ref()])),
+        "Reset app to 2\n"
+    );
     let before = count.load(Ordering::SeqCst);
     let text = success(cli(&root, &["update".as_ref(), "*".as_ref()]));
     assert_eq!(text, "Everything is up to date\n");

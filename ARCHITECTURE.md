@@ -737,8 +737,9 @@ trees. Cleanup intent remains outside partially deleted trees. Current/retained
 generations, persistence and journal-owned rollback data are never swept by absence
 of a current reference. Unknown legacy nonempty work is preserved with a warning.
 `reset APP` journals and reapplies the active generation's owned native
-integrations without running recipe hooks. Historical generation selection
-remains deferred. See [recovery](docs/recovery.md) for the process-crash boundary.
+integrations without running recipe hooks. `reset APP@VERSION` selects an exact
+retained local generation and restores its integrations without replaying hooks.
+See [recovery](docs/recovery.md) for the process-crash boundary.
 
 `install/update/` owns update planning and replacement lifecycle execution.
 `update_requests` accepts typed named/all targets, explicit source availability,
@@ -784,8 +785,8 @@ retirement clears. Current links and shim pairs use checked journaled
 removal/publication, without claiming uninterrupted atomic visibility or
 terminating running apps.
 This does not provide command-wide atomicity, power-loss guarantees or rollback
-of persistent data and arbitrary external script effects. Historical selection,
-global holds/updates and self-update remain deferred.
+of persistent data and arbitrary external script effects. Remote historical
+version installation, global holds/updates and self-update remain deferred.
 
 Rollback publication has its own durable phase so recovery can resume after old
 commands/current have returned and candidate deletion is partial. Hook starts

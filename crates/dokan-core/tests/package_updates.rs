@@ -249,6 +249,69 @@ async fn updates_preserve_selected_shim_providers_and_promote_on_alias_removal()
     assert_eq!(f.root.selected_shim_provider("unique").unwrap(), None);
 }
 
+#[cfg(windows)]
+#[tokio::test]
+async fn selecting_a_retained_generation_restores_its_owned_command_provider() {
+    let f = Fixture::new().await;
+    f.write("main", "app", Value::Null);
+    f.edit("main", "app", "url", json!(format!("{}/app.exe", f.url)));
+    f.edit("main", "app", "bin", json!([["app.exe", "app-command"]]));
+    let mut installer = f.installer_with_shims();
+    let report = installer
+        .install_requests(
+            &f.root,
+            f.repository(&["main"]),
+            vec![InstallRequest::Package("app".parse().unwrap())],
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(report.failed_requests(), 0, "{report:?}");
+    f.edit("main", "app", "version", json!("2.0"));
+    let report = installer
+        .update_requests(
+            &f.root,
+            f.repository(&["main"]),
+            vec![UpdateRequest::Package("app".parse().unwrap())],
+            UpdateOptions::default(),
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(report.updated_count(), 1, "{report:?}");
+
+    assert_eq!(
+        f.root
+            .select_generation("app", "1.0")
+            .unwrap()
+            .record
+            .version,
+        "1.0"
+    );
+    assert_eq!(
+        f.root
+            .selected_shim_provider("app-command")
+            .unwrap()
+            .as_deref(),
+        Some("app")
+    );
+    assert_eq!(
+        f.root
+            .select_generation("app", "2.0")
+            .unwrap()
+            .record
+            .version,
+        "2.0"
+    );
+    assert_eq!(
+        f.root
+            .selected_shim_provider("app-command")
+            .unwrap()
+            .as_deref(),
+        Some("app")
+    );
+}
+
 /// Discovery-only updates keep their outcomes and verification without claiming package work.
 #[tokio::test]
 async fn unchanged_and_rejected_updates_emit_no_work_phases_but_changed_updates_do() {
@@ -445,6 +508,24 @@ async fn newer_versions_replace_and_retain_one_previous_generation() {
         Some(updated_at)
     );
     assert!(!initial.payload.exists());
+    f.root.uninstall("app").unwrap();
+}
+
+#[tokio::test]
+async fn selecting_a_retained_generation_restores_its_version_and_saved_data() {
+    let f = Fixture::new().await;
+    f.write("main", "app", Value::Null);
+    f.edit("main", "app", "persist", json!("app.txt"));
+    install(&f, &["app"]).await;
+    let saved = f.root.persist().join("app/app.txt");
+    fs::write(&saved, b"keep saved data").unwrap();
+    f.edit("main", "app", "version", json!("2.0"));
+    assert_eq!(update(&f, &["app"], false).await.failed_requests(), 0);
+
+    let selected = f.root.select_generation("app", "1.0").unwrap();
+    assert_eq!(selected.record.version, "1.0");
+    assert_eq!(f.root.find("app").unwrap().unwrap().record.version, "1.0");
+    assert_eq!(fs::read(saved).unwrap(), b"keep saved data");
     f.root.uninstall("app").unwrap();
 }
 

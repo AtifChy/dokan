@@ -50,6 +50,25 @@ pub(super) fn check(path: &Path, expected: &Path) -> Result<(), StateError> {
     Ok(())
 }
 
+/// Admit only the previous or intended target while a journaled generation switch is pending.
+pub(super) fn check_transition(
+    path: &Path,
+    previous: &Path,
+    expected: &Path,
+) -> Result<(), StateError> {
+    if !exists(path)? {
+        return Ok(());
+    }
+    let current = target(path)?;
+    if same(&current, previous) || same(&current, expected) {
+        return Ok(());
+    }
+    Err(invalid(
+        path,
+        "current link points outside its recorded generations",
+    ))
+}
+
 /// Remove an owned link or the empty directory left by interrupted unlinking.
 fn remove(path: &Path, expected: &Path) -> Result<(), StateError> {
     if !exists(path)? {
@@ -76,6 +95,38 @@ fn remove(path: &Path, expected: &Path) -> Result<(), StateError> {
 pub(super) fn publish(path: &Path, temporary: &Path, expected: &Path) -> Result<(), StateError> {
     if exists(path)? {
         return check(path, expected);
+    }
+    if exists(temporary)? {
+        remove(temporary, expected)?;
+    }
+    #[cfg(windows)]
+    junction::create(expected, temporary)
+        .map_err(|source| error("create current junction", temporary, source))?;
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(expected, temporary)
+        .map_err(|source| error("create current link", temporary, source))?;
+    fs::rename(temporary, path).map_err(|source| error("publish current link", path, source))
+}
+
+/// Replace a verified current generation and resume if interrupted between unlink and publish.
+pub(super) fn replace(
+    path: &Path,
+    temporary: &Path,
+    previous: &Path,
+    expected: &Path,
+) -> Result<(), StateError> {
+    if exists(path)? {
+        let current = target(path)?;
+        if same(&current, expected) {
+            return Ok(());
+        }
+        if !same(&current, previous) {
+            return Err(invalid(
+                path,
+                "current link points outside its recorded generation",
+            ));
+        }
+        remove(path, previous)?;
     }
     if exists(temporary)? {
         remove(temporary, expected)?;

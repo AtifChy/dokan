@@ -85,6 +85,8 @@ pub enum StateError {
     AlreadyInstalled { name: String },
     #[error("'{name}' is not installed")]
     NotInstalled { name: String },
+    #[error("version '{version}' is not retained for '{name}'")]
+    VersionNotRetained { name: String, version: String },
     #[error("custom shim '{name}' is not registered")]
     ShimNotFound { name: String },
     #[error("'{name}' has unfinished operation recovery and cannot be used yet")]

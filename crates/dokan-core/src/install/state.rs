@@ -109,6 +109,7 @@ pub(super) struct InstallContext<'a> {
 enum Operation {
     Install,
     Reset,
+    SelectGeneration,
     Uninstall,
     PreInstallStarted,
     PreInstallCompleted,
@@ -126,6 +127,10 @@ struct Journal {
     operation: Operation,
     name: String,
     generation: String,
+    #[serde(default)]
+    previous_generation: Option<String>,
+    #[serde(default)]
+    selected_shims: Option<BTreeSet<String>>,
     #[serde(default)]
     purge: bool,
     #[serde(default)]
@@ -148,6 +153,7 @@ pub(super) enum Boundary {
     InstallShimsPublished,
     InstallEnvironmentApplied,
     InstallPersistenceApplied,
+    SelectGenerationCurrentPublished,
     UninstallIntent,
     UninstallShimsRemoved,
     UninstallUnlinked,
@@ -739,6 +745,20 @@ impl InstallStore {
         if journal.schema_version != STATE_SCHEMA
             || name(&journal.name)? != journal.name
             || !generation(&journal.generation)
+            || journal
+                .previous_generation
+                .as_deref()
+                .is_some_and(|value| !generation(value))
+            || journal.selected_shims.as_ref().is_some_and(|aliases| {
+                aliases.len() > 1024
+                    || aliases
+                        .iter()
+                        .any(|alias| name(alias).map_or(true, |normalized| normalized != *alias))
+            })
+            || (matches!(journal.operation, Operation::SelectGeneration)
+                && (journal.previous_generation.is_none() || journal.selected_shims.is_none()))
+            || (!matches!(journal.operation, Operation::SelectGeneration)
+                && (journal.previous_generation.is_some() || journal.selected_shims.is_some()))
         {
             return Err(invalid(path, "invalid/unsupported activation journal"));
         }
@@ -848,6 +868,8 @@ impl InstallStore {
                         operation: Operation::PostUninstallStarted,
                         name: journal.name.clone(),
                         generation: journal.generation.clone(),
+                        previous_generation: None,
+                        selected_shims: None,
                         purge: false,
                         hook: None,
                     };
@@ -942,6 +964,8 @@ impl InstallStore {
                         operation: Operation::AbandonPreparation,
                         name: journal.name.clone(),
                         generation: journal.generation.clone(),
+                        previous_generation: None,
+                        selected_shims: None,
                         purge: false,
                         hook: None,
                     };
@@ -1034,6 +1058,82 @@ impl InstallStore {
                     &self.shims(),
                     &selected,
                     &package.record.shims,
+                    package.record.shim_launcher_sha256.as_deref(),
+                    &providers,
+                )?;
+                if let Some(target) = &package.record.environment_target {
+                    target.apply(&package.record.environment)?;
+                }
+                super::integrations::publish(&package.record, &selected)?;
+                super::persist::apply(
+                    &selected.join(PAYLOAD_DIR),
+                    &self.persist().join(&journal.name),
+                    &package.record.persistence,
+                )?;
+            }
+            Operation::SelectGeneration => {
+                if !a || t {
+                    return Err(invalid(&active, "selection package layout is incomplete"));
+                }
+                let previous_generation =
+                    journal.previous_generation.as_deref().ok_or_else(|| {
+                        invalid(journal_path, "selection journal has no previous generation")
+                    })?;
+                let previous_path = self.generation_path(&journal.name, previous_generation);
+                let previous = self.read_generation(&previous_path, &journal.name)?;
+                let package = self.read_generation(&selected, &journal.name)?;
+                if previous.record.generation != previous_generation
+                    || package.record.generation != journal.generation
+                {
+                    return Err(invalid(&selected, "selection generation mismatch"));
+                }
+                super::current::check_transition(
+                    &current,
+                    &previous_path.join(PAYLOAD_DIR),
+                    &selected.join(PAYLOAD_DIR),
+                )?;
+                self.check_record_dependencies(&package.record)?;
+                let providers = self
+                    .list_locked()?
+                    .into_iter()
+                    .filter(|installed| installed.record.name != journal.name)
+                    .collect::<Vec<_>>();
+                super::integrations::remove(&previous.record)?;
+                if let Some(target) = &previous.record.environment_target {
+                    target.remove(&previous.record.environment)?;
+                }
+                super::persist::unlink(
+                    &previous_path.join(PAYLOAD_DIR),
+                    &self.persist().join(&journal.name),
+                    &previous.record.persistence,
+                )?;
+                super::shims::remove_provider(
+                    &self.shims(),
+                    &previous.record.shims,
+                    previous.record.shim_launcher_sha256.as_deref(),
+                    &providers,
+                )?;
+                super::current::replace(
+                    &current,
+                    &temporary,
+                    &previous_path.join(PAYLOAD_DIR),
+                    &selected.join(PAYLOAD_DIR),
+                )?;
+                checkpoint(Boundary::SelectGenerationCurrentPublished)?;
+                let selected_shims = journal.selected_shims.as_ref().ok_or_else(|| {
+                    invalid(journal_path, "selection journal has no shim selection")
+                })?;
+                let shims = package
+                    .record
+                    .shims
+                    .iter()
+                    .filter(|shim| selected_shims.contains(&shim.name))
+                    .cloned()
+                    .collect::<Vec<_>>();
+                super::shims::select_provider(
+                    &self.shims(),
+                    &selected,
+                    &shims,
                     package.record.shim_launcher_sha256.as_deref(),
                     &providers,
                 )?;
@@ -1147,6 +1247,8 @@ impl InstallStore {
                 operation: Operation::PostUninstallStarted,
                 name: journal.name.clone(),
                 generation: journal.generation.clone(),
+                previous_generation: None,
+                selected_shims: None,
                 purge: false,
                 hook: None,
             };
@@ -1195,12 +1297,137 @@ impl InstallStore {
             operation: Operation::Reset,
             name: package.clone(),
             generation: installed.record.generation.clone(),
+            previous_generation: None,
+            selected_shims: None,
             purge: false,
             hook: None,
         };
         let path = self.activation_journal(&package);
         owned::publish_json(&path, &journal, &self.work())?;
         self.settle_at(&journal, &path, |_| Ok(()))?;
+        self.read_package(&active, &package)
+    }
+
+    /// Select a retained local version and restore its owned integrations without running hooks.
+    pub fn select_generation(
+        &self,
+        package: &str,
+        version: &str,
+    ) -> Result<InstalledPackage, StateError> {
+        self.select_generation_with(package, version, |_| Ok(()))
+    }
+
+    /// Expose the durable generation switch at its publication boundaries for recovery tests.
+    fn select_generation_with(
+        &self,
+        package: &str,
+        version: &str,
+        mut checkpoint: impl FnMut(Boundary) -> Result<(), StateError>,
+    ) -> Result<InstalledPackage, StateError> {
+        let _operation = self.operation_lock()?;
+        let package = name(package)?;
+        self.check_layout()?;
+        let _writer = self.lock()?;
+        owned::recover_metadata(&self.work())?;
+        self.recover_locked()?;
+
+        let active = self.apps().join(&package);
+        if metadata(&self.activation_journal(&package))?.is_some()
+            || self.has_pending_update(&package)?
+        {
+            return Err(StateError::RecoveryPending {
+                name: package.clone(),
+            });
+        }
+        if metadata(&active)?.is_none() {
+            return Err(StateError::NotInstalled { name: package });
+        }
+        let current = self.read_package(&active, &package)?;
+        if current.record.version == version {
+            return Ok(current);
+        }
+        let generations = active.join(GENERATIONS_DIR);
+        let mut matches = Vec::new();
+        for (count, entry) in fs::read_dir(&generations)
+            .map_err(|source| error("inspect installed generations", &generations, source))?
+            .enumerate()
+        {
+            if count >= 4 {
+                return Err(invalid(&generations, "too many retained generations"));
+            }
+            let entry = entry
+                .map_err(|source| error("inspect installed generation", &generations, source))?;
+            let generation_name = entry
+                .file_name()
+                .into_string()
+                .map_err(|_| invalid(&entry.path(), "invalid generation name"))?;
+            if !generation(&generation_name) {
+                return Err(invalid(&entry.path(), "unrecognized generation"));
+            }
+            if generation_name == current.record.generation {
+                continue;
+            }
+            let candidate = self.read_generation(&entry.path(), &package)?;
+            if candidate.record.generation != generation_name {
+                return Err(invalid(&entry.path(), "generation record mismatch"));
+            }
+            if candidate.record.version == version {
+                matches.push(candidate);
+            }
+        }
+        let target = match matches.as_slice() {
+            [target] => target,
+            [] => {
+                return Err(StateError::VersionNotRetained {
+                    name: package,
+                    version: version.to_owned(),
+                });
+            }
+            _ => return Err(invalid(&generations, "retained version is ambiguous")),
+        };
+        self.check_record_dependencies(&target.record)?;
+        super::integrations::verify_owned(&current.record)?;
+        super::persist::links(
+            &current.payload,
+            &self.persist().join(&package),
+            &current.record.persistence,
+        )?;
+        let providers = self
+            .list_locked()?
+            .into_iter()
+            .filter(|installed| installed.record.name != package)
+            .collect::<Vec<_>>();
+        let mut old_selected = BTreeSet::new();
+        for shim in &current.record.shims {
+            if super::shims::published_matches(
+                &self.shims(),
+                shim,
+                current.record.shim_launcher_sha256.as_deref(),
+            )? {
+                old_selected.insert(shim.name.clone());
+            }
+        }
+        let selected_shims = super::shims::preflight_update_selection(
+            &self.shims(),
+            &current.record.shims,
+            &old_selected,
+            &target.record.shims,
+            target.record.shim_launcher_sha256.as_deref(),
+            &providers,
+        )?;
+        let journal = Journal {
+            schema_version: STATE_SCHEMA,
+            operation: Operation::SelectGeneration,
+            name: package.clone(),
+            generation: target.record.generation.clone(),
+            previous_generation: Some(current.record.generation.clone()),
+            selected_shims: Some(selected_shims),
+            purge: false,
+            hook: None,
+        };
+        let path = self.activation_journal(&package);
+        owned::publish_json(&path, &journal, &self.work())?;
+        self.settle_at(&journal, &path, &mut checkpoint)?;
         self.read_package(&active, &package)
     }
 
@@ -1709,6 +1936,8 @@ impl InstallStore {
             operation: Operation::PreInstallStarted,
             name: record.name.clone(),
             generation: record.generation.clone(),
+            previous_generation: None,
+            selected_shims: None,
             purge: false,
             hook: None,
         };
@@ -1799,6 +2028,8 @@ impl InstallStore {
             operation: Operation::PreInstallCompleted,
             name: record.name.clone(),
             generation: record.generation.clone(),
+            previous_generation: None,
+            selected_shims: None,
             purge: false,
             hook: None,
         };
@@ -1974,6 +2205,8 @@ impl InstallStore {
                 operation: Operation::PreInstallCompleted,
                 name: record.name.clone(),
                 generation: record.generation.clone(),
+                previous_generation: None,
+                selected_shims: None,
                 purge: false,
                 hook: None,
             },
@@ -1984,6 +2217,8 @@ impl InstallStore {
             operation: Operation::InstallIntegrationsStarted,
             name: record.name.clone(),
             generation: record.generation.clone(),
+            previous_generation: None,
+            selected_shims: None,
             purge: false,
             hook: None,
         };
@@ -2064,6 +2299,8 @@ impl InstallStore {
             operation: Operation::Install,
             name: record.name.clone(),
             generation: record.generation.clone(),
+            previous_generation: None,
+            selected_shims: None,
             purge: false,
             hook: None,
         };
@@ -2152,6 +2389,8 @@ impl InstallStore {
             operation: Operation::Install,
             name: record.name.clone(),
             generation: record.generation.clone(),
+            previous_generation: None,
+            selected_shims: None,
             purge: false,
             hook: None,
         };
@@ -2356,6 +2595,8 @@ impl InstallStore {
             operation: Operation::UninstallScriptsStarted,
             name: package,
             generation: installed.record.generation.clone(),
+            previous_generation: None,
+            selected_shims: None,
             purge: false,
             hook: None,
         };
@@ -2370,6 +2611,8 @@ impl InstallStore {
             operation: Operation::UninstallWithPostHook,
             name: record.name.clone(),
             generation: record.generation.clone(),
+            previous_generation: None,
+            selected_shims: None,
             purge: false,
             hook: None,
         };
@@ -2389,6 +2632,8 @@ impl InstallStore {
             operation: Operation::Uninstall,
             name: record.name.clone(),
             generation: record.generation.clone(),
+            previous_generation: None,
+            selected_shims: None,
             purge,
             hook: None,
         };
@@ -2469,6 +2714,8 @@ impl InstallStore {
             operation: Operation::Uninstall,
             name: package,
             generation: installed.record.generation,
+            previous_generation: None,
+            selected_shims: None,
             purge,
             hook: None,
         };

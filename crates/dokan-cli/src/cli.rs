@@ -121,7 +121,7 @@ pub(crate) enum Command {
     Prefix(AppArgs),
     /// Restore package integrations.
     #[command(
-        after_help = "Reapply owned commands and native integrations from the active installed generation. Recipe hooks are not run."
+        after_help = "Reapply owned commands and native integrations from the active generation, or select a retained version with APP@VERSION. Recipe hooks are not run."
     )]
     Reset(ResetArgs),
     /// Search available apps.
@@ -335,7 +335,7 @@ pub(crate) struct InstallArgs {
 
 #[derive(Debug, Args)]
 pub(crate) struct ResetArgs {
-    #[arg(required_unless_present = "all", value_name = "APP")]
+    #[arg(required_unless_present = "all", value_name = "APP[@VERSION]")]
     pub apps: Vec<OsString>,
     #[arg(short = 'a', long)]
     pub all: bool,

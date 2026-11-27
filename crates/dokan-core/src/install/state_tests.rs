@@ -39,6 +39,19 @@ fn interrupt() -> StateError {
     )
 }
 
+fn copy_tree(source: &Path, destination: &Path) {
+    fs::create_dir_all(destination).unwrap();
+    for entry in fs::read_dir(source).unwrap() {
+        let entry = entry.unwrap();
+        let target = destination.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_tree(&entry.path(), &target);
+        } else {
+            fs::copy(entry.path(), target).unwrap();
+        }
+    }
+}
+
 /// Update discovery neither initializes a missing root nor runs update recovery.
 #[test]
 fn readonly_listing_does_not_initialize_or_recover_install_state() {
@@ -96,6 +109,50 @@ fn updated_at_is_recorded_only_at_activation_and_survives_recovery() {
     legacy.as_object_mut().unwrap().remove("updated_at");
     fs::write(path, serde_json::to_vec(&legacy).unwrap()).unwrap();
     assert_eq!(root.find("tool").unwrap().unwrap().record.updated_at, None);
+}
+
+/// Finish a retained-generation switch after interruption immediately following current publication.
+#[test]
+fn interrupted_retained_generation_selection_recovers_the_complete_integration_set() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = InstallStore::initialize(directory.path()).unwrap();
+    let active = root.activate(prepared(&root, "tool")).unwrap();
+    let old_generation = "txn-0000000000000001";
+    let old_path = root.generation_path("tool", old_generation);
+    copy_tree(active.payload.parent().unwrap(), &old_path);
+    let manifest_path = old_path.join(MANIFEST_FILE);
+    let mut manifest: serde_json::Value =
+        serde_json::from_slice(&fs::read(&manifest_path).unwrap()).unwrap();
+    manifest["version"] = serde_json::Value::String("older".to_owned());
+    let manifest_bytes = serde_json::to_vec(&manifest).unwrap();
+    fs::write(&manifest_path, &manifest_bytes).unwrap();
+    let record_path = old_path.join(RECORD_FILE);
+    let mut record: InstalledRecord =
+        serde_json::from_slice(&fs::read(&record_path).unwrap()).unwrap();
+    record.generation = old_generation.to_owned();
+    record.version = "older".to_owned();
+    record.manifest_sha256 = owned::digest(&manifest_bytes);
+    fs::write(&record_path, serde_json::to_vec(&record).unwrap()).unwrap();
+
+    root.select_generation_with("tool", "older", |point| {
+        if point == Boundary::SelectGenerationCurrentPublished {
+            Err(interrupt())
+        } else {
+            Ok(())
+        }
+    })
+    .unwrap_err();
+    assert_eq!(
+        root.read_package(&root.apps().join("tool"), "tool")
+            .unwrap()
+            .record
+            .version,
+        "older"
+    );
+    assert!(root.recover().unwrap());
+    assert_eq!(root.find("tool").unwrap().unwrap().record.version, "older");
+    assert!(!root.activation_journal("tool").exists());
+    assert!(!root.recover().unwrap());
 }
 
 /// Script lifecycle timestamps are assigned after preparation and survive final commit.
@@ -393,6 +450,8 @@ fn interrupted_reset_recovers_selected_commands() {
         operation: Operation::Reset,
         name: "tool".to_owned(),
         generation: package.record.generation.clone(),
+        previous_generation: None,
+        selected_shims: None,
         purge: false,
         hook: None,
     };
@@ -1152,6 +1211,8 @@ fn recovery_preserves_conflicting_active_and_transaction_paths() {
             operation: Operation::Uninstall,
             purge: false,
             hook: None,
+            previous_generation: None,
+            selected_shims: None,
             name: "other".to_owned(),
             generation: journal.generation.clone(),
         },
@@ -1442,6 +1503,8 @@ fn persistence_recovery_reconciles_partial_links_and_purge_without_deleting_save
         operation: Operation::Install,
         name: "saved".to_owned(),
         generation: installed.record.generation,
+        previous_generation: None,
+        selected_shims: None,
         purge: false,
         hook: None,
     };
@@ -1511,6 +1574,8 @@ fn interrupted_preparation_cleanup_does_not_require_deleted_record_files() {
             operation: Operation::AbandonPreparation,
             name: record.name,
             generation: record.generation,
+            previous_generation: None,
+            selected_shims: None,
             purge: false,
             hook: None,
         },
@@ -1685,6 +1750,8 @@ fn lifecycle_script_boundaries_recover_after_abrupt_process_exit() {
                 operation: Operation::UninstallWithPostHook,
                 name: "hook".into(),
                 generation: installed.record.generation.clone(),
+                previous_generation: None,
+                selected_shims: None,
                 purge: false,
                 hook: None,
             };
