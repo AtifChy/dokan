@@ -25,7 +25,7 @@ percent-encoding.workspace = true
 postcard = { workspace = true, features = ["alloc"] }
 redb = { workspace = true, features = ["std"] }
 regex = { workspace = true, features = ["perf", "std", "unicode-case", "unicode-perl"] }
-reqwest = { workspace = true, features = ["http2", "native-tls", "system-proxy"] }
+reqwest = { workspace = true, features = ["http2", "native-tls", "stream", "system-proxy"] }
 serde.workspace = true
 serde_json = { workspace = true, features = ["raw_value"] }
 sevenz-rust2 = { workspace = true, features = ["bzip2", "deflate", "ppmd"] }

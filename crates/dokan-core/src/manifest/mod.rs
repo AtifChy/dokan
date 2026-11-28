@@ -1,9 +1,11 @@
 pub mod fields;
+mod remote;
 pub mod updates;
 
 use std::{collections::BTreeMap, fs::File, io::Read, path::Path};
 
 pub use fields::{BinaryInfo, PersistInfo, StringList};
+pub use remote::{RemoteManifestError, load_remote};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 

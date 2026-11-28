@@ -141,7 +141,8 @@ draft creation, and standalone downloads from local manifests or registered buck
 packages. Checked artifacts use digest-addressed storage. Missing-hash, nightly,
 and explicitly skipped downloads are retained separately by app/version/name and
 are never reused as cache hits. `cache show` lists them and `cache rm` removes them.
-Remote manifests and `APP@VERSION` historical manifest generation are not supported.
+HTTP(S) manifest URLs are fetched with a 1 MiB limit; redirects are rejected.
+`APP@VERSION` historical manifest generation is not supported.
 The CLI also supports portable `install`, `list`, `prefix`, `status`, `uninstall`,
 package `update`, inactive-version `cleanup`, and download cache `show`/`rm`.
 Checked-cache listings group

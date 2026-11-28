@@ -52,7 +52,7 @@ pub use install::{
 };
 pub use manifest::{
     Architecture, DownloadInfo, InstallationInfo, LoadedManifest, MAX_MANIFEST_BYTES, Manifest,
-    ManifestInfo,
+    ManifestInfo, RemoteManifestError, load_remote,
 };
 pub use package::{PackageId, PackageSpec};
 pub use plan::{ArchiveExtraction, ArtifactPlan, ExtractionPlan, InstallPlan, RequiredCapability};

@@ -24,6 +24,9 @@ pub(crate) enum CliError {
     DownloadSetup(#[from] dokan_core::DownloadSetupError),
 
     #[error(transparent)]
+    RemoteManifestFetch(#[from] dokan_core::RemoteManifestError),
+
+    #[error(transparent)]
     Install(#[from] dokan_core::InstallError),
 
     #[error(transparent)]

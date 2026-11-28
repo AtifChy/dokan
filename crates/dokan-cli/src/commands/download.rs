@@ -57,15 +57,25 @@ pub(crate) fn download(
     let mut packages = Vec::new();
     let mut failures = Vec::new();
     let mut seen = std::collections::HashSet::new();
+    let remote_runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
     for operand in args.apps {
         let text = operand.to_str().ok_or(CliError::PackageNameEncoding)?;
         if !seen.insert(text.to_ascii_lowercase()) {
             continue;
         }
-        match super::discover::recipe(Some(root.clone()), &operand) {
-            Ok(recipe) => packages.push(Package {
+        let loaded = if text.contains("://") {
+            remote_runtime
+                .block_on(dokan_core::load_remote(text, &CancellationToken::new()))
+                .map_err(CliError::from)
+        } else {
+            super::discover::recipe(Some(root.clone()), &operand).map(|recipe| recipe.manifest)
+        };
+        match loaded {
+            Ok(manifest) => packages.push(Package {
                 label: text.to_owned(),
-                manifest: recipe.manifest,
+                manifest,
             }),
             Err(error) => failures.push((text.to_owned(), error.to_string())),
         }

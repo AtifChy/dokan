@@ -242,6 +242,51 @@ async fn cli_download_does_not_mislabel_unverified_artifacts_as_cached() {
     server.abort();
 }
 
+/// A remote manifest is bounded-loaded, planned and downloaded without installation.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cli_download_accepts_remote_manifest_urls() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let manifest = serde_json::to_vec(&json!({
+        "version":"1",
+        "url":format!("http://{address}/payload.zip"),
+        "hash":hex::encode(sha2::Sha256::digest(b"remote payload")),
+    }))
+    .unwrap();
+    let app = axum::Router::new()
+        .route(
+            "/remote.json",
+            axum::routing::get(move || {
+                let manifest = manifest.clone();
+                async move { manifest }
+            }),
+        )
+        .route(
+            "/payload.zip",
+            axum::routing::get(|| async { b"remote payload" }),
+        );
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path().join("root");
+    let remote_url = format!("http://{address}/remote.json");
+    let output = cli(&[
+        "--root".as_ref(),
+        root.as_os_str(),
+        "download".as_ref(),
+        remote_url.as_ref(),
+        "-n".as_ref(),
+    ]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(root.join("cache/artifacts").is_dir());
+    assert!(!root.join("apps/remote").exists());
+    assert!(!root.join("state/install").exists());
+    server.abort();
+}
+
 /// Read fixture table cells without depending on column padding or border lengths.
 fn table_rows(output: &str) -> Vec<Vec<&str>> {
     assert!(output.starts_with('+') && !output.contains('\x1b') && !output.contains('\t'));
