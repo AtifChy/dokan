@@ -870,6 +870,54 @@ fn per_package_output_stays_ordered_and_is_not_replayed() {
     assert!(!text.contains("Uninstalled"), "{text}");
 }
 
+/// All five mini-bars use a single space gap and keep the aggregate counter.
+#[test]
+fn split_download_draws_one_horizontal_bar_per_range_and_keeps_the_total() {
+    for (width, shows_gauges) in [(120, true), (40, false)] {
+        let (progress, _term) = progress_with_size(30, width);
+        let observe = progress.observer().unwrap();
+        let mut event = DownloadEvent {
+            index: 0,
+            filename: "archive.zip",
+            package: None,
+            state: DownloadState::Started,
+        };
+        observe(event);
+        observe(send(
+            &mut event,
+            DownloadState::ReceivingSegments {
+                segments: dokan_core::DownloadSegments::new(
+                    &[4096, 0, 4096, 0, 4096]
+                        .map(|bytes| dokan_core::DownloadSegment { bytes, total: 4096 }),
+                )
+                .unwrap(),
+            },
+        ));
+        let message = rows(&progress).fetch["#0 archive.zip"].bar.message();
+        assert!(!message.contains('│'), "{message}");
+        assert!(message.contains("12.0/20.0 KiB"), "{message}");
+        if shows_gauges {
+            let gauge = message
+                .trim_end_matches("  12.0/20.0 KiB")
+                .split_once("        ")
+                .unwrap()
+                .1;
+            let bars: Vec<_> = gauge.split(' ').collect();
+            assert_eq!(bars.len(), 5, "{message}");
+            assert_eq!(console::measure_text_width(gauge), 30, "{message}");
+            assert!(
+                bars[1].starts_with('╸') && bars[3].starts_with('╸'),
+                "{message}"
+            );
+            assert!(!bars[0].contains('╸'), "{message}");
+        } else {
+            assert!(!message.contains('━'), "{message}");
+        }
+        observe(send(&mut event, DownloadState::Complete));
+        assert!(!rows(&progress).finished[0].message().contains('━'));
+    }
+}
+
 /// Small terminals keep package identity and transfer details without wrapping the grid.
 #[test]
 fn narrow_terminal_compacts_active_and_completed_downloads() {

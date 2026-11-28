@@ -1,7 +1,7 @@
 use std::{
     collections::HashMap,
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicUsize, Ordering},
     },
     time::Duration,
@@ -19,6 +19,29 @@ use tokio::{
     sync::{Notify, Semaphore},
     task::JoinHandle,
 };
+
+const LARGE_BYTES: usize = 10 * 1024 * 1024 + 1;
+
+/// Provide distinct halves so assembly order is observable in the manifest hash.
+pub fn large_payload() -> Vec<u8> {
+    let mut bytes = vec![b'a'; LARGE_BYTES];
+    bytes[LARGE_BYTES / 2..].fill(b'b');
+    bytes
+}
+
+/// Share one large fixture across the probe and all five in-flight responses.
+pub fn largest_payload() -> Bytes {
+    static PAYLOAD: OnceLock<Bytes> = OnceLock::new();
+    PAYLOAD
+        .get_or_init(|| {
+            let mut bytes = vec![0; 51 * 1024 * 1024 + 3];
+            for (index, block) in bytes.chunks_mut(1024 * 1024).enumerate() {
+                block.fill(index as u8);
+            }
+            bytes.into()
+        })
+        .clone()
+}
 
 pub struct ServerState {
     pub records: Mutex<Vec<(String, HeaderMap)>>,
@@ -158,6 +181,9 @@ async fn reply(State(state): State<Arc<ServerState>>, request: Request) -> Respo
             })))
             .unwrap();
     }
+    if path.starts_with("/large") {
+        return large_reply(&path, request.headers(), &state).await;
+    }
     let mut builder = Response::builder();
     let body = match path.as_str() {
         "/status" => {
@@ -193,4 +219,42 @@ async fn reply(State(state): State<Arc<ServerState>>, request: Request) -> Respo
     };
     drop(guard);
     builder.body(body).unwrap()
+}
+
+/// Exercise range success and protocol failures using a stable representation.
+async fn large_reply(path: &str, headers: &HeaderMap, state: &ServerState) -> Response<Body> {
+    let payload = match path {
+        "/large-five" => largest_payload(),
+        "/large-threshold" => Bytes::from(large_payload()).slice(..LARGE_BYTES - 1),
+        _ => Bytes::from(large_payload()),
+    };
+    let size = payload.len();
+    let mut response = Response::builder().header("etag", "\"fixture\"");
+    let Some(range) = headers.get("range").filter(|_| path != "/large-ignore") else {
+        return response.body(Body::from(payload)).unwrap();
+    };
+    assert_eq!(headers["if-range"], "\"fixture\"");
+    assert_eq!(headers["accept-encoding"], "identity");
+    let (first, last) = range
+        .to_str()
+        .unwrap()
+        .strip_prefix("bytes=")
+        .unwrap()
+        .split_once('-')
+        .unwrap();
+    let first: usize = first.parse().unwrap();
+    let last: usize = last.parse().unwrap();
+    if matches!(path, "/large-hold" | "/large-five") {
+        state.gate.acquire().await.unwrap().forget();
+    }
+    let reported = if path == "/large-bad-range" {
+        size + 1
+    } else {
+        size
+    };
+    response = response
+        .status(StatusCode::PARTIAL_CONTENT)
+        .header("content-range", format!("bytes {first}-{last}/{reported}"));
+    let bytes = payload.slice(first..=last);
+    response.body(Body::from(bytes)).unwrap()
 }

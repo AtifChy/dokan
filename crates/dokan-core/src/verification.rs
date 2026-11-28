@@ -25,7 +25,7 @@ pub enum UnverifiedReason {
 
 /// Owning the expected digest in Verify prevents a check requirement without bytes.
 /// The enum describes intent; Verify does not mean any bytes have been downloaded.
-#[derive(Debug, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "mode", rename_all = "snake_case")]
 pub enum ArtifactVerification {
     Verify { expected: ExpectedDigest },

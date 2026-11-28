@@ -1,20 +1,25 @@
 use std::{
     path::Path,
-    sync::atomic::{AtomicU64, Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
 use reqwest::{
-    StatusCode,
+    Response, StatusCode,
     header::{
         ACCEPT_ENCODING, CONTENT_ENCODING, CONTENT_LENGTH, CONTENT_RANGE, HeaderMap, LOCATION,
     },
 };
+use tempfile::TempPath;
 use tokio::{fs::File, io::AsyncWriteExt, time::Instant};
 use tokio_util::sync::CancellationToken;
 use url::Url;
 
 use super::{
     DownloadError, DownloadedArtifact, Downloader, progress::TransferProgress, scheduler::Pending,
+    segments::Segmented,
 };
 use crate::{ArtifactVerifier, VerificationError};
 
@@ -23,6 +28,8 @@ const DOWNLOAD_PREFIX: &str = ".dokan-download-";
 pub(super) enum Attempt {
     Complete(DownloadedArtifact),
     Redirect(Url),
+    Split(Arc<Segmented>),
+    FullFallback,
 }
 
 pub(super) fn validate_headers(headers: &HeaderMap) -> Result<(), DownloadError> {
@@ -63,49 +70,16 @@ pub(super) fn validate_headers(headers: &HeaderMap) -> Result<(), DownloadError>
 }
 
 impl Downloader {
-    pub(super) async fn attempt<'a>(
-        &self,
-        job: Pending<'a>,
-        directory: &Path,
-        budget: &AtomicU64,
-        cancel: &CancellationToken,
-    ) -> (Pending<'a>, Result<Attempt, DownloadError>) {
-        tracing::trace!("Sending download request");
-        let request = self.request(&job, directory, budget, cancel).await;
-        (job, request)
-    }
-
-    /// Validate each response and settle writes before reporting a transfer outcome.
-    async fn request(
+    /// Validate a full response and decide whether to stream it or split it.
+    pub(super) async fn request(
         &self,
         job: &Pending<'_>,
         directory: &Path,
         budget: &AtomicU64,
         cancel: &CancellationToken,
+        allow_split: bool,
     ) -> Result<Attempt, DownloadError> {
-        if cancel.is_cancelled() {
-            return Err(DownloadError::Cancelled);
-        }
-
-        let deadline = job
-            .deadline
-            .expect("dispatch initialized a network deadline");
-        let timeout = deadline.saturating_duration_since(Instant::now());
-        if timeout.is_zero() {
-            return Err(DownloadError::Deadline);
-        }
-
-        let mut request = self.client.get(job.url.as_ref().clone()).timeout(timeout);
-        if !job.drop_headers {
-            request = request.headers(job.request.headers.clone());
-        }
-        request = request.header(ACCEPT_ENCODING, "identity");
-
-        let mut response = tokio::select! {
-            biased;
-            _ = cancel.cancelled() => return Err(DownloadError::Cancelled),
-            response = request.send() => response.map_err(http_error)?,
-        };
+        let mut response = self.send(job, cancel, |request| request).await?;
         if matches!(
             response.status(),
             StatusCode::MOVED_PERMANENTLY
@@ -142,13 +116,7 @@ impl Downloader {
                 reason: "unsolicited Content-Range on full-file transfer",
             });
         }
-        for encoding in response.headers().get_all(CONTENT_ENCODING) {
-            if !encoding.as_bytes().eq_ignore_ascii_case(b"identity") {
-                return Err(DownloadError::Response {
-                    reason: "encoded response is unsupported; request identity encoding",
-                });
-            }
-        }
+        validate_encoding(response.headers())?;
 
         let length = match response.headers().get(CONTENT_LENGTH) {
             Some(value) => Some(
@@ -169,36 +137,18 @@ impl Downloader {
             .into());
         }
 
-        // Temp creation is blocking filesystem work. Use a bounded worker rather
-        // than opening files in the async network poller. No user basename is
-        // used as a write destination; every attempt gets a unique private name.
-        let root = directory.to_owned();
-        let owned = self.owned_inputs;
-        let temp = tokio::task::spawn_blocking(move || {
-            if owned {
-                tempfile::Builder::new()
-                    .prefix(DOWNLOAD_PREFIX)
-                    .make_in(root, |path| {
-                        let mut options = std::fs::OpenOptions::new();
-                        options.read(true).write(true).create_new(true);
-                        crate::owned_artifact::protect(&mut options);
-                        options.open(path)
-                    })
-            } else {
-                tempfile::Builder::new()
-                    .prefix(DOWNLOAD_PREFIX)
-                    .tempfile_in(root)
-            }
-        })
-        .await
-        .map_err(DownloadError::Worker)?
-        .map_err(|source| DownloadError::File {
-            operation: "create",
-            source,
-        })?;
+        if allow_split
+            && let Some(size) = length
+            && let Some(validator) = Segmented::eligible(job, response.headers(), size)
+        {
+            drop(response);
+            let (file, path) = self.temporary_file(directory).await?;
+            let mut transfer = Segmented::new(file, path, size, validator, cancel);
+            transfer.announce(self, job);
+            return Ok(Attempt::Split(Arc::new(transfer)));
+        }
 
-        let (file, path) = temp.into_parts();
-        let mut file = File::from_std(file);
+        let (mut file, path) = self.temporary_file(directory).await?;
         let mut verifier = ArtifactVerifier::new(
             &job.request.artifact.verification,
             self.options.max_artifact_bytes,
@@ -221,7 +171,7 @@ impl Downloader {
         // writes racing Windows removal during orderly token cancellation.
         let flush = file.flush().await;
         let file = file.into_std().await;
-        let owned_file = if owned {
+        let owned_file = if self.owned_inputs {
             Some(file)
         } else {
             drop(file);
@@ -251,6 +201,70 @@ impl Downloader {
             owned_file,
             expected: job.request.artifact.verification.expected_digest().cloned(),
         }))
+    }
+
+    /// Apply the same headers, deadline and cancellation policy to every request.
+    pub(super) async fn send(
+        &self,
+        job: &Pending<'_>,
+        cancel: &CancellationToken,
+        configure: impl FnOnce(reqwest::RequestBuilder) -> reqwest::RequestBuilder,
+    ) -> Result<Response, DownloadError> {
+        if cancel.is_cancelled() {
+            return Err(DownloadError::Cancelled);
+        }
+        let deadline = job
+            .deadline
+            .expect("dispatch initialized a network deadline");
+        let timeout = deadline.saturating_duration_since(Instant::now());
+        if timeout.is_zero() {
+            return Err(DownloadError::Deadline);
+        }
+
+        let mut request = self.client.get(job.url.as_ref().clone()).timeout(timeout);
+        if !job.drop_headers {
+            request = request.headers(job.request.headers.clone());
+        }
+        let request = configure(request.header(ACCEPT_ENCODING, "identity"));
+        tracing::trace!("Sending download request");
+        tokio::select! {
+            biased;
+            _ = cancel.cancelled() => Err(DownloadError::Cancelled),
+            response = request.send() => response.map_err(http_error),
+        }
+    }
+
+    /// Open a unique file in the private workspace without using the recipe filename.
+    pub(super) async fn temporary_file(
+        &self,
+        directory: &Path,
+    ) -> Result<(File, TempPath), DownloadError> {
+        let root = directory.to_owned();
+        let owned = self.owned_inputs;
+        let temp = tokio::task::spawn_blocking(move || {
+            if owned {
+                tempfile::Builder::new()
+                    .prefix(DOWNLOAD_PREFIX)
+                    .make_in(root, |path| {
+                        let mut options = std::fs::OpenOptions::new();
+                        options.read(true).write(true).create_new(true);
+                        crate::owned_artifact::protect(&mut options);
+                        options.open(path)
+                    })
+            } else {
+                tempfile::Builder::new()
+                    .prefix(DOWNLOAD_PREFIX)
+                    .tempfile_in(root)
+            }
+        })
+        .await
+        .map_err(DownloadError::Worker)?
+        .map_err(|source| DownloadError::File {
+            operation: "create",
+            source,
+        })?;
+        let (file, path) = temp.into_parts();
+        Ok((File::from_std(file), path))
     }
 
     /// Stream response chunks while preserving cancellation and progress accounting.
@@ -306,7 +320,12 @@ impl Downloader {
     }
 }
 
-fn reserve_bytes(budget: &AtomicU64, count: u64, limit: u64) -> Result<(), DownloadError> {
+/// Charge accepted bytes once across all requests in a batch.
+pub(super) fn reserve_bytes(
+    budget: &AtomicU64,
+    count: u64,
+    limit: u64,
+) -> Result<(), DownloadError> {
     let mut used = budget.load(Ordering::Relaxed);
     loop {
         let next = used
@@ -345,7 +364,20 @@ fn redirect_target(current: &Url, location: &str) -> Result<Url, DownloadError> 
     Ok(url)
 }
 
-fn http_error(source: reqwest::Error) -> DownloadError {
+/// Preserve the representation and byte offsets selected by the HTTP request.
+pub(super) fn validate_encoding(headers: &HeaderMap) -> Result<(), DownloadError> {
+    for encoding in headers.get_all(CONTENT_ENCODING) {
+        if !encoding.as_bytes().eq_ignore_ascii_case(b"identity") {
+            return Err(DownloadError::Response {
+                reason: "encoded response is unsupported, expected identity encoding",
+            });
+        }
+    }
+    Ok(())
+}
+
+/// Preserve transport context without exposing a signed request URL.
+pub(super) fn http_error(source: reqwest::Error) -> DownloadError {
     // reqwest errors can contain signed URLs. The result index supplies context
     // without echoing URL queries or caller-supplied credentials into diagnostic.
     DownloadError::Http(source.without_url())

@@ -1,4 +1,8 @@
-use super::*;
+use std::collections::BTreeMap;
+
+use dokan_core::DownloadSegments;
+
+use super::{layout::BatchGauge, *};
 
 pub(super) struct FetchRow {
     pub(super) bar: ProgressBar,
@@ -10,6 +14,7 @@ pub(super) struct FetchRow {
     pub(super) cached: usize,
     pub(super) started: Option<Instant>,
     pub(super) artifacts: HashMap<usize, (u64, Option<u64>, bool)>,
+    segments: BTreeMap<usize, (String, DownloadSegments)>,
     pub(super) bytes: u64,
     pub(super) total: Option<u64>,
     pub(super) committed: bool,
@@ -31,6 +36,7 @@ impl FetchRow {
             downloads,
             started: None,
             artifacts: HashMap::new(),
+            segments: BTreeMap::new(),
             bytes: 0,
             total: None,
             committed: false,
@@ -59,6 +65,61 @@ impl FetchRow {
             None
         };
         (bytes, total)
+    }
+
+    /// Keep the aggregate counter and render one labelled gauge per split artifact.
+    fn active_line(&self, palette: Palette, layout: RowLayout, max_label: usize) -> String {
+        if self.segments.len() == 1
+            && self.artifacts.len() == 1
+            && let Some((_, segments)) = self.segments.values().next()
+        {
+            let total = self.total.unwrap_or(0);
+            return layout.batch_gauge_line(
+                palette,
+                &self.label,
+                &self.version,
+                max_label,
+                Some(BatchGauge::Split(*segments)),
+                &palette.dim(&ratio_text(self.bytes, total)),
+            );
+        }
+        let mut line = batch_active_line(
+            palette,
+            layout,
+            &self.label,
+            &self.version,
+            max_label,
+            self.bytes,
+            self.total,
+        );
+        if let Some(capacity) = layout
+            .batch_label_capacity()
+            .filter(|capacity| *capacity >= max_label)
+        {
+            for (filename, segments) in self.segments.values() {
+                let filename = console::truncate_str(filename, capacity, "…");
+                let bytes = segments
+                    .as_slice()
+                    .iter()
+                    .map(|segment| segment.bytes)
+                    .sum();
+                let total = segments
+                    .as_slice()
+                    .iter()
+                    .map(|segment| segment.total)
+                    .sum();
+                line.push_str("\n    ");
+                line.push_str(&layout.batch_gauge_line(
+                    palette,
+                    &filename,
+                    "",
+                    max_label,
+                    Some(BatchGauge::Split(*segments)),
+                    &palette.dim(&ratio_text(bytes, total)),
+                ));
+            }
+        }
+        line
     }
 }
 
@@ -137,37 +198,50 @@ impl Progress {
                         row.bar.enable_steady_tick(TICK_INTERVAL);
                     }
                     row.artifacts.entry(event.index).or_default();
-                    let line = batch_active_line(
-                        palette,
-                        self.layout(max_label),
-                        &row.label,
-                        &row.version,
-                        max_label,
-                        row.bytes,
-                        row.total,
-                    );
+                    let line = row.active_line(palette, self.layout(max_label), max_label);
                     row.bar.set_message(line);
                 }
             }
-            DownloadState::Receiving { bytes, total } => {
+            DownloadState::Receiving { .. } | DownloadState::ReceivingSegments { .. } => {
                 if let Some(row) = rows.fetch.get_mut(&key)
                     && !row.committed
                 {
+                    let (bytes, total) = match event.state {
+                        DownloadState::Receiving { bytes, total } => {
+                            if row.segments.remove(&event.index).is_some() {
+                                row.artifacts.entry(event.index).or_default().1 = None;
+                            }
+                            (bytes, total)
+                        }
+                        DownloadState::ReceivingSegments { segments } => {
+                            row.segments
+                                .entry(event.index)
+                                .and_modify(|(_, previous)| *previous = segments)
+                                .or_insert_with(|| (sanitize(event.filename), segments));
+                            (
+                                segments
+                                    .as_slice()
+                                    .iter()
+                                    .map(|segment| segment.bytes)
+                                    .sum(),
+                                Some(
+                                    segments
+                                        .as_slice()
+                                        .iter()
+                                        .map(|segment| segment.total)
+                                        .sum(),
+                                ),
+                            )
+                        }
+                        _ => unreachable!("matched a receiving snapshot"),
+                    };
                     let entry = row.artifacts.entry(event.index).or_default();
                     entry.0 = bytes;
                     entry.1 = entry.1.or(total);
                     let (bytes, total) = row.aggregate();
                     row.bytes = bytes;
                     row.total = total;
-                    let line = batch_active_line(
-                        palette,
-                        self.layout(max_label),
-                        &row.label,
-                        &row.version,
-                        max_label,
-                        row.bytes,
-                        row.total,
-                    );
+                    let line = row.active_line(palette, self.layout(max_label), max_label);
                     row.bar.set_message(line);
                 }
             }
@@ -175,6 +249,7 @@ impl Progress {
                 if let Some(row) = rows.fetch.get_mut(&key)
                     && !row.committed
                 {
+                    row.segments.remove(&event.index);
                     if row.settled(event.index) {
                         let size = size_text(row.bytes);
                         let line = batch_success_line(
@@ -187,9 +262,16 @@ impl Progress {
                             row.started.map(|started| started.elapsed()),
                         );
                         self.commit_fetch(&mut rows, &key, line);
-                    } else if row.artifacts.values().all(|(_, _, done)| *done) {
-                        row.bar.disable_steady_tick();
-                        row.bar.set_style(self.inner.waiting_style.clone());
+                    } else {
+                        if row.artifacts.values().all(|(_, _, done)| *done) {
+                            row.bar.disable_steady_tick();
+                            row.bar.set_style(self.inner.waiting_style.clone());
+                        }
+                        row.bar.set_message(row.active_line(
+                            palette,
+                            self.layout(max_label),
+                            max_label,
+                        ));
                     }
                 }
             }

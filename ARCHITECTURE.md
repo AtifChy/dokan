@@ -475,12 +475,17 @@ automatic retries and decompression are disabled in the client. The engine
 follows allowed redirects itself so each destination must reenter its hostname
 budget. custom headers are permanently dropped after an origin change. HTTPS
 downgrades and embedded credentials are rejected. Response filenames never
-override the original planned basename. Only full 200 responses with identity
-encoding are accepted. unsolicited ranges are rejected.
+override the original planned basename. Full transfers accept 200 responses
+without `Content-Range`. Segments require 206 responses identifying the exact
+requested interval and total. Both paths require identity encoding.
 
-The scheduler polls at most `max_active_files` concurrent single-request files using
-FuturesUnordered. Eligible queued jobs bypass a saturated hostname without
-reserving a slot while waiting. Host limits group normalized URL hostnames across
+The default scheduler permits ten active requests globally, with five per hostname.
+The per-artifact range count is capped at five independently of these limits.
+The scheduler polls at most `max_active_files` workers using `FuturesUnordered`.
+Each full or range request consumes one slot and counts against its hostname.
+Final verification consumes a worker slot without using the network. Eligible
+queued jobs bypass a saturated hostname without reserving a slot while waiting.
+Host limits group normalized URL hostnames across
 ports/schemes. DNS aliases are separate names. Initial URLs and plans are borrowed.
 redirect URLs become owned. The queue has an explicit artifact-count bound and
 uses a bounded linear eligibility scan. Results remain in input order. Each
@@ -488,12 +493,16 @@ artifact failure remains local. explicit cancellation reaches active and queued
 work while keeping completed results available. A Downloader accepts one batch
 at a time. limits are per batch/instance, not a process-wide global service.
 
-Transfers write unique tempfile paths, never a shared planned basename. Body
-data is hashed and written in <=64 KiB application slices with awaited writes.
+Transfers write unique tempfile paths, never a shared planned basename. Full
+transfers hash while writing in <=64 KiB application slices. For eligible
+artifacts larger than 10 MiB, the initial GET provides representation metadata.
+Two to five subsequent requests write disjoint ranges into one file, which is verified
+in byte order from the same handle. A strong ETag, when available, is sent with
+`If-Range`. Without one, segmentation requires a manifest digest.
 HTTP-client transport buffers remain library managed. Caps cover individual
 artifacts and accepted batch body bytes, including failed work without refunds.
 This is not a total RAM, network-wire-byte, or disk-space reservation guarantee.
-Writes settle and the file closes before final verification and orderly cleanup.
+Writes settle before final verification and before closing for orderly cleanup.
 Completed temporary-file ownership is returned to the caller. owner drop attempts
 removal. Dropping a batch future is not the documented orderly cancellation path.
 signal its token and await the results. Durable cleanup/recovery still needs a

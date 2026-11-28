@@ -5,11 +5,12 @@ use std::{sync::atomic::Ordering, time::Duration};
 
 use dokan_core::{
     Architecture, CancellationToken, DownloadError, DownloadOptions, DownloadRequest,
-    DownloadSetupError, Downloader, LoadedManifest, ProxyPolicy, UnverifiedReason,
+    DownloadSetupError, DownloadState, Downloader, LoadedManifest, ProxyPolicy, UnverifiedReason,
     VerificationError, VerificationOutcome, VerificationPolicy,
     download_headers::{AUTHORIZATION, COOKIE, HeaderValue},
 };
 use download_server::Server;
+use sha2::{Digest, Sha256};
 
 const ABC: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
 const EMPTY: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
@@ -32,6 +33,219 @@ fn manifest(urls: &[String], hashes: Option<&[&str]>) -> LoadedManifest {
 
 fn count_files(root: &std::path::Path) -> usize {
     std::fs::read_dir(root).unwrap().count()
+}
+
+#[tokio::test]
+async fn large_artifact_fetches_two_ranges_concurrently_and_verifies_ordered_bytes() {
+    let server = Server::start().await;
+    let root = tempfile::tempdir().unwrap();
+    let payload = download_server::large_payload();
+    let digest = hex::encode(Sha256::digest(&payload));
+    let manifest = manifest(&[server.url("/large-hold")], Some(&[&digest]));
+    let plan = manifest.plan(Architecture::X64).unwrap();
+    let requests = [DownloadRequest::new(&plan.downloads[0])];
+    let mut downloader = Downloader::new(DownloadOptions {
+        max_total_bytes: payload.len() as u64,
+        ..options()
+    })
+    .unwrap();
+    let states = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let observed = states.clone();
+    downloader.set_observer(Some(std::sync::Arc::new(move |event| {
+        observed.lock().unwrap().push(event.state);
+    })));
+
+    let cancel = CancellationToken::new();
+    let (results, ()) = tokio::join!(
+        downloader.download_batch(&requests, root.path(), &cancel),
+        async {
+            server.wait_started(3).await;
+            assert_eq!(server.state.peak.load(Ordering::SeqCst), 2);
+            server.release();
+        }
+    );
+    let results = results.unwrap();
+    let artifact = results[0].result.as_ref().unwrap();
+    assert_eq!(std::fs::read(artifact.path()).unwrap(), payload);
+    assert!(matches!(
+        artifact.verification(),
+        VerificationOutcome::Verified { .. }
+    ));
+    let states = states.lock().unwrap();
+    assert!(
+        matches!(states.as_slice(), [DownloadState::Started, DownloadState::ReceivingSegments { .. }, .., DownloadState::ReceivingSegments { segments }, DownloadState::Complete] if segments.as_slice().len() == 2 && segments.as_slice().iter().all(|segment| segment.bytes == segment.total))
+    );
+}
+
+#[tokio::test]
+async fn large_artifact_caps_parallel_ranges_at_five_and_verifies_the_assembled_file() {
+    let server = Server::start().await;
+    let root = tempfile::tempdir().unwrap();
+    let payload = download_server::largest_payload();
+    let digest = hex::encode(Sha256::digest(&payload));
+    let manifest = manifest(&[server.url("/large-five")], Some(&[&digest]));
+    let plan = manifest.plan(Architecture::X64).unwrap();
+    let requests = [DownloadRequest::new(&plan.downloads[0])];
+    let mut downloader = Downloader::new(options()).unwrap();
+    let cancel = CancellationToken::new();
+    let (results, ()) = tokio::join!(
+        downloader.download_batch(&requests, root.path(), &cancel),
+        async {
+            server.wait_started(6).await;
+            assert_eq!(server.state.peak.load(Ordering::SeqCst), 5);
+            server.release();
+        }
+    );
+    let results = results.unwrap();
+    let artifact = results[0].result.as_ref().unwrap();
+    assert_eq!(
+        artifact.verification().bytes_processed(),
+        payload.len() as u64
+    );
+    assert!(matches!(
+        artifact.verification(),
+        VerificationOutcome::Verified { .. }
+    ));
+    let records = server.state.records.lock().unwrap();
+    assert_eq!(
+        records
+            .iter()
+            .filter(|(_, headers)| headers.contains_key("range"))
+            .count(),
+        5
+    );
+}
+
+#[tokio::test]
+async fn threshold_uses_one_request_and_ignored_ranges_fall_back_cleanly() {
+    let server = Server::start().await;
+    let root = tempfile::tempdir().unwrap();
+    let manifest = manifest(
+        &[server.url("/large-threshold"), server.url("/large-ignore")],
+        None,
+    );
+    let plan = manifest.plan(Architecture::X64).unwrap();
+    let requests: Vec<_> = plan.downloads.iter().map(DownloadRequest::new).collect();
+    let results = Downloader::new(options())
+        .unwrap()
+        .download_batch(&requests, root.path(), &CancellationToken::new())
+        .await
+        .unwrap();
+    let payload = download_server::large_payload();
+    for (index, expected) in [&payload[..payload.len() - 1], &payload[..]]
+        .into_iter()
+        .enumerate()
+    {
+        assert_eq!(
+            std::fs::read(results[index].result.as_ref().unwrap().path()).unwrap(),
+            expected
+        );
+    }
+    let records = server.state.records.lock().unwrap();
+    assert_eq!(
+        records
+            .iter()
+            .filter(|(path, _)| path == "/large-threshold")
+            .count(),
+        1
+    );
+    assert_eq!(
+        records
+            .iter()
+            .filter(|(path, headers)| path == "/large-ignore" && !headers.contains_key("range"))
+            .count(),
+        2
+    );
+    assert!(
+        records
+            .iter()
+            .any(|(path, headers)| path == "/large-ignore" && headers.contains_key("range"))
+    );
+    assert_eq!(count_files(root.path()), 2);
+}
+
+#[tokio::test]
+async fn malformed_ranges_and_cancellation_leave_no_segmented_files() {
+    for path in ["/large-bad-range", "/large-hold"] {
+        let server = Server::start().await;
+        let root = tempfile::tempdir().unwrap();
+        let manifest = manifest(&[server.url(path)], None);
+        let plan = manifest.plan(Architecture::X64).unwrap();
+        let requests = [DownloadRequest::new(&plan.downloads[0])];
+        let mut downloader = Downloader::new(options()).unwrap();
+        let cancel = CancellationToken::new();
+        let (results, ()) = tokio::join!(
+            downloader.download_batch(&requests, root.path(), &cancel),
+            async {
+                if path == "/large-hold" {
+                    server.wait_started(3).await;
+                    cancel.cancel();
+                }
+            }
+        );
+        let results = results.unwrap();
+        if path == "/large-hold" {
+            assert!(matches!(results[0].result, Err(DownloadError::Cancelled)));
+        } else {
+            assert!(matches!(
+                results[0].result,
+                Err(DownloadError::Response {
+                    reason: "Content-Range does not match the requested bytes"
+                })
+            ));
+        }
+        assert_eq!(count_files(root.path()), 0);
+    }
+}
+
+#[tokio::test]
+async fn segmented_failures_keep_independent_results_and_respect_the_shared_budget() {
+    let payload_size = download_server::large_payload().len() as u64;
+    for budget in [payload_size, payload_size + 3] {
+        let server = Server::start().await;
+        let root = tempfile::tempdir().unwrap();
+        let manifest = manifest(
+            &[server.url("/large-hold"), server.url("/ordinary")],
+            Some(&[ABC, ABC]),
+        );
+        let plan = manifest.plan(Architecture::X64).unwrap();
+        let requests: Vec<_> = plan.downloads.iter().map(DownloadRequest::new).collect();
+        let mut downloader = Downloader::new(DownloadOptions {
+            max_total_bytes: budget,
+            ..options()
+        })
+        .unwrap();
+        let ordinary_done = std::sync::Arc::new(tokio::sync::Notify::new());
+        let signal = ordinary_done.clone();
+        downloader.set_observer(Some(std::sync::Arc::new(move |event| {
+            if event.index == 1 && event.state == DownloadState::Complete {
+                signal.notify_one();
+            }
+        })));
+        let cancel = CancellationToken::new();
+        let (results, ()) = tokio::join!(
+            downloader.download_batch(&requests, root.path(), &cancel),
+            async {
+                tokio::time::timeout(Duration::from_secs(5), ordinary_done.notified())
+                    .await
+                    .unwrap();
+                server.release();
+            }
+        );
+        let results = results.unwrap();
+        let failure = results[0].result.as_ref().unwrap_err();
+        if budget == payload_size {
+            assert!(matches!(failure, DownloadError::TotalBytes { .. }));
+        } else {
+            assert!(matches!(
+                failure,
+                DownloadError::Verification(VerificationError::DigestMismatch { .. })
+            ));
+        }
+        let independent = results[1].result.as_ref().unwrap();
+        assert_eq!(std::fs::read(independent.path()).unwrap(), b"abc");
+        assert_eq!(count_files(root.path()), 1);
+    }
 }
 
 #[tokio::test]

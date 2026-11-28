@@ -1,15 +1,28 @@
 use std::time::Duration;
 
+use dokan_core::DownloadSegments;
+
 use super::{
     BAR_WIDTH, GAUGE_SLOT, LABEL_WIDTH, Palette, SIZE_WIDTH, TIME_WIDTH, bar_text, label_width,
     time_text,
 };
+
+const BATCH_BAR_WIDTH: usize = 30;
+const BATCH_BAR_GAP: usize = 8;
+const BATCH_DETAIL_GAP: usize = 2;
+const BATCH_MIN_DETAIL_WIDTH: usize = 20;
 
 /// Share a batch's label width while dropping optional columns on small terminals.
 #[derive(Clone, Copy)]
 pub(super) struct RowLayout {
     label: usize,
     terminal: usize,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum BatchGauge {
+    Whole(u64, u64),
+    Split(DownloadSegments),
 }
 
 impl RowLayout {
@@ -103,36 +116,63 @@ impl RowLayout {
         gauge: Option<(u64, u64)>,
         detail: &str,
     ) -> String {
-        const BAR_WIDTH: usize = 30;
-        const BAR_GAP: usize = 8;
-        const MIN_DETAIL_WIDTH: usize = 20;
+        self.batch_gauge_line(
+            palette,
+            name,
+            version,
+            max_label,
+            gauge.map(|(bytes, total)| BatchGauge::Whole(bytes, total)),
+            detail,
+        )
+    }
 
+    /// Render side-by-side range bars inside the same columns as a whole-file bar.
+    pub fn batch_gauge_line(
+        self,
+        palette: Palette,
+        name: &str,
+        version: &str,
+        max_label: usize,
+        gauge: Option<BatchGauge>,
+        detail: &str,
+    ) -> String {
         let label_columns = max_label.max(label_width(name, version));
         let prefix = 4 + label_columns;
-        const DETAIL_GAP: usize = 2;
-        let show_gauge =
-            prefix + BAR_GAP + BAR_WIDTH + DETAIL_GAP + MIN_DETAIL_WIDTH <= self.terminal;
+        let show_gauge = self.fits_batch_gauge(label_columns);
         let mut line = super::batch_label(palette, name, version, label_columns);
 
         if show_gauge {
-            line.push_str(&" ".repeat(BAR_GAP));
-            if let Some((worked, total)) = gauge {
-                line.push_str(&bar_text(palette, worked, total, BAR_WIDTH));
-            } else {
-                line.push_str(&" ".repeat(BAR_WIDTH));
+            line.push_str(&" ".repeat(BATCH_BAR_GAP));
+            match gauge {
+                Some(BatchGauge::Whole(bytes, total)) => {
+                    line.push_str(&bar_text(palette, bytes, total, BATCH_BAR_WIDTH));
+                }
+                Some(BatchGauge::Split(segments)) => {
+                    let segments = segments.as_slice();
+                    let count = segments.len();
+                    let columns = BATCH_BAR_WIDTH - (count - 1);
+                    for (index, segment) in segments.iter().enumerate() {
+                        if index > 0 {
+                            line.push(' ');
+                        }
+                        let width = columns / count + usize::from(index < columns % count);
+                        line.push_str(&bar_text(palette, segment.bytes, segment.total, width));
+                    }
+                }
+                None => line.push_str(&" ".repeat(BATCH_BAR_WIDTH)),
             }
-            line.push_str(&" ".repeat(DETAIL_GAP));
+            line.push_str(&" ".repeat(BATCH_DETAIL_GAP));
         } else {
-            line.push_str(&" ".repeat(DETAIL_GAP));
+            line.push_str(&" ".repeat(BATCH_DETAIL_GAP));
         }
 
         let detail_columns = console::measure_text_width(detail);
         let available = self.terminal.saturating_sub(
             prefix
                 + if show_gauge {
-                    BAR_GAP + BAR_WIDTH + DETAIL_GAP
+                    BATCH_BAR_GAP + BATCH_BAR_WIDTH + BATCH_DETAIL_GAP
                 } else {
-                    DETAIL_GAP
+                    BATCH_DETAIL_GAP
                 },
         );
         if detail_columns <= available {
@@ -142,5 +182,17 @@ impl RowLayout {
             line.push_str(detail);
         }
         line
+    }
+
+    /// Keep additional artifact gauges off terminals that cannot fit their columns.
+    pub fn fits_batch_gauge(self, label: usize) -> bool {
+        self.batch_label_capacity().is_some_and(|max| label <= max)
+    }
+
+    /// Reserve the fixed columns before fitting an optional artifact filename.
+    pub fn batch_label_capacity(self) -> Option<usize> {
+        self.terminal.checked_sub(
+            4 + BATCH_BAR_GAP + BATCH_BAR_WIDTH + BATCH_DETAIL_GAP + BATCH_MIN_DETAIL_WIDTH,
+        )
     }
 }

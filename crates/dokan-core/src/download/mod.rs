@@ -1,8 +1,9 @@
-//! Native full-file HTTP(S) transfers into disposable owned temporary files.
+//! Native HTTP(S) transfers into disposable owned temporary files.
 //! No cache publication, installation, retry/resume, or script execution.
 
 mod progress;
 mod scheduler;
+mod segments;
 mod transfer;
 
 use std::{
@@ -11,7 +12,9 @@ use std::{
     time::Duration,
 };
 
-pub use progress::{DownloadEvent, DownloadObserver, DownloadState};
+pub use progress::{
+    DownloadEvent, DownloadObserver, DownloadSegment, DownloadSegments, DownloadState,
+};
 use reqwest::{Client, header::HeaderMap};
 use tempfile::TempPath;
 
@@ -25,10 +28,9 @@ pub enum ProxyPolicy {
 }
 
 /// Limits apply to one batch; a Downloader permits one batch at a time.
-/// Initial transport uses one HTTP request per artifact (no byte-range splitting).
 #[derive(Debug, Clone)]
 pub struct DownloadOptions {
-    /// One active HTTP request per file; segmented requests are not implemented.
+    /// Global active request limit, including each request for a segmented file.
     pub max_active_files: usize,
     /// Across all ports/schemes for the same normalized URL hostname.
     pub max_requests_per_host: usize,
@@ -48,8 +50,8 @@ pub struct DownloadOptions {
 impl Default for DownloadOptions {
     fn default() -> Self {
         Self {
-            max_active_files: 4,
-            max_requests_per_host: 2,
+            max_active_files: 10,
+            max_requests_per_host: progress::MAX_DOWNLOAD_SEGMENTS,
             max_artifacts: 4096,
             max_artifact_bytes: 4 * 1024 * 1024 * 1024, // 4 GiB
             max_total_bytes: 16 * 1024 * 1024 * 1024,   // 16 GiB

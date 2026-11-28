@@ -15,6 +15,42 @@ pub struct DownloadEvent<'a> {
     pub state: DownloadState,
 }
 
+/// An absolute byte count for one range, in the artifact's byte order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DownloadSegment {
+    pub bytes: u64,
+    pub total: u64,
+}
+
+pub(super) const MAX_DOWNLOAD_SEGMENTS: usize = 5;
+
+/// A bounded snapshot of all the ranges in one artifact, in byte order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DownloadSegments {
+    pub(super) entries: [DownloadSegment; MAX_DOWNLOAD_SEGMENTS],
+    pub(super) count: usize,
+}
+
+impl DownloadSegments {
+    /// Construct a snapshot for a download split into two to five ranges.
+    pub fn new(segments: &[DownloadSegment]) -> Option<Self> {
+        if !(2..=MAX_DOWNLOAD_SEGMENTS).contains(&segments.len()) {
+            return None;
+        }
+        let mut entries = [DownloadSegment { bytes: 0, total: 0 }; MAX_DOWNLOAD_SEGMENTS];
+        entries[..segments.len()].copy_from_slice(segments);
+        Some(Self {
+            entries,
+            count: segments.len(),
+        })
+    }
+
+    /// Expose only the ranges selected for this artifact.
+    pub fn as_slice(&self) -> &[DownloadSegment] {
+        &self.entries[..self.count]
+    }
+}
+
 /// Started precedes requests and redirects. Complete follows flushing and verification.
 /// Receiving counts bytes successfully written, with an optional declared body length.
 /// Failed and Cancelled carry short static phrases without paths or transport detail.
@@ -22,6 +58,7 @@ pub struct DownloadEvent<'a> {
 pub enum DownloadState {
     Started,
     Receiving { bytes: u64, total: Option<u64> },
+    ReceivingSegments { segments: DownloadSegments },
     Complete,
     Failed { reason: &'static str },
     Cancelled,
@@ -31,7 +68,7 @@ pub enum DownloadState {
 /// Byte snapshots are throttled, while dispatched transfers always report their outcome.
 pub type DownloadObserver = Arc<dyn Fn(DownloadEvent<'_>) + Send + Sync>;
 
-const UPDATE_INTERVAL: Duration = Duration::from_millis(100);
+pub(super) const UPDATE_INTERVAL: Duration = Duration::from_millis(100);
 
 impl Downloader {
     /// Notify only for work that actually entered the bounded transfer scheduler.

@@ -137,8 +137,9 @@ dependency closures of ready requested roots in stable dependency-first order.
 An artifact failure blocks its package and dependents, while independent work
 continues. Explicit cancellation stops the whole operation. Preserve completed
 cache entries and report partial success honestly. installation is not globally
-atomic. Multi-connection downloads and optional aria2 integration follow the
-initial single-request-per-artifact transport after measurement and testing.
+atomic. The native downloader uses two to five concurrent ranges for eligible
+artifacts larger than 10 MiB. Measure time to a verified file on Windows before
+changing that policy or deciding whether to offer an optional aria2 backend.
 
 Digest implementations use RustCrypto. Transfers use Reqwest with native TLS,
 HTTP/2 and system-proxy features, Tokio for I/O/timeouts, futures-util for bounded

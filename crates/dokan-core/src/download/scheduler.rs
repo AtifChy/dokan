@@ -2,7 +2,7 @@ use std::{
     borrow::Cow,
     collections::{HashMap, VecDeque},
     path::Path,
-    sync::atomic::AtomicU64,
+    sync::{Arc, atomic::AtomicU64},
 };
 
 use futures_util::{StreamExt, stream::FuturesUnordered};
@@ -13,9 +13,11 @@ use url::Url;
 
 use super::{
     DownloadError, DownloadRequest, DownloadResult, DownloadSetupError, DownloadState, Downloader,
-    transfer::validate_headers,
+    segments::{PartOutcome, Segmented},
+    transfer::{Attempt, validate_headers},
 };
 
+#[derive(Clone)]
 pub(super) struct Pending<'a> {
     pub index: usize,
     pub request: &'a DownloadRequest<'a>,
@@ -23,6 +25,84 @@ pub(super) struct Pending<'a> {
     pub drop_headers: bool,
     pub redirects: usize,
     pub deadline: Option<Instant>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RequestKind {
+    Initial,
+    Full,
+    Range(usize),
+    Finish,
+}
+
+struct Work<'a> {
+    job: Pending<'a>,
+    kind: RequestKind,
+}
+
+struct Split {
+    transfer: Arc<Segmented>,
+    remaining: usize,
+    outcome: Result<PartOutcome, DownloadError>,
+}
+
+enum Outcome {
+    Request(Result<Attempt, DownloadError>),
+    Range(Result<PartOutcome, DownloadError>),
+}
+
+enum Dispatch {
+    Request {
+        allow_split: bool,
+    },
+    Range {
+        transfer: Arc<Segmented>,
+        part: usize,
+    },
+    Finish(Split),
+}
+
+impl RequestKind {
+    /// Finalization consumes a worker slot but makes no HTTP request.
+    fn uses_host(self) -> bool {
+        self != Self::Finish
+    }
+}
+
+impl<'a> Work<'a> {
+    /// Run one scheduler entry, returning its identity with the outcome.
+    async fn run(
+        self,
+        downloader: &Downloader,
+        directory: &Path,
+        budget: &AtomicU64,
+        cancel: &CancellationToken,
+        dispatch: Dispatch,
+    ) -> (Self, Outcome) {
+        let outcome = match dispatch {
+            Dispatch::Request { allow_split } => Outcome::Request(
+                downloader
+                    .request(&self.job, directory, budget, cancel, allow_split)
+                    .await,
+            ),
+            Dispatch::Range { transfer, part } => {
+                Outcome::Range(transfer.fetch(downloader, &self.job, part, budget).await)
+            }
+            Dispatch::Finish(split) => {
+                let transfer = Arc::into_inner(split.transfer)
+                    .expect("all range workers settled before finalization");
+                let result = transfer
+                    .finish(downloader, &self.job, split.outcome, cancel)
+                    .await;
+                Outcome::Request(match result {
+                    Ok(Some(artifact)) => Ok(Attempt::Complete(artifact)),
+                    Ok(None) => Ok(Attempt::FullFallback),
+                    Err(error) => Err(error),
+                })
+            }
+        };
+        (self, outcome)
+    }
 }
 
 impl Downloader {
@@ -79,92 +159,169 @@ impl Downloader {
                 results[index] = Some(Err(error));
                 continue;
             }
-            pending.push_back(Pending {
+            let job = Pending {
                 index,
                 request,
                 url: Cow::Borrowed(request.artifact.source.request_url()),
                 drop_headers: false,
                 redirects: 0,
                 deadline: None,
+            };
+            pending.push_back(Work {
+                job,
+                kind: RequestKind::Initial,
             });
         }
 
         let budget = AtomicU64::new(0);
         let mut running = FuturesUnordered::new();
         let mut hosts: HashMap<String, usize> = HashMap::new();
+        let mut splits: HashMap<usize, Split> = HashMap::new();
         let capacity = self.options.max_active_files;
 
         loop {
-            if cancel.is_cancelled() {
-                for job in pending.drain(..) {
-                    if job.deadline.is_some() {
-                        self.notify(&job, DownloadState::Cancelled);
-                    }
-                    results[job.index] = Some(Err(DownloadError::Cancelled));
-                }
-            } else {
-                while running.len() < capacity {
-                    // Bounded scan chooses an eligible host without reserving a
-                    // global slot for a job waiting behind a saturated host.
-                    let eligible = pending.iter().position(|job| {
-                        hosts
-                            .get(job.url.host_str().expect("HTTP source host"))
+            while running.len() < capacity {
+                // Prefer queued artifacts over spare ranges. A saturated host
+                // never reserves a global slot another host could use.
+                let eligible_host = |work: &Work<'_>| {
+                    !work.kind.uses_host()
+                        || hosts
+                            .get(work.job.url.host_str().expect("HTTP source host"))
                             .copied()
                             .unwrap_or(0)
                             < self.options.max_requests_per_host
-                    });
-
-                    let Some(position) = eligible else { break };
-                    let mut job = pending.remove(position).expect("eligible queued job");
-                    if job.deadline.is_none() {
-                        self.notify(&job, DownloadState::Started);
+                };
+                let eligible = if cancel.is_cancelled() {
+                    // Drain queued work without issuing more requests. Split
+                    // finalization still needs to settle any pending file writes.
+                    (!pending.is_empty()).then_some(0)
+                } else {
+                    pending
+                        .iter()
+                        .position(|work| {
+                            !matches!(work.kind, RequestKind::Range(part) if part > 0)
+                                && eligible_host(work)
+                        })
+                        .or_else(|| pending.iter().position(eligible_host))
+                };
+                let Some(position) = eligible else { break };
+                let mut work = pending.remove(position).expect("eligible queued job");
+                let job = &mut work.job;
+                if job.deadline.is_none() {
+                    if cancel.is_cancelled() {
+                        results[job.index] = Some(Err(DownloadError::Cancelled));
+                        continue;
                     }
+                    self.notify(job, DownloadState::Started);
                     job.deadline
                         .get_or_insert_with(|| Instant::now() + self.options.artifact_timeout);
-
+                }
+                if work.kind.uses_host() {
                     *hosts
                         .entry(job.url.host_str().expect("HTTP source host").to_owned())
                         .or_default() += 1;
+                }
+                let dispatch = match work.kind {
+                    RequestKind::Initial | RequestKind::Full => Dispatch::Request {
+                        allow_split: work.kind == RequestKind::Initial
+                            && capacity > 1
+                            && self.options.max_requests_per_host > 1
+                            && splits.len() < capacity,
+                    },
+                    RequestKind::Range(part) => Dispatch::Range {
+                        transfer: Arc::clone(&splits[&job.index].transfer),
+                        part,
+                    },
+                    RequestKind::Finish => Dispatch::Finish(
+                        splits
+                            .remove(&job.index)
+                            .expect("finalization owns its split transfer"),
+                    ),
+                };
+                let span = tracing::debug_span!(
+                    "artifact_download",
+                    artifact = job.index,
+                    redirects = job.redirects
+                );
+                running.push(
+                    work.run(self, &directory, &budget, cancel, dispatch)
+                        .instrument(span),
+                );
+            }
 
-                    let span = tracing::debug_span!(
-                        "artifact_download",
-                        artifact = job.index,
-                        redirects = job.redirects
-                    );
-                    running.push(
-                        self.attempt(job, &directory, &budget, cancel)
-                            .instrument(span),
-                    );
+            let Some((mut work, outcome)) = running.next().await else {
+                break;
+            };
+            let job = &mut work.job;
+            if work.kind.uses_host() {
+                let host = job.url.host_str().expect("HTTP source host");
+                let count = hosts.get_mut(host).expect("running host was registered");
+                *count -= 1;
+                if *count == 0 {
+                    hosts.remove(host);
                 }
             }
 
-            let Some((mut job, outcome)) = running.next().await else {
-                break;
+            let outcome = match outcome {
+                Outcome::Request(outcome) => outcome,
+                Outcome::Range(outcome) => {
+                    let split = splits
+                        .get_mut(&job.index)
+                        .expect("range belongs to a split artifact");
+                    if matches!(split.outcome, Ok(PartOutcome::Complete))
+                        && !matches!(outcome, Ok(PartOutcome::Complete))
+                    {
+                        split.outcome = outcome;
+                        split.transfer.cancel.cancel();
+                    }
+                    split.remaining -= 1;
+                    if split.remaining == 0 {
+                        work.kind = RequestKind::Finish;
+                        pending.push_back(work);
+                    }
+                    continue;
+                }
             };
-            let host = job.url.host_str().expect("HTTP source host");
-            let count = hosts.get_mut(host).expect("running host was registered");
-            *count -= 1;
-            if *count == 0 {
-                hosts.remove(host);
-            }
-
             match outcome {
-                Ok(super::transfer::Attempt::Complete(artifact)) => {
-                    self.notify(&job, DownloadState::Complete);
+                Ok(Attempt::Complete(artifact)) => {
+                    self.notify(job, DownloadState::Complete);
                     tracing::info!(artifact = job.index, "Download complete");
                     results[job.index] = Some(Ok(artifact))
                 }
-                Ok(super::transfer::Attempt::Redirect(url)) => {
+                Ok(Attempt::Redirect(url)) => {
                     tracing::debug!(artifact = job.index, "Following download redirect");
                     job.drop_headers |= job.url.origin() != url.origin();
                     job.url = Cow::Owned(url);
                     job.redirects += 1;
-                    pending.push_back(job);
+                    pending.push_back(work);
+                }
+                Ok(Attempt::Split(transfer)) => {
+                    let count = transfer.part_count();
+                    splits.insert(
+                        job.index,
+                        Split {
+                            transfer,
+                            remaining: count,
+                            outcome: Ok(PartOutcome::Complete),
+                        },
+                    );
+                    for part in 0..count - 1 {
+                        pending.push_back(Work {
+                            job: job.clone(),
+                            kind: RequestKind::Range(part),
+                        });
+                    }
+                    work.kind = RequestKind::Range(count - 1);
+                    pending.push_back(work);
+                }
+                Ok(Attempt::FullFallback) => {
+                    work.kind = RequestKind::Full;
+                    pending.push_back(work);
                 }
                 Err(error) => {
                     let reason = error.progress_reason();
                     self.notify(
-                        &job,
+                        job,
                         if matches!(error, DownloadError::Cancelled) {
                             DownloadState::Cancelled
                         } else {

@@ -369,21 +369,25 @@ blocking reader through EOF with a fixed 64 KiB buffer and contextual read error
 The core `Downloader` now fetches HTTP(S) artifacts concurrently using one shared
 Reqwest client, Tokio, and native TLS (Schannel on Windows). It bounds active
 files/requests, requests per hostname, artifact counts, and body bytes. Each
-transfer writes a unique temporary file while hashing, closes it before returning
-a verified or explicitly unverified result, and retains independent successes
-when another artifact fails. Manual redirects preserve the original local name,
+transfer writes to a unique temporary file and returns a verified or explicitly
+unverified result. Independent successes remain available when another artifact
+fails. Manual redirects preserve the original local name,
 reenter host budgets, reject HTTPS downgrades, and drop custom headers across
 origins. Cancellation, timeouts, and system/disabled proxy selection are explicit.
 Returned temporary files are deleted on owner drop. this is not a durable cache.
 The caller supplies a Tokio runtime and private existing temporary directory.
-The portable executor connects these transfers to installation. Standalone download
-commands, retries/resume and segmentation remain unimplemented.
+Standalone `download` and the portable installer share these transfers. Artifacts
+larger than 10 MiB with a known size and either a manifest digest or a strong
+ETag can use two to five concurrent byte ranges, one per started 10 MiB up to
+the cap. The terminal gauge shows a mini-bar per range, separated by spaces,
+when there is room. Unsupported ranges fall back to a full
+stream if no segment bytes have been written. Retries and resume are deferred.
 Default tests use loopback HTTP servers only.
 
-`DownloadOptions::max_active_files` is the single global concurrency limit. the
-redundant `max_active_requests` field has been removed. Each active file currently
-has one HTTP request. Per-host limits remain separate and the default global
-concurrency remains four.
+`DownloadOptions::max_active_files` limits concurrent requests, including ranges.
+The defaults are ten globally and five per hostname, with a five-range cap per
+artifact. Whole-file requests and
+first ranges are scheduled ahead of additional ranges.
 
 Read-only commands print no progress framing. All supported mutations share the
 indicatif display: install, uninstall, bucket add/remove/refresh and bare update.

@@ -206,7 +206,10 @@ work. it is not implied by the parsing checkboxes above.
 
 - [x] Reuse an HTTP client with explicit native TLS, timeouts, HTTP/2 support, and proxy policy.
 - [x] Stream response bytes with bounded file/request/hostname concurrency and body-byte budgets.
-- [x] Use one global limit for single-request downloads, with independent per-host limits.
+- [x] Share global and per-host request limits across full-file transfers and byte ranges.
+- [x] Split eligible artifacts larger than 10 MiB into two to five ranges and show each range in the terminal gauge.
+- [x] Allow ten active requests globally while capping each artifact at five concurrent ranges.
+- [ ] Benchmark segmented downloads to measure time to a verified file on Windows.
 - [x] Handle manual redirects, explicit request headers, system/disabled proxies, and token cancellation.
 - [x] Map validated manifest cookies into explicit request headers, retain same-origin redirects and drop them across origins without a cookie jar.
 - [ ] Map remaining CLI/config inputs into request headers and transfer options.
