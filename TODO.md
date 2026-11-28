@@ -392,7 +392,7 @@ Every unchecked runtime row needs implementation and command-level tests.
 | `config` | Defined. read/set syntax needs repair | Pending |
 | `create` | Defined | Interactive HTTP(S) manifest draft generation; rejects overwrite |
 | `depends` | Defined | Resolve registered/local manifest dependencies transitively in install order. Current dependency fields are architecture-independent |
-| `download` | Defined | Local, bucket, bounded HTTP(S), and bounded registered-Git-history sources; checked and separately retained unverified downloads. Redirects and historical installation are unsupported |
+| `download` | Defined | Local, bucket, bounded HTTP(S), and bounded registered-Git-history sources; checked and separately retained unverified downloads. Historical installation is unsupported |
 | `export` | Defined | Scoop-compatible JSON for registered buckets and installed apps, including held-package markers. `--config` is accepted but configuration is omitted |
 | `hold` | Defined | Persist an installed-package update hold. Global and self-update holds are unsupported |
 | `home` | Defined | Open the selected manifest's validated HTTP(S) homepage on Windows |

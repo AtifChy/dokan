@@ -142,7 +142,8 @@ packages, bounded Git history, or remote HTTP(S) manifests. Checked artifacts us
 digest-addressed storage. Missing-hash, nightly,
 and explicitly skipped downloads are retained separately by app/version/name and
 are never reused as cache hits. `cache show` lists them and `cache rm` removes them.
-HTTP(S) manifest URLs are fetched with a 1 MiB limit; redirects are rejected.
+HTTP(S) manifest URLs are fetched with a 1 MiB limit and at most five redirects.
+Redirects must remain HTTP(S), contain no credentials, and cannot downgrade HTTPS.
 `download APP@VERSION` reads the exact manifest from available history in a
 registered Git bucket, scanning at most 10,000 commits. Local buckets and versions
 outside the available Git history are not supported. Historical downloads do not

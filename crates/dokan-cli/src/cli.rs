@@ -93,7 +93,7 @@ pub(crate) enum Command {
     Depends(DependsArgs),
     /// Download package artifacts into the cache without installing them.
     #[command(
-        after_help = "Accepts local manifest paths, registered bucket packages, APP@VERSION from available registered Git history, or HTTP(S) manifest URLs. Historical lookup scans at most 10,000 commits; remote manifest redirects are rejected. Use --force to fetch again and --skip-hash-check only when you understand the risk. Dokan does not automatically update itself, so --no-update-scoop is accepted for Scoop compatibility."
+        after_help = "Accepts local manifest paths, registered bucket packages, APP@VERSION from available registered Git history, or HTTP(S) manifest URLs. Historical lookup scans at most 10,000 commits; remote manifests follow at most five validated HTTP(S) redirects. Use --force to fetch again and --skip-hash-check only when you understand the risk. Dokan does not automatically update itself, so --no-update-scoop is accepted for Scoop compatibility."
     )]
     Download(DownloadArgs),
     /// Export installed packages and buckets in Scoopfile format.

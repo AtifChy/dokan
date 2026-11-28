@@ -2,12 +2,22 @@ use dokan_core::{CancellationToken, RemoteManifestError, load_remote};
 
 #[tokio::test]
 async fn remote_manifest_is_bounded_named_and_parsed_from_loopback() {
-    let app = axum::Router::new().route(
-        "/Remote.App.JSON",
-        axum::routing::get(|| async {
-            r#"{"version":"1.0","url":"https://example.invalid/app.zip"}"#
-        }),
-    );
+    let app = axum::Router::new()
+        .route(
+            "/Remote.App.JSON",
+            axum::routing::get(|| async {
+                (
+                    axum::http::StatusCode::TEMPORARY_REDIRECT,
+                    [(axum::http::header::LOCATION, "/final")],
+                )
+            }),
+        )
+        .route(
+            "/final",
+            axum::routing::get(|| async {
+                r#"{"version":"1.0","url":"https://example.invalid/app.zip"}"#
+            }),
+        );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
@@ -24,21 +34,59 @@ async fn remote_manifest_is_bounded_named_and_parsed_from_loopback() {
 }
 
 #[tokio::test]
-async fn remote_manifest_rejects_redirects_and_oversized_responses() {
+async fn remote_manifest_bounds_redirects_and_response_size() {
+    let app = axum::Router::new().route(
+        "/manifest.json",
+        axum::routing::get(|| async {
+            axum::body::Body::from(vec![b' '; dokan_core::MAX_MANIFEST_BYTES as usize + 1])
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+    assert!(matches!(
+        load_remote(
+            &format!("http://{address}/manifest.json"),
+            &CancellationToken::new()
+        )
+        .await,
+        Err(RemoteManifestError::TooLarge { .. })
+    ));
+    server.abort();
+}
+
+#[tokio::test]
+async fn remote_manifest_rejects_redirect_loops_and_unsafe_targets() {
     let app = axum::Router::new()
         .route(
-            "/redirect.json",
+            "/loop.json",
             axum::routing::get(|| async {
                 (
                     axum::http::StatusCode::FOUND,
-                    [(axum::http::header::LOCATION, "/manifest.json")],
+                    [(axum::http::header::LOCATION, "/loop.json")],
                 )
             }),
         )
         .route(
-            "/manifest.json",
+            "/bad.json",
             axum::routing::get(|| async {
-                axum::body::Body::from(vec![b' '; dokan_core::MAX_MANIFEST_BYTES as usize + 1])
+                (
+                    axum::http::StatusCode::FOUND,
+                    [(axum::http::header::LOCATION, "file:///etc/passwd")],
+                )
+            }),
+        )
+        .route(
+            "/credentials.json",
+            axum::routing::get(|| async {
+                (
+                    axum::http::StatusCode::FOUND,
+                    [(
+                        axum::http::header::LOCATION,
+                        "http://user:secret@example.invalid/app.json",
+                    )],
+                )
             }),
         );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -47,19 +95,27 @@ async fn remote_manifest_rejects_redirects_and_oversized_responses() {
 
     assert!(matches!(
         load_remote(
-            &format!("http://{address}/redirect.json"),
+            &format!("http://{address}/loop.json"),
             &CancellationToken::new()
         )
         .await,
-        Err(RemoteManifestError::RedirectsUnsupported)
+        Err(RemoteManifestError::RedirectLimit { .. })
     ));
     assert!(matches!(
         load_remote(
-            &format!("http://{address}/manifest.json"),
+            &format!("http://{address}/bad.json"),
             &CancellationToken::new()
         )
         .await,
-        Err(RemoteManifestError::TooLarge { .. })
+        Err(RemoteManifestError::InvalidRedirect)
+    ));
+    assert!(matches!(
+        load_remote(
+            &format!("http://{address}/credentials.json"),
+            &CancellationToken::new()
+        )
+        .await,
+        Err(RemoteManifestError::CredentialsNotSupported)
     ));
     server.abort();
 }

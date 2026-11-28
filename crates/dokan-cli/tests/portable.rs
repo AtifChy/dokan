@@ -256,6 +256,15 @@ async fn cli_download_accepts_remote_manifest_urls() {
     let app = axum::Router::new()
         .route(
             "/remote.json",
+            axum::routing::get(|| async {
+                (
+                    axum::http::StatusCode::TEMPORARY_REDIRECT,
+                    [(axum::http::header::LOCATION, "/manifest-final")],
+                )
+            }),
+        )
+        .route(
+            "/manifest-final",
             axum::routing::get(move || {
                 let manifest = manifest.clone();
                 async move { manifest }

@@ -154,7 +154,7 @@ successes and keeps output failures distinct.
 | File/module | Responsibility |
 | --- | --- |
 | `crates/dokan-core/src/manifest/mod.rs` | Bounded loading, root/architecture model, partial validation, normalized reports |
-| `crates/dokan-core/src/manifest/remote.rs` | Explicit HTTP(S) manifest fetch for download operations, with size/time limits and redirects rejected |
+| `crates/dokan-core/src/manifest/remote.rs` | Explicit HTTP(S) manifest fetch for download operations, with size/time limits and validated bounded redirects |
 | `crates/dokan-core/src/manifest/fields.rs` | Scalar/list entries, licenses, installers, shortcuts, modules, extensions |
 | `crates/dokan-core/src/manifest/updates.rs` | Checkver/autoupdate/hash-source recipe data |
 | `crates/dokan-core/src/package.rs` | Validated requests and canonical bucket/package identities |
