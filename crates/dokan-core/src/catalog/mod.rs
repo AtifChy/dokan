@@ -284,8 +284,31 @@ impl LocalRepository {
                 }
             }
         }
+        if query.is_some() {
+            sort_matches(&mut report.matches, &regex);
+        }
         Ok(report)
     }
+}
+
+/// Rank exact names, other names, qualified names, then binary matches.
+/// Stable sorting preserves bucket and package scan order within each tier.
+pub(super) fn sort_matches(matches: &mut [SearchMatch], regex: &Regex) {
+    matches.sort_by_key(|item| {
+        let name = item.id.name();
+        if regex
+            .find(name)
+            .is_some_and(|matched| matched.start() == 0 && matched.end() == name.len())
+        {
+            0
+        } else if regex.is_match(name) {
+            1
+        } else if regex.is_match(&item.id.to_string()) {
+            2
+        } else {
+            3
+        }
+    });
 }
 
 fn compile_query(query: Option<&str>) -> Result<Regex, Error> {

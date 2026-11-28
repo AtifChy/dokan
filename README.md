@@ -316,7 +316,11 @@ The core now searches modern, legacy and nested buckets through
 and binary filenames/stems/aliases, including architecture branches. Queries are
 bounded case-insensitive Rust regexes. search never validates installation
 recipes or runs hooks. Malformed JSON/read failures remain diagnostics alongside
-valid results. Flat manifests win over nested names. nested ambiguity is an error.
+valid results. Matching results rank exact package-name matches first, other
+package-name matches second, qualified-name matches third, then binary/alias
+matches, preserving bucket and package order within each tier. Descriptions are
+displayed but are not searched. Flat manifests win over nested names. nested
+ambiguity is an error.
 
 `BucketStore::search_cached` uses redb (`std`) and postcard (`alloc`) for derived
 per-bucket metadata under `cache/search/<bucket>.redb`. Warm searches enumerate file

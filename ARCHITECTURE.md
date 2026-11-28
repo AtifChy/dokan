@@ -548,10 +548,14 @@ and acceptance criteria live in PLAN.md.
 Direct and cached search share a search-only metadata reader and result matcher.
 Unrelated recipe fields are skipped through borrowed RawValue fields. no full
 manifest validation or execution occurs. Matching includes names, qualified
-names, descriptions and binary filenames/stems/aliases across architecture
-branches. Malformed JSON is retained as a diagnostic. invalid installation
-fields do not hide metadata. One reader enforces actual read bytes across all
-selected buckets, incremental indexing and uncached fallback.
+names, and binary filenames/stems/aliases across architecture branches. Results
+rank exact package-name matches, other package-name matches, qualified-name
+matches, then binary/alias matches, preserving bucket and package scan order
+within each tier. Descriptions are displayed but are not searched. Malformed
+JSON is retained as a diagnostic.
+invalid installation fields do not hide metadata. One reader enforces actual
+read bytes across all selected buckets, incremental indexing and uncached
+fallback.
 
 Per-bucket databases live in `cache/search/<name>.redb`. State records include source
 directory, inventory fingerprint, actual Git revision and schema. Schema 3 state

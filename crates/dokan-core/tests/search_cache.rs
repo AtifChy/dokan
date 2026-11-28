@@ -465,6 +465,33 @@ fn cached_search_matches_direct_search_without_install_validation() {
 }
 
 #[test]
+fn cached_search_prioritizes_package_names_over_binary_matches() {
+    let fixture = tempfile::tempdir().unwrap();
+    let (store, source) = local(fixture.path());
+    write(&source.join("rg-name.json"), r#"{"version":"3"}"#);
+    write(&source.join("rg.json"), r#"{"version":"4"}"#);
+    let direct = store
+        .repository()
+        .unwrap()
+        .search(Some("rg"), CatalogLimits::default())
+        .unwrap();
+    let cached = store
+        .search_cached(Some("rg"), CatalogLimits::default())
+        .unwrap();
+    let names = |matches: &[dokan_core::SearchMatch]| {
+        matches
+            .iter()
+            .map(|item| item.id.to_string())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        names(&direct.matches),
+        ["main/rg", "main/rg-name", "main/a"]
+    );
+    assert_eq!(names(&cached.report.matches), names(&direct.matches));
+}
+
+#[test]
 fn local_edits_additions_deletions_and_nested_precedence_reconcile_incrementally() {
     let fixture = tempfile::tempdir().unwrap();
     let (store, source) = local(fixture.path());

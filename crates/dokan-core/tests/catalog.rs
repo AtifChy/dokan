@@ -167,6 +167,44 @@ fn search_handles_modern_legacy_nested_recipes_and_registration_priority() {
 }
 
 #[test]
+fn search_prioritizes_package_names_then_qualified_names_then_binaries() {
+    let fixture = TempDir::new().unwrap();
+    let main = fixture.path().join("main");
+    let extras = fixture.path().join("extras");
+    write(&main.join("tool.json"), r#"{"version":"1","bin":"rg.exe"}"#);
+    write(&main.join("rg-z.json"), r#"{"version":"1"}"#);
+    write(&main.join("rg.json"), r#"{"version":"1"}"#);
+    write(&extras.join("rg-a.json"), r#"{"version":"1"}"#);
+    let mut repository = LocalRepository::new();
+    repository.add_bucket("main", &main).unwrap();
+    repository.add_bucket("extras", &extras).unwrap();
+
+    let names_first = repository
+        .search(Some("rg"), CatalogLimits::default())
+        .unwrap();
+    assert_eq!(
+        names_first
+            .matches
+            .iter()
+            .map(|item| item.id.to_string())
+            .collect::<Vec<_>>(),
+        ["main/rg", "main/rg-z", "extras/rg-a", "main/tool"]
+    );
+
+    let qualified = repository
+        .search(Some("^main/"), CatalogLimits::default())
+        .unwrap();
+    assert_eq!(
+        qualified
+            .matches
+            .iter()
+            .map(|item| item.id.to_string())
+            .collect::<Vec<_>>(),
+        ["main/rg", "main/rg-z", "main/tool"]
+    );
+}
+
+#[test]
 fn malformed_recipes_are_reported_alongside_valid_results_without_running_hooks() {
     let fixture = TempDir::new().unwrap();
     write(

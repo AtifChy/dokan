@@ -441,9 +441,6 @@ fn query(
     if budget.rows != snapshot.files.len() {
         return Err(SearchCacheError::Invalid("cache row count mismatch"));
     }
-    if regex.is_some() {
-        report.matches.sort_by(|a, b| a.id.name().cmp(b.id.name()));
-    }
     Ok(report)
 }
 
@@ -825,6 +822,9 @@ fn run(
                 }
             }
         }
+    }
+    if let Some(regex) = &regex {
+        super::sort_matches(&mut result.report.matches, regex);
     }
     tracing::info!(
         matches = result.report.matches.len(),
