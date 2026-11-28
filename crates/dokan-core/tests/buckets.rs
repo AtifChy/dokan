@@ -45,6 +45,33 @@ fn upstream(path: &Path) -> Repository {
     repo
 }
 
+#[test]
+fn registered_git_bucket_loads_an_exact_bounded_historical_manifest() {
+    let fixture = TempDir::new().unwrap();
+    let source = upstream(&fixture.path().join("source"));
+    commit(&source, "1.0");
+    let store = BucketStore::new(fixture.path().join("dokan"));
+    store
+        .add(
+            "main",
+            BucketSource::Git {
+                repository: source.workdir().unwrap().to_owned(),
+            },
+        )
+        .unwrap();
+    commit(&source, "2.0");
+    store.update("main").unwrap();
+
+    let package: dokan_core::PackageSpec = "main/app".parse().unwrap();
+    let historical = store.load_version(&package, "1.0").unwrap();
+    assert_eq!(historical.name(), "app");
+    assert_eq!(historical.manifest().version, "1.0");
+    assert!(matches!(
+        store.load_version(&package, "missing"),
+        Err(BucketError::HistoricalVersionNotFound { .. })
+    ));
+}
+
 /// Two real refreshes overlap, publication stays locked and result order follows the input.
 #[test]
 fn batch_refresh_bounds_overlap_and_preserves_order_under_one_lease() {

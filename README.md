@@ -137,12 +137,16 @@ Script commands require the standalone launcher and explicitly supplied engines.
 `info .\app.json --json` reads a local manifest without executing scripts or
 downloading artifacts. Omit `--json` for readable output. The CLI also supports
 bucket management, cached search, local/bucket `info` and `cat`, HTTP(S) manifest
-draft creation, and standalone downloads from local manifests or registered bucket
-packages. Checked artifacts use digest-addressed storage. Missing-hash, nightly,
+draft creation, and standalone downloads from local manifests, registered bucket
+packages, bounded Git history, or remote HTTP(S) manifests. Checked artifacts use
+digest-addressed storage. Missing-hash, nightly,
 and explicitly skipped downloads are retained separately by app/version/name and
 are never reused as cache hits. `cache show` lists them and `cache rm` removes them.
 HTTP(S) manifest URLs are fetched with a 1 MiB limit; redirects are rejected.
-`APP@VERSION` historical manifest generation is not supported.
+`download APP@VERSION` reads the exact manifest from available history in a
+registered Git bucket, scanning at most 10,000 commits. Local buckets and versions
+outside the available Git history are not supported. Historical downloads do not
+install the package.
 The CLI also supports portable `install`, `list`, `prefix`, `status`, `uninstall`,
 package `update`, inactive-version `cleanup`, and download cache `show`/`rm`.
 Checked-cache listings group
@@ -698,16 +702,16 @@ successful work when another entry fails. Existing apps from the same source are
 skipped. `hold APP...` and `unhold APP...` persist update holds on installed
 packages. Holds survive process restarts and Scoopfile export/import. Named,
 all-app and forced updates do not replace held packages; held dependencies remain
-usable at their installed generation. `--global` holds, global installs, remote
-manifests and auto-generated historical versions are not supported.
+usable at their installed generation. `--global` holds, global installs and
+automatically generated historical manifests are not supported.
 
 Output shows old-to-new versions for changed packages. Summaries count only
 updates, new dependencies and failures, including blocked work. An update with
 nothing to do prints `Everything is up to date`. Quiet mode retains recipe
 output, warnings, errors and the summary while hiding progress and routine
-notices. Historical download/install selection, global installation, `--independent`,
-cache age/quota policies and self-update remain deferred. No additional crates
-are needed for this slice.
+notices. Historical installation, global installation, `--independent`, cache
+age/quota policies and self-update remain deferred. No additional crates are
+needed for this slice.
 
 The root supplied to `InstallStore` contains:
 
@@ -797,7 +801,7 @@ undoes native effects while keeping saved data. Failed early removal scripts kee
 the installation. A failed post-uninstall leaves the package removed and saved
 data intact, even with --purge. Native commit and successful purge intents recover
 without script execution. Arbitrary external script effects cannot be rolled back.
-Native installers, remote historical version installation, global environment changes and mutating helper dispatch remain pending.
+Native installers, historical version installation, global environment changes and mutating helper dispatch remain pending.
 
 Build both executables and keep `dokan.exe` and `dokan-shim.exe` together:
 

@@ -193,6 +193,23 @@ pub enum BucketError {
 
     #[error("bucket '{name}' is a local directory; edit or refresh its source directly")]
     LocalUpdate { name: String },
+
+    #[error("bucket '{bucket}' does not provide Git history for '{package}@{version}'")]
+    HistoricalVersionUnavailable {
+        bucket: String,
+        package: String,
+        version: String,
+    },
+
+    #[error("no historical manifest for '{package}@{version}' was found in bucket '{bucket}'")]
+    HistoricalVersionNotFound {
+        bucket: String,
+        package: String,
+        version: String,
+    },
+
+    #[error("historical manifest lookup exceeded the {limit}-commit limit")]
+    HistoricalHistoryLimit { limit: usize },
 }
 
 /// Owns no global configuration and performs no work until a method is called.
@@ -243,6 +260,129 @@ impl BucketStore {
     /// Explicit local readers only, no process/network work, even for Git buckets.
     pub fn repository(&self) -> Result<LocalRepository, BucketError> {
         self.repository_from_records(&self.list()?)
+    }
+
+    /// Load an exact manifest version from the registered Git bucket's available history.
+    pub fn load_version(
+        &self,
+        package: &crate::PackageSpec,
+        version: &str,
+    ) -> Result<crate::LoadedManifest, BucketError> {
+        const HISTORY_LIMIT: usize = 10_000;
+
+        let _lease = storage::status_lease(&self.root)?;
+        let records = self.list()?;
+        let repository = self.repository_from_records(&records)?;
+        let location = repository.locate(package, &mut Default::default())?;
+        let record = records
+            .iter()
+            .find(|record| record.name == location.id.bucket())
+            .ok_or_else(|| BucketError::HistoricalVersionUnavailable {
+                bucket: location.id.bucket().to_owned(),
+                package: package.name().to_owned(),
+                version: version.to_owned(),
+            })?;
+        if !matches!(record.source, BucketSource::Git { .. }) {
+            return Err(BucketError::HistoricalVersionUnavailable {
+                bucket: record.name.clone(),
+                package: package.name().to_owned(),
+                version: version.to_owned(),
+            });
+        }
+
+        let bucket_path = self.path(record);
+        storage::directory(&bucket_path)?;
+        let bucket_path = bucket_path
+            .canonicalize()
+            .map_err(|source| io_error("resolve bucket history", &bucket_path, source))?;
+        let relative =
+            location
+                .path
+                .strip_prefix(&bucket_path)
+                .map_err(|_| BucketError::UnsafePath {
+                    path: location.path.clone(),
+                    expected: "manifest inside its registered bucket",
+                })?;
+        let repo = git2::Repository::open(&bucket_path).map_err(|source| BucketError::Git {
+            bucket: record.name.clone(),
+            operation: "open history",
+            source,
+        })?;
+        let mut walk = repo.revwalk().map_err(|source| BucketError::Git {
+            bucket: record.name.clone(),
+            operation: "read history",
+            source,
+        })?;
+        walk.push_head().map_err(|source| BucketError::Git {
+            bucket: record.name.clone(),
+            operation: "read history",
+            source,
+        })?;
+        walk.set_sorting(git2::Sort::TOPOLOGICAL | git2::Sort::TIME)
+            .map_err(|source| BucketError::Git {
+                bucket: record.name.clone(),
+                operation: "sort history",
+                source,
+            })?;
+
+        for (index, oid) in walk.enumerate() {
+            let oid = oid.map_err(|source| BucketError::Git {
+                bucket: record.name.clone(),
+                operation: "walk history",
+                source,
+            })?;
+            if index == HISTORY_LIMIT {
+                return Err(BucketError::HistoricalHistoryLimit {
+                    limit: HISTORY_LIMIT,
+                });
+            }
+            let commit = repo.find_commit(oid).map_err(|source| BucketError::Git {
+                bucket: record.name.clone(),
+                operation: "read historical commit",
+                source,
+            })?;
+            let tree = commit.tree().map_err(|source| BucketError::Git {
+                bucket: record.name.clone(),
+                operation: "read historical tree",
+                source,
+            })?;
+            let Ok(entry) = tree.get_path(relative) else {
+                continue;
+            };
+            if entry.kind() != Some(git2::ObjectType::Blob) {
+                continue;
+            }
+            let (size, kind) = repo
+                .odb()
+                .and_then(|odb| odb.read_header(entry.id()))
+                .map_err(|source| BucketError::Git {
+                    bucket: record.name.clone(),
+                    operation: "inspect historical manifest",
+                    source,
+                })?;
+            if kind != git2::ObjectType::Blob || size as u64 > crate::MAX_MANIFEST_BYTES {
+                continue;
+            }
+            let blob = repo
+                .find_blob(entry.id())
+                .map_err(|source| BucketError::Git {
+                    bucket: record.name.clone(),
+                    operation: "read historical manifest",
+                    source,
+                })?;
+            let manifest = match crate::LoadedManifest::from_slice(package.name(), blob.content()) {
+                Ok(manifest) => manifest,
+                Err(_) => continue,
+            };
+            if manifest.manifest().version == version {
+                return Ok(manifest);
+            }
+        }
+        Err(BucketError::HistoricalVersionNotFound {
+            bucket: record.name.clone(),
+            package: package.name().to_owned(),
+            version: version.to_owned(),
+        })
     }
 
     /// Retain failed registrations as unavailable entries rather than reading stale checkout data.

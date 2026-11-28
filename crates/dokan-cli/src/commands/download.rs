@@ -1,12 +1,12 @@
 use std::{
     env::consts,
     io::{self, Write},
-    path::PathBuf,
+    path::{Path, PathBuf},
 };
 
 use dokan_core::{
-    ArtifactCache, CacheKey, CacheLookup, CacheMode, CacheOptions, CacheReference,
-    CancellationToken, DownloadOptions, DownloadRequest, Downloader, LoadedManifest,
+    ArtifactCache, BucketStore, CacheKey, CacheLookup, CacheMode, CacheOptions, CacheReference,
+    CancellationToken, DownloadOptions, DownloadRequest, Downloader, LoadedManifest, PackageSpec,
     VerificationPolicy,
 };
 
@@ -68,6 +68,14 @@ pub(crate) fn download(
         let loaded = if text.contains("://") {
             remote_runtime
                 .block_on(dokan_core::load_remote(text, &CancellationToken::new()))
+                .map_err(CliError::from)
+        } else if !local_manifest_operand(text)
+            && let Some((package, version)) = text.rsplit_once('@')
+            && !version.is_empty()
+        {
+            let package: PackageSpec = package.parse()?;
+            BucketStore::new(&root)
+                .load_version(&package, version)
                 .map_err(CliError::from)
         } else {
             super::discover::recipe(Some(root.clone()), &operand).map(|recipe| recipe.manifest)
@@ -250,6 +258,15 @@ pub(crate) fn download(
         count: failure_count,
     });
     super::complete(output, failure)
+}
+
+fn local_manifest_operand(text: &str) -> bool {
+    let path = Path::new(text);
+    path.extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("json"))
+        || path.is_absolute()
+        || text.starts_with('.')
+        || text.contains('\\')
 }
 
 fn cookie_headers(

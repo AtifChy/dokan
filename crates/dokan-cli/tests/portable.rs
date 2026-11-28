@@ -287,6 +287,97 @@ async fn cli_download_accepts_remote_manifest_urls() {
     server.abort();
 }
 
+/// A version-pinned bucket request reads the exact older Git manifest.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cli_download_accepts_bucket_app_at_version() {
+    use git2::{IndexAddOption, Repository, Signature};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let requests = Arc::new(AtomicUsize::new(0));
+    let seen = requests.clone();
+    let app = axum::Router::new().route(
+        "/v1.zip",
+        axum::routing::get(move || {
+            seen.fetch_add(1, Ordering::SeqCst);
+            async { b"version one" }
+        }),
+    );
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+    let fixture = tempfile::tempdir().unwrap();
+    let source = fixture.path().join("bucket-source");
+    let repository = Repository::init(&source).unwrap();
+    fs::create_dir_all(source.join("bucket")).unwrap();
+    let manifest_path = source.join("bucket/app.json");
+    let write_version = |version: &str, url: &str, hash: &str| {
+        fs::write(
+            &manifest_path,
+            serde_json::to_vec(&json!({
+                "version": version,
+                "url": url,
+                "hash": hash,
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let mut index = repository.index().unwrap();
+        index.add_all(["*"], IndexAddOption::DEFAULT, None).unwrap();
+        index.write().unwrap();
+        let tree = repository.find_tree(index.write_tree().unwrap()).unwrap();
+        let parent = repository
+            .head()
+            .ok()
+            .map(|head| head.peel_to_commit().unwrap());
+        let parents: Vec<_> = parent.iter().collect();
+        let signature = Signature::now("Dokan fixture", "fixture@example.invalid").unwrap();
+        repository
+            .commit(
+                Some("HEAD"),
+                &signature,
+                &signature,
+                "fixture",
+                &tree,
+                &parents,
+            )
+            .unwrap();
+    };
+    let url = format!("http://{address}/v1.zip");
+    let hash = hex::encode(sha2::Sha256::digest(b"version one"));
+    write_version("1.0", &url, &hash);
+    write_version("2.0", "http://127.0.0.1:1/unused.zip", &hash);
+
+    let root = fixture.path().join("root");
+    let added = cli(&[
+        "--root".as_ref(),
+        root.as_os_str(),
+        "bucket".as_ref(),
+        "add".as_ref(),
+        "main".as_ref(),
+        source.as_os_str(),
+    ]);
+    assert!(
+        added.status.success(),
+        "{}",
+        String::from_utf8_lossy(&added.stderr)
+    );
+    let downloaded = cli(&[
+        "--root".as_ref(),
+        root.as_os_str(),
+        "download".as_ref(),
+        "main/app@1.0".as_ref(),
+        "-n".as_ref(),
+    ]);
+    assert!(
+        downloaded.status.success(),
+        "{}",
+        String::from_utf8_lossy(&downloaded.stderr)
+    );
+    assert_eq!(requests.load(Ordering::SeqCst), 1);
+    assert!(root.join("cache/artifacts").is_dir());
+    server.abort();
+}
+
 /// Read fixture table cells without depending on column padding or border lengths.
 fn table_rows(output: &str) -> Vec<Vec<&str>> {
     assert!(output.starts_with('+') && !output.contains('\x1b') && !output.contains('\t'));

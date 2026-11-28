@@ -159,7 +159,7 @@ successes and keeps output failures distinct.
 | `crates/dokan-core/src/manifest/updates.rs` | Checkver/autoupdate/hash-source recipe data |
 | `crates/dokan-core/src/package.rs` | Validated requests and canonical bucket/package identities |
 | `crates/dokan-core/src/repository.rs` | Explicit local buckets, source lookup, owned loaded/resolved packages |
-| `crates/dokan-core/src/buckets/mod.rs` | Explicit persistent registrations, bucket lifecycle, records, limits and structured errors |
+| `crates/dokan-core/src/buckets/mod.rs` | Explicit persistent registrations, bucket lifecycle/history lookup, records, limits and structured errors |
 | `crates/dokan-core/src/buckets/git.rs` | Native Git source policy, clone/fast-forward, history checks and tree/transfer budgets |
 | `crates/dokan-core/src/buckets/storage.rs` | Bounded schema-1 registry, checked storage paths, writer leases and atomic replacement |
 | `crates/dokan-core/src/layout.rs` | Shared top-level names for apps, buckets, shims, persist, state, cache and temp |
