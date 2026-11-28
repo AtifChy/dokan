@@ -37,7 +37,7 @@ fn metadata(path: &Path) -> Result<Option<Metadata>, CacheError> {
     }
 }
 
-fn is_link(metadata: &Metadata) -> bool {
+pub(super) fn is_link(metadata: &Metadata) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;

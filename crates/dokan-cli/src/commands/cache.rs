@@ -4,14 +4,14 @@ use std::{
     path::PathBuf,
 };
 
-use dokan_core::{ArtifactCache, CacheEntry, PackageSpec};
+use dokan_core::{ArtifactCache, CacheEntry, PackageSpec, UnverifiedCacheEntry};
 
 use crate::{
     cli::{CacheAction, CacheArgs},
     error::CliError,
 };
 
-/// Manage package-attributed checked download entries without touching search indexes.
+/// Manage checked and unverified downloads without touching search indexes.
 pub(crate) fn cache(path: Option<PathBuf>, args: CacheArgs) -> Result<(), CliError> {
     let root = crate::root::path(path)?;
     super::install::ordinary_root(&root, true)?;
@@ -25,7 +25,9 @@ pub(crate) fn cache(path: Option<PathBuf>, args: CacheArgs) -> Result<(), CliErr
         CacheAction::Show { apps } => {
             let apps = package_names(&apps)?;
             let entries = ArtifactCache::show(&cache_root, &apps)?;
-            show_entries(&entries)
+            show_entries(&entries)?;
+            let unverified = ArtifactCache::show_unverified(&cache_root, &apps)?;
+            show_unverified_entries(&unverified)
         }
         CacheAction::Rm { apps, all } => {
             let apps = package_names(&apps)?;
@@ -34,10 +36,15 @@ pub(crate) fn cache(path: Option<PathBuf>, args: CacheArgs) -> Result<(), CliErr
                 if all { None } else { Some(&apps) },
                 None,
             )?;
+            let unverified = ArtifactCache::remove_unverified_for_apps(
+                &cache_root,
+                if all { None } else { Some(&apps) },
+            )?;
             writeln!(
                 io::stdout().lock(),
-                "Removed {removed} cached package reference{}",
-                if removed == 1 { "" } else { "s" }
+                "Removed {removed} cached package reference{} and {unverified} unverified download{}",
+                if removed == 1 { "" } else { "s" },
+                if unverified == 1 { "" } else { "s" },
             )?;
             Ok(())
         }
@@ -73,6 +80,30 @@ fn show_entries(entries: &[CacheEntry]) -> Result<(), CliError> {
         human_size(total)
     )?;
     Ok(())
+}
+
+fn show_unverified_entries(entries: &[UnverifiedCacheEntry]) -> Result<(), CliError> {
+    if entries.is_empty() {
+        return Ok(());
+    }
+    let rows = entries.iter().map(|entry| {
+        [
+            entry.app.clone(),
+            entry.version.escape_debug().to_string(),
+            entry.filename.clone(),
+            human_size(entry.bytes),
+            format!("{:?}", entry.reason),
+        ]
+    });
+    let mut output = io::stdout().lock();
+    writeln!(output, "Unverified downloads:")?;
+    crate::table::write_rows(
+        &mut output,
+        ["Name", "Version", "File", "Size", "Verification"],
+        rows,
+        crate::table::stdout_output(),
+    )
+    .map_err(CliError::from)
 }
 
 /// Group each distinct cached blob once per app/version and keep unowned blobs visible.

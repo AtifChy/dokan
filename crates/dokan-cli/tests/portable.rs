@@ -211,6 +211,34 @@ async fn cli_download_does_not_mislabel_unverified_artifacts_as_cached() {
         assert!(String::from_utf8_lossy(&output.stdout).contains("(0 cached)"));
     }
     assert_eq!(requests.load(Ordering::SeqCst), 2);
+    let shown = cli(&[
+        "--root".as_ref(),
+        root.as_os_str(),
+        "cache".as_ref(),
+        "show".as_ref(),
+        "unverified".as_ref(),
+    ]);
+    assert!(
+        shown.status.success(),
+        "{}",
+        String::from_utf8_lossy(&shown.stderr)
+    );
+    let shown = String::from_utf8(shown.stdout).unwrap();
+    assert!(shown.contains("Unverified downloads:"), "{shown}");
+    assert!(shown.contains("MissingHash"), "{shown}");
+    let removed = cli(&[
+        "--root".as_ref(),
+        root.as_os_str(),
+        "cache".as_ref(),
+        "rm".as_ref(),
+        "unverified".as_ref(),
+    ]);
+    assert!(
+        removed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&removed.stderr)
+    );
+    assert!(String::from_utf8_lossy(&removed.stdout).contains("1 unverified download"));
     server.abort();
 }
 

@@ -65,7 +65,7 @@ pub(crate) enum Command {
     Bucket(BucketArgs),
     /// Show or clear cached downloads.
     #[command(
-        after_help = "Use `cache show` to list downloads. Use `cache rm APP...` to remove selected references or `cache rm --all` to clear every digest blob.\n\nScoop caches downloads so you do not need to download the same file again when reinstalling an app."
+        after_help = "Use `cache show` to list checked and unverified downloads. Use `cache rm APP...` to remove selected entries or `cache rm --all` to clear the cache.\n\nChecked artifacts are reused by digest. Unverified downloads are retained for inspection but are always fetched again."
     )]
     Cache(CacheArgs),
     /// Remove inactive package versions.
@@ -279,7 +279,7 @@ pub(crate) struct DownloadArgs {
     /// Fetch artifacts again instead of using checked cache entries.
     #[arg(short, long)]
     pub force: bool,
-    /// Skip hash verification. Unverified artifacts are not published to the checked cache.
+    /// Skip hash verification. Unverified downloads are retained separately and never reused.
     #[arg(short, long)]
     pub skip_hash_check: bool,
     /// Accepted for Scoop compatibility; Dokan does not automatically update itself.

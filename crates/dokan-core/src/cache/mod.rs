@@ -1,4 +1,4 @@
-//! Rebuildable, checked-only artifact cache in an explicitly owned directory.
+//! Rebuildable checked and unverified artifact storage in an explicitly owned directory.
 //!
 //! All methods perform blocking filesystem/hash work. Callers must bound their
 //! blocking workers and keep this directory private. Published blobs are never
@@ -29,6 +29,9 @@ const INDEX_LOCK: &str = ".index.lock";
 const INDEX_SCHEMA: u32 = 1;
 const INDEX_LIMIT: u64 = 16 * 1024 * 1024;
 const MAX_INDEX_ENTRIES: usize = 100_000;
+const UNVERIFIED_DIR: &str = "unverified";
+const UNVERIFIED_INDEX_FILE: &str = ".unverified-index.json";
+const UNVERIFIED_INDEX_SCHEMA: u32 = 1;
 
 /// A digest identifies bytes independently of package, URL, headers or filename.
 /// Legacy MD5/SHA-1 retain their existing verification strength, not SHA-256's.
@@ -53,6 +56,31 @@ pub struct CacheEntry {
     pub key: String,
     pub bytes: u64,
     pub references: Vec<CacheReference>,
+}
+
+/// A download retained without a manifest digest. These entries are never cache hits.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnverifiedCacheEntry {
+    pub key: String,
+    pub app: String,
+    pub version: String,
+    pub filename: String,
+    pub bytes: u64,
+    pub reason: UnverifiedReason,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct UnverifiedCacheRecord {
+    reference: CacheReference,
+    bytes: u64,
+    reason: UnverifiedReason,
+}
+
+#[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UnverifiedCacheIndex {
+    schema: u32,
+    entries: BTreeMap<String, UnverifiedCacheRecord>,
 }
 
 #[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
@@ -516,6 +544,184 @@ impl ArtifactCache {
         }
     }
 
+    /// Retain a completed unverified transfer separately from digest-addressed cache blobs.
+    pub fn publish_unverified(
+        &self,
+        reference: CacheReference,
+        reason: UnverifiedReason,
+        download: &DownloadedArtifact,
+    ) -> Result<(), CacheError> {
+        if !valid_reference(&reference)
+            || download.filename() != reference.filename
+            || !matches!(
+                download.verification(),
+                VerificationOutcome::Unverified {
+                    reason: actual,
+                    ..
+                } if *actual == reason
+            )
+        {
+            return Err(CacheError::DownloadProvenance {
+                reason: "unverified download identity or reason changed",
+            });
+        }
+        let bytes = download.verification().bytes_processed();
+        if bytes > self.options.max_artifact_bytes {
+            return Err(CacheError::Integrity {
+                key: unverified_key(&reference),
+                source: VerificationError::SizeLimitExceeded {
+                    limit: self.options.max_artifact_bytes,
+                },
+            });
+        }
+
+        let directory =
+            unverified_directory(&self.directory, true)?.ok_or(CacheError::OwnershipUnavailable)?;
+        let key = unverified_key(&reference);
+        let path = directory.join(&key);
+        let _index_guard = index_lock(&self.directory)?;
+        drop(entry_file(&path)?);
+        let mut input = regular_file(download.path())?;
+        let mut temporary = tempfile::Builder::new()
+            .prefix(PARTIAL_PREFIX)
+            .suffix(PARTIAL_SUFFIX)
+            .rand_bytes(RANDOM_LENGTH)
+            .tempfile_in(&directory)
+            .map_err(|source| io_error("create unverified partial", &directory, source))?;
+        let mut buffer = [0u8; 64 * 1024];
+        let mut copied = 0u64;
+        loop {
+            let count = input
+                .read(&mut buffer)
+                .map_err(|source| io_error("read unverified download", download.path(), source))?;
+            if count == 0 {
+                break;
+            }
+            copied = copied.saturating_add(count as u64);
+            if copied > bytes || copied > self.options.max_artifact_bytes {
+                return Err(CacheError::DownloadProvenance {
+                    reason: "unverified download changed after transfer",
+                });
+            }
+            temporary
+                .write_all(&buffer[..count])
+                .map_err(|source| io_error("write unverified partial", temporary.path(), source))?;
+        }
+        if copied != bytes {
+            return Err(CacheError::DownloadProvenance {
+                reason: "unverified download changed after transfer",
+            });
+        }
+        temporary
+            .as_file()
+            .sync_all()
+            .map_err(|source| io_error("sync unverified partial", temporary.path(), source))?;
+        temporary
+            .persist(&path)
+            .map_err(|error| io_error("publish unverified download", &path, error.error))?;
+
+        let mut index = read_unverified_index(&self.directory)?;
+        index.entries.insert(
+            key,
+            UnverifiedCacheRecord {
+                reference,
+                bytes,
+                reason,
+            },
+        );
+        write_unverified_index(&self.directory, &index)
+    }
+
+    /// List retained unverified downloads. They are reported separately and never verified as hits.
+    pub fn show_unverified(
+        root: &Path,
+        apps: &[String],
+    ) -> Result<Vec<UnverifiedCacheEntry>, CacheError> {
+        if root_missing(root)? {
+            return Ok(Vec::new());
+        }
+        let directory = layout(root)?;
+        let _guard = lease(&directory, false)?;
+        let Some(files) = unverified_directory(&directory, false)? else {
+            return Ok(Vec::new());
+        };
+        let _index_guard = index_lock(&directory)?;
+        let index = read_unverified_index(&directory)?;
+        let selected: BTreeSet<_> = apps.iter().map(|app| app.to_ascii_lowercase()).collect();
+        let mut entries = Vec::new();
+        for (key, record) in index.entries {
+            if !selected.is_empty() && !selected.contains(&record.reference.app) {
+                continue;
+            }
+            let Some(file) = entry_file(&files.join(&key))? else {
+                continue;
+            };
+            let actual = file
+                .metadata()
+                .map_err(|source| io_error("inspect unverified entry", &files.join(&key), source))?
+                .len();
+            if actual != record.bytes {
+                return Err(CacheError::DownloadProvenance {
+                    reason: "retained unverified download size changed",
+                });
+            }
+            entries.push(UnverifiedCacheEntry {
+                key,
+                app: record.reference.app,
+                version: record.reference.version,
+                filename: record.reference.filename,
+                bytes: actual,
+                reason: record.reason,
+            });
+        }
+        entries.sort_by(|a, b| {
+            (&a.app, &a.version, &a.filename).cmp(&(&b.app, &b.version, &b.filename))
+        });
+        Ok(entries)
+    }
+
+    /// Remove retained unverified downloads by app or clear the unverified area.
+    pub fn remove_unverified_for_apps(
+        root: &Path,
+        apps: Option<&[String]>,
+    ) -> Result<usize, CacheError> {
+        if root_missing(root)? {
+            return Ok(0);
+        }
+        let directory = layout(root)?;
+        let _guard = lease(&directory, true)?;
+        let Some(files) = unverified_directory(&directory, false)? else {
+            return Ok(0);
+        };
+        let _index_guard = index_lock(&directory)?;
+        let mut index = read_unverified_index(&directory)?;
+        let selected: BTreeSet<_> = apps
+            .unwrap_or_default()
+            .iter()
+            .map(|app| app.to_ascii_lowercase())
+            .collect();
+        let keys: Vec<_> = index
+            .entries
+            .iter()
+            .filter(|(_, record)| apps.is_none() || selected.contains(&record.reference.app))
+            .map(|(key, _)| key.clone())
+            .collect();
+        for key in &keys {
+            let path = files.join(key);
+            if let Some(file) = entry_file(&path)? {
+                drop(file);
+                match fs::remove_file(&path) {
+                    Ok(()) => (),
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => (),
+                    Err(source) => return Err(io_error("remove unverified entry", &path, source)),
+                }
+            }
+            index.entries.remove(key);
+        }
+        write_unverified_index(&directory, &index)?;
+        Ok(keys.len())
+    }
+
     /// Explicit eviction, including a corrupt entry. Never follows links or
     /// recursively deletes. A concurrent lookup can miss and download again.
     pub fn remove(&self, key: &CacheKey) -> Result<bool, CacheError> {
@@ -754,6 +960,125 @@ fn cache_key(artifact: &ArtifactPlan<'_>, mode: CacheMode) -> Result<CacheKey, C
         ArtifactVerification::Verify { expected } => Ok(CacheKey(expected.clone())),
         ArtifactVerification::Unverified { reason } => Err(CacheBypassReason::Unverified(*reason)),
     }
+}
+
+fn unverified_key(reference: &CacheReference) -> String {
+    use sha2::Digest as _;
+
+    let mut digest = sha2::Sha256::new();
+    digest.update(reference.app.as_bytes());
+    digest.update([0]);
+    digest.update(reference.version.as_bytes());
+    digest.update([0]);
+    digest.update(reference.filename.as_bytes());
+    hex::encode(digest.finalize())
+}
+
+fn unverified_directory(directory: &Path, create: bool) -> Result<Option<PathBuf>, CacheError> {
+    let path = directory.join(UNVERIFIED_DIR);
+    match fs::symlink_metadata(&path) {
+        Ok(metadata) if storage::is_link(&metadata) || !metadata.is_dir() => {
+            Err(CacheError::UnsafePath {
+                path,
+                reason: "expected an ordinary unverified cache directory",
+            })
+        }
+        Ok(_) => {
+            storage::directory(&path)?;
+            Ok(Some(path))
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound && !create => Ok(None),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            match fs::create_dir(&path) {
+                Ok(()) => (),
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => (),
+                Err(source) => {
+                    return Err(io_error("create unverified cache", &path, source));
+                }
+            }
+            storage::directory(&path)?;
+            Ok(Some(path))
+        }
+        Err(source) => Err(io_error("inspect unverified cache", &path, source)),
+    }
+}
+
+fn read_unverified_index(directory: &Path) -> Result<UnverifiedCacheIndex, CacheError> {
+    let path = directory.join(UNVERIFIED_INDEX_FILE);
+    let Some(mut file) = entry_file(&path)? else {
+        return Ok(UnverifiedCacheIndex {
+            schema: UNVERIFIED_INDEX_SCHEMA,
+            entries: BTreeMap::new(),
+        });
+    };
+    let length = file
+        .metadata()
+        .map_err(|source| io_error("inspect unverified cache index", &path, source))?
+        .len();
+    if length > INDEX_LIMIT {
+        return Err(CacheError::UnsafePath {
+            path,
+            reason: "unverified cache index exceeds size limit",
+        });
+    }
+    let mut bytes = Vec::with_capacity(length as usize);
+    file.read_to_end(&mut bytes)
+        .map_err(|source| io_error("read unverified cache index", &path, source))?;
+    let index: UnverifiedCacheIndex =
+        serde_json::from_slice(&bytes).map_err(|source| CacheError::Io {
+            operation: "parse unverified cache index",
+            path: path.clone(),
+            source: io::Error::new(io::ErrorKind::InvalidData, source),
+        })?;
+    if index.schema != UNVERIFIED_INDEX_SCHEMA
+        || index.entries.len() > MAX_INDEX_ENTRIES
+        || index.entries.iter().any(|(key, record)| {
+            key.len() != 64
+                || !key
+                    .bytes()
+                    .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+                || !valid_reference(&record.reference)
+                || unverified_key(&record.reference) != *key
+        })
+    {
+        return Err(CacheError::UnsafePath {
+            path,
+            reason: "invalid unverified cache index",
+        });
+    }
+    Ok(index)
+}
+
+fn write_unverified_index(
+    directory: &Path,
+    index: &UnverifiedCacheIndex,
+) -> Result<(), CacheError> {
+    let path = directory.join(UNVERIFIED_INDEX_FILE);
+    let bytes = serde_json::to_vec(index).map_err(|source| CacheError::Io {
+        operation: "serialize unverified cache index",
+        path: path.clone(),
+        source: io::Error::new(io::ErrorKind::InvalidData, source),
+    })?;
+    if bytes.len() as u64 > INDEX_LIMIT || index.entries.len() > MAX_INDEX_ENTRIES {
+        return Err(CacheError::UnsafePath {
+            path,
+            reason: "unverified cache index exceeds size limit",
+        });
+    }
+    let mut temporary = tempfile::Builder::new()
+        .prefix(".dokan-unverified-index-")
+        .suffix(".part")
+        .rand_bytes(RANDOM_LENGTH)
+        .tempfile_in(directory)
+        .map_err(|source| io_error("create unverified cache index", directory, source))?;
+    temporary
+        .write_all(&bytes)
+        .and_then(|()| temporary.as_file().sync_all())
+        .map_err(|source| io_error("write unverified cache index", temporary.path(), source))?;
+    temporary
+        .persist(&path)
+        .map_err(|error| io_error("publish unverified cache index", &path, error.error))?;
+    Ok(())
 }
 
 fn index_lock(directory: &Path) -> Result<File, CacheError> {

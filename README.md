@@ -138,12 +138,13 @@ Script commands require the standalone launcher and explicitly supplied engines.
 downloading artifacts. Omit `--json` for readable output. The CLI also supports
 bucket management, cached search, local/bucket `info` and `cat`, HTTP(S) manifest
 draft creation, and standalone downloads from local manifests or registered bucket
-packages. Standalone download currently persists only hash-verified artifacts in
-the checked cache; missing-hash and explicitly skipped transfers are not retained.
+packages. Checked artifacts use digest-addressed storage. Missing-hash, nightly,
+and explicitly skipped downloads are retained separately by app/version/name and
+are never reused as cache hits. `cache show` lists them and `cache rm` removes them.
 Remote manifests and `APP@VERSION` historical manifest generation are not supported.
 The CLI also supports portable `install`, `list`, `prefix`, `status`, `uninstall`,
-package `update`,
-inactive-version `cleanup`, and download cache `show`/`rm`. Cache listings group
+package `update`, inactive-version `cleanup`, and download cache `show`/`rm`.
+Checked-cache listings group
 human-readable sizes by app and version,
 show unattributed files separately, and count shared blobs once in the total.
 Text `info` uses an aligned, borderless summary with installed version, update
@@ -151,12 +152,12 @@ availability, manifest modification time, commands, environment, dependencies
 and suggestions when known. `info -v` adds the manifest path, cached artifact
 size and architecture-specific download/extraction details. It is read-only and
 never probes remote servers. `info --json` retains its versioned report.
-Use `cleanup --all` for all installed apps and `cache rm --all` to clear digest
-blobs. Bare `cache` lists all cached downloads. `cleanup --cache`
-also removes stale cache references while
-preserving the active version and blobs shared with other apps. Global cleanup is
-not supported. Bare `update` refreshes managed buckets and lists available
-package updates without installing them. Use `update --all` to apply all updates.
+Use `cleanup --all` for all installed apps and `cache rm --all` to clear checked
+and unverified downloads. Bare `cache` lists all cached downloads. `cleanup --cache`
+also removes stale checked-cache references while preserving the active version and
+blobs shared with other apps. Global cleanup is not supported. Bare `update` refreshes
+managed buckets and lists available package updates without installing them. Use
+`update --all` to apply all updates.
 `status` checks installed apps against local manifests and fetches managed bucket
 refs to report upstream changes without checking out bucket updates or rebuilding
 search indexes. `status --local` skips remote bucket checks. Self-update and other

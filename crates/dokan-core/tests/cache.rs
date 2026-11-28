@@ -114,6 +114,62 @@ async fn published_entries_survive_download_and_cache_owners_and_return_rewound_
 }
 
 #[tokio::test]
+async fn unverified_downloads_are_retained_separately_and_removed_by_app() {
+    let root = tempfile::tempdir().unwrap();
+    let cache = open(root.path());
+    let (manifest, download, _download_root) =
+        download(b"abc".to_vec(), None, "1", VerificationPolicy::Check).await;
+    let plan = manifest.plan(Architecture::X64).unwrap();
+    let reference = dokan_core::CacheReference {
+        app: "test".to_owned(),
+        version: "1".to_owned(),
+        filename: "app.zip".to_owned(),
+    };
+    assert!(matches!(
+        download.verification(),
+        dokan_core::VerificationOutcome::Unverified {
+            reason: UnverifiedReason::MissingHash,
+            ..
+        }
+    ));
+    cache
+        .publish_unverified(reference, UnverifiedReason::MissingHash, &download)
+        .unwrap();
+    assert!(
+        matches!(
+            cache.lookup(&plan.downloads[0], CacheMode::Use).unwrap(),
+            CacheLookup::Bypassed(CacheBypassReason::Unverified(UnverifiedReason::MissingHash))
+        ),
+        "unverified cache files must never satisfy a download cache lookup"
+    );
+    drop(cache);
+
+    let entries = ArtifactCache::show_unverified(root.path(), &[]).unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].reason, UnverifiedReason::MissingHash);
+    assert_eq!(entries[0].bytes, 3);
+    let stored = root
+        .path()
+        .join("artifacts/unverified")
+        .join(&entries[0].key);
+    assert_eq!(fs::read(stored).unwrap(), b"abc");
+    assert_eq!(
+        ArtifactCache::remove_unverified_for_apps(root.path(), Some(&["other".to_owned()]))
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        ArtifactCache::remove_unverified_for_apps(root.path(), Some(&["test".to_owned()])).unwrap(),
+        1
+    );
+    assert!(
+        ArtifactCache::show_unverified(root.path(), &[])
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[tokio::test]
 async fn every_supported_algorithm_can_publish_and_reverify() {
     for hash in [
         "md5:900150983cd24fb0d6963f7d28e17f72",

@@ -159,11 +159,16 @@ pub(crate) fn download(
             Err(dokan_core::DownloadError::Cancelled) => (),
             Err(error) => failures.push((packages[package_index].label.clone(), error.to_string())),
             Ok(artifact) => {
+                let reference = CacheReference {
+                    app: plan.name.to_ascii_lowercase(),
+                    version: plan.version.to_owned(),
+                    filename: plan.downloads[artifact_index].source.filename().to_owned(),
+                };
                 if matches!(
                     artifact.verification(),
                     dokan_core::VerificationOutcome::Verified { .. }
                 ) {
-                    let publication = cache.publish(
+                    let publication = match cache.publish(
                         &plan.downloads[artifact_index],
                         &artifact,
                         if args.force {
@@ -171,29 +176,32 @@ pub(crate) fn download(
                         } else {
                             CacheMode::Use
                         },
-                    )?;
+                    ) {
+                        Ok(publication) => publication,
+                        Err(error) => {
+                            failures
+                                .push((packages[package_index].label.clone(), error.to_string()));
+                            continue;
+                        }
+                    };
                     if let Some(key) =
                         CacheKey::from_requirement(&plan.downloads[artifact_index].verification)
+                        && let Err(error) = cache.record_usage(&key, reference)
                     {
-                        cache.record_usage(
-                            &key,
-                            CacheReference {
-                                app: plan.name.to_ascii_lowercase(),
-                                version: plan.version.to_owned(),
-                                filename: plan.downloads[artifact_index]
-                                    .source
-                                    .filename()
-                                    .to_owned(),
-                            },
-                        )?;
+                        failures.push((packages[package_index].label.clone(), error.to_string()));
+                        continue;
                     }
                     tracing::debug!(?publication, "Download cached");
                 } else {
-                    tracing::warn!(
-                        package = plan.name,
-                        filename = artifact.filename(),
-                        "Unverified download was not retained in the checked cache"
-                    );
+                    let dokan_core::VerificationOutcome::Unverified { reason, .. } =
+                        artifact.verification()
+                    else {
+                        return Err(CliError::DownloadState);
+                    };
+                    if let Err(error) = cache.publish_unverified(reference, *reason, &artifact) {
+                        failures.push((packages[package_index].label.clone(), error.to_string()));
+                        continue;
+                    }
                 }
                 downloaded += 1;
             }
