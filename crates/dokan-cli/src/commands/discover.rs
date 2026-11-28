@@ -1,4 +1,5 @@
 use std::{
+    collections::HashSet,
     ffi::OsStr,
     fs,
     io::{self, IsTerminal, Write},
@@ -24,7 +25,7 @@ pub(crate) fn search(
     query: Option<String>,
     json: bool,
 ) -> Result<(), CliError> {
-    let cached = store(root)?.search_cached(query.as_deref(), CatalogLimits::default())?;
+    let cached = store(root.clone())?.search_cached(query.as_deref(), CatalogLimits::default())?;
     warnings(cached.notices)?;
     let report = cached.report;
     let incomplete = !report.errors.is_empty();
@@ -33,6 +34,26 @@ pub(crate) fn search(
 
     // Colors follow console's stdout detection, honoring NO_COLOR and CLICOLOR.
     let colors = io::stdout().is_terminal() && console::colors_enabled();
+    let installed = if json {
+        HashSet::new()
+    } else {
+        let root = crate::root::path(root)?;
+        if root.join("apps").is_dir() && root.join("state").is_dir() {
+            InstallStore::list_readonly(&root)?
+                .into_iter()
+                .filter_map(|package| {
+                    package.record.bucket.map(|bucket| {
+                        (
+                            bucket.to_ascii_lowercase(),
+                            package.record.name.to_ascii_lowercase(),
+                        )
+                    })
+                })
+                .collect()
+        } else {
+            HashSet::new()
+        }
+    };
 
     let output = (|| -> Result<(), CliError> {
         if json {
@@ -47,6 +68,7 @@ pub(crate) fn search(
             let name_style = Style::new().bold().force_styling(colors);
             let version_style = Style::new().green().force_styling(colors);
             let dim_style = Style::new().dim().force_styling(colors);
+            let installed_style = Style::new().green().force_styling(colors);
 
             for item in &report.matches {
                 let bins = if item.binaries.is_empty() {
@@ -54,13 +76,22 @@ pub(crate) fn search(
                 } else {
                     format!(" ({})", item.binaries.join(", "))
                 };
+                let installed_marker = if installed.contains(&(
+                    item.id.bucket().to_ascii_lowercase(),
+                    item.id.name().to_ascii_lowercase(),
+                )) {
+                    format!(" {}", installed_style.apply_to("(Installed)"))
+                } else {
+                    String::new()
+                };
 
                 writeln!(
                     out,
-                    "{} {}{}",
+                    "{} {}{}{}",
                     name_style.apply_to(&item.id),
                     version_style.apply_to(&item.version),
                     dim_style.apply_to(&bins),
+                    installed_marker,
                 )?;
 
                 if let Some(description) = &item.description {

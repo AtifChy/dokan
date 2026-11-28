@@ -118,6 +118,16 @@ async fn bucket_zip_install_run_aliases_conflict_and_uninstall_complete_the_nati
     assert!(success(cli(&root, &["shim".as_ref(), "list".as_ref()])).is_empty());
     let installed = cli(&root, &["install".as_ref(), "local/demo".as_ref()]);
     assert!(success(installed).contains("Installed demo opaque+release"));
+    let search = success(cli(&root, &["search".as_ref(), "^demo$".as_ref()]));
+    assert!(search.contains("local/demo opaque+release"), "{search}");
+    assert!(search.contains("(Installed)"), "{search}");
+    let search_json: serde_json::Value = serde_json::from_str(&success(cli(
+        &root,
+        &["search".as_ref(), "^demo$".as_ref(), "--json".as_ref()],
+    )))
+    .unwrap();
+    assert_eq!(search_json["matches"][0]["version"], "opaque+release");
+    assert!(search_json["matches"][0].get("installed").is_none());
     fs::remove_file(root.join("shims/demo.exe")).unwrap();
     assert_eq!(
         success(cli(&root, &["reset".as_ref(), "demo".as_ref()])),

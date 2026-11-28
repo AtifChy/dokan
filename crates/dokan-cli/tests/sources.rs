@@ -205,6 +205,10 @@ fn native_bucket_to_search_info_cat_refresh_and_remove_workflow() {
     assert_eq!(result["matches"][0]["id"]["bucket"], "main");
     assert_eq!(result["matches"][0]["id"]["name"], "ripgrep");
     assert_eq!(result["errors"], serde_json::json!([]));
+    let text = success(cli(&root, &["search", "^rg$"]));
+    assert!(text.contains("main/ripgrep 1"), "{text}");
+    assert!(text.contains("(rg.exe)"), "{text}");
+    assert!(!text.contains("(Installed)"), "{text}");
     let info: Value =
         serde_json::from_str(&success(cli(&root, &["info", "main/ripgrep", "--json"]))).unwrap();
     assert_eq!(info["source"]["bucket"], "main");
