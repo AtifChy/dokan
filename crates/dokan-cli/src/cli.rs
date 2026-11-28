@@ -87,13 +87,14 @@ pub(crate) enum Command {
     /// Read, set, or remove configuration values (pending).
     #[command(after_help = PENDING)]
     Config(ConfigArgs),
-    /// Create a package manifest from a URL (pending).
-    #[command(after_help = PENDING)]
+    /// Create a package manifest from a URL.
     Create { url: String },
     /// List dependencies in installation order.
     Depends(DependsArgs),
-    /// Download packages into the cache (pending).
-    #[command(after_help = PENDING)]
+    /// Download package artifacts into the cache without installing them.
+    #[command(
+        after_help = "Accepts local manifest paths or registered bucket packages. Use --force to fetch again and --skip-hash-check only when you understand the risk. Dokan does not automatically update itself, so --no-update-scoop is accepted for Scoop compatibility."
+    )]
     Download(DownloadArgs),
     /// Export installed packages and buckets in Scoopfile format.
     #[command(after_help = "Writes JSON to stdout. Configuration is not exported.")]
@@ -275,12 +276,16 @@ pub(crate) struct DependsArgs {
 pub(crate) struct DownloadArgs {
     #[arg(required = true, value_name = "APP")]
     pub apps: Vec<OsString>,
+    /// Fetch artifacts again instead of using checked cache entries.
     #[arg(short, long)]
     pub force: bool,
+    /// Skip hash verification. Unverified artifacts are not published to the checked cache.
     #[arg(short, long)]
     pub skip_hash_check: bool,
-    #[arg(short = 'n', long)]
+    /// Accepted for Scoop compatibility; Dokan does not automatically update itself.
+    #[arg(short = 'n', long, short_alias = 'u')]
     pub no_update_scoop: bool,
+    /// Select the manifest architecture.
     #[arg(short, long)]
     pub arch: Option<Architecture>,
 }

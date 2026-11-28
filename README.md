@@ -136,8 +136,13 @@ Script commands require the standalone launcher and explicitly supplied engines.
 
 `info .\app.json --json` reads a local manifest without executing scripts or
 downloading artifacts. Omit `--json` for readable output. The CLI also supports
-bucket management, cached search, local/bucket `info` and `cat`, and portable
-`install`, `list`, `prefix`, `status`, `uninstall`, package `update`,
+bucket management, cached search, local/bucket `info` and `cat`, HTTP(S) manifest
+draft creation, and standalone downloads from local manifests or registered bucket
+packages. Standalone download currently persists only hash-verified artifacts in
+the checked cache; missing-hash and explicitly skipped transfers are not retained.
+Remote manifests and `APP@VERSION` historical manifest generation are not supported.
+The CLI also supports portable `install`, `list`, `prefix`, `status`, `uninstall`,
+package `update`,
 inactive-version `cleanup`, and download cache `show`/`rm`. Cache listings group
 human-readable sizes by app and version,
 show unattributed files separately, and count shared blobs once in the total.

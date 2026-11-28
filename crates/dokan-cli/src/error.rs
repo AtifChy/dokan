@@ -21,6 +21,9 @@ pub(crate) enum CliError {
     Cache(#[from] dokan_core::CacheError),
 
     #[error(transparent)]
+    DownloadSetup(#[from] dokan_core::DownloadSetupError),
+
+    #[error(transparent)]
     Install(#[from] dokan_core::InstallError),
 
     #[error(transparent)]
@@ -43,6 +46,9 @@ pub(crate) enum CliError {
     #[error("{count} package operations failed")]
     Partial { count: usize },
 
+    #[error("{count} downloads failed")]
+    DownloadFailures { count: usize },
+
     #[error(transparent)]
     Io(#[from] io::Error),
 
@@ -57,6 +63,27 @@ pub(crate) enum CliError {
 
     #[error("remote manifest URLs are not supported.")]
     RemoteManifest,
+
+    #[error("invalid create URL: {0}")]
+    CreateUrl(String),
+
+    #[error("interactive input is required to create a manifest")]
+    CreateInteractive,
+
+    #[error("invalid app name '{0}'")]
+    CreateName(String),
+
+    #[error("manifest version must not be empty")]
+    CreateVersion,
+
+    #[error("invalid selection '{selection}'")]
+    CreateSelection { selection: String },
+
+    #[error("invalid manifest cookie header values")]
+    InvalidDownloadCookie,
+
+    #[error("internal download result did not match its request")]
+    DownloadState,
 
     #[error("package '{0}' does not declare a homepage")]
     HomepageMissing(String),

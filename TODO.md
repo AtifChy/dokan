@@ -390,9 +390,9 @@ Every unchecked runtime row needs implementation and command-level tests.
 | `cleanup` | Defined | Remove inactive generations; `--cache` retains active-version references |
 | `completions` | `powershell` or `nushell` | Print a static shell completion script |
 | `config` | Defined. read/set syntax needs repair | Pending |
-| `create` | Defined | Pending |
+| `create` | Defined | Interactive HTTP(S) manifest draft generation; rejects overwrite |
 | `depends` | Defined | Resolve registered/local manifest dependencies transitively in install order. Current dependency fields are architecture-independent |
-| `download` | Defined | Pending |
+| `download` | Defined | Local/bucket sources and checked-cache transfers; unverified retention, remote manifests, and `APP@VERSION` history pending |
 | `export` | Defined | Scoop-compatible JSON for registered buckets and installed apps, including held-package markers. `--config` is accepted but configuration is omitted |
 | `hold` | Defined | Persist an installed-package update hold. Global and self-update holds are unsupported |
 | `home` | Defined | Open the selected manifest's validated HTTP(S) homepage on Windows |

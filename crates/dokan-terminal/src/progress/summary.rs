@@ -11,6 +11,7 @@ pub enum BatchAction {
     Remove,
     UpdateBuckets,
     UpdatePackages,
+    Download,
 }
 
 impl BatchAction {
@@ -21,6 +22,7 @@ impl BatchAction {
             Self::Remove => ("Removed", "remove", "package"),
             Self::UpdateBuckets => ("Updated", "update", "bucket"),
             Self::UpdatePackages => ("Updated", "update", "package"),
+            Self::Download => ("Downloaded", "download", "artifact"),
         }
     }
 }

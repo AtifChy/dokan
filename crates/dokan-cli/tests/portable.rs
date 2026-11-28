@@ -109,6 +109,111 @@ async fn cli_installs_cookie_notes_and_shortcut_recipes_and_removes_owned_shortc
     server.abort();
 }
 
+/// Standalone download checks, caches and reuses artifacts without installing a package.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cli_download_uses_checked_cache_and_force_refetches_without_installing() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/tool.zip", listener.local_addr().unwrap());
+    let requests = Arc::new(AtomicUsize::new(0));
+    let seen = requests.clone();
+    let app = axum::Router::new().fallback(move |_request: axum::extract::Request| {
+        seen.fetch_add(1, Ordering::SeqCst);
+        async { b"download-only payload" }
+    });
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path().join("root");
+    let manifest = source(
+        fixture.path(),
+        "standalone",
+        json!({
+            "version":"1.0",
+            "url":url,
+            "hash":hex::encode(sha2::Sha256::digest(b"download-only payload")),
+            "depends":["missing-dependency"],
+            "pre_install":["throw 'must not run'"]
+        }),
+    );
+    let run = |force: bool| {
+        let mut args: Vec<&std::ffi::OsStr> =
+            vec!["--root".as_ref(), root.as_os_str(), "download".as_ref()];
+        if force {
+            args.push("--force".as_ref());
+        }
+        args.extend([manifest.as_os_str(), "-n".as_ref()]);
+        cli(&args)
+    };
+
+    let first = run(false);
+    assert!(
+        first.status.success(),
+        "{}",
+        String::from_utf8_lossy(&first.stderr)
+    );
+    assert_eq!(requests.load(Ordering::SeqCst), 1);
+    assert!(!root.join("apps/standalone").exists());
+    assert!(!root.join("state/install").exists());
+
+    let second = run(false);
+    assert!(
+        second.status.success(),
+        "{}",
+        String::from_utf8_lossy(&second.stderr)
+    );
+    assert_eq!(requests.load(Ordering::SeqCst), 1);
+
+    let forced = run(true);
+    assert!(
+        forced.status.success(),
+        "{}",
+        String::from_utf8_lossy(&forced.stderr)
+    );
+    assert_eq!(requests.load(Ordering::SeqCst), 2);
+    server.abort();
+}
+
+/// Missing hashes remain explicitly unverified and are fetched on every invocation.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cli_download_does_not_mislabel_unverified_artifacts_as_cached() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/tool.exe", listener.local_addr().unwrap());
+    let requests = Arc::new(AtomicUsize::new(0));
+    let seen = requests.clone();
+    let app = axum::Router::new().fallback(move |_request: axum::extract::Request| {
+        seen.fetch_add(1, Ordering::SeqCst);
+        async { b"unverified payload" }
+    });
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path().join("root");
+    let manifest = source(
+        fixture.path(),
+        "unverified",
+        json!({"version":"1", "url":url}),
+    );
+    let run = || {
+        cli(&[
+            "--root".as_ref(),
+            root.as_os_str(),
+            "download".as_ref(),
+            manifest.as_os_str(),
+            "-u".as_ref(),
+        ])
+    };
+
+    for _ in 0..2 {
+        let output = run();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(String::from_utf8_lossy(&output.stdout).contains("(0 cached)"));
+    }
+    assert_eq!(requests.load(Ordering::SeqCst), 2);
+    server.abort();
+}
+
 /// Read fixture table cells without depending on column padding or border lengths.
 fn table_rows(output: &str) -> Vec<Vec<&str>> {
     assert!(output.starts_with('+') && !output.contains('\x1b') && !output.contains('\t'));

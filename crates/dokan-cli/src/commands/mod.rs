@@ -1,7 +1,9 @@
 mod bucket;
 mod cache;
 mod cleanup;
+mod create;
 mod discover;
+mod download;
 mod install;
 mod integrations;
 #[cfg(windows)]
@@ -18,8 +20,10 @@ use std::io::{self, Write};
 pub(crate) use bucket::bucket;
 pub(crate) use cache::cache;
 pub(crate) use cleanup::cleanup;
+pub(crate) use create::create;
 pub(crate) use discover::{cat, depends, home, info, search};
 use dokan_core::{BucketStore, CatalogLimits};
+pub(crate) use download::download;
 pub(crate) use install::{hold, install, list, prefix, uninstall};
 pub(crate) use reset::reset;
 pub(crate) use scoopfile::{export, import};

@@ -25,6 +25,7 @@ fn main() -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) if error.is_broken_pipe() => ExitCode::SUCCESS,
         Err(CliError::Partial { .. }) => ExitCode::FAILURE,
+        Err(CliError::DownloadFailures { .. }) => ExitCode::FAILURE,
         Err(error) => {
             eprintln!("error: {error}");
             ExitCode::FAILURE
@@ -48,6 +49,7 @@ fn run(cli: Cli) -> Result<(), CliError> {
         Some(Command::Bucket(args)) => commands::bucket(cli.root, args, progress),
         Some(Command::Cache(args)) => commands::cache(cli.root, args),
         Some(Command::Cleanup(args)) => commands::cleanup(cli.root, args),
+        Some(Command::Create { url }) => commands::create(&url),
         Some(Command::Search { query, json }) => commands::search(cli.root, query, json),
         Some(Command::Shim(args)) => commands::shim(cli.root, args),
         Some(Command::Status(args)) => commands::status(cli.root, args, &progress),
@@ -56,6 +58,7 @@ fn run(cli: Cli) -> Result<(), CliError> {
         Some(Command::Info(args)) => commands::info(cli.root, args),
         Some(Command::Cat(args)) => commands::cat(cli.root, args),
         Some(Command::Depends(args)) => commands::depends(cli.root, args),
+        Some(Command::Download(args)) => commands::download(cli.root, args, &progress),
         Some(Command::Home(args)) => commands::home(cli.root, args),
         Some(Command::Export(args)) => commands::export(cli.root, args),
         Some(Command::Import { scoopfile }) => {
