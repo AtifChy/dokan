@@ -163,6 +163,49 @@ fn cancelled_rows_are_distinct_and_sessions_skip_the_footer() {
     assert!(!text.contains("Updated"), "{text}");
 }
 
+/// Cancellation retains each interrupted fetch once and settles cache-only rows once.
+#[test]
+fn cancelled_fetch_rows_are_not_duplicated_by_package_settlement() {
+    let (progress, term) = progress();
+    let session = progress.session();
+    let packages = progress.package_observer().unwrap();
+    packages(InstallPackageEvent::Fetched {
+        name: "ant",
+        version: "1.5.19",
+        cached: 0,
+        downloads: 1,
+    });
+    packages(InstallPackageEvent::Fetched {
+        name: "bat-new",
+        version: "0.27.0",
+        cached: 0,
+        downloads: 1,
+    });
+    packages(InstallPackageEvent::Fetched {
+        name: "cached",
+        version: "1.0",
+        cached: 1,
+        downloads: 0,
+    });
+    let observe = progress.observer().unwrap();
+    let mut event = DownloadEvent {
+        index: 0,
+        filename: "ant.zip",
+        package: Some("ant"),
+        state: DownloadState::Started,
+    };
+    observe(event);
+    progress.show_pending_fetches();
+    progress.heading("Cancelling update");
+    observe(send(&mut event, DownloadState::Cancelled));
+    session.finish_cancelled();
+
+    let text = term.contents();
+    assert_eq!(text.matches("✘ ant").count(), 1, "{text}");
+    assert_eq!(text.matches("✘ bat-new").count(), 1, "{text}");
+    assert_eq!(text.matches("✔ cached").count(), 1, "{text}");
+}
+
 /// Errors remain in history when multiple bucket workers fail in sequence.
 #[test]
 fn multiple_live_failures_survive_later_phases() {
@@ -1464,6 +1507,51 @@ fn package_batch_detail_column_stays_aligned() {
         expected,
         "{installing:?}"
     );
+}
+
+/// Update version transitions remain in the detail column shared with bucket rows.
+#[test]
+fn update_transition_keeps_the_shared_detail_column() {
+    let (progress, term) = progress();
+    let session = progress.session();
+    let packages = progress.package_observer().unwrap();
+    packages(InstallPackageEvent::Fetched {
+        name: "tiny",
+        version: "2.0",
+        cached: 1,
+        downloads: 0,
+    });
+    progress.phase_observer().unwrap()(InstallPhase::Installing);
+    packages(InstallPackageEvent::Updating {
+        name: "tiny",
+        previous: "1.0.0",
+        version: "2.0",
+    });
+    let line = rows(&progress).live[&live::LiveId::Named("tiny".to_owned())]
+        .bar
+        .message();
+    assert!(line.contains("updating 1.0.0 -> 2.0"), "{line:?}");
+    let max_label = rows(&progress).max_label;
+    let bucket = progress.layout(max_label).batch_line(
+        Palette { colors: false },
+        "main",
+        "",
+        max_label,
+        None,
+        "bucket detail",
+    );
+    let expected = bucket.find("bucket detail").unwrap();
+    assert!(
+        line.find("updating").is_some_and(|column| {
+            console::measure_text_width(&line[..column])
+                == console::measure_text_width(&bucket[..expected])
+        }),
+        "{line:?}"
+    );
+    packages(InstallPackageEvent::Installed { name: "tiny" });
+    let completed = term.contents();
+    assert!(completed.contains("1.0.0 -> 2.0"), "{completed}");
+    drop(session);
 }
 
 fn rows(progress: &Progress) -> std::sync::MutexGuard<'_, Rows> {

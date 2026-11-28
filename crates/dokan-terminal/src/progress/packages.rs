@@ -65,7 +65,7 @@ impl FetchRow {
 impl Progress {
     /// Materialize ordered waiting rows once, after every package label is known.
     /// Waiting and cache-only rows have no ticker threads or animated spinner.
-    fn prepare_fetch(&self, rows: &mut Rows) {
+    pub(super) fn prepare_fetch(&self, rows: &mut Rows) {
         if rows.fetch_ready {
             return;
         }
@@ -277,10 +277,14 @@ impl Progress {
                     &mut rows,
                     super::live::LiveId::Named(key.clone()),
                     &key,
-                    &format!("{} -> {}", sanitize(previous), sanitize(version)),
-                    "updating",
+                    version,
+                    &format!("updating {} -> {}", sanitize(previous), sanitize(version)),
                     live::LiveFormat::PackageBatch,
                 );
+                if let Some(row) = rows.live.get_mut(&super::live::LiveId::Named(key.clone())) {
+                    row.completion_detail =
+                        Some(format!("{} -> {}", sanitize(previous), sanitize(version)));
+                }
                 rows.active_package = Some(key);
             }
             InstallPackageEvent::Unchanged { manifest, .. } => {
@@ -569,7 +573,7 @@ impl Progress {
                 &row.label,
                 &row.version,
                 rows.max_label,
-                None,
+                row.completion_detail.as_deref(),
                 Some(row.bar.elapsed()),
             ),
         };

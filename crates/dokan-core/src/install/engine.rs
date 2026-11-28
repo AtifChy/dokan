@@ -749,7 +749,12 @@ impl PortableInstaller {
                     }
                 }
             }
-            prune(&graph, &mut initial, &mut pending);
+            prune(
+                &graph,
+                &mut initial,
+                &mut pending,
+                worker_cancel.is_cancelled(),
+            );
             let mut cache = None;
             if options.cache != CacheMode::Bypass && pending.iter().any(Option::is_some) {
                 match ArtifactCache::open(
@@ -895,7 +900,7 @@ impl PortableInstaller {
             .await?;
         drop(requests);
         drop(plans);
-        if has_work {
+        if has_work && !cancel.is_cancelled() {
             self.notify_phase(crate::InstallPhase::Installing);
         }
 
@@ -968,7 +973,7 @@ impl PortableInstaller {
                     }
                 }
             }
-            prune(&graph, &mut initial, &mut pending);
+            prune(&graph, &mut initial, &mut pending, cancel.is_cancelled());
             let mut outcomes: Vec<PackageInstallResult> = Vec::new();
             let mut failed: Vec<bool> = initial
                 .iter()
@@ -995,7 +1000,9 @@ impl PortableInstaller {
                         observer(event);
                     }
                 };
-                if let Some(name) = &name
+                let cancelled_before_start = cancel.is_cancelled();
+                if !cancelled_before_start
+                    && let Some(name) = &name
                     && !is_reused
                 {
                     if let Some(previous) = graph
@@ -1021,6 +1028,9 @@ impl PortableInstaller {
                     let mut item = item;
                     if let Some(error) = item.as_mut().and_then(|p| p.failure.take()) {
                         return Err(error);
+                    }
+                    if cancel.is_cancelled() {
+                        return Err(InstallError::Cancelled);
                     }
                     let mut dependencies = Vec::new();
                     if let Some(graph) = &graph {
@@ -1185,37 +1195,41 @@ impl PortableInstaller {
                     installed.notices.append(&mut item.notices);
                     Ok(installed)
                 })();
-                if is_reused && let Ok(package) = &result {
-                    let event = if graph.as_ref().is_some_and(|g| g.update.is_some()) {
-                        crate::InstallPackageEvent::Unchanged {
-                            name: &package.record.name,
-                            version: &package.record.version,
-                            manifest: &path,
-                        }
+                let interrupted_before_start =
+                    cancelled_before_start && matches!(&result, Err(error) if error.is_cancelled());
+                if !interrupted_before_start {
+                    if is_reused && let Ok(package) = &result {
+                        let event = if graph.as_ref().is_some_and(|g| g.update.is_some()) {
+                            crate::InstallPackageEvent::Unchanged {
+                                name: &package.record.name,
+                                version: &package.record.version,
+                                manifest: &path,
+                            }
+                        } else {
+                            crate::InstallPackageEvent::Reused {
+                                name: &package.record.name,
+                                version: &package.record.version,
+                                manifest: &path,
+                            }
+                        };
+                        notify(event);
                     } else {
-                        crate::InstallPackageEvent::Reused {
-                            name: &package.record.name,
-                            version: &package.record.version,
+                        notify(crate::InstallPackageEvent::Report {
                             manifest: &path,
+                            result: &result,
+                        });
+                    }
+                    if let Some(name) = &name {
+                        match &result {
+                            Ok(_) if !is_reused => {
+                                notify(crate::InstallPackageEvent::Installed { name })
+                            }
+                            Ok(_) => (),
+                            Err(error) => notify(crate::InstallPackageEvent::Failed {
+                                name,
+                                reason: error.progress_reason(),
+                            }),
                         }
-                    };
-                    notify(event);
-                } else {
-                    notify(crate::InstallPackageEvent::Report {
-                        manifest: &path,
-                        result: &result,
-                    });
-                }
-                if let Some(name) = &name {
-                    match &result {
-                        Ok(_) if !is_reused => {
-                            notify(crate::InstallPackageEvent::Installed { name })
-                        }
-                        Ok(_) => (),
-                        Err(error) => notify(crate::InstallPackageEvent::Failed {
-                            name,
-                            reason: error.progress_reason(),
-                        }),
                     }
                 }
                 failed[index] = result.is_err();
@@ -1257,6 +1271,7 @@ fn prune(
     graph: &Option<super::graph::ExecutionGraph>,
     initial: &mut [(PathBuf, Option<InstallError>)],
     pending: &mut [Option<Pending>],
+    cancelled: bool,
 ) {
     let Some(graph) = graph else {
         return;
@@ -1265,7 +1280,13 @@ fn prune(
         .iter()
         .zip(pending.iter())
         .map(|((_, error), item)| {
-            error.is_some() || item.as_ref().is_some_and(|p| p.failure.is_some())
+            error
+                .as_ref()
+                .is_some_and(|error| !(cancelled && error.is_cancelled()))
+                || item
+                    .as_ref()
+                    .and_then(|item| item.failure.as_ref())
+                    .is_some_and(|error| !(cancelled && error.is_cancelled()))
         })
         .collect();
     for _ in 0..failed.len() {

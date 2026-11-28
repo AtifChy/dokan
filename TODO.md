@@ -452,6 +452,7 @@ implemented, while release-discovery execution is not an installation prerequisi
 - [x] Apply CLI discovery/portable workflows and implement future CLI additions directly with tests and focused commits.
 - [x] Apply dependency-aware installation to the active CLI with unique dependency rows, reuse reporting, accurate new-install counts and per-request failure status.
 - [x] Test chains/diamonds, source conflicts, cycles, limits, retained dependency reuse, cancellation, offline caches, child PATH/environment, hook mutation rejection, removal protection and generation/crash recovery.
+- [x] Keep update cancellation distinct from dependency failures, render interrupted fetches once, and preserve the shared bucket/package detail column.
 - [ ] Extend parser tests with the pinned upstream contract and representative real recipes.
 - [ ] Add fuzz/property tests at manifest, path, archive, and state boundaries where useful.
 - [ ] Test Windows activation, locked files, permissions, links, and antivirus-related failures.

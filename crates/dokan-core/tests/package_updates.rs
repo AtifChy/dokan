@@ -5,8 +5,9 @@ use std::{
 };
 
 use dokan_core::{
-    Architecture, CancellationToken, InstallOptions, InstallRequest, InstallStore, LocalRepository,
-    PortableInstaller, ProxyPolicy, UpdateOptions, UpdatePackageOutcome, UpdateRequest,
+    Architecture, CancellationToken, InstallOptions, InstallPackageEvent, InstallPhase,
+    InstallRequest, InstallStore, LocalRepository, PortableInstaller, ProxyPolicy, UpdateOptions,
+    UpdatePackageOutcome, UpdateRequest,
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -874,6 +875,78 @@ async fn cancellation_keeps_completed_dependency_updates_and_cached_inputs() {
     assert_eq!(report.updated_count(), 1, "{report:?}");
     assert_eq!(report.unchanged_count(), 1);
     assert_eq!(f.requests.lock().unwrap().len(), count);
+}
+
+#[tokio::test]
+async fn cancellation_during_fetch_does_not_report_unchanged_dependencies_as_blocked() {
+    let f = Fixture::new().await;
+    f.write("main", "lua", Value::Null);
+    f.write("main", "luarocks", json!("lua"));
+    install(&f, &["luarocks"]).await;
+    f.edit("main", "luarocks", "version", json!("2"));
+
+    let token = CancellationToken::new();
+    let signal = token.clone();
+    let phases = Arc::new(Mutex::new(Vec::new()));
+    let observed_phases = phases.clone();
+    let package_events = Arc::new(Mutex::new(Vec::new()));
+    let observed_events = package_events.clone();
+    let mut options = InstallOptions::new(Architecture::X64);
+    options.downloads.proxy = ProxyPolicy::Disabled;
+    let mut installer = PortableInstaller::new(options).unwrap();
+    installer.set_phase_observer(Some(Arc::new(move |phase| {
+        observed_phases.lock().unwrap().push(phase);
+    })));
+    installer.set_package_observer(Some(Arc::new(move |event| {
+        let label = match event {
+            InstallPackageEvent::Fetched {
+                name: "luarocks", ..
+            } => {
+                signal.cancel();
+                "fetched"
+            }
+            InstallPackageEvent::Fetched { .. } => "fetched-other",
+            InstallPackageEvent::Updating { .. } => "updating",
+            InstallPackageEvent::Installing { .. } => "installing",
+            InstallPackageEvent::Report { .. } => "report",
+            InstallPackageEvent::Failed { .. } => "failed",
+            _ => "other",
+        };
+        observed_events.lock().unwrap().push(label);
+    })));
+
+    let report = installer
+        .update_requests(
+            &f.root,
+            f.repository(&["main"]),
+            vec![UpdateRequest::Package("luarocks".parse().unwrap())],
+            UpdateOptions::default(),
+            &token,
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(report.failed_requests(), 1, "{report:?}");
+    assert_eq!(
+        *package_events.lock().unwrap(),
+        ["fetched"],
+        "{:?}",
+        *package_events.lock().unwrap()
+    );
+    assert!(
+        report
+            .packages
+            .iter()
+            .all(|package| !matches!(package.outcome, UpdatePackageOutcome::Blocked(_))),
+        "{report:?}"
+    );
+    assert!(
+        !phases.lock().unwrap().contains(&InstallPhase::Installing),
+        "{:?}",
+        *phases.lock().unwrap()
+    );
+    assert_eq!(f.root.find("lua").unwrap().unwrap().record.version, "1.0");
+    f.server.abort();
 }
 
 #[tokio::test]

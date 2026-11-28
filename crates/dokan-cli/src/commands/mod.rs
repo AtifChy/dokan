@@ -91,6 +91,7 @@ pub(super) fn cancellation_notice(
     heading: &str,
 ) -> io::Result<()> {
     if progress.enabled() {
+        progress.show_pending_fetches();
         progress.live_mark_batches_cancelling();
         progress.heading(heading);
         Ok(())

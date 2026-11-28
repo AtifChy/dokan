@@ -22,6 +22,7 @@ pub(super) struct LiveRow {
     pub(super) bar: ProgressBar,
     pub(super) label: String,
     pub(super) version: String,
+    pub(super) completion_detail: Option<String>,
     format: LiveFormat,
 }
 
@@ -100,6 +101,7 @@ impl Progress {
             bar: self.new_bar(),
             label,
             version: sanitize(version),
+            completion_detail: None,
             format,
         });
         self.draw_live(row, max_label, status, None);
@@ -268,12 +270,12 @@ impl Progress {
         format: LiveFormat,
     ) -> String {
         let elapsed = row.as_ref().map(|row| row.bar.elapsed());
-        let (label, version) = match row {
+        let (label, version, completion_detail) = match row {
             Some(row) => {
                 self.remove_live_bar(&row.bar);
-                (row.label, row.version)
+                (row.label, row.version, row.completion_detail)
             }
-            None => (sanitize(label), String::new()),
+            None => (sanitize(label), String::new(), None),
         };
         let palette = self.inner.palette;
         let max_label = match format {
@@ -290,9 +292,15 @@ impl Progress {
             }
         } else {
             match result {
-                Ok(()) => {
-                    batch_success_line(palette, layout, &label, &version, max_label, None, elapsed)
-                }
+                Ok(()) => batch_success_line(
+                    palette,
+                    layout,
+                    &label,
+                    &version,
+                    max_label,
+                    completion_detail.as_deref(),
+                    elapsed,
+                ),
                 Err(_) => batch_failure_line(palette, layout, &label, &version, max_label, None),
             }
         };

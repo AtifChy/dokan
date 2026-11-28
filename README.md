@@ -470,6 +470,10 @@ lists or print automatic retry commands.
 Ctrl+C is acknowledged immediately as `:: Cancelling update…` before active work
 has to finish. In redirected output it prints `error: operation cancelled`.
 No index work, update discovery or package resolution starts after cancellation.
+Cancellation during package work does not turn interrupted dependency checks into
+`blocked` failures, and the installing phase is not shown when cancellation prevents
+it from starting. Interrupted fetch rows are retained once, while unstarted cache-only
+rows remain visible as cached work.
 Completed bucket results and genuine errors remain visible; started buckets that
 stop change to `cancelling` immediately, then are marked `− name cancelled`,
 while targets that never started get no row.
@@ -490,6 +494,8 @@ when no short reason is available. Cache-only rows commit with a cached label
 at the installing boundary. Failed commands show an action-specific failure
 summary, with counts when available. Bucket refresh instead removes each live row
 and prints its result and any failure detail directly above the remaining live rows.
+Update rows show the old-to-new version in their status detail, preserving the
+shared detail column used by bucket and package rows.
 
 Progress uses stderr and works with `RUST_LOG` unset or off. Redirecting either
 stdout or stderr selects the existing plain reporting path, including helper

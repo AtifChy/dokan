@@ -808,6 +808,58 @@ impl Progress {
         }
     }
 
+    /// Materialize announced package rows before acknowledging fetch cancellation.
+    pub fn show_pending_fetches(&self) {
+        let mut rows = self
+            .inner
+            .rows
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        self.prepare_fetch(&mut rows);
+    }
+
+    /// Commit every remaining fetch row once after cancellation callbacks finish.
+    fn settle_cancelled_fetches(&self) {
+        let mut rows = self
+            .inner
+            .rows
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        self.prepare_fetch(&mut rows);
+        let palette = self.inner.palette;
+        let max_label = rows.max_label;
+        let mut committed = Vec::new();
+        for row in rows.fetch.values_mut().filter(|row| !row.committed) {
+            let line = if row.downloads == 0 && row.cached > 0 {
+                batch_success_line(
+                    palette,
+                    self.layout(max_label),
+                    &row.label,
+                    &row.version,
+                    max_label,
+                    (row.cached > 0).then_some("cached"),
+                    None,
+                )
+            } else {
+                batch_failure_line(
+                    palette,
+                    self.layout(max_label),
+                    &row.label,
+                    &row.version,
+                    max_label,
+                    Some("cancelled"),
+                )
+            };
+            row.bar.disable_steady_tick();
+            row.bar.set_style(self.inner.committed_style.clone());
+            row.bar.finish_with_message(line);
+            committed.push(std::mem::replace(&mut row.bar, ProgressBar::hidden()));
+            row.committed = true;
+        }
+        rows.finished.extend(committed);
+        self.preserve_finished(&mut rows);
+    }
+
     /// Commit completed rows before the next heading enters terminal history.
     fn write_heading(&self, heading: &str) {
         {
@@ -907,6 +959,7 @@ pub struct Session {
 impl Session {
     /// Clear transient rows without adding a misleading completion summary.
     pub fn finish_cancelled(self) {
+        self.progress.settle_cancelled_fetches();
         self.progress.clear();
     }
 
