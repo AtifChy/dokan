@@ -563,10 +563,71 @@ async fn session_matches_pinned_scoop_context_scope_helpers_and_all_hook_phases(
 }
 
 #[tokio::test]
+async fn scoop_add_and_remove_path_helpers_update_the_effective_integration() {
+    for engine in engines() {
+        let root = TempDir::new().unwrap();
+        let path = root.path().join("persist").join("fixture").join("bin");
+        fs::create_dir_all(&path).unwrap();
+        let source = json!({
+            "version": "1",
+            "pre_install": "Add-Path -Path (Join-Path $persist_dir 'bin') -Force -Quiet",
+            "uninstaller": {
+                "script": [
+                    "Remove-Path -Path (Join-Path $persist_dir 'bin') -Quiet",
+                    "$manifest | Add-Member -NotePropertyName path_after_remove -NotePropertyValue $env:PATH -Force"
+                ]
+            }
+        });
+        let manifest =
+            LoadedManifest::from_slice("fixture", &serde_json::to_vec(&source).unwrap()).unwrap();
+        let mut settings = options(&engine, root.path());
+        settings
+            .environment
+            .retain(|(name, _)| !name.eq_ignore_ascii_case("PATH"));
+        settings
+            .environment
+            .push(("PATH".into(), "C:\\DokanTestSeed".into()));
+        let mut session = PowerShellSession::start(
+            settings,
+            context(root.path(), Architecture::X64, false),
+            &manifest,
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+
+        let installed = session
+            .run(HookPhase::PreInstall, phase(root.path()))
+            .await
+            .unwrap();
+        assert_eq!(
+            installed.manifest.document()["env_add_path"],
+            json!([path.to_string_lossy()])
+        );
+
+        let removed = session
+            .run(HookPhase::Uninstaller, phase(root.path()))
+            .await
+            .unwrap();
+        assert_eq!(
+            removed.manifest.document()["env_add_path"],
+            installed.manifest.document()["env_add_path"]
+        );
+        let path_after_remove = removed.manifest.document()["path_after_remove"]
+            .as_str()
+            .unwrap();
+        assert!(path_after_remove.contains("C:\\DokanTestSeed"));
+        assert!(!path_after_remove.contains(&path.to_string_lossy().to_string()));
+        session.shutdown().await.unwrap();
+    }
+}
+
+#[tokio::test]
 async fn recipe_failure_and_early_exit_poison_the_session() {
     for engine in engines() {
         for hook in [
             "throw 'synthetic failure'",
+            "Add-Path -Path $persist_dir -Global",
             "abort 'synthetic abort' 23",
             "exit 0",
             "$manifest.version = 42",

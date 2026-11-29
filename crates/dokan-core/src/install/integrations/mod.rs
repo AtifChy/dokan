@@ -94,6 +94,44 @@ fn path_directory(payload: &Path, relative: &Path) -> Result<(), StateError> {
     Ok(())
 }
 
+/// Accept recipe-relative payload paths and explicit absolute paths used by Scoop helpers.
+fn environment_path(entry: &str, current: &Path, payload: &Path) -> Result<PathBuf, StateError> {
+    if entry.is_empty()
+        || entry.len() > 2048
+        || entry.contains([';', '\0'])
+        || entry.chars().any(char::is_control)
+    {
+        return Err(owned::invalid(
+            Path::new(entry),
+            "invalid environment path entry",
+        ));
+    }
+    let path = PathBuf::from(entry);
+    if path.is_absolute() {
+        if path
+            .components()
+            .any(|component| matches!(component, Component::ParentDir | Component::CurDir))
+        {
+            return Err(owned::invalid(
+                &path,
+                "environment path must not contain traversal components",
+            ));
+        }
+        let mut ancestor = path.as_path();
+        while owned::metadata(ancestor)?.is_none() {
+            ancestor = ancestor
+                .parent()
+                .ok_or_else(|| owned::invalid(&path, "environment path has no existing parent"))?;
+        }
+        owned::directory(ancestor)?;
+        Ok(path)
+    } else {
+        let relative = relative(entry)?;
+        path_directory(payload, &relative)?;
+        Ok(current.join(relative))
+    }
+}
+
 /// Validate existing ancestors of an explicit destination without following reparse points.
 fn destination(path: &Path) -> Result<(), StateError> {
     if !path.is_absolute()
@@ -325,7 +363,29 @@ pub(super) fn preflight(
             ));
         }
         for path in paths.as_slice() {
-            relative(path)?;
+            if path.is_empty()
+                || path.len() > 2048
+                || path.contains([';', '\0'])
+                || path.chars().any(char::is_control)
+            {
+                return Err(owned::invalid(
+                    Path::new(path),
+                    "invalid environment path entry",
+                ));
+            }
+            if Path::new(path).is_absolute() {
+                if Path::new(path)
+                    .components()
+                    .any(|component| matches!(component, Component::ParentDir | Component::CurDir))
+                {
+                    return Err(owned::invalid(
+                        Path::new(path),
+                        "environment path must not contain traversal components",
+                    ));
+                }
+            } else {
+                relative(path)?;
+            }
         }
     }
     Ok(())
@@ -348,13 +408,8 @@ pub(super) fn prepare(
     {
         let mut values = Vec::new();
         for entry in entries.as_slice() {
-            let relative = relative(entry)?;
-            path_directory(&base.join(super::state::PAYLOAD_DIR), &relative)?;
-            values.push(
-                dunce::simplified(&current.join(relative))
-                    .to_string_lossy()
-                    .into_owned(),
-            );
+            let path = environment_path(entry, current, &base.join(super::state::PAYLOAD_DIR))?;
+            values.push(dunce::simplified(&path).to_string_lossy().into_owned());
         }
         paths.insert("PATH".to_owned(), values);
     }
@@ -618,4 +673,26 @@ pub(super) fn valid(record: &InstalledRecord) -> bool {
                     )
             })
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn environment_paths_support_existing_absolute_helper_entries() {
+        let directory = tempfile::tempdir().unwrap();
+        let payload = directory.path().join("payload");
+        let current = directory.path().join("current");
+        let absolute = directory.path().join("persist").join("bun").join("bin");
+        fs::create_dir_all(&payload).unwrap();
+        fs::create_dir_all(&absolute).unwrap();
+
+        assert_eq!(
+            environment_path(absolute.to_str().unwrap(), &current, &payload).unwrap(),
+            absolute
+        );
+        let traversal = directory.path().join("persist/../outside");
+        assert!(environment_path(traversal.to_str().unwrap(), &current, &payload).is_err());
+    }
 }

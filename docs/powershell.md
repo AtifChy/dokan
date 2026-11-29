@@ -80,7 +80,11 @@ the pinned reference.
 
 Supported helpers include hook/installer invocation, substitutions, external
 command execution, messages, and path queries such as `appdir`, `versiondir`,
-and `persistdir`. The exact tested subset is in
+and `persistdir`. The `Add-Path` helper supports user `PATH` entries and records
+them in the effective recipe for native journaled publication and uninstall;
+`Remove-Path` removes those entries from the current hook process while native
+uninstall removes the owned user entry. Global and non-`PATH` helper targets are
+rejected until Dokan supports global environment ownership. The exact tested subset is in
 [`compat.ps1`](../crates/dokan-core/src/powershell/compat.ps1) and the pinned
 fixture documentation.
 

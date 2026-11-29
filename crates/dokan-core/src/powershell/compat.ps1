@@ -129,6 +129,88 @@ function get_config($name, $default) {
     return $scoopConfig.$name
 }
 
+# Record Scoop Add-Path changes in the effective recipe so Rust can journal ownership.
+function Add-Path {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true, Position = 0)]
+        [string[]] $Path,
+        [string] $TargetEnvVar = 'PATH',
+        [switch] $Global,
+        [switch] $Force,
+        [switch] $Quiet
+    )
+    if ($Global) { throw 'Global Add-Path is not supported' }
+    if (-not $TargetEnvVar.Equals('PATH', [StringComparison]::OrdinalIgnoreCase)) {
+        throw "Add-Path target '$TargetEnvVar' is not supported"
+    }
+    $DokanInvalidPaths = @($Path | Where-Object {
+        [string]::IsNullOrWhiteSpace($_) -or $_.Contains(';')
+    })
+    if ($Path.Count -eq 0 -or $DokanInvalidPaths.Count -gt 0) {
+        throw 'Add-Path requires valid path entries'
+    }
+
+    $DokanPathOwner = $manifest
+    if ($manifest.architecture -and $manifest.architecture.$architecture -and
+        $null -ne $manifest.architecture.$architecture.env_add_path) {
+        $DokanPathOwner = $manifest.architecture.$architecture
+    }
+    $DokanExistingPaths = @()
+    if ($null -ne $DokanPathOwner.env_add_path) { $DokanExistingPaths = @($DokanPathOwner.env_add_path) }
+    foreach ($DokanEntry in $Path) {
+        if (-not ($DokanExistingPaths | Where-Object { $_.Equals($DokanEntry, [StringComparison]::OrdinalIgnoreCase) })) {
+            $DokanExistingPaths += $DokanEntry
+        }
+        $DokanExpandedPath = [Environment]::ExpandEnvironmentVariables($DokanEntry)
+        $DokanSessionPaths = @($env:PATH -split ';' | Where-Object { $_ })
+        $DokanSessionPaths = @($DokanSessionPaths | Where-Object {
+            -not $_.Equals($DokanExpandedPath, [StringComparison]::OrdinalIgnoreCase)
+        })
+        $env:PATH = (@($DokanExpandedPath) + $DokanSessionPaths) -join ';'
+        if (-not $Quiet) { Write-Host "Adding $DokanEntry to your path." }
+    }
+    $DokanPathOwner | Add-Member -NotePropertyName env_add_path -NotePropertyValue $DokanExistingPaths -Force
+}
+
+# The installed record owns these entries and removes them during native uninstall.
+function Remove-Path {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true, Position = 0)]
+        [string[]] $Path,
+        [string] $TargetEnvVar = 'PATH',
+        [switch] $Global,
+        [switch] $Quiet,
+        [switch] $PassThru
+    )
+    if ($Global) { throw 'Global Remove-Path is not supported' }
+    if (-not $TargetEnvVar.Equals('PATH', [StringComparison]::OrdinalIgnoreCase)) {
+        throw "Remove-Path target '$TargetEnvVar' is not supported"
+    }
+    $DokanOwnedPaths = @()
+    foreach ($DokanOwner in @($manifest, $manifest.architecture.$architecture)) {
+        if ($null -ne $DokanOwner -and $null -ne $DokanOwner.env_add_path) {
+            $DokanOwnedPaths += @($DokanOwner.env_add_path)
+        }
+    }
+    foreach ($DokanEntry in $Path) {
+        if (-not ($DokanOwnedPaths | Where-Object { $_.Equals($DokanEntry, [StringComparison]::OrdinalIgnoreCase) })) {
+            throw "Remove-Path entry '$DokanEntry' is not owned by this package"
+        }
+        $DokanExpandedPath = [Environment]::ExpandEnvironmentVariables($DokanEntry)
+        $DokanBefore = @($env:PATH -split ';' | Where-Object { $_ })
+        $DokanMatched = @($DokanBefore | Where-Object {
+            $_.Equals($DokanExpandedPath, [StringComparison]::OrdinalIgnoreCase)
+        })
+        $env:PATH = (@($DokanBefore | Where-Object {
+            -not $_.Equals($DokanExpandedPath, [StringComparison]::OrdinalIgnoreCase)
+        })) -join ';'
+        if (-not $Quiet -and $DokanMatched.Count -gt 0) { Write-Host "Removing $DokanEntry from your path." }
+        if ($PassThru -and $DokanMatched.Count -gt 0) { return $DokanMatched }
+    }
+}
+
 # Preserve the pinned native argument rules while delegating process ownership to Rust.
 function Invoke-ExternalCommand {
     [CmdletBinding()]
