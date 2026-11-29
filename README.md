@@ -21,7 +21,7 @@ To pin a version while using the installer from `main`, invoke the downloaded
 script block with `-Version`:
 
 ```powershell
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/AtifChy/dokan/main/install.ps1))) -Version 0.0.6
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/AtifChy/dokan/main/install.ps1))) -Version 0.0.9
 ```
 
 The installer downloads the archive, verifies `SHA256SUMS`, and places both
