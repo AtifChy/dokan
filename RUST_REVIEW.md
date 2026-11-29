@@ -1,9 +1,14 @@
-# Rust skills review
+# Rust skills review snapshot
 
-Reviewed the active checkout on 2026-10-25 against `rust-best-practices`,
+This is a point-in-time review of the checkout on 2026-10-25 against `rust-best-practices`,
 `rust-patterns`, `rust-async-patterns` and `rust-testing`. Repository requirements
 take precedence over illustrative skill examples. This covers the three crates and
 their ownership/error/async boundaries, without a coverage or speed claim.
+
+The implementation has changed since this review. Findings and pending items
+below describe that reviewed snapshot, not current feature support. See
+[`TODO.md`](TODO.md) for the current implementation checklist and
+[`ARCHITECTURE.md`](ARCHITECTURE.md) for current system boundaries.
 
 ## Findings implemented
 

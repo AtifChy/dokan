@@ -57,7 +57,7 @@ installation behavior. Keep this file as the single completion checklist.
 - [x] Ignore build output and scratch/staging files.
 - [x] Initial Conventional Commit.
 - [x] Remove unused CLI error variants and pass workspace-wide strict Clippy.
-- [x] Run locked workspace tests on minimum Rust 1.90.0 for x86_64-pc-windows-msvc.
+- [x] Verify locked workspace tests on Rust 1.90.0 for x86_64-pc-windows-msvc, older than the declared Rust 1.93 minimum.
 - [ ] Add CI for formatting, tests, linting, and minimum compiler compatibility.
 - [x] Replace the LICENSE year/name placeholders with owner-supplied details.
 
@@ -125,15 +125,15 @@ work. it is not implied by the parsing checkboxes above.
 
 ## Configuration and storage
 
-- [ ] Define a dokan-owned root, override/config precedence, and per-user/global layouts.
+- [x] Define the selected root and CLI precedence: `--root`, `DOKAN_ROOT`, `%LOCALAPPDATA%\dokan`, then `%USERPROFILE%\.dokan`.
 - [ ] Read/write validated configuration with atomic replacement.
 - [x] Use apps/buckets/shims/persist/state/cache/temp at the selected root, with shared top-level constants and owner-specific children.
 - [ ] Handle Windows path normalization, long paths, case collisions, and invalid components.
-- [ ] Define installed-package records, ownership, and state schema versioning/migration.
+- [x] Define installed-package records, owned namespaces, schema versions, and journaled state.
 - [ ] Decide file metadata versus SQLite for authoritative state. keep rebuildable indexes separate.
 - [x] Provide shared/exclusive cache leases and bounded cache-partial recovery.
-- [ ] Define installation process locking and activation journal locations.
-- [ ] Add source/config APIs without initializing global state for help/version.
+- [x] Define installation operation/writer leases and activation/removal journal locations.
+- [x] Keep source APIs and help/version handling explicit without selecting global core configuration.
 
 ## Sources and dependency resolution
 
@@ -403,7 +403,7 @@ Every unchecked runtime row needs implementation and command-level tests.
 | `home` | Defined | Open the selected manifest's validated HTTP(S) homepage on Windows |
 | `import` | Defined | Scoop-compatible local Scoopfile import. Ignores configuration, registers buckets first, and imports supported apps in bounded batches |
 | `info` | Defined | Aligned text/JSON summaries for registered/local manifests, matching installed state, and verbose details |
-| `install` | Defined | Explicit dependency graphs of supported ZIP/plain-file recipes, installed dependency reuse, owned native EXE/COM shims and retained package providers |
+| `install` | Defined | Explicit dependency graphs using supported ZIP, TAR/stream, 7z, CAB, MSI, Inno and plain-file staging; installed dependency reuse and owned command providers |
 | `list` | Defined | Portable installed records with held-package status |
 | `prefix` | Defined | Verified current link to the stable package payload |
 | `reset` | Defined | Reapply active integrations or select an exact locally retained generation without running hooks |
@@ -467,7 +467,7 @@ implemented, while release-discovery execution is not an installation prerequisi
 - [ ] Establish cold/warm startup, parsing, lookup, transfer, extraction, and activation benchmarks.
 - [ ] Record peak memory, dependency/build footprint, and representative Windows workloads.
 - [ ] Measure concurrency defaults. do not infer speed from async use or enum layout alone.
-- [ ] Document installation, configuration, supported manifest features, migration, and recovery.
+- [x] Document installation, root selection, supported manifest boundaries, deferred migrations, and recovery in README.md and the linked architecture/recovery guides.
 - [x] Add a bootstrap installer for `<root>/bin` with checksum verification, ownership marker, PATH, `-Force` and `-Uninstall`, plus offline installer tests.
 - [x] Add a tagged release workflow for the x86_64 Windows target that tests, packages both executables, and publishes `SHA256SUMS`.
 - [ ] Run the first tagged release and verify the downloaded archive and installer on a clean Windows machine.
