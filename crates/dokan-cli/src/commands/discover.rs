@@ -8,7 +8,8 @@ use std::{
 
 use console::Style;
 use dokan_core::{
-    ArtifactCache, CatalogLimits, InstallStore, InstalledPackage, LoadedManifest, PackageSpec,
+    ArtifactCache, CatalogLimits, InstallStore, InstalledPackage, KNOWN_BUCKETS, LoadedManifest,
+    PackageSpec,
 };
 
 use crate::{
@@ -19,6 +20,24 @@ use crate::{
     root::store,
     table,
 };
+
+const BUCKET_COLORS: [u8; 10] = [33, 208, 135, 46, 196, 220, 51, 201, 75, 214];
+const CUSTOM_BUCKET_COLOR: u8 = 244;
+
+/// Give known Scoop buckets stable distinct colors and custom buckets one neutral color.
+fn bucket_color(bucket: &str) -> u8 {
+    KNOWN_BUCKETS
+        .iter()
+        .position(|(name, _)| name.eq_ignore_ascii_case(bucket))
+        .and_then(|index| BUCKET_COLORS.get(index).copied())
+        .unwrap_or(CUSTOM_BUCKET_COLOR)
+}
+
+fn bucket_style(bucket: &str, colors: bool) -> Style {
+    Style::new()
+        .color256(bucket_color(bucket))
+        .force_styling(colors)
+}
 
 pub(crate) fn search(
     root: Option<PathBuf>,
@@ -71,6 +90,7 @@ pub(crate) fn search(
             let installed_style = Style::new().green().force_styling(colors);
 
             for item in &report.matches {
+                let bucket_style = bucket_style(item.id.bucket(), colors);
                 let bins = if item.binaries.is_empty() {
                     String::new()
                 } else {
@@ -87,10 +107,11 @@ pub(crate) fn search(
 
                 writeln!(
                     out,
-                    "{} {}{}{}",
-                    name_style.apply_to(&item.id),
+                    "{}/{} {}{}{}",
+                    bucket_style.apply_to(item.id.bucket()),
+                    name_style.apply_to(item.id.name()),
                     version_style.apply_to(&item.version),
-                    dim_style.apply_to(&bins),
+                    bins,
                     installed_marker,
                 )?;
 
@@ -348,6 +369,20 @@ pub(crate) fn home(root: Option<PathBuf>, args: AppArgs) -> Result<(), CliError>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn known_buckets_have_distinct_colors_and_custom_buckets_share_one() {
+        let mut colors: Vec<_> = KNOWN_BUCKETS
+            .iter()
+            .map(|(name, _)| bucket_color(name))
+            .collect();
+        colors.sort_unstable();
+        colors.dedup();
+        assert_eq!(colors.len(), KNOWN_BUCKETS.len());
+        assert_eq!(bucket_color("custom-one"), CUSTOM_BUCKET_COLOR);
+        assert_eq!(bucket_color("custom-two"), CUSTOM_BUCKET_COLOR);
+        assert_eq!(bucket_color("MAIN"), bucket_color("main"));
+    }
 
     #[test]
     fn homepage_url_accepts_http_and_https_but_rejects_unsafe_targets() {

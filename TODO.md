@@ -171,6 +171,7 @@ work. it is not implied by the parsing checkboxes above.
 - [ ] Benchmark HTTPS clone transfer/time and test live proxy/TLS compatibility under the shallow policy.
 - [x] Search metadata with bounded Rust regex, avoiding installation validation and repeated field decoding.
 - [x] Rank search results by exact package name, other package-name matches, qualified name, then binary/alias, preserving bucket and package order within each tier.
+- [x] Color known bucket names distinctly in terminal search output and use one generic color for custom buckets.
 - [x] Persist redb/postcard search rows, reconcile Git/local edits and publish rows/revision in one transaction.
 - [x] Recover corrupt/incompatible caches or fall back to fresh metadata, preserving diagnostics and incomplete-result errors.
 - [x] Bound source reads across indexing/fallback. keep database, row and aggregate byte limits distinct.
