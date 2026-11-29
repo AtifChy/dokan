@@ -319,10 +319,10 @@ recipes or runs hooks. Malformed JSON/read failures remain diagnostics alongside
 valid results. Matching results rank exact package-name matches first, other
 package-name matches second, qualified-name matches third, then binary/alias
 matches, preserving bucket and package order within each tier. Descriptions are
-displayed but are not searched. Terminal text colors known bucket names
-distinctly; custom buckets share a neutral color. JSON and redirected output
-remain uncolored. Flat manifests win over nested names. nested ambiguity is an
-error.
+displayed but are not searched. Terminal search and bucket tables color known
+bucket names distinctly; custom buckets share a neutral color. JSON and
+redirected output remain uncolored. Flat manifests win over nested names. nested
+ambiguity is an error.
 
 `BucketStore::search_cached` uses redb (`std`) and postcard (`alloc`) for derived
 per-bucket metadata under `cache/search/<bucket>.redb`. Warm searches enumerate file

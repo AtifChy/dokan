@@ -27,10 +27,17 @@ pub(crate) fn bucket(
         let output = table::stdout_output();
         let mut out = io::stdout().lock();
 
+        let colors =
+            matches!(output, table::TableOutput::Terminal { .. }) && console::colors_enabled();
         let headers = ["Name", "Source"];
-        let rows = KNOWN_BUCKETS
-            .iter()
-            .map(|(name, url)| [name.to_string(), url.to_string()]);
+        let rows = KNOWN_BUCKETS.iter().map(|(name, url)| {
+            [
+                super::discover::bucket_style(name, colors)
+                    .apply_to(name)
+                    .to_string(),
+                url.to_string(),
+            ]
+        });
 
         table::write_rows(&mut out, headers, rows, output)?;
 
@@ -125,6 +132,8 @@ pub(crate) fn bucket(
                     .into_iter()
                     .collect();
                 let output = table::stdout_output();
+                let colors = matches!(output, table::TableOutput::Terminal { .. })
+                    && console::colors_enabled();
                 let headers = ["Name", "Source", "Manifests", "Updated"];
                 let rows = records.into_iter().map(|record| {
                     let source = match record.source {
@@ -136,7 +145,9 @@ pub(crate) fn bucket(
                         .copied()
                         .unwrap_or_default();
                     [
-                        record.name,
+                        super::discover::bucket_style(&record.name, colors)
+                            .apply_to(&record.name)
+                            .to_string(),
                         dunce::simplified(&source).display().to_string(),
                         manifests.to_string(),
                         table::updated_stamp(record.updated_at),

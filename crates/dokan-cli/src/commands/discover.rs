@@ -33,7 +33,7 @@ fn bucket_color(bucket: &str) -> u8 {
         .unwrap_or(CUSTOM_BUCKET_COLOR)
 }
 
-fn bucket_style(bucket: &str, colors: bool) -> Style {
+pub(super) fn bucket_style(bucket: &str, colors: bool) -> Style {
     Style::new()
         .color256(bucket_color(bucket))
         .force_styling(colors)
