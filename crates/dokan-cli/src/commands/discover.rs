@@ -21,11 +21,61 @@ use crate::{
     table,
 };
 
-const BUCKET_COLORS: [u8; 10] = [33, 208, 135, 46, 196, 220, 51, 201, 75, 214];
-const CUSTOM_BUCKET_COLOR: u8 = 244;
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct BucketColor {
+    rgb: [u8; 3],
+    color256: u8,
+}
+
+const BUCKET_COLORS: [BucketColor; 10] = [
+    BucketColor {
+        rgb: [80, 160, 255],
+        color256: 33,
+    },
+    BucketColor {
+        rgb: [255, 145, 55],
+        color256: 208,
+    },
+    BucketColor {
+        rgb: [190, 120, 255],
+        color256: 135,
+    },
+    BucketColor {
+        rgb: [70, 210, 125],
+        color256: 46,
+    },
+    BucketColor {
+        rgb: [255, 90, 100],
+        color256: 196,
+    },
+    BucketColor {
+        rgb: [240, 205, 65],
+        color256: 220,
+    },
+    BucketColor {
+        rgb: [65, 205, 220],
+        color256: 51,
+    },
+    BucketColor {
+        rgb: [240, 105, 210],
+        color256: 201,
+    },
+    BucketColor {
+        rgb: [105, 185, 235],
+        color256: 75,
+    },
+    BucketColor {
+        rgb: [235, 165, 80],
+        color256: 214,
+    },
+];
+const CUSTOM_BUCKET_COLOR: BucketColor = BucketColor {
+    rgb: [155, 160, 170],
+    color256: 244,
+};
 
 /// Give known Scoop buckets stable distinct colors and custom buckets one neutral color.
-fn bucket_color(bucket: &str) -> u8 {
+fn bucket_color(bucket: &str) -> BucketColor {
     KNOWN_BUCKETS
         .iter()
         .position(|(name, _)| name.eq_ignore_ascii_case(bucket))
@@ -33,10 +83,46 @@ fn bucket_color(bucket: &str) -> u8 {
         .unwrap_or(CUSTOM_BUCKET_COLOR)
 }
 
-pub(super) fn bucket_style(bucket: &str, colors: bool) -> Style {
-    Style::new()
-        .color256(bucket_color(bucket))
-        .force_styling(colors)
+pub(super) fn bucket_label(bucket: &str, colors: bool, truecolor: bool) -> String {
+    if !colors {
+        return bucket.to_owned();
+    }
+    let color = bucket_color(bucket);
+    if truecolor {
+        format!(
+            "\x1b[38;2;{};{};{}m{}\x1b[0m",
+            color.rgb[0], color.rgb[1], color.rgb[2], bucket
+        )
+    } else {
+        Style::new()
+            .color256(color.color256)
+            .force_styling(true)
+            .apply_to(bucket)
+            .to_string()
+    }
+}
+
+pub(super) fn terminal_supports_truecolor() -> bool {
+    terminal_supports_truecolor_from(
+        std::env::var("COLORTERM").ok().as_deref(),
+        std::env::var("TERM").ok().as_deref(),
+        std::env::var_os("WT_SESSION").is_some(),
+    )
+}
+
+fn terminal_supports_truecolor_from(
+    color_term: Option<&str>,
+    term: Option<&str>,
+    windows_terminal: bool,
+) -> bool {
+    windows_terminal
+        || color_term.is_some_and(|value| {
+            value.eq_ignore_ascii_case("truecolor") || value.eq_ignore_ascii_case("24bit")
+        })
+        || term.is_some_and(|value| {
+            let value = value.to_ascii_lowercase();
+            value.contains("truecolor") || value.contains("24bit") || value.ends_with("-direct")
+        })
 }
 
 pub(crate) fn search(
@@ -53,6 +139,7 @@ pub(crate) fn search(
 
     // Colors follow console's stdout detection, honoring NO_COLOR and CLICOLOR.
     let colors = io::stdout().is_terminal() && console::colors_enabled();
+    let truecolor = colors && terminal_supports_truecolor();
     let installed = if json {
         HashSet::new()
     } else {
@@ -90,7 +177,6 @@ pub(crate) fn search(
             let installed_style = Style::new().green().force_styling(colors);
 
             for item in &report.matches {
-                let bucket_style = bucket_style(item.id.bucket(), colors);
                 let bins = if item.binaries.is_empty() {
                     String::new()
                 } else {
@@ -108,7 +194,7 @@ pub(crate) fn search(
                 writeln!(
                     out,
                     "{}/{} {}{}{}",
-                    bucket_style.apply_to(item.id.bucket()),
+                    bucket_label(item.id.bucket(), colors, truecolor),
                     name_style.apply_to(item.id.name()),
                     version_style.apply_to(&item.version),
                     bins,
@@ -382,6 +468,37 @@ mod tests {
         assert_eq!(bucket_color("custom-one"), CUSTOM_BUCKET_COLOR);
         assert_eq!(bucket_color("custom-two"), CUSTOM_BUCKET_COLOR);
         assert_eq!(bucket_color("MAIN"), bucket_color("main"));
+    }
+
+    #[test]
+    fn bucket_labels_use_truecolor_fallback_and_plain_output_modes() {
+        let truecolor = bucket_label("main", true, true);
+        assert!(truecolor.contains("\x1b[38;2;80;160;255m"));
+        assert!(truecolor.ends_with("\x1b[0m"));
+        let fallback = bucket_label("main", true, false);
+        assert!(fallback.contains("\x1b["));
+        assert_eq!(bucket_label("main", false, true), "main");
+    }
+
+    #[test]
+    fn truecolor_detection_recognizes_advertised_terminal_capabilities() {
+        assert!(terminal_supports_truecolor_from(
+            Some("truecolor"),
+            None,
+            false
+        ));
+        assert!(terminal_supports_truecolor_from(Some("24bit"), None, false));
+        assert!(terminal_supports_truecolor_from(
+            None,
+            Some("xterm-direct"),
+            false
+        ));
+        assert!(terminal_supports_truecolor_from(None, None, true));
+        assert!(!terminal_supports_truecolor_from(
+            Some(""),
+            Some("xterm-256color"),
+            false
+        ));
     }
 
     #[test]

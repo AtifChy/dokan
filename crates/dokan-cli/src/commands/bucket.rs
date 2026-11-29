@@ -29,12 +29,11 @@ pub(crate) fn bucket(
 
         let colors =
             matches!(output, table::TableOutput::Terminal { .. }) && console::colors_enabled();
+        let truecolor = colors && super::discover::terminal_supports_truecolor();
         let headers = ["Name", "Source"];
         let rows = KNOWN_BUCKETS.iter().map(|(name, url)| {
             [
-                super::discover::bucket_style(name, colors)
-                    .apply_to(name)
-                    .to_string(),
+                super::discover::bucket_label(name, colors, truecolor),
                 url.to_string(),
             ]
         });
@@ -134,6 +133,7 @@ pub(crate) fn bucket(
                 let output = table::stdout_output();
                 let colors = matches!(output, table::TableOutput::Terminal { .. })
                     && console::colors_enabled();
+                let truecolor = colors && super::discover::terminal_supports_truecolor();
                 let headers = ["Name", "Source", "Manifests", "Updated"];
                 let rows = records.into_iter().map(|record| {
                     let source = match record.source {
@@ -145,9 +145,7 @@ pub(crate) fn bucket(
                         .copied()
                         .unwrap_or_default();
                     [
-                        super::discover::bucket_style(&record.name, colors)
-                            .apply_to(&record.name)
-                            .to_string(),
+                        super::discover::bucket_label(&record.name, colors, truecolor),
                         dunce::simplified(&source).display().to_string(),
                         manifests.to_string(),
                         table::updated_stamp(record.updated_at),

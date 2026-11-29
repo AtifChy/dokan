@@ -320,7 +320,8 @@ valid results. Matching results rank exact package-name matches first, other
 package-name matches second, qualified-name matches third, then binary/alias
 matches, preserving bucket and package order within each tier. Descriptions are
 displayed but are not searched. Terminal search and bucket tables color known
-bucket names distinctly; custom buckets share a neutral color. JSON and
+bucket names distinctly with truecolor when the terminal advertises support,
+falling back to 256-color codes. Custom buckets share a neutral color. JSON and
 redirected output remain uncolored. Flat manifests win over nested names. nested
 ambiguity is an error.
 
