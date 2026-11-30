@@ -323,6 +323,28 @@ function Get-EnvVar {
     }
 }
 
+function Get-AbsolutePath {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true, ValueFromPipeline = $true)]
+        [string] $Path
+    )
+    process {
+        $DokanResolvedPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path)
+        if ($DokanResolvedPath -match '[\\/]$') {
+            $DokanRoot = [System.IO.Path]::GetPathRoot($DokanResolvedPath)
+            if ($DokanResolvedPath -ine $DokanRoot) {
+                $DokanResolvedPath = $DokanResolvedPath.TrimEnd([char[]]@('\', '/'))
+            }
+        }
+        return $DokanResolvedPath
+    }
+}
+
+function fullpath($path) {
+    return Get-AbsolutePath -Path $path
+}
+
 # Preserve Scoop host output and redirection. Pipe events supply Rust metadata.
 function abort($msg, [int] $exit_code = 1) {
     Write-DokanMessage 'error' "$msg"

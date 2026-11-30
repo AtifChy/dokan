@@ -654,6 +654,56 @@ async fn get_env_var_reads_raw_user_values_and_rejects_global_scope() {
 }
 
 #[tokio::test]
+async fn absolute_path_helpers_resolve_missing_paths_and_preserve_roots() {
+    for engine in engines() {
+        let root = TempDir::new().unwrap();
+        let source = json!({
+            "version": "1",
+            "pre_install": [
+                "$DokanInputPath = (Join-Path $dir 'missing-path') + '\\'",
+                "$DokanResolvedPath = Get-AbsolutePath $DokanInputPath",
+                "$manifest | Add-Member -NotePropertyName absolute_path -NotePropertyValue $DokanResolvedPath -Force",
+                "$manifest | Add-Member -NotePropertyName legacy_fullpath -NotePropertyValue (fullpath $DokanInputPath) -Force",
+                "$manifest | Add-Member -NotePropertyName root_path -NotePropertyValue (Get-AbsolutePath ([System.IO.Path]::GetPathRoot($dir))) -Force"
+            ]
+        });
+        let manifest =
+            LoadedManifest::from_slice("fixture", &serde_json::to_vec(&source).unwrap()).unwrap();
+        let mut session = PowerShellSession::start(
+            options(&engine, root.path()),
+            context(root.path(), Architecture::X64, false),
+            &manifest,
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        let result = session
+            .run(HookPhase::PreInstall, phase(root.path()))
+            .await
+            .unwrap();
+        let absolute = result.manifest.document()["absolute_path"]
+            .as_str()
+            .unwrap();
+        assert!(std::path::Path::new(absolute).is_absolute());
+        assert!(absolute.ends_with("missing-path"));
+        assert_eq!(
+            result.manifest.document()["legacy_fullpath"],
+            result.manifest.document()["absolute_path"]
+        );
+        assert_eq!(
+            result.manifest.document()["root_path"],
+            std::path::Path::new(absolute)
+                .ancestors()
+                .last()
+                .unwrap()
+                .to_string_lossy()
+                .as_ref()
+        );
+        session.shutdown().await.unwrap();
+    }
+}
+
+#[tokio::test]
 async fn scoop_add_and_remove_path_helpers_update_the_effective_integration() {
     for engine in engines() {
         let root = TempDir::new().unwrap();

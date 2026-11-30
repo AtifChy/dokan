@@ -84,6 +84,8 @@ and `persistdir`. Scoop's `ensure` helper creates a directory only under the
 package payload or persist directory and returns its resolved path. The
 read-only `is_admin` and `friendly_path` helpers are also available. The
 `Get-EnvVar` helper reads raw user environment values; `-Global` is rejected.
+`Get-AbsolutePath` resolves paths that may not exist, and `fullpath` remains as
+its compatibility alias.
 `Add-Path` helper supports user `PATH` entries and records
 them in the effective recipe for native journaled publication and uninstall;
 `Remove-Path` removes those entries from the current hook process while native
