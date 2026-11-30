@@ -704,6 +704,56 @@ async fn absolute_path_helpers_resolve_missing_paths_and_preserve_roots() {
 }
 
 #[tokio::test]
+async fn relative_path_helpers_enforce_directory_boundaries() {
+    for engine in engines() {
+        let root = TempDir::new().unwrap();
+        let source = json!({
+            "version": "1",
+            "pre_install": [
+                "$DokanFrom = Join-Path $dir 'Parent'",
+                "$DokanInside = Join-Path $DokanFrom 'Child'",
+                "$DokanSibling = Join-Path $dir 'Parent-other\\Child'",
+                "$manifest | Add-Member -NotePropertyName relative_path -NotePropertyValue (Get-RelativePath $DokanFrom $DokanInside) -Force",
+                "$manifest | Add-Member -NotePropertyName same_directory -NotePropertyValue (is_in_dir $DokanFrom $DokanFrom) -Force",
+                "$manifest | Add-Member -NotePropertyName inside_directory -NotePropertyValue (is_in_dir $DokanFrom $DokanInside) -Force",
+                "$manifest | Add-Member -NotePropertyName sibling_is_outside -NotePropertyValue (-not (is_in_dir $DokanFrom $DokanSibling)) -Force",
+                "$manifest | Add-Member -NotePropertyName outside_relative -NotePropertyValue (Get-RelativePath $DokanFrom $DokanSibling) -Force",
+                "$manifest | Add-Member -NotePropertyName sibling_path -NotePropertyValue $DokanSibling -Force",
+                "$manifest | Add-Member -NotePropertyName case_insensitive -NotePropertyValue (is_in_dir ($DokanFrom.ToUpperInvariant()) ($DokanInside.ToUpperInvariant())) -Force"
+            ]
+        });
+        let manifest =
+            LoadedManifest::from_slice("fixture", &serde_json::to_vec(&source).unwrap()).unwrap();
+        let mut session = PowerShellSession::start(
+            options(&engine, root.path()),
+            context(root.path(), Architecture::X64, false),
+            &manifest,
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        let result = session
+            .run(HookPhase::PreInstall, phase(root.path()))
+            .await
+            .unwrap();
+        assert_eq!(result.manifest.document()["relative_path"], "Child");
+        for key in [
+            "same_directory",
+            "inside_directory",
+            "sibling_is_outside",
+            "case_insensitive",
+        ] {
+            assert!(result.manifest.document()[key].as_bool().unwrap(), "{key}");
+        }
+        assert_eq!(
+            result.manifest.document()["outside_relative"],
+            result.manifest.document()["sibling_path"]
+        );
+        session.shutdown().await.unwrap();
+    }
+}
+
+#[tokio::test]
 async fn scoop_add_and_remove_path_helpers_update_the_effective_integration() {
     for engine in engines() {
         let root = TempDir::new().unwrap();

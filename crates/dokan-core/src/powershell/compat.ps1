@@ -345,6 +345,24 @@ function fullpath($path) {
     return Get-AbsolutePath -Path $path
 }
 
+function is_in_dir($dir, $check) {
+    $dir = Get-AbsolutePath $dir
+    $check = Get-AbsolutePath $check
+    if ($check -ieq $dir) { return $true }
+    if (-not ($dir.EndsWith('\') -or $dir.EndsWith('/'))) {
+        $dir += [System.IO.Path]::DirectorySeparatorChar
+    }
+    return $check.StartsWith($dir, [System.StringComparison]::OrdinalIgnoreCase)
+}
+
+function Get-RelativePath($from, $to) {
+    if (-not (is_in_dir $from $to)) { return $to }
+    if ($PSVersionTable.PSVersion.Major -ge 6) {
+        try { return [System.IO.Path]::GetRelativePath($from, $to) } catch {}
+    }
+    return ($to.Substring($from.Length).TrimStart('\', '/') -replace '/', '\')
+}
+
 # Preserve Scoop host output and redirection. Pipe events supply Rust metadata.
 function abort($msg, [int] $exit_code = 1) {
     Write-DokanMessage 'error' "$msg"
