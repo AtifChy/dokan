@@ -83,6 +83,7 @@ command execution, messages, and path queries such as `appdir`, `versiondir`,
 and `persistdir`. Scoop's `ensure` helper creates a directory only under the
 package payload or persist directory and returns its resolved path. The
 read-only `is_admin` and `friendly_path` helpers are also available. The
+`Get-EnvVar` helper reads raw user environment values; `-Global` is rejected.
 `Add-Path` helper supports user `PATH` entries and records
 them in the effective recipe for native journaled publication and uninstall;
 `Remove-Path` removes those entries from the current hook process while native

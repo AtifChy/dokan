@@ -612,6 +612,48 @@ async fn admin_and_friendly_path_helpers_match_scoop_behavior() {
 }
 
 #[tokio::test]
+async fn get_env_var_reads_raw_user_values_and_rejects_global_scope() {
+    for engine in engines() {
+        let root = TempDir::new().unwrap();
+        let source = json!({
+            "version": "1",
+            "pre_install": [
+                "$DokanEnvironmentKey = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment')",
+                "try { $DokanExpectedEnv = $DokanEnvironmentKey.GetValue('PATH', $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames) } finally { if ($DokanEnvironmentKey) { $DokanEnvironmentKey.Dispose() } }",
+                "$manifest | Add-Member -NotePropertyName expected_user_env -NotePropertyValue $DokanExpectedEnv -Force",
+                "$manifest | Add-Member -NotePropertyName actual_user_env -NotePropertyValue (Get-EnvVar -Name 'PATH') -Force",
+                "try { Get-EnvVar -Name 'PATH' -Global | Out-Null; $DokanGlobalRejected = $false } catch { $DokanGlobalRejected = $true }",
+                "$manifest | Add-Member -NotePropertyName global_env_rejected -NotePropertyValue $DokanGlobalRejected -Force"
+            ]
+        });
+        let manifest =
+            LoadedManifest::from_slice("fixture", &serde_json::to_vec(&source).unwrap()).unwrap();
+        let mut session = PowerShellSession::start(
+            options(&engine, root.path()),
+            context(root.path(), Architecture::X64, false),
+            &manifest,
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        let result = session
+            .run(HookPhase::PreInstall, phase(root.path()))
+            .await
+            .unwrap();
+        assert_eq!(
+            result.manifest.document()["actual_user_env"],
+            result.manifest.document()["expected_user_env"]
+        );
+        assert!(
+            result.manifest.document()["global_env_rejected"]
+                .as_bool()
+                .unwrap()
+        );
+        session.shutdown().await.unwrap();
+    }
+}
+
+#[tokio::test]
 async fn scoop_add_and_remove_path_helpers_update_the_effective_integration() {
     for engine in engines() {
         let root = TempDir::new().unwrap();

@@ -302,6 +302,27 @@ function friendly_path($path) {
     return $path -replace [Regex]::Escape($DokanHome), '~\'
 }
 
+function Get-EnvVar {
+    [CmdletBinding()]
+    param(
+        [string] $Name,
+        [switch] $Global
+    )
+    if ($Global) { throw 'Get-EnvVar -Global is not supported' }
+
+    $DokanEnvironmentKey = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment')
+    if ($null -eq $DokanEnvironmentKey) { return $null }
+    try {
+        return $DokanEnvironmentKey.GetValue(
+            $Name,
+            $null,
+            [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames
+        )
+    } finally {
+        $DokanEnvironmentKey.Dispose()
+    }
+}
+
 # Preserve Scoop host output and redirection. Pipe events supply Rust metadata.
 function abort($msg, [int] $exit_code = 1) {
     Write-DokanMessage 'error' "$msg"
