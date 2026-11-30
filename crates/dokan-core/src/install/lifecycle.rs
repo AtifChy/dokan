@@ -4,7 +4,7 @@ use std::{collections::BTreeMap, path::PathBuf};
 #[cfg(windows)]
 use super::InstalledRecord;
 #[cfg(windows)]
-use super::state::{APPS_DIR, PAYLOAD_DIR};
+use super::state::{APPS_DIR, CURRENT_DIR, PAYLOAD_DIR};
 use super::{InstallError, InstallOptions, InstallStore, InstalledPackage};
 use crate::{Architecture, CancellationToken, HookPhase, LoadedManifest, StagedPackage};
 
@@ -250,12 +250,29 @@ pub(super) async fn start_session(
     session_options.execution_policy = options.execution_policy;
     session_options.process_limits = options.process_limits;
     session_options.show_hook_status = options.show_hook_status;
-    let mut context = context(root, manifest, record, cmd, payload)?;
+    let mut context = context(root, manifest, record, cmd, payload.clone())?;
     context.config = options.powershell_config.clone();
     let mut session = crate::PowerShellSession::start(session_options, context, manifest, cancel)
         .await
         .map_err(|e| InstallError::PowerShell(Box::new(e)))?;
-    session.set_helper_handler(Some(crate::process_helper_handler(options.process_limits)));
+    let payload_root = dunce::simplified(&payload).to_owned();
+    let current_root =
+        dunce::simplified(&root.apps().join(&record.name).join(CURRENT_DIR)).to_owned();
+    let current_target = dunce::simplified(
+        &root
+            .generation_path(&record.name, &record.generation)
+            .join(PAYLOAD_DIR),
+    )
+    .to_owned();
+    let persist_root = dunce::simplified(&root.persist().join(&record.name)).to_owned();
+    session.set_helper_handler(Some(crate::lifecycle_helper_handler(
+        options.process_limits,
+        vec![
+            (payload_root.clone(), payload_root),
+            (current_root, current_target),
+            (persist_root.clone(), persist_root),
+        ],
+    )));
     Ok(session)
 }
 

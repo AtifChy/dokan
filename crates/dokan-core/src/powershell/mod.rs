@@ -18,7 +18,8 @@ pub use events::{
 };
 pub use helpers::{
     PowerShellHelperAction, PowerShellHelperCall, PowerShellHelperError, PowerShellHelperFuture,
-    PowerShellHelperHandler, PowerShellHelperResult, process_helper_handler,
+    PowerShellHelperHandler, PowerShellHelperResult, lifecycle_helper_handler,
+    process_helper_handler,
 };
 #[cfg(windows)]
 pub use session::{

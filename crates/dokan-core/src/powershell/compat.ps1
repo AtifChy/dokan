@@ -129,6 +129,12 @@ function get_config($name, $default) {
     return $scoopConfig.$name
 }
 
+# Create only inside this package's payload or persist directory and return its resolved path.
+function ensure($dir) {
+    $DokanDirectory = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath([string] $dir)
+    return [string] (Invoke-DokanHelper @{ kind = 'ensure_directory'; path = $DokanDirectory })
+}
+
 # Record Scoop Add-Path changes in the effective recipe so Rust can journal ownership.
 function Add-Path {
     [CmdletBinding()]

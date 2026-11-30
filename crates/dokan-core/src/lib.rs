@@ -67,7 +67,7 @@ pub use powershell::{
     PowerShellEventKind, PowerShellEventStats, PowerShellExecutionPolicy, PowerShellHelperAction,
     PowerShellHelperCall, PowerShellHelperError, PowerShellHelperFuture, PowerShellHelperHandler,
     PowerShellHelperResult, PowerShellMessageLevel, PowerShellPosition, PowerShellScript,
-    process_helper_handler, run_powershell,
+    lifecycle_helper_handler, process_helper_handler, run_powershell,
 };
 pub use process::{
     CapturedOutput, ProcessCommand, ProcessError, ProcessFailure, ProcessLimits, ProcessOutput,

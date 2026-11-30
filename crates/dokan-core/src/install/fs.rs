@@ -62,6 +62,107 @@ pub(super) fn ensure_directory(path: &Path) -> Result<(), StateError> {
         Err(source) => Err(error("create directory", path, source)),
     }
 }
+
+/// Create an ordinary directory beneath an explicitly supplied package-owned root.
+pub(super) fn ensure_scoped_directory(
+    path: &Path,
+    roots: &[(PathBuf, PathBuf)],
+) -> Result<PathBuf, StateError> {
+    const MAX_PATH_UNITS: usize = 32_767;
+    if !path.is_absolute()
+        || path.as_os_str().len() > MAX_PATH_UNITS
+        || path.components().count() > 128
+        || path.components().any(|component| {
+            matches!(
+                component,
+                std::path::Component::ParentDir | std::path::Component::CurDir
+            )
+        })
+    {
+        return Err(invalid(path, "directory path is invalid"));
+    }
+
+    let relative = roots
+        .iter()
+        .filter_map(|(logical, physical)| {
+            path_relative(logical, path).map(|relative| (physical, relative))
+        })
+        .max_by_key(|(logical, _)| logical.components().count())
+        .map(|(physical, relative)| physical.join(relative))
+        .ok_or_else(|| {
+            invalid(
+                path,
+                "directory is outside the package payload and persist roots",
+            )
+        })?;
+    if !relative.is_absolute()
+        || relative.as_os_str().len() > MAX_PATH_UNITS
+        || relative.components().count() > 128
+    {
+        return Err(invalid(path, "directory path exceeds limits"));
+    }
+
+    let mut missing = Vec::new();
+    let mut ancestor = relative.as_path();
+    while metadata(ancestor)?.is_none() {
+        missing.push(ancestor.to_owned());
+        ancestor = ancestor
+            .parent()
+            .ok_or_else(|| invalid(path, "directory has no existing parent"))?;
+    }
+    directory(ancestor)?;
+    for entry in missing.iter().rev() {
+        ensure_directory(entry)?;
+    }
+
+    // Check every component after creation so an existing reparse point cannot be traversed.
+    let mut checked = PathBuf::new();
+    for component in relative.components() {
+        checked.push(component.as_os_str());
+        if checked.is_absolute() {
+            directory(&checked)?;
+        }
+    }
+    Ok(relative)
+}
+
+/// Compare path components using Windows path identity while retaining the input suffix spelling.
+fn path_relative(root: &Path, path: &Path) -> Option<PathBuf> {
+    if !root.is_absolute() || !path.is_absolute() {
+        return None;
+    }
+    let root_components: Vec<_> = root.components().collect();
+    let path_components: Vec<_> = path.components().collect();
+    if path_components.len() < root_components.len()
+        || !root_components
+            .iter()
+            .zip(&path_components)
+            .all(|(left, right)| same_component(left.as_os_str(), right.as_os_str()))
+    {
+        return None;
+    }
+    Some(
+        path_components
+            .into_iter()
+            .skip(root_components.len())
+            .fold(PathBuf::new(), |mut suffix, component| {
+                suffix.push(component.as_os_str());
+                suffix
+            }),
+    )
+}
+
+fn same_component(left: &std::ffi::OsStr, right: &std::ffi::OsStr) -> bool {
+    #[cfg(windows)]
+    {
+        left.to_string_lossy()
+            .eq_ignore_ascii_case(&right.to_string_lossy())
+    }
+    #[cfg(not(windows))]
+    {
+        left == right
+    }
+}
 pub(super) fn file(path: &Path) -> Result<File, StateError> {
     if !metadata(path)?.is_some_and(|m| m.is_file()) {
         return Err(invalid(path, "expected an ordinary file"));

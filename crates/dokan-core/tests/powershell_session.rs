@@ -623,6 +623,84 @@ async fn scoop_add_and_remove_path_helpers_update_the_effective_integration() {
 }
 
 #[tokio::test]
+async fn ensure_creates_only_under_payload_or_persist_and_returns_the_path() {
+    for engine in engines() {
+        let root = TempDir::new().unwrap();
+        let payload = root.path().join("apps/fixture/generation");
+        let current = root.path().join("apps/fixture/current");
+        let persist = root.path().join("persist/fixture");
+        fs::create_dir_all(&payload).unwrap();
+        let source = json!({
+            "version": "1",
+            "pre_install": [
+                "$payload_created = ensure (Join-Path $dir 'config\\nested')",
+                "$persist_created = ensure (Join-Path $persist_dir 'settings\\nested')",
+                "$manifest | Add-Member -NotePropertyName ensure_results -NotePropertyValue @($payload_created, $persist_created) -Force"
+            ]
+        });
+        let manifest =
+            LoadedManifest::from_slice("fixture", &serde_json::to_vec(&source).unwrap()).unwrap();
+        let mut session = PowerShellSession::start(
+            options(&engine, root.path()),
+            context(root.path(), Architecture::X64, false),
+            &manifest,
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        session.set_helper_handler(Some(dokan_core::lifecycle_helper_handler(
+            dokan_core::ProcessLimits::default(),
+            vec![
+                (current.clone(), payload.clone()),
+                (persist.clone(), persist.clone()),
+            ],
+        )));
+
+        let result = session
+            .run(HookPhase::PreInstall, phase(root.path()))
+            .await
+            .unwrap();
+        assert_eq!(
+            result.manifest.document()["ensure_results"],
+            json!([
+                payload.join("config").join("nested").to_string_lossy(),
+                persist.join("settings").join("nested").to_string_lossy()
+            ])
+        );
+        assert!(payload.join("config").join("nested").is_dir());
+        assert!(persist.join("settings").join("nested").is_dir());
+        session.shutdown().await.unwrap();
+
+        let outside = root.path().join("outside");
+        let source = json!({
+            "version": "1",
+            "pre_install": format!("ensure '{}'", outside.display())
+        });
+        let manifest =
+            LoadedManifest::from_slice("fixture", &serde_json::to_vec(&source).unwrap()).unwrap();
+        let mut session = PowerShellSession::start(
+            options(&engine, root.path()),
+            context(root.path(), Architecture::X64, false),
+            &manifest,
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        session.set_helper_handler(Some(dokan_core::lifecycle_helper_handler(
+            dokan_core::ProcessLimits::default(),
+            vec![(current, payload), (persist.clone(), persist)],
+        )));
+        assert!(
+            session
+                .run(HookPhase::PreInstall, phase(root.path()))
+                .await
+                .is_err()
+        );
+        assert!(!outside.exists());
+    }
+}
+
+#[tokio::test]
 async fn recipe_failure_and_early_exit_poison_the_session() {
     for engine in engines() {
         for hook in [

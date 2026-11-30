@@ -17,6 +17,14 @@ mod uninstall;
 mod update;
 mod work;
 
+/// Create an `ensure` helper directory under the package's explicitly owned roots.
+pub(crate) fn ensure_hook_directory(
+    path: &std::path::Path,
+    roots: &[(std::path::PathBuf, std::path::PathBuf)],
+) -> Result<std::path::PathBuf, StateError> {
+    fs::ensure_scoped_directory(path, roots)
+}
+
 pub use custom_shims::CustomShim;
 pub use engine::{
     InstallError, InstallOptions, InstallRecipe, PackageInstallResult, PortableInstaller,

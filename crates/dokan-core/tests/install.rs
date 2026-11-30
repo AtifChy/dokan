@@ -1539,7 +1539,7 @@ async fn all_hook_phases_observe_scoop_order_and_share_operation_sessions() {
             json!({
                 "version":"1", "description":"original", "url":server.url("/data.txt"), "hash":hash(b"abc"),
                 "pre_install":[
-                    "New-Item -ItemType Directory -Force $persist_dir | Out-Null",
+                    "ensure $persist_dir | Out-Null",
                     "[IO.File]::AppendAllText(\"$persist_dir/order.txt\", \"pre:$PID`n\")",
                     "[IO.File]::WriteAllText(\"$dir/config\", 'defaults')",
                     "$script:SharedValue = 'retained'",
@@ -1553,6 +1553,7 @@ async fn all_hook_phases_observe_scoop_order_and_share_operation_sessions() {
                 ]},
                 "post_install":[
                     "if ($dir -notlike '*\\current') { throw 'post_install needs current' }",
+                    "ensure (Join-Path $dir 'ensure-current') | Out-Null",
                     "if (!(Test-Path \"$scoopdir/shims/phases.exe\")) { throw 'missing shim' }",
                     "if ($env:DOKAN_PHASE_VALUE -ne $dir) { throw 'missing expanded environment' }",
                     "if (!(Test-Path \"$persist_dir/config\")) { throw 'persistence not ready' }",
@@ -1639,6 +1640,7 @@ async fn all_hook_phases_observe_scoop_order_and_share_operation_sessions() {
             .await
             .unwrap();
         let installed = outcomes[0].result.as_ref().unwrap();
+        assert!(installed.payload.join("ensure-current").is_dir());
         let events = fs::read_to_string(root.persist().join("phases/order.txt")).unwrap();
         let rows: Vec<_> = events
             .lines()

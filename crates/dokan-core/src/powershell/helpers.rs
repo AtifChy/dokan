@@ -13,6 +13,9 @@ use crate::{
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum PowerShellHelperAction {
+    EnsureDirectory {
+        path: PathBuf,
+    },
     Process {
         executable: PathBuf,
         directory: PathBuf,
@@ -38,6 +41,10 @@ pub enum PowerShellHelperError {
     Process(#[source] Box<ProcessError>),
     #[error("helper I/O failed: {0}")]
     Io(#[from] std::io::Error),
+    #[error("helper worker failed: {0}")]
+    Worker(#[from] tokio::task::JoinError),
+    #[error("directory helper failed: {0}")]
+    State(#[source] Box<crate::install::StateError>),
 }
 
 /// Opaque native bytes are materialized privately by the session rather than JSON encoded.
@@ -58,6 +65,11 @@ pub fn process_helper_handler(limits: ProcessLimits) -> PowerShellHelperHandler 
         let cancel = call.cancel.clone();
         Box::pin(async move {
             match call.action {
+                PowerShellHelperAction::EnsureDirectory { .. } => {
+                    Err(PowerShellHelperError::Rejected(
+                        "directory helper requires an installation scope".to_owned(),
+                    ))
+                }
                 PowerShellHelperAction::Process {
                     executable,
                     directory,
@@ -85,5 +97,33 @@ pub fn process_helper_handler(limits: ProcessLimits) -> PowerShellHelperHandler 
                 }
             }
         })
+    })
+}
+
+/// Run native helpers while restricting directory creation to this package's owned roots.
+pub fn lifecycle_helper_handler(
+    limits: ProcessLimits,
+    roots: Vec<(PathBuf, PathBuf)>,
+) -> PowerShellHelperHandler {
+    let process_handler = process_helper_handler(limits);
+    Arc::new(move |call| match call.action {
+        PowerShellHelperAction::EnsureDirectory { path } => {
+            let roots = roots.clone();
+            Box::pin(async move {
+                let result = tokio::task::spawn_blocking(move || {
+                    crate::install::ensure_hook_directory(&path, &roots)
+                })
+                .await?
+                .map_err(|error| PowerShellHelperError::State(Box::new(error)))?;
+                Ok(PowerShellHelperResult::Value(serde_json::Value::String(
+                    dunce::simplified(&result).to_string_lossy().into_owned(),
+                )))
+            })
+        }
+        action @ PowerShellHelperAction::Process { .. } => process_handler(PowerShellHelperCall {
+            phase: call.phase,
+            action,
+            cancel: call.cancel,
+        }),
     })
 }
