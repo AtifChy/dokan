@@ -563,6 +563,55 @@ async fn session_matches_pinned_scoop_context_scope_helpers_and_all_hook_phases(
 }
 
 #[tokio::test]
+async fn admin_and_friendly_path_helpers_match_scoop_behavior() {
+    for engine in engines() {
+        let root = TempDir::new().unwrap();
+        let source = json!({
+            "version": "1",
+            "pre_install": [
+                "$DokanAdminRole = [Security.Principal.WindowsBuiltInRole]::Administrator",
+                "$DokanIdentity = [Security.Principal.WindowsIdentity]::GetCurrent()",
+                "$DokanPrincipal = [Security.Principal.WindowsPrincipal] $DokanIdentity",
+                "$manifest | Add-Member -NotePropertyName is_admin_result -NotePropertyValue (is_admin) -Force",
+                "$manifest | Add-Member -NotePropertyName expected_admin -NotePropertyValue ($DokanPrincipal.IsInRole($DokanAdminRole)) -Force",
+                "$DokanHome = (Get-PSProvider 'FileSystem').Home.TrimEnd('\\')",
+                "$DokanOutside = Join-Path $env:ProgramFiles 'dokan-helper-test'",
+                "$manifest | Add-Member -NotePropertyName friendly_home -NotePropertyValue (friendly_path \"$DokanHome\\dokan-helper-test\") -Force",
+                "$manifest | Add-Member -NotePropertyName friendly_outside -NotePropertyValue (friendly_path $DokanOutside) -Force",
+                "$manifest | Add-Member -NotePropertyName original_outside -NotePropertyValue $DokanOutside -Force"
+            ]
+        });
+        let manifest =
+            LoadedManifest::from_slice("fixture", &serde_json::to_vec(&source).unwrap()).unwrap();
+        let mut session = PowerShellSession::start(
+            options(&engine, root.path()),
+            context(root.path(), Architecture::X64, false),
+            &manifest,
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        let result = session
+            .run(HookPhase::PreInstall, phase(root.path()))
+            .await
+            .unwrap();
+        assert_eq!(
+            result.manifest.document()["is_admin_result"],
+            result.manifest.document()["expected_admin"]
+        );
+        assert_eq!(
+            result.manifest.document()["friendly_home"],
+            "~\\dokan-helper-test"
+        );
+        assert_eq!(
+            result.manifest.document()["friendly_outside"],
+            result.manifest.document()["original_outside"]
+        );
+        session.shutdown().await.unwrap();
+    }
+}
+
+#[tokio::test]
 async fn scoop_add_and_remove_path_helpers_update_the_effective_integration() {
     for engine in engines() {
         let root = TempDir::new().unwrap();

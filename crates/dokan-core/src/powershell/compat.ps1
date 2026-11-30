@@ -288,6 +288,20 @@ function coalesce($a, $b) {
     if ($a) { return $a }
     $b
 }
+
+function is_admin {
+    $DokanAdminRole = [Security.Principal.WindowsBuiltInRole]::Administrator
+    $DokanIdentity = [Security.Principal.WindowsIdentity]::GetCurrent()
+    return ([Security.Principal.WindowsPrincipal] $DokanIdentity).IsInRole($DokanAdminRole)
+}
+
+function friendly_path($path) {
+    $DokanHome = (Get-PSProvider 'FileSystem').Home
+    if (-not $DokanHome.EndsWith('\')) { $DokanHome += '\' }
+    if ($DokanHome -eq '\') { return $path }
+    return $path -replace [Regex]::Escape($DokanHome), '~\'
+}
+
 # Preserve Scoop host output and redirection. Pipe events supply Rust metadata.
 function abort($msg, [int] $exit_code = 1) {
     Write-DokanMessage 'error' "$msg"

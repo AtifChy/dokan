@@ -348,6 +348,7 @@ work. it is not implied by the parsing checkboxes above.
 - [x] Apply CLI user shortcut/module destination selection, lazy directory creation and updated help. See [common recipe integrations](docs/common-recipe-integrations.md).
 - [x] Implement and test the documented Scoop variable, scope and basic helper subset against pinned upstream functions, including dependency-version lookup and deferred PATH directories.
 - [x] Implement bounded Scoop `ensure` directory creation within payload and persist roots.
+- [x] Add Scoop's read-only `is_admin` and `friendly_path` helpers.
 - [x] Journal user PATH changes from supported Scoop `Add-Path` and `Remove-Path` hooks; broader mutating helpers remain unsupported.
 - [x] Execute pre_install after extraction and validate effective changes before native integrations.
 - [x] Connect all six script hook phases with Scoop ordering and one session per operation.
