@@ -16,6 +16,11 @@ pub enum PowerShellHelperAction {
     EnsureDirectory {
         path: PathBuf,
     },
+    #[serde(rename = "expand_7zip_archive")]
+    Expand7zipArchive {
+        path: PathBuf,
+        destination: PathBuf,
+    },
     Process {
         executable: PathBuf,
         directory: PathBuf,
@@ -45,6 +50,8 @@ pub enum PowerShellHelperError {
     Worker(#[from] tokio::task::JoinError),
     #[error("directory helper failed: {0}")]
     State(#[source] Box<crate::install::StateError>),
+    #[error("archive staging failed: {0}")]
+    Staging(#[source] Box<crate::StagingError>),
 }
 
 /// Opaque native bytes are materialized privately by the session rather than JSON encoded.
@@ -68,6 +75,11 @@ pub fn process_helper_handler(limits: ProcessLimits) -> PowerShellHelperHandler 
                 PowerShellHelperAction::EnsureDirectory { .. } => {
                     Err(PowerShellHelperError::Rejected(
                         "directory helper requires an installation scope".to_owned(),
+                    ))
+                }
+                PowerShellHelperAction::Expand7zipArchive { .. } => {
+                    Err(PowerShellHelperError::Rejected(
+                        "archive helper requires an installation scope".to_owned(),
                     ))
                 }
                 PowerShellHelperAction::Process {
@@ -103,7 +115,9 @@ pub fn process_helper_handler(limits: ProcessLimits) -> PowerShellHelperHandler 
 /// Run native helpers while restricting directory creation to this package's owned roots.
 pub fn lifecycle_helper_handler(
     limits: ProcessLimits,
+    staging_limits: crate::StagingLimits,
     roots: Vec<(PathBuf, PathBuf)>,
+    payload_root: PathBuf,
 ) -> PowerShellHelperHandler {
     let process_handler = process_helper_handler(limits);
     Arc::new(move |call| match call.action {
@@ -118,6 +132,41 @@ pub fn lifecycle_helper_handler(
                 Ok(PowerShellHelperResult::Value(serde_json::Value::String(
                     dunce::simplified(&result).to_string_lossy().into_owned(),
                 )))
+            })
+        }
+        PowerShellHelperAction::Expand7zipArchive { path, destination } => {
+            let payload_root = payload_root.clone();
+            let cancel = call.cancel;
+            let phase = call.phase;
+            Box::pin(async move {
+                if !matches!(phase, HookPhase::PreInstall | HookPhase::Installer) {
+                    return Err(PowerShellHelperError::Rejected(
+                        "archive extraction is supported only during pre_install and installer hooks"
+                            .to_owned(),
+                    ));
+                }
+                tokio::task::spawn_blocking(move || {
+                    crate::install::extract_hook_archive(
+                        &path,
+                        &destination,
+                        &payload_root,
+                        staging_limits,
+                        &cancel,
+                    )
+                })
+                .await?
+                .map_err(|error| match error {
+                    crate::install::HookArchiveError::Cancelled => PowerShellHelperError::Rejected(
+                        "archive extraction was cancelled".to_owned(),
+                    ),
+                    crate::install::HookArchiveError::State(error) => {
+                        PowerShellHelperError::State(Box::new(error))
+                    }
+                    crate::install::HookArchiveError::Staging(error) => {
+                        PowerShellHelperError::Staging(Box::new(error))
+                    }
+                })?;
+                Ok(PowerShellHelperResult::Value(serde_json::Value::Null))
             })
         }
         action @ PowerShellHelperAction::Process { .. } => process_handler(PowerShellHelperCall {

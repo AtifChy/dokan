@@ -352,6 +352,7 @@ work. it is not implied by the parsing checkboxes above.
 - [x] Add read-only user-scope `Get-EnvVar`; reject unsupported global scope.
 - [x] Add Scoop's `Get-AbsolutePath` helper and `fullpath` compatibility alias.
 - [x] Add Scoop's `Get-RelativePath` and `is_in_dir` path helpers.
+- [x] Add bounded payload-scoped `Expand-7zipArchive` for install and installer hooks.
 - [x] Journal user PATH changes from supported Scoop `Add-Path` and `Remove-Path` hooks; broader mutating helpers remain unsupported.
 - [x] Execute pre_install after extraction and validate effective changes before native integrations.
 - [x] Connect all six script hook phases with Scoop ordering and one session per operation.

@@ -841,10 +841,12 @@ async fn ensure_creates_only_under_payload_or_persist_and_returns_the_path() {
         .unwrap();
         session.set_helper_handler(Some(dokan_core::lifecycle_helper_handler(
             dokan_core::ProcessLimits::default(),
+            dokan_core::StagingLimits::default(),
             vec![
                 (current.clone(), payload.clone()),
                 (persist.clone(), persist.clone()),
             ],
+            payload.clone(),
         )));
 
         let result = session
@@ -879,7 +881,9 @@ async fn ensure_creates_only_under_payload_or_persist_and_returns_the_path() {
         .unwrap();
         session.set_helper_handler(Some(dokan_core::lifecycle_helper_handler(
             dokan_core::ProcessLimits::default(),
-            vec![(current, payload), (persist.clone(), persist)],
+            dokan_core::StagingLimits::default(),
+            vec![(current, payload.clone()), (persist.clone(), persist)],
+            payload,
         )));
         assert!(
             session
@@ -888,6 +892,181 @@ async fn ensure_creates_only_under_payload_or_persist_and_returns_the_path() {
                 .is_err()
         );
         assert!(!outside.exists());
+    }
+}
+
+/// Build a tiny in-memory 7z archive for helper-session tests.
+fn seven_zip_fixture(name: &str, bytes: &[u8]) -> Vec<u8> {
+    use sevenz_rust2::{ArchiveEntry, ArchiveWriter};
+
+    let mut writer = ArchiveWriter::new(std::io::Cursor::new(Vec::new())).unwrap();
+    writer
+        .push_archive_entry(
+            ArchiveEntry::new_file(name),
+            Some(std::io::Cursor::new(bytes)),
+        )
+        .unwrap();
+    writer.finish().unwrap().into_inner()
+}
+
+#[tokio::test]
+async fn expand_7zip_archive_uses_bounded_payload_scoped_staging() {
+    for engine in engines() {
+        let root = TempDir::new().unwrap();
+        let payload = root.path().join("apps/fixture/generation");
+        fs::create_dir_all(&payload).unwrap();
+        fs::write(
+            payload.join("inner.7z"),
+            seven_zip_fixture("nested/payload.txt", b"nested archive content"),
+        )
+        .unwrap();
+        fs::write(
+            payload.join("default.7z"),
+            seven_zip_fixture("default.txt", b"default destination"),
+        )
+        .unwrap();
+        let source = json!({
+            "version": "1",
+            "pre_install": [
+                "Expand-7zipArchive -Path (Join-Path $dir 'inner.7z') -DestinationPath (Join-Path $dir 'unpacked')",
+                "Expand-7zipArchive (Join-Path $dir 'default.7z')",
+                "$manifest | Add-Member -NotePropertyName description -NotePropertyValue 'expanded' -Force"
+            ]
+        });
+        let manifest =
+            LoadedManifest::from_slice("fixture", &serde_json::to_vec(&source).unwrap()).unwrap();
+        let mut session = PowerShellSession::start(
+            options(&engine, root.path()),
+            context(root.path(), Architecture::X64, false),
+            &manifest,
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        session.set_helper_handler(Some(dokan_core::lifecycle_helper_handler(
+            dokan_core::ProcessLimits::default(),
+            dokan_core::StagingLimits::default(),
+            vec![(payload.clone(), payload.clone())],
+            payload.clone(),
+        )));
+        let phase = PhaseContext {
+            dir: payload.clone(),
+            environment: BTreeMap::new(),
+        };
+        let result = session.run(HookPhase::PreInstall, phase).await.unwrap();
+        assert_eq!(result.manifest.document()["description"], "expanded");
+        assert_eq!(
+            fs::read(payload.join("unpacked/nested/payload.txt")).unwrap(),
+            b"nested archive content"
+        );
+        assert_eq!(
+            fs::read(payload.join("default.txt")).unwrap(),
+            b"default destination"
+        );
+        assert!(payload.join("inner.7z").is_file());
+        session.shutdown().await.unwrap();
+
+        let outside = root.path().join("outside");
+        let source = json!({
+            "version": "1",
+            "pre_install": format!(
+                "Expand-7zipArchive (Join-Path $dir 'inner.7z') '{}'",
+                outside.display()
+            )
+        });
+        let manifest =
+            LoadedManifest::from_slice("fixture", &serde_json::to_vec(&source).unwrap()).unwrap();
+        let mut session = PowerShellSession::start(
+            options(&engine, root.path()),
+            context(root.path(), Architecture::X64, false),
+            &manifest,
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        session.set_helper_handler(Some(dokan_core::lifecycle_helper_handler(
+            dokan_core::ProcessLimits::default(),
+            dokan_core::StagingLimits::default(),
+            vec![(payload.clone(), payload.clone())],
+            payload.clone(),
+        )));
+        let phase = PhaseContext {
+            dir: payload.clone(),
+            environment: BTreeMap::new(),
+        };
+        assert!(session.run(HookPhase::PreInstall, phase).await.is_err());
+        assert!(!outside.exists());
+
+        let late_destination = payload.join("late");
+        let source = json!({
+            "version": "1",
+            "post_install": "Expand-7zipArchive (Join-Path $dir 'inner.7z') (Join-Path $dir 'late')"
+        });
+        let manifest =
+            LoadedManifest::from_slice("fixture", &serde_json::to_vec(&source).unwrap()).unwrap();
+        let mut session = PowerShellSession::start(
+            options(&engine, root.path()),
+            context(root.path(), Architecture::X64, false),
+            &manifest,
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        session.set_helper_handler(Some(dokan_core::lifecycle_helper_handler(
+            dokan_core::ProcessLimits::default(),
+            dokan_core::StagingLimits::default(),
+            vec![(payload.clone(), payload.clone())],
+            payload.clone(),
+        )));
+        assert!(
+            session
+                .run(
+                    HookPhase::PostInstall,
+                    PhaseContext {
+                        dir: payload.clone(),
+                        environment: BTreeMap::new(),
+                    },
+                )
+                .await
+                .is_err()
+        );
+        assert!(!late_destination.exists());
+
+        fs::write(
+            payload.join("collision.7z"),
+            seven_zip_fixture("nested/payload.txt", b"must not overwrite"),
+        )
+        .unwrap();
+        fs::write(payload.join("unpacked/nested/payload.txt"), b"original").unwrap();
+        let source = json!({
+            "version": "1",
+            "pre_install": "Expand-7zipArchive (Join-Path $dir 'collision.7z') (Join-Path $dir 'unpacked')"
+        });
+        let manifest =
+            LoadedManifest::from_slice("fixture", &serde_json::to_vec(&source).unwrap()).unwrap();
+        let mut session = PowerShellSession::start(
+            options(&engine, root.path()),
+            context(root.path(), Architecture::X64, false),
+            &manifest,
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        session.set_helper_handler(Some(dokan_core::lifecycle_helper_handler(
+            dokan_core::ProcessLimits::default(),
+            dokan_core::StagingLimits::default(),
+            vec![(payload.clone(), payload.clone())],
+            payload.clone(),
+        )));
+        let phase = PhaseContext {
+            dir: payload.clone(),
+            environment: BTreeMap::new(),
+        };
+        assert!(session.run(HookPhase::PreInstall, phase).await.is_err());
+        assert_eq!(
+            fs::read(payload.join("unpacked/nested/payload.txt")).unwrap(),
+            b"original"
+        );
     }
 }
 

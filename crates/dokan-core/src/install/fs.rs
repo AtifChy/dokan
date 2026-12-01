@@ -126,6 +126,130 @@ pub(super) fn ensure_scoped_directory(
     Ok(relative)
 }
 
+/// Resolve an existing ordinary file beneath a logical package-owned root.
+pub(super) fn scoped_file_path(path: &Path, root: &Path) -> Result<PathBuf, StateError> {
+    const MAX_PATH_UNITS: usize = 32_767;
+    if path.as_os_str().len() > MAX_PATH_UNITS
+        || path.components().count() > 128
+        || path.components().any(|component| {
+            matches!(
+                component,
+                std::path::Component::ParentDir | std::path::Component::CurDir
+            )
+        })
+    {
+        return Err(invalid(path, "archive path is invalid"));
+    }
+    let relative = path_relative(root, path)
+        .ok_or_else(|| invalid(path, "archive is outside the package payload"))?;
+    if relative.as_os_str().is_empty() {
+        return Err(invalid(
+            path,
+            "archive must be a file beneath the package payload",
+        ));
+    }
+    directory(root)?;
+    let components: Vec<_> = relative.components().collect();
+    let mut resolved = root.to_owned();
+    for (index, component) in components.iter().enumerate() {
+        resolved.push(component.as_os_str());
+        let metadata =
+            metadata(&resolved)?.ok_or_else(|| invalid(path, "archive path does not exist"))?;
+        if index + 1 == components.len() {
+            if !metadata.is_file() {
+                return Err(invalid(path, "archive must be an ordinary file"));
+            }
+        } else if !metadata.is_dir() {
+            return Err(invalid(
+                path,
+                "archive parent must be an ordinary directory",
+            ));
+        }
+    }
+    if resolved.as_os_str().len() > MAX_PATH_UNITS {
+        return Err(invalid(path, "archive path exceeds limits"));
+    }
+    Ok(resolved)
+}
+
+/// Merge already-validated staged entries without replacing existing files or following links.
+pub(super) fn merge_staged_directory(
+    staged: &Path,
+    destination: &Path,
+    cancel: &tokio_util::sync::CancellationToken,
+) -> Result<(), MergeError> {
+    directory(staged)?;
+    directory(destination)?;
+    merge_staged_entries(staged, destination, cancel)
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(super) enum MergeError {
+    #[error("archive extraction was cancelled")]
+    Cancelled,
+    #[error(transparent)]
+    State(#[from] StateError),
+}
+
+/// Copy staged descendants into existing package directories without replacing files.
+fn merge_staged_entries(
+    staged: &Path,
+    destination: &Path,
+    cancel: &tokio_util::sync::CancellationToken,
+) -> Result<(), MergeError> {
+    for entry in
+        fs::read_dir(staged).map_err(|source| error("read staged directory", staged, source))?
+    {
+        if cancel.is_cancelled() {
+            return Err(MergeError::Cancelled);
+        }
+        let entry = entry.map_err(|source| error("read staged entry", staged, source))?;
+        let source = entry.path();
+        let target = destination.join(entry.file_name());
+        let metadata =
+            metadata(&source)?.ok_or_else(|| invalid(&source, "staged entry disappeared"))?;
+        if target.as_os_str().len() > 32_767 {
+            return Err(MergeError::State(invalid(
+                &target,
+                "archive destination exceeds path limits",
+            )));
+        }
+        if metadata.is_dir() {
+            ensure_directory(&target)?;
+            merge_staged_entries(&source, &target, cancel)?;
+        } else if metadata.is_file() {
+            let mut input = File::open(&source)
+                .map_err(|source_error| error("open staged file", &source, source_error))?;
+            let mut output = fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&target)
+                .map_err(|source_error| error("create extracted file", &target, source_error))?;
+            let mut buffer = [0; 64 * 1024];
+            loop {
+                if cancel.is_cancelled() {
+                    return Err(MergeError::Cancelled);
+                }
+                let count = input
+                    .read(&mut buffer)
+                    .map_err(|source_error| error("read staged file", &source, source_error))?;
+                if count == 0 {
+                    break;
+                }
+                output
+                    .write_all(&buffer[..count])
+                    .map_err(|source_error| error("write extracted file", &target, source_error))?;
+            }
+        } else {
+            return Err(MergeError::State(invalid(
+                &source,
+                "staged entry is not an ordinary file or directory",
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// Compare path components using Windows path identity while retaining the input suffix spelling.
 fn path_relative(root: &Path, path: &Path) -> Option<PathBuf> {
     if !root.is_absolute() || !path.is_absolute() {

@@ -266,6 +266,106 @@ pub fn stage_package(
     stage_inner(plan, inputs, parent, limits, cancel, None)
 }
 
+/// Stage one native 7z archive with the same entry, path, and resource checks as packages.
+pub(crate) fn stage_7zip_archive(
+    mut input: File,
+    parent: &Path,
+    limits: StagingLimits,
+    cancel: &CancellationToken,
+) -> Result<StagedPackage, StagingError> {
+    check_cancel(cancel)?;
+    let metadata = input.metadata().map_err(StagingError::Input)?;
+    if !metadata.is_file() {
+        return Err(StagingError::UnsafePath {
+            name: "7z archive".to_owned(),
+            reason: "input must be an ordinary file",
+        });
+    }
+    if metadata.len() > limits.max_input_bytes {
+        return Err(StagingError::Limit {
+            resource: "input bytes per artifact",
+        });
+    }
+    let mut budget = Budget::default();
+    add(
+        &mut budget.input,
+        metadata.len(),
+        limits.max_total_input_bytes,
+        "total input bytes",
+    )?;
+    directory(parent)?;
+    let parent = parent.canonicalize().map_err(StagingError::Input)?;
+    input
+        .seek(SeekFrom::Start(0))
+        .map_err(StagingError::Input)?;
+    let mut decoded = seven_zip::prepare(input, &parent, &mut budget, &limits, cancel)?;
+    let mut paths = Paths::default();
+    let entries = selection::prepare(
+        decoded.entries.iter().cloned().map(Ok),
+        0,
+        ArchiveExtraction {
+            extract_dir: None,
+            extract_to: None,
+        },
+        &mut paths,
+        &mut budget,
+        &limits,
+        cancel,
+    )?;
+    let stage = tempfile::Builder::new()
+        .prefix(STAGING_PREFIX)
+        .tempdir_in(&parent)
+        .map_err(|source| output_error("create stage in", &parent, source))?;
+    let mut report = StagingReport {
+        archives: 1,
+        files: 0,
+        directories: paths.directory_count(),
+        bytes: 0,
+        unverified_artifacts: Vec::new(),
+        required_capabilities: Vec::new(),
+    };
+    for entry in entries {
+        check_cancel(cancel)?;
+        let destination = stage.path().join(&entry.relative);
+        create_directories(
+            stage.path(),
+            if entry.directory {
+                &entry.relative
+            } else {
+                entry.relative.parent().unwrap_or(Path::new(""))
+            },
+        )?;
+        if entry.directory {
+            continue;
+        }
+        let mut output = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&destination)
+            .map_err(|source| output_error("create file", &destination, source))?;
+        decoded
+            .file
+            .seek(SeekFrom::Start(decoded.offsets[entry.index]))
+            .map_err(StagingError::Input)?;
+        copy_entry(
+            &mut (&mut decoded.file).take(entry.size),
+            &mut output,
+            &entry,
+            0,
+            &destination,
+            &mut report,
+            &limits,
+            cancel,
+        )?;
+        report.files += 1;
+    }
+    check_cancel(cancel)?;
+    Ok(StagedPackage {
+        directory: stage,
+        report,
+    })
+}
+
 /// Stage internal verified owners while retaining cleanup guards until extraction settles.
 pub(crate) fn stage_owned(
     plan: &InstallPlan<'_>,

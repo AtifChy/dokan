@@ -443,7 +443,7 @@ async fn uninstall_preserves_replaced_shortcuts_and_modules() {
 #[cfg(windows)]
 #[tokio::test]
 async fn common_integrations_update_rollback_and_removed_fields_restore_ownership() {
-    let archive = zip();
+    let archive = nested_7zip_download();
     let server = Server::start(archive.clone()).await;
     let engine = powershell_engines().remove(0);
     for fail in [true, false] {
@@ -477,7 +477,7 @@ async fn common_integrations_update_rollback_and_removed_fields_restore_ownershi
         manifest(
             fixture.path(),
             "updated",
-            json!({"version":"2", "url":server.url("/app.zip"), "hash":hash(&archive), "extract_dir":"release", "shortcuts":[["tool.exe", "NewTool"]], "psmodule":{"name":"NewFixture"}, "env_add_path":"next", "pre_install":"New-Item -ItemType Directory -Path \"$dir/next\" | Out-Null", "post_install":if fail { "throw 'late failure'" } else { "Write-Output 'new generation'" }, "notes":"updated=$app"}),
+            json!({"version":"2", "url":server.url("/app.zip"), "hash":hash(&archive), "extract_dir":"release", "shortcuts":[["tool.exe", "NewTool"]], "psmodule":{"name":"NewFixture"}, "env_add_path":"next", "pre_install":["Expand-7zipArchive (Join-Path $dir 'inner.7z') (Join-Path $dir 'expanded')", "New-Item -ItemType Directory -Path \"$dir/next\" | Out-Null"], "post_install":if fail { "throw 'late failure'" } else { "Write-Output 'new generation'" }, "notes":"updated=$app"}),
         );
         let report = runner
             .update_requests(
@@ -492,6 +492,10 @@ async fn common_integrations_update_rollback_and_removed_fields_restore_ownershi
         assert_eq!(report.failed_requests(), usize::from(fail), "{report:?}");
         let active = root.find("updated").unwrap().unwrap();
         assert_eq!(active.record.version, if fail { "1" } else { "2" });
+        assert_eq!(
+            active.payload.join("expanded/nested/tool.txt").is_file(),
+            !fail
+        );
         assert_eq!(shortcuts.join("OldTool.lnk").exists(), fail);
         assert_eq!(shortcuts.join("NewTool.lnk").exists(), !fail);
         assert_eq!(modules.join("updated/OldFixture").exists(), fail);
@@ -1132,6 +1136,33 @@ fn hook_options(engine: &Path, registry: &RegistryFixture) -> InstallOptions {
     options
 }
 
+/// Package a 7z archive inside the downloaded ZIP for lifecycle-hook coverage.
+#[cfg(windows)]
+fn nested_7zip_download() -> Vec<u8> {
+    use std::io::{Cursor, Write};
+
+    use sevenz_rust2::{ArchiveEntry, ArchiveWriter};
+
+    let mut seven_zip = ArchiveWriter::new(Cursor::new(Vec::new())).unwrap();
+    seven_zip
+        .push_archive_entry(
+            ArchiveEntry::new_file("nested/tool.txt"),
+            Some(Cursor::new(b"hook extracted payload".as_slice())),
+        )
+        .unwrap();
+    let inner = seven_zip.finish().unwrap().into_inner();
+    let mut outer = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    outer
+        .start_file("release/tool.exe", zip::write::SimpleFileOptions::default())
+        .unwrap();
+    outer.write_all(b"portable fixture").unwrap();
+    outer
+        .start_file("release/inner.7z", zip::write::SimpleFileOptions::default())
+        .unwrap();
+    outer.write_all(&inner).unwrap();
+    outer.finish().unwrap().into_inner()
+}
+
 /// Exercise bat's actual pre-install recipe against fake APPDATA, a loopback archive and a private registry key.
 #[cfg(windows)]
 #[tokio::test]
@@ -1516,6 +1547,43 @@ async fn lifecycle_keeps_one_installed_manifest_with_validated_hook_changes() {
         fs::write(generation.join("manifest.json"), bytes).unwrap();
         root.uninstall_with_purge("single", true).unwrap();
         assert!(!root.persist().join("single").exists());
+    }
+}
+
+/// Expand a nested 7z archive through the install lifecycle's bounded native helper.
+#[cfg(windows)]
+#[tokio::test]
+async fn install_hook_expands_nested_7zip_archive_into_the_provisional_payload() {
+    let bytes = nested_7zip_download();
+    let server = Server::start(bytes.clone()).await;
+    for engine in powershell_engines() {
+        let fixture = tempfile::tempdir().unwrap();
+        let registry = RegistryFixture::new(fixture.path());
+        let root = InstallStore::initialize(&fixture.path().join("root")).unwrap();
+        let recipe = manifest(
+            fixture.path(),
+            "nested-archive",
+            json!({
+                "version": "1",
+                "url": server.url("/app.zip"),
+                "hash": hash(&bytes),
+                "extract_dir": "release",
+                "pre_install": [
+                    "Expand-7zipArchive (Join-Path $dir 'inner.7z') (Join-Path $dir 'expanded')"
+                ]
+            }),
+        );
+        let mut runner = PortableInstaller::new(hook_options(&engine, &registry)).unwrap();
+        let outcomes = runner
+            .install(&root, vec![recipe], &CancellationToken::new())
+            .await
+            .unwrap();
+        let installed = outcomes[0].result.as_ref().unwrap();
+        assert_eq!(
+            fs::read(installed.payload.join("expanded/nested/tool.txt")).unwrap(),
+            b"hook extracted payload"
+        );
+        assert!(installed.payload.join("inner.7z").is_file());
     }
 }
 

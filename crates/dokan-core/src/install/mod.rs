@@ -25,6 +25,45 @@ pub(crate) fn ensure_hook_directory(
     fs::ensure_scoped_directory(path, roots)
 }
 
+/// Stage a hook-requested 7z archive before merging it into the provisional payload.
+pub(crate) fn extract_hook_archive(
+    source: &std::path::Path,
+    destination: &std::path::Path,
+    payload: &std::path::Path,
+    limits: crate::StagingLimits,
+    cancel: &crate::CancellationToken,
+) -> Result<(), HookArchiveError> {
+    let roots = [(payload.to_owned(), payload.to_owned())];
+    let source = fs::scoped_file_path(source, payload)?;
+    let destination = fs::ensure_scoped_directory(destination, &roots)?;
+    let input = std::fs::File::open(&source).map_err(|source_error| StateError::Io {
+        operation: "open archive",
+        path: source.clone(),
+        source: source_error,
+    })?;
+    let staged = match crate::staging::stage_7zip_archive(input, payload, limits, cancel) {
+        Ok(staged) => staged,
+        Err(crate::StagingError::Cancelled) => return Err(HookArchiveError::Cancelled),
+        Err(error) => return Err(HookArchiveError::Staging(error)),
+    };
+    match fs::merge_staged_directory(staged.path(), &destination, cancel) {
+        Ok(()) => {}
+        Err(fs::MergeError::Cancelled) => return Err(HookArchiveError::Cancelled),
+        Err(fs::MergeError::State(error)) => return Err(HookArchiveError::State(error)),
+    }
+    Ok(())
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum HookArchiveError {
+    #[error("archive extraction was cancelled")]
+    Cancelled,
+    #[error(transparent)]
+    State(#[from] StateError),
+    #[error(transparent)]
+    Staging(#[from] crate::StagingError),
+}
+
 pub use custom_shims::CustomShim;
 pub use engine::{
     InstallError, InstallOptions, InstallRecipe, PackageInstallResult, PortableInstaller,

@@ -135,6 +135,29 @@ function ensure($dir) {
     return [string] (Invoke-DokanHelper @{ kind = 'ensure_directory'; path = $DokanDirectory })
 }
 
+# Extract one 7z archive into the provisional package payload through bounded native staging.
+function Expand-7zipArchive {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true, Position = 0, ValueFromPipeline = $true)]
+        [string] $Path,
+        [Parameter(Position = 1)]
+        [string] $DestinationPath
+    )
+    process {
+        $DokanArchivePath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path)
+        if ([string]::IsNullOrWhiteSpace($DestinationPath)) {
+            $DestinationPath = Split-Path -Path $DokanArchivePath -Parent
+        }
+        $DokanDestinationPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($DestinationPath)
+        [void] (Invoke-DokanHelper @{
+            kind = 'expand_7zip_archive'
+            path = $DokanArchivePath
+            destination = $DokanDestinationPath
+        })
+    }
+}
+
 # Record Scoop Add-Path changes in the effective recipe so Rust can journal ownership.
 function Add-Path {
     [CmdletBinding()]

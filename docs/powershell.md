@@ -87,6 +87,11 @@ read-only `is_admin` and `friendly_path` helpers are also available. The
 `Get-AbsolutePath` resolves paths that may not exist, and `fullpath` remains as
 its compatibility alias. `Get-RelativePath` and `is_in_dir` provide bounded
 path comparisons without requiring target paths to exist.
+`Expand-7zipArchive` can extract one 7z archive from the provisional payload
+into a destination beneath that payload during `pre_install` or an installer
+hook. Extraction uses Dokan's bounded native staging, permits existing
+directories, and rejects file collisions. Wildcards, `-ExtractDir`, custom
+switches, overwrite modes, and `-Removal` are not supported.
 `Add-Path` helper supports user `PATH` entries and records
 them in the effective recipe for native journaled publication and uninstall;
 `Remove-Path` removes those entries from the current hook process while native

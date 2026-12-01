@@ -267,11 +267,13 @@ pub(super) async fn start_session(
     let persist_root = dunce::simplified(&root.persist().join(&record.name)).to_owned();
     session.set_helper_handler(Some(crate::lifecycle_helper_handler(
         options.process_limits,
+        options.staging,
         vec![
             (payload_root.clone(), payload_root),
             (current_root, current_target),
             (persist_root.clone(), persist_root),
         ],
+        dunce::simplified(&payload).to_owned(),
     )));
     Ok(session)
 }
