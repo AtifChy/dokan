@@ -98,8 +98,13 @@ without retaining that wrapper directory. A missing, non-directory, or unsafe
 selector fails before destination mutation. Empty `-ExtractDir` behaves like an
 omitted selector, matching Scoop's falsy empty-string behavior. The native 7z
 decoder still processes every archive entry and verifies its integrity, including
-entries outside the selected subtree. Wildcards, custom switches, overwrite
-modes, and `-Removal` are not supported.
+entries outside the selected subtree. Wildcards, custom switches, and overwrite
+modes are not supported. `-Removal` defaults to false and accepts PowerShell
+boolean binding, including `-Removal:$false`. When true, Dokan removes only the
+literal source archive after staging and merging succeed, and only if the
+operation has not been cancelled. The source is revalidated inside the payload
+and checked against the opened file before deletion. Failures and destination
+collisions leave it in place; other payload files are untouched.
 `Add-Path` helper supports user `PATH` entries and records
 them in the effective recipe for native journaled publication and uninstall;
 `Remove-Path` removes those entries from the current hook process while native

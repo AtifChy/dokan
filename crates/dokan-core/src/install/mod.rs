@@ -31,6 +31,7 @@ pub(crate) fn extract_hook_archive(
     destination: &std::path::Path,
     payload: &std::path::Path,
     extract_dir: Option<&str>,
+    removal: bool,
     limits: crate::StagingLimits,
     cancel: &crate::CancellationToken,
 ) -> Result<(), HookArchiveError> {
@@ -44,6 +45,14 @@ pub(crate) fn extract_hook_archive(
         path: source.clone(),
         source: source_error,
     })?;
+    let held_source = removal
+        .then(|| input.try_clone())
+        .transpose()
+        .map_err(|source_error| StateError::Io {
+            operation: "retain archive handle",
+            path: source.clone(),
+            source: source_error,
+        })?;
     let staged =
         match crate::staging::stage_7zip_archive(input, payload, extract_dir, limits, cancel) {
             Ok(staged) => staged,
@@ -57,6 +66,42 @@ pub(crate) fn extract_hook_archive(
         Ok(()) => {}
         Err(fs::MergeError::Cancelled) => return Err(HookArchiveError::Cancelled),
         Err(fs::MergeError::State(error)) => return Err(HookArchiveError::State(error)),
+    }
+    if removal {
+        let revalidated = fs::scoped_file_path(&source, payload)?;
+        let current = std::fs::File::open(&revalidated).map_err(|source_error| StateError::Io {
+            operation: "reopen archive for removal",
+            path: revalidated.clone(),
+            source: source_error,
+        })?;
+        let Some(held_source) = held_source.as_ref() else {
+            return Err(StateError::Invalid {
+                path: source.clone(),
+                reason: "archive handle was not retained for removal",
+            }
+            .into());
+        };
+        if !crate::owned_artifact::same_file(held_source, &current).map_err(|source_error| {
+            StateError::Io {
+                operation: "compare archive before removal",
+                path: revalidated.clone(),
+                source: source_error,
+            }
+        })? {
+            return Err(StateError::Invalid {
+                path: revalidated,
+                reason: "archive changed before removal",
+            }
+            .into());
+        }
+        if cancel.is_cancelled() {
+            return Err(HookArchiveError::Cancelled);
+        }
+        std::fs::remove_file(&revalidated).map_err(|source_error| StateError::Io {
+            operation: "remove archive",
+            path: revalidated,
+            source: source_error,
+        })?;
     }
     Ok(())
 }

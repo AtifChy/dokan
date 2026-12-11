@@ -22,6 +22,8 @@ pub enum PowerShellHelperAction {
         destination: PathBuf,
         #[serde(default)]
         extract_dir: Option<String>,
+        #[serde(default)]
+        removal: bool,
     },
     Process {
         executable: PathBuf,
@@ -140,6 +142,7 @@ pub fn lifecycle_helper_handler(
             path,
             destination,
             extract_dir,
+            removal,
         } => {
             let payload_root = payload_root.clone();
             let cancel = call.cancel;
@@ -157,6 +160,7 @@ pub fn lifecycle_helper_handler(
                         &destination,
                         &payload_root,
                         extract_dir.as_deref(),
+                        removal,
                         staging_limits,
                         &cancel,
                     )
