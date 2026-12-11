@@ -19,6 +19,7 @@ use std::{
 };
 
 use output::{copy_entry, create_directories, files_equal};
+pub(crate) use path::windows_component_error;
 use tempfile::TempDir;
 use tokio_util::sync::CancellationToken;
 use zip::{

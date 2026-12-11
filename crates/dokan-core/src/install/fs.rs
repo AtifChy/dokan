@@ -152,6 +152,10 @@ pub(super) fn scoped_file_path(path: &Path, root: &Path) -> Result<PathBuf, Stat
     let components: Vec<_> = relative.components().collect();
     let mut resolved = root.to_owned();
     for (index, component) in components.iter().enumerate() {
+        let std::path::Component::Normal(name) = component else {
+            return Err(invalid(path, "archive path is invalid"));
+        };
+        validate_archive_component(name, path)?;
         resolved.push(component.as_os_str());
         let metadata =
             metadata(&resolved)?.ok_or_else(|| invalid(path, "archive path does not exist"))?;
@@ -179,8 +183,133 @@ pub(super) fn merge_staged_directory(
     cancel: &tokio_util::sync::CancellationToken,
 ) -> Result<(), MergeError> {
     directory(staged)?;
-    directory(destination)?;
+    preflight_staged_entries(staged, destination, cancel)?;
+    if cancel.is_cancelled() {
+        return Err(MergeError::Cancelled);
+    }
+    ensure_archive_directory(destination, cancel)?;
     merge_staged_entries(staged, destination, cancel)
+}
+
+/// Validate all output names and conflicts before the first destination mutation.
+fn preflight_staged_entries(
+    staged: &Path,
+    destination: &Path,
+    cancel: &tokio_util::sync::CancellationToken,
+) -> Result<(), MergeError> {
+    for entry in
+        fs::read_dir(staged).map_err(|source| error("read staged directory", staged, source))?
+    {
+        if cancel.is_cancelled() {
+            return Err(MergeError::Cancelled);
+        }
+        let entry = entry.map_err(|source| error("read staged entry", staged, source))?;
+        let source = entry.path();
+        let target = destination.join(entry.file_name());
+        if target.as_os_str().len() > 32_767 {
+            return Err(invalid(&target, "archive destination exceeds path limits").into());
+        }
+        validate_archive_component(&entry.file_name(), &source)?;
+        let source_meta =
+            metadata(&source)?.ok_or_else(|| invalid(&source, "staged entry disappeared"))?;
+        match (source_meta.is_dir(), metadata(&target)?) {
+            (true, Some(target_meta)) if target_meta.is_dir() => {
+                preflight_staged_entries(&source, &target, cancel)?;
+            }
+            (true, None) => preflight_staged_entries(&source, &target, cancel)?,
+            (true, Some(_)) | (false, Some(_)) => {
+                return Err(MergeError::State(invalid(
+                    &target,
+                    "archive output conflicts with an existing entry",
+                )));
+            }
+            (false, None) if source_meta.is_file() => {}
+            _ => {
+                return Err(MergeError::State(invalid(
+                    &source,
+                    "staged entry is not an ordinary file or directory",
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Reject names that Win32 aliases, normalizes, or cannot create reliably.
+fn validate_archive_component(component: &std::ffi::OsStr, path: &Path) -> Result<(), StateError> {
+    let Some(name) = component.to_str() else {
+        return Err(invalid(
+            path,
+            "archive path contains an invalid Windows name",
+        ));
+    };
+    if let Some(reason) = crate::staging::windows_component_error(name) {
+        return Err(invalid(path, reason));
+    }
+    Ok(())
+}
+
+/// Resolve a hook destination beneath the physical payload without creating it.
+pub(super) fn archive_destination(path: &Path, payload: &Path) -> Result<PathBuf, StateError> {
+    if !path.is_absolute()
+        || !payload.is_absolute()
+        || path.as_os_str().len() > 32_767
+        || path.components().count() > 128
+    {
+        return Err(invalid(path, "archive destination is invalid"));
+    }
+    let relative = path_relative(payload, path)
+        .ok_or_else(|| invalid(path, "archive destination is outside the package payload"))?;
+    let mut checked = payload.to_owned();
+    directory(&checked)?;
+    for component in relative.components() {
+        let std::path::Component::Normal(name) = component else {
+            return Err(invalid(path, "archive destination is invalid"));
+        };
+        validate_archive_component(name, path)?;
+        checked.push(name);
+        match metadata(&checked)? {
+            Some(meta) if meta.is_dir() => {}
+            Some(_) => {
+                return Err(invalid(
+                    &checked,
+                    "archive destination ancestor is not a directory",
+                ));
+            }
+            None => {}
+        }
+    }
+    Ok(payload.join(relative))
+}
+
+/// Create the destination only after output preflight, checking ancestors top-down.
+fn ensure_archive_directory(
+    path: &Path,
+    cancel: &tokio_util::sync::CancellationToken,
+) -> Result<(), MergeError> {
+    let mut current = PathBuf::new();
+    for component in path.components() {
+        current.push(component.as_os_str());
+        if !current.is_absolute() {
+            continue;
+        }
+        match metadata(&current)? {
+            Some(meta) if meta.is_dir() => {}
+            Some(_) => {
+                return Err(MergeError::State(invalid(
+                    &current,
+                    "expected an ordinary directory",
+                )));
+            }
+            None => {
+                if cancel.is_cancelled() {
+                    return Err(MergeError::Cancelled);
+                }
+                ensure_directory(&current)?;
+            }
+        }
+    }
+    Ok(())
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -513,4 +642,80 @@ pub(super) fn recover_metadata(root: &Path) -> Result<(), StateError> {
             .map_err(|source| error("remove abandoned metadata temporary", &path, source))?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn archive_merge_preflights_all_collisions_before_copying() {
+        let temp = tempfile::tempdir().unwrap();
+        let staged = temp.path().join("staged");
+        let destination = temp.path().join("destination");
+        fs::create_dir(&staged).unwrap();
+        fs::create_dir(&destination).unwrap();
+        fs::write(staged.join("first.txt"), b"new").unwrap();
+        fs::write(staged.join("later.txt"), b"new").unwrap();
+        fs::write(destination.join("later.txt"), b"existing").unwrap();
+
+        let result = merge_staged_directory(
+            &staged,
+            &destination,
+            &tokio_util::sync::CancellationToken::new(),
+        );
+
+        assert!(matches!(result, Err(MergeError::State(_))));
+        assert!(!destination.join("first.txt").exists());
+        assert_eq!(
+            fs::read(destination.join("later.txt")).unwrap(),
+            b"existing"
+        );
+    }
+
+    #[test]
+    fn archive_component_validation_rejects_win32_aliases() {
+        for name in ["CON.txt", "name.", "name "] {
+            assert!(
+                validate_archive_component(std::ffi::OsStr::new(name), Path::new(name)).is_err()
+            );
+        }
+        assert!(
+            validate_archive_component(
+                std::ffi::OsStr::new("ordinary.txt"),
+                Path::new("ordinary.txt")
+            )
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn archive_merge_creates_missing_destination_after_preflight() {
+        let temp = tempfile::tempdir().unwrap();
+        let staged = temp.path().join("staged");
+        let destination = temp.path().join("new/nested");
+        fs::create_dir_all(staged.join("inner")).unwrap();
+        fs::write(staged.join("inner/file.txt"), b"payload").unwrap();
+
+        merge_staged_directory(
+            &staged,
+            &destination,
+            &tokio_util::sync::CancellationToken::new(),
+        )
+        .unwrap();
+
+        assert_eq!(
+            fs::read(destination.join("inner/file.txt")).unwrap(),
+            b"payload"
+        );
+    }
+
+    #[test]
+    fn archive_destination_accepts_payload_root() {
+        let temp = tempfile::tempdir().unwrap();
+        let payload = temp.path().join("payload");
+        fs::create_dir(&payload).unwrap();
+
+        assert_eq!(archive_destination(&payload, &payload).unwrap(), payload);
+    }
 }

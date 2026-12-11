@@ -1584,6 +1584,43 @@ async fn install_hook_expands_nested_7zip_archive_into_the_provisional_payload()
             b"hook extracted payload"
         );
         assert!(installed.payload.join("inner.7z").is_file());
+
+        manifest(
+            fixture.path(),
+            "nested-archive",
+            json!({
+                "version": "2",
+                "url": server.url("/app.zip"),
+                "hash": hash(&bytes),
+                "extract_dir": "release",
+                "pre_install": [
+                    "[IO.File]::WriteAllText((Join-Path $dir 'inner.7z'), 'not an archive')",
+                    "Expand-7zipArchive (Join-Path $dir 'inner.7z') (Join-Path $dir 'expanded')"
+                ]
+            }),
+        );
+        let report = runner
+            .update_requests(
+                &root,
+                dokan_core::LocalRepository::new(),
+                vec![dokan_core::UpdateRequest::All],
+                dokan_core::UpdateOptions::default(),
+                &CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(report.failed_requests(), 1, "{report:?}");
+        let error = report.packages[0].outcome.error().unwrap();
+        assert!(
+            error.to_string().contains("7z decoding failed"),
+            "{error:?}"
+        );
+        let active = root.find("nested-archive").unwrap().unwrap();
+        assert_eq!(active.record, installed.record);
+        assert_eq!(
+            fs::read(active.payload.join("expanded/nested/tool.txt")).unwrap(),
+            b"hook extracted payload"
+        );
     }
 }
 

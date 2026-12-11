@@ -33,9 +33,11 @@ pub(crate) fn extract_hook_archive(
     limits: crate::StagingLimits,
     cancel: &crate::CancellationToken,
 ) -> Result<(), HookArchiveError> {
-    let roots = [(payload.to_owned(), payload.to_owned())];
     let source = fs::scoped_file_path(source, payload)?;
-    let destination = fs::ensure_scoped_directory(destination, &roots)?;
+    let destination = fs::archive_destination(destination, payload)?;
+    if cancel.is_cancelled() {
+        return Err(HookArchiveError::Cancelled);
+    }
     let input = std::fs::File::open(&source).map_err(|source_error| StateError::Io {
         operation: "open archive",
         path: source.clone(),
@@ -46,6 +48,9 @@ pub(crate) fn extract_hook_archive(
         Err(crate::StagingError::Cancelled) => return Err(HookArchiveError::Cancelled),
         Err(error) => return Err(HookArchiveError::Staging(error)),
     };
+    if cancel.is_cancelled() {
+        return Err(HookArchiveError::Cancelled);
+    }
     match fs::merge_staged_directory(staged.path(), &destination, cancel) {
         Ok(()) => {}
         Err(fs::MergeError::Cancelled) => return Err(HookArchiveError::Cancelled),

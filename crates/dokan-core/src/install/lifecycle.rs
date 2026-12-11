@@ -265,7 +265,7 @@ pub(super) async fn start_session(
     )
     .to_owned();
     let persist_root = dunce::simplified(&root.persist().join(&record.name)).to_owned();
-    session.set_helper_handler(Some(crate::lifecycle_helper_handler(
+    session.set_lifecycle_helper_handler(Some(crate::lifecycle_helper_handler(
         options.process_limits,
         options.staging,
         vec![

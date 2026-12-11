@@ -26,37 +26,8 @@ pub(super) fn components(
     };
     let mut result = Vec::new();
     for part in value.split('/') {
-        if part.is_empty()
-            || matches!(part, "." | "..")
-            || part.len() > 255
-            || part.ends_with(['.', ' '])
-            || part
-                .bytes()
-                .any(|b| b < 32 || b == 127 || b"<>:\"|?*".contains(&b))
-        {
-            return Err(invalid(
-                "empty, traversing, absolute, or Windows-invalid component",
-            ));
-        }
-        let stem = part
-            .split('.')
-            .next()
-            .unwrap()
-            .trim_end_matches(' ')
-            .to_ascii_uppercase();
-        let numbered = stem
-            .strip_prefix("COM")
-            .or_else(|| stem.strip_prefix("LPT"));
-        if matches!(
-            stem.as_str(),
-            "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
-        ) || numbered.is_some_and(|n| {
-            matches!(
-                n,
-                "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
-            )
-        }) {
-            return Err(invalid("Windows device names are not allowed"));
+        if let Some(reason) = windows_component_error(part) {
+            return Err(invalid(reason));
         }
         result.push(part.to_owned());
         if result.len() > limits.max_path_depth {
@@ -64,6 +35,40 @@ pub(super) fn components(
         }
     }
     Ok(result)
+}
+
+/// Reject invalid Win32 names and namespace aliases in one path component.
+pub(crate) fn windows_component_error(part: &str) -> Option<&'static str> {
+    if part.is_empty()
+        || part.len() > 255
+        || part.ends_with(['.', ' '])
+        || part
+            .bytes()
+            .any(|b| b < 32 || b == 127 || b"<>:\"/\\|?*".contains(&b))
+    {
+        return Some("empty, traversing, absolute, or Windows-invalid component");
+    }
+    let stem = part
+        .split('.')
+        .next()
+        .unwrap()
+        .trim_end_matches(' ')
+        .to_ascii_uppercase();
+    let numbered = stem
+        .strip_prefix("COM")
+        .or_else(|| stem.strip_prefix("LPT"));
+    if matches!(
+        stem.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+    ) || numbered.is_some_and(|n| {
+        matches!(
+            n,
+            "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+        )
+    }) {
+        return Some("Windows device names are not allowed");
+    }
+    None
 }
 
 pub(super) fn relative(parts: &[String]) -> PathBuf {

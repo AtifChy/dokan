@@ -146,10 +146,11 @@ function Expand-7zipArchive {
     )
     process {
         $DokanArchivePath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path)
-        if ([string]::IsNullOrWhiteSpace($DestinationPath)) {
-            $DestinationPath = Split-Path -Path $DokanArchivePath -Parent
+        $DokanEffectiveDestination = $DestinationPath
+        if ([string]::IsNullOrWhiteSpace($DokanEffectiveDestination)) {
+            $DokanEffectiveDestination = Split-Path -Path $DokanArchivePath -Parent
         }
-        $DokanDestinationPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($DestinationPath)
+        $DokanDestinationPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($DokanEffectiveDestination)
         [void] (Invoke-DokanHelper @{
             kind = 'expand_7zip_archive'
             path = $DokanArchivePath

@@ -925,11 +925,17 @@ async fn expand_7zip_archive_uses_bounded_payload_scoped_staging() {
             seven_zip_fixture("default.txt", b"default destination"),
         )
         .unwrap();
+        fs::create_dir_all(payload.join("other")).unwrap();
+        fs::write(
+            payload.join("other/default.7z"),
+            seven_zip_fixture("other.txt", b"other default destination"),
+        )
+        .unwrap();
         let source = json!({
             "version": "1",
             "pre_install": [
                 "Expand-7zipArchive -Path (Join-Path $dir 'inner.7z') -DestinationPath (Join-Path $dir 'unpacked')",
-                "Expand-7zipArchive (Join-Path $dir 'default.7z')",
+                "@((Join-Path $dir 'default.7z'), (Join-Path $dir 'other/default.7z')) | Expand-7zipArchive",
                 "$manifest | Add-Member -NotePropertyName description -NotePropertyValue 'expanded' -Force"
             ]
         });
@@ -962,6 +968,10 @@ async fn expand_7zip_archive_uses_bounded_payload_scoped_staging() {
         assert_eq!(
             fs::read(payload.join("default.txt")).unwrap(),
             b"default destination"
+        );
+        assert_eq!(
+            fs::read(payload.join("other/other.txt")).unwrap(),
+            b"other default destination"
         );
         assert!(payload.join("inner.7z").is_file());
         session.shutdown().await.unwrap();

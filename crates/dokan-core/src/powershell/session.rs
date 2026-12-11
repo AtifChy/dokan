@@ -1,6 +1,6 @@
 use std::{
-    collections::BTreeMap, ffi::OsString, io, os::windows::fs::MetadataExt, path::PathBuf,
-    sync::Arc, time::Duration,
+    collections::BTreeMap, ffi::OsString, future::Future, io, os::windows::fs::MetadataExt,
+    path::PathBuf, pin::Pin, sync::Arc, time::Duration,
 };
 
 use serde::{Deserialize, Serialize};
@@ -215,6 +215,7 @@ pub struct PowerShellSession {
     hook_observer: Option<crate::HookObserver>,
     hook_output_observer: Option<super::HookOutputObserver>,
     helper_handler: Option<super::PowerShellHelperHandler>,
+    wait_for_archive_cleanup: bool,
     helper_error: Option<super::PowerShellHelperError>,
     workspace: Arc<TempDir>,
     pipe: NamedPipeServer,
@@ -298,6 +299,7 @@ impl PowerShellSession {
             hook_observer: None,
             hook_output_observer: None,
             helper_handler: None,
+            wait_for_archive_cleanup: false,
             helper_error: None,
             workspace,
             pipe,
@@ -362,6 +364,16 @@ impl PowerShellSession {
     /// Select the caller-owned runtime action dispatcher without introducing global policy.
     pub fn set_helper_handler(&mut self, handler: Option<super::PowerShellHelperHandler>) {
         self.helper_handler = handler;
+        self.wait_for_archive_cleanup = false;
+    }
+
+    /// Mark the built-in lifecycle dispatcher whose archive worker writes to owned payload.
+    pub(crate) fn set_lifecycle_helper_handler(
+        &mut self,
+        handler: Option<super::PowerShellHelperHandler>,
+    ) {
+        self.helper_handler = handler;
+        self.wait_for_archive_cleanup = true;
     }
 
     /// Run the selected manifest hook, including installer.script/uninstaller.script.
@@ -809,7 +821,13 @@ impl PowerShellSession {
                 "no helper dispatcher was supplied".to_owned(),
             )));
         };
+        let archive_action = self.wait_for_archive_cleanup
+            && matches!(
+                &action,
+                super::PowerShellHelperAction::Expand7zipArchive { .. }
+            );
         let cancel = self.cancel.child_token();
+        let cancel_on_drop = cancel.clone().drop_guard();
         let future = handler(super::PowerShellHelperCall {
             phase,
             action,
@@ -817,13 +835,19 @@ impl PowerShellSession {
         });
         tokio::pin!(future);
         let failure = tokio::select! {
-            outcome = &mut future => return Ok(outcome),
+            biased;
             _ = self.cancel.cancelled() => SessionFailure::Cancelled,
             _ = self.exited.cancelled() => SessionFailure::WorkerExited,
             _ = tokio::time::sleep_until(deadline) => SessionFailure::Timeout,
+            outcome = &mut future => {
+                cancel_on_drop.disarm();
+                return Ok(outcome);
+            }
         };
         cancel.cancel();
-        if timeout(self.cleanup_timeout, &mut future).await.is_err() {
+        let cleanup_timed_out =
+            cleanup_helper(future.as_mut(), self.cleanup_timeout, archive_action).await;
+        if cleanup_timed_out {
             tracing::warn!("Native helper cleanup exceeded the session deadline");
         }
         Err(failure)
@@ -927,6 +951,50 @@ impl PowerShellSession {
         let mut error = PowerShellSessionError::from(failure);
         error.events = self.event_stats;
         error
+    }
+}
+
+/// Keep generic helpers bounded, but reap lifecycle archive work before rollback.
+async fn cleanup_helper<F: Future>(
+    mut future: Pin<&mut F>,
+    duration: Duration,
+    wait_for_completion: bool,
+) -> bool {
+    let timed_out = timeout(duration, future.as_mut()).await.is_err();
+    if timed_out && wait_for_completion {
+        let _ = future.await;
+    }
+    timed_out
+}
+
+#[cfg(test)]
+mod cleanup_tests {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+
+    use super::*;
+
+    #[tokio::test]
+    async fn lifecycle_archive_cleanup_can_exceed_deadline_but_generic_cleanup_stays_bounded() {
+        let finished = Arc::new(AtomicBool::new(false));
+        let observed = finished.clone();
+        let cancel = CancellationToken::new();
+        let worker_cancel = cancel.clone();
+        let mut archive = std::pin::pin!(async move {
+            worker_cancel.cancelled().await;
+            tokio::time::sleep(Duration::from_millis(40)).await;
+            observed.store(true, Ordering::SeqCst);
+        });
+        cancel.cancel();
+        let started = Instant::now();
+        assert!(cleanup_helper(archive.as_mut(), Duration::from_millis(1), true).await);
+        assert!(started.elapsed() >= Duration::from_millis(30));
+        assert!(finished.load(Ordering::SeqCst));
+
+        let mut generic = std::pin::pin!(std::future::pending::<()>());
+        assert!(cleanup_helper(generic.as_mut(), Duration::from_millis(1), false).await);
     }
 }
 
