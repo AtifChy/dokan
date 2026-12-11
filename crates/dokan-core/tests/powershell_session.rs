@@ -909,6 +909,21 @@ fn seven_zip_fixture(name: &str, bytes: &[u8]) -> Vec<u8> {
     writer.finish().unwrap().into_inner()
 }
 
+fn seven_zip_tree_fixture(entries: &[(&str, &[u8])]) -> Vec<u8> {
+    use sevenz_rust2::{ArchiveEntry, ArchiveWriter};
+
+    let mut writer = ArchiveWriter::new(std::io::Cursor::new(Vec::new())).unwrap();
+    for (name, bytes) in entries {
+        writer
+            .push_archive_entry(
+                ArchiveEntry::new_file(*name),
+                Some(std::io::Cursor::new(bytes.to_vec())),
+            )
+            .unwrap();
+    }
+    writer.finish().unwrap().into_inner()
+}
+
 #[tokio::test]
 async fn expand_7zip_archive_uses_bounded_payload_scoped_staging() {
     for engine in engines() {
@@ -1078,6 +1093,128 @@ async fn expand_7zip_archive_uses_bounded_payload_scoped_staging() {
             b"original"
         );
     }
+}
+
+#[tokio::test]
+async fn expand_7zip_archive_extract_dir_selects_and_flattens_before_destination_mutation() {
+    for engine in engines() {
+        let root = TempDir::new().unwrap();
+        let payload = root.path().join("apps/fixture/generation");
+        fs::create_dir_all(&payload).unwrap();
+        fs::write(
+            payload.join("tree.7z"),
+            seven_zip_tree_fixture(&[
+                ("wrapper/bin/tool.exe", b"selected"),
+                ("wrapper/share/readme.txt", b"also selected"),
+                ("other/ignored.txt", b"excluded"),
+            ]),
+        )
+        .unwrap();
+
+        let manifest = LoadedManifest::from_slice(
+            "fixture",
+            &serde_json::to_vec(&json!({
+                "version": "1",
+                "pre_install": "Expand-7zipArchive (Join-Path $dir 'tree.7z') (Join-Path $dir 'selected') -ExtractDir 'wrapper'"
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let mut session = PowerShellSession::start(
+            options(&engine, root.path()),
+            context(root.path(), Architecture::X64, false),
+            &manifest,
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        session.set_helper_handler(Some(dokan_core::lifecycle_helper_handler(
+            dokan_core::ProcessLimits::default(),
+            dokan_core::StagingLimits::default(),
+            vec![(payload.clone(), payload.clone())],
+            payload.clone(),
+        )));
+        session
+            .run(
+                HookPhase::PreInstall,
+                PhaseContext {
+                    dir: payload.clone(),
+                    environment: BTreeMap::new(),
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            fs::read(payload.join("selected/bin/tool.exe")).unwrap(),
+            b"selected"
+        );
+        assert_eq!(
+            fs::read(payload.join("selected/share/readme.txt")).unwrap(),
+            b"also selected"
+        );
+        assert!(!payload.join("selected/wrapper").exists());
+        assert!(!payload.join("selected/other").exists());
+        session.shutdown().await.unwrap();
+
+        for selector in ["missing", "wrapper/bin/tool.exe", "../wrapper"] {
+            let destination = payload.join("failed");
+            let manifest = LoadedManifest::from_slice(
+                "fixture",
+                &serde_json::to_vec(&json!({
+                    "version": "1",
+                    "pre_install": format!(
+                        "Expand-7zipArchive (Join-Path $dir 'tree.7z') (Join-Path $dir 'failed') -ExtractDir '{selector}'"
+                    )
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+            let mut session = PowerShellSession::start(
+                options(&engine, root.path()),
+                context(root.path(), Architecture::X64, false),
+                &manifest,
+                &CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+            session.set_helper_handler(Some(dokan_core::lifecycle_helper_handler(
+                dokan_core::ProcessLimits::default(),
+                dokan_core::StagingLimits::default(),
+                vec![(payload.clone(), payload.clone())],
+                payload.clone(),
+            )));
+            assert!(
+                session
+                    .run(
+                        HookPhase::PreInstall,
+                        PhaseContext {
+                            dir: payload.clone(),
+                            environment: BTreeMap::new(),
+                        },
+                    )
+                    .await
+                    .is_err()
+            );
+            assert!(!destination.exists());
+        }
+    }
+}
+
+#[test]
+fn expand_7zip_helper_accepts_older_requests_without_extract_dir() {
+    let action: dokan_core::PowerShellHelperAction = serde_json::from_value(json!({
+        "kind": "expand_7zip_archive",
+        "path": "archive.7z",
+        "destination": "destination"
+    }))
+    .unwrap();
+    assert!(matches!(
+        action,
+        dokan_core::PowerShellHelperAction::Expand7zipArchive {
+            extract_dir: None,
+            ..
+        }
+    ));
 }
 
 #[tokio::test]

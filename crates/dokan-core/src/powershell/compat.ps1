@@ -142,7 +142,8 @@ function Expand-7zipArchive {
         [Parameter(Mandatory = $true, Position = 0, ValueFromPipeline = $true)]
         [string] $Path,
         [Parameter(Position = 1)]
-        [string] $DestinationPath
+        [string] $DestinationPath,
+        [string] $ExtractDir
     )
     process {
         $DokanArchivePath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path)
@@ -155,6 +156,7 @@ function Expand-7zipArchive {
             kind = 'expand_7zip_archive'
             path = $DokanArchivePath
             destination = $DokanDestinationPath
+            extract_dir = $ExtractDir
         })
     }
 }

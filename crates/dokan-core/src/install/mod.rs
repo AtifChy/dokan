@@ -30,6 +30,7 @@ pub(crate) fn extract_hook_archive(
     source: &std::path::Path,
     destination: &std::path::Path,
     payload: &std::path::Path,
+    extract_dir: Option<&str>,
     limits: crate::StagingLimits,
     cancel: &crate::CancellationToken,
 ) -> Result<(), HookArchiveError> {
@@ -43,11 +44,12 @@ pub(crate) fn extract_hook_archive(
         path: source.clone(),
         source: source_error,
     })?;
-    let staged = match crate::staging::stage_7zip_archive(input, payload, limits, cancel) {
-        Ok(staged) => staged,
-        Err(crate::StagingError::Cancelled) => return Err(HookArchiveError::Cancelled),
-        Err(error) => return Err(HookArchiveError::Staging(error)),
-    };
+    let staged =
+        match crate::staging::stage_7zip_archive(input, payload, extract_dir, limits, cancel) {
+            Ok(staged) => staged,
+            Err(crate::StagingError::Cancelled) => return Err(HookArchiveError::Cancelled),
+            Err(error) => return Err(HookArchiveError::Staging(error)),
+        };
     if cancel.is_cancelled() {
         return Err(HookArchiveError::Cancelled);
     }

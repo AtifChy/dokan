@@ -20,6 +20,8 @@ pub enum PowerShellHelperAction {
     Expand7zipArchive {
         path: PathBuf,
         destination: PathBuf,
+        #[serde(default)]
+        extract_dir: Option<String>,
     },
     Process {
         executable: PathBuf,
@@ -134,7 +136,11 @@ pub fn lifecycle_helper_handler(
                 )))
             })
         }
-        PowerShellHelperAction::Expand7zipArchive { path, destination } => {
+        PowerShellHelperAction::Expand7zipArchive {
+            path,
+            destination,
+            extract_dir,
+        } => {
             let payload_root = payload_root.clone();
             let cancel = call.cancel;
             let phase = call.phase;
@@ -150,6 +156,7 @@ pub fn lifecycle_helper_handler(
                         &path,
                         &destination,
                         &payload_root,
+                        extract_dir.as_deref(),
                         staging_limits,
                         &cancel,
                     )

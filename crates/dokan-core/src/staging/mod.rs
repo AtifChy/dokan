@@ -271,6 +271,7 @@ pub fn stage_package(
 pub(crate) fn stage_7zip_archive(
     mut input: File,
     parent: &Path,
+    extract_dir: Option<&str>,
     limits: StagingLimits,
     cancel: &CancellationToken,
 ) -> Result<StagedPackage, StagingError> {
@@ -305,7 +306,7 @@ pub(crate) fn stage_7zip_archive(
         decoded.entries.iter().cloned().map(Ok),
         0,
         ArchiveExtraction {
-            extract_dir: None,
+            extract_dir: extract_dir.filter(|value| !value.is_empty()),
             extract_to: None,
         },
         &mut paths,

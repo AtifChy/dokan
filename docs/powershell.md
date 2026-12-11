@@ -92,8 +92,14 @@ pipeline, during `pre_install` or an installer hook. Each archive extracts
 beside itself unless `-DestinationPath` is supplied. Both paths must stay in
 the provisional payload. Dokan stages the archive privately and checks the
 destination for file collisions and reparse points before merging. Existing
-ordinary directories can be reused. Wildcards, `-ExtractDir`, custom switches,
-overwrite modes, and `-Removal` are not supported.
+ordinary directories can be reused. `-ExtractDir` selects a literal
+archive-internal directory and places its contents directly at the destination,
+without retaining that wrapper directory. A missing, non-directory, or unsafe
+selector fails before destination mutation. Empty `-ExtractDir` behaves like an
+omitted selector, matching Scoop's falsy empty-string behavior. The native 7z
+decoder still processes every archive entry and verifies its integrity, including
+entries outside the selected subtree. Wildcards, custom switches, overwrite
+modes, and `-Removal` are not supported.
 `Add-Path` helper supports user `PATH` entries and records
 them in the effective recipe for native journaled publication and uninstall;
 `Remove-Path` removes those entries from the current hook process while native
