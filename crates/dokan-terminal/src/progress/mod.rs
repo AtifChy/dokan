@@ -808,6 +808,19 @@ impl Progress {
         }
     }
 
+    /// Style footer titles separately from phase headings, which end in an ellipsis.
+    fn section_heading(&self, label: &str) {
+        if self.inner.enabled {
+            self.write_heading(&format!(
+                "{} {}",
+                self.inner
+                    .palette
+                    .wrap(Style::new().yellow().bright(), "::"),
+                self.inner.palette.bold(label)
+            ));
+        }
+    }
+
     /// Materialize announced package rows before acknowledging fetch cancellation.
     pub fn show_pending_fetches(&self) {
         let mut rows = self
@@ -1001,19 +1014,20 @@ impl Session {
                 line
             });
             if !notes.is_empty() {
-                self.progress.message(":: Notes");
+                self.progress.section_heading("Notes");
                 for (name, note) in notes {
                     self.progress.message(&format!("  {}", sanitize(&name)));
                     for line in note.split('\n') {
+                        let line = format!("  │ {}", sanitize(line.trim_end_matches('\r')));
                         self.progress
-                            .message(&format!("    │ {}", sanitize(line.trim_end_matches('\r'))));
+                            .message(&palette.wrap(Style::new().dim(), &line));
                     }
                 }
             }
             if !suggestions.is_empty() {
                 let lines = suggestion_footer(&suggestions);
                 if !lines.is_empty() {
-                    self.progress.message(":: Suggestions");
+                    self.progress.section_heading("Suggestions");
                     for line in lines {
                         let line = self
                             .progress
