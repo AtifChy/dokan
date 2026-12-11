@@ -67,6 +67,10 @@
 
 ## Validation and workflow
 
+- Plan implementation in Sol, then use Luna subagents to implement focused
+  slices. Review and validate each slice in Sol and commit it before starting
+  the next one.
+
 See CONTRIBUTING.md for commands and the current lint baseline.
 
 - Run focused tests for behavioral changes and appropriate broader checks when
