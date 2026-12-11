@@ -894,11 +894,6 @@ impl Progress {
     /// Clear abandoned rows so committed labels stay aligned across commands.
     pub fn session(&self) -> Session {
         self.clear();
-        self.inner
-            .output
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .begin_session();
         Session {
             progress: self.clone(),
             started: Instant::now(),
@@ -993,14 +988,14 @@ impl Session {
         self.progress.clear();
         if self.progress.inner.enabled {
             let palette = self.progress.inner.palette;
-            let (reporting_failed, has_content) = {
+            let reporting_failed = {
                 let output = self
                     .progress
                     .inner
                     .output
                     .lock()
                     .unwrap_or_else(|error| error.into_inner());
-                (output.failed(), output.has_content())
+                output.failed()
             };
             let outcome = if reporting_failed {
                 outcome.reporting_failed()
@@ -1008,11 +1003,11 @@ impl Session {
                 outcome
             };
             let line = outcome.line(palette, self.started.elapsed());
-            self.progress.message(&if has_content {
-                format!("\n{line}")
-            } else {
-                line
-            });
+            self.progress.message(&line);
+            let suggestion_lines = suggestion_footer(&suggestions);
+            if !notes.is_empty() || !suggestion_lines.is_empty() {
+                self.progress.message("");
+            }
             if !notes.is_empty() {
                 self.progress.section_heading("Notes");
                 for (name, note) in notes {
@@ -1024,18 +1019,15 @@ impl Session {
                     }
                 }
             }
-            if !suggestions.is_empty() {
-                let lines = suggestion_footer(&suggestions);
-                if !lines.is_empty() {
-                    self.progress.section_heading("Suggestions");
-                    for line in lines {
-                        let line = self
-                            .progress
-                            .inner
-                            .palette
-                            .wrap(Style::new().yellow().dim(), &sanitize(&line));
-                        self.progress.message(&line);
-                    }
+            if !suggestion_lines.is_empty() {
+                self.progress.section_heading("Suggestions");
+                for line in suggestion_lines {
+                    let line = self
+                        .progress
+                        .inner
+                        .palette
+                        .wrap(Style::new().yellow().dim(), &sanitize(&line));
+                    self.progress.message(&line);
                 }
             }
         }

@@ -26,7 +26,6 @@ pub(super) struct BlockStyle {
 #[derive(Default)]
 pub(super) struct Output {
     error: Option<io::Error>,
-    has_content: bool,
     #[cfg(test)]
     pub writer: Option<Box<dyn Write + Send>>,
 }
@@ -36,7 +35,6 @@ impl Output {
     pub fn line(&mut self, multi: &MultiProgress, message: &str) {
         if self.error.is_none() {
             let result = multi.println(message);
-            self.has_content |= result.is_ok() && !message.is_empty();
             self.record(result);
         }
     }
@@ -57,18 +55,7 @@ impl Output {
                 write_block(&mut io::stdout().lock(), bytes, style)
             }
         });
-        self.has_content |= result.is_ok();
         self.record(result);
-    }
-
-    /// Start command-local spacing without discarding any unreported write failure.
-    pub fn begin_session(&mut self) {
-        self.has_content = false;
-    }
-
-    /// Add a footer separator only after this command has printed content.
-    pub fn has_content(&self) -> bool {
-        self.has_content
     }
 
     /// Delay reporting failures until authorized mutation work has finished.

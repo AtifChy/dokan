@@ -1360,7 +1360,8 @@ fn preflight_install_failure_has_a_progress_row() {
     let detail = text.find("error: bat: 'bat' is already installed").unwrap();
     assert!(preparing < row && row < detail, "{text}");
     assert!(!text.contains("suggest:"), "{text}");
-    assert!(text.contains("Failed to install 1 package in "), "{text}");
+    let summary = text.find("Failed to install 1 package in ").unwrap();
+    assert!(!text[..summary].ends_with("\n\n"), "{text}");
 }
 
 /// Notes and deduplicated suggestions follow the elapsed-time summary.
@@ -1390,6 +1391,8 @@ fn install_footer_orders_notes_and_suggestions_after_summary() {
     let notes = text.find(":: Notes").unwrap();
     let suggestions = text.find(":: Suggestions").unwrap();
     assert!(summary < notes && notes < suggestions, "{text}");
+    assert!(!text[..summary].ends_with("\n\n"), "{text}");
+    assert!(text.contains("\n\n:: Notes"), "{text}");
     assert!(
         text.contains("neovim  text editor (luarocks, lua-lsp)"),
         "{text}"
