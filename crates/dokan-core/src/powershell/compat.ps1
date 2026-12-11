@@ -191,6 +191,39 @@ function Expand-ZipArchive {
     }
 }
 
+# Reconstruct an MSI's embedded payload without running installer actions.
+function Expand-MsiArchive {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true, Position = 0, ValueFromPipeline = $true)]
+        [string] $Path,
+        [Parameter(Position = 1)]
+        [string] $DestinationPath,
+        [string] $ExtractDir,
+        [switch] $Removal,
+        [Parameter(ValueFromRemainingArguments = $true)]
+        [string[]] $Switches
+    )
+    process {
+        if ($Switches -and $Switches.Count -gt 0) {
+            throw 'Expand-MsiArchive does not support -Switches'
+        }
+        $DokanArchivePath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path)
+        $DokanEffectiveDestination = $DestinationPath
+        if ([string]::IsNullOrWhiteSpace($DokanEffectiveDestination)) {
+            $DokanEffectiveDestination = Split-Path -Path $DokanArchivePath -Parent
+        }
+        $DokanDestinationPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($DokanEffectiveDestination)
+        [void] (Invoke-DokanHelper @{
+            kind = 'expand_msi_archive'
+            path = $DokanArchivePath
+            destination = $DokanDestinationPath
+            extract_dir = $ExtractDir
+            removal = [bool] $Removal
+        })
+    }
+}
+
 # Record Scoop Add-Path changes in the effective recipe so Rust can journal ownership.
 function Add-Path {
     [CmdletBinding()]

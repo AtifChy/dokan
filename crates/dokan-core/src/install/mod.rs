@@ -29,7 +29,7 @@ pub(crate) fn ensure_hook_directory(
 pub(crate) struct HookArchiveOptions<'a> {
     pub extract_dir: Option<&'a str>,
     pub removal: bool,
-    pub zip_only: bool,
+    pub format: crate::staging::HookArchiveFormat,
 }
 
 pub(crate) fn extract_hook_archive(
@@ -63,7 +63,7 @@ pub(crate) fn extract_hook_archive(
         input,
         payload,
         options.extract_dir,
-        options.zip_only,
+        options.format,
         limits,
         cancel,
     ) {

@@ -267,12 +267,12 @@ pub fn stage_package(
     stage_inner(plan, inputs, parent, limits, cancel, None)
 }
 
-/// Detect ZIP-family versus 7z bytes and stage through the shared entry admission rules.
+/// Stage helper-selected formats through the common admission and materialization path.
 pub(crate) fn stage_hook_archive(
     mut input: File,
     parent: &Path,
     extract_dir: Option<&str>,
-    zip_only: bool,
+    format: HookArchiveFormat,
     limits: StagingLimits,
     cancel: &CancellationToken,
 ) -> Result<StagedPackage, StagingError> {
@@ -303,7 +303,12 @@ pub(crate) fn stage_hook_archive(
             &signature[..4],
             b"PK\x03\x04" | b"PK\x05\x06" | b"PK\x07\x08"
         );
-    if zip_only && !is_zip {
+    if format == HookArchiveFormat::Msi && is_zip {
+        return Err(StagingError::UnsupportedArchive {
+            filename: "MSI package bytes required".to_owned(),
+        });
+    }
+    if format == HookArchiveFormat::Zip && !is_zip {
         return Err(StagingError::UnsupportedArchive {
             filename: "ZIP archive bytes required".to_owned(),
         });
@@ -325,6 +330,9 @@ pub(crate) fn stage_hook_archive(
         extract_to: None,
     };
     if is_zip {
+        if format == HookArchiveFormat::Msi {
+            unreachable!("MSI ZIP signatures were rejected above");
+        }
         let archive = open_zip(input, 0, &mut budget, &limits)?;
         let mut paths = Paths::default();
         let entries = prepare_zip(
@@ -354,12 +362,51 @@ pub(crate) fn stage_hook_archive(
             },
         );
     }
-    let decoded = seven_zip::prepare(input, &parent, &mut budget, &limits, cancel)?;
+    let (decoded, selector) = match format {
+        HookArchiveFormat::SevenZip => (
+            seven_zip::prepare(input, &parent, &mut budget, &limits, cancel)?,
+            extraction.extract_dir.map(str::to_owned),
+        ),
+        HookArchiveFormat::Msi => {
+            let filenames = [];
+            let decoded = msi::prepare(
+                input,
+                &[],
+                &filenames,
+                &parent,
+                &mut budget,
+                &limits,
+                cancel,
+            )?;
+            if decoded
+                .entries
+                .iter()
+                .any(|(_, name, _, _)| name != "SourceDir" && !name.starts_with("SourceDir/"))
+            {
+                return Err(StagingError::Input(io::Error::other(
+                    "invalid MSI source tree",
+                )));
+            }
+            let selector = if decoded.entries.is_empty() && extract_dir.is_none_or(str::is_empty) {
+                None
+            } else {
+                Some(match extract_dir.filter(|value| !value.is_empty()) {
+                    Some(value) => format!("SourceDir/{value}"),
+                    None => "SourceDir".to_owned(),
+                })
+            };
+            (decoded, selector)
+        }
+        HookArchiveFormat::Zip => unreachable!("ZIP archives are handled above"),
+    };
     let mut paths = Paths::default();
     let entries = selection::prepare(
         decoded.entries.iter().cloned().map(Ok),
         0,
-        extraction,
+        ArchiveExtraction {
+            extract_dir: selector.as_deref(),
+            extract_to: None,
+        },
         &mut paths,
         &mut budget,
         &limits,
@@ -385,6 +432,13 @@ pub(crate) fn stage_hook_archive(
             log_completion: false,
         },
     )
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum HookArchiveFormat {
+    Zip,
+    SevenZip,
+    Msi,
 }
 
 /// Stage internal verified owners while retaining cleanup guards until extraction settles.

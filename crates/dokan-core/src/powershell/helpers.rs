@@ -33,6 +33,14 @@ pub enum PowerShellHelperAction {
         #[serde(default)]
         removal: bool,
     },
+    ExpandMsiArchive {
+        path: PathBuf,
+        destination: PathBuf,
+        #[serde(default)]
+        extract_dir: Option<String>,
+        #[serde(default)]
+        removal: bool,
+    },
     Process {
         executable: PathBuf,
         directory: PathBuf,
@@ -90,7 +98,8 @@ pub fn process_helper_handler(limits: ProcessLimits) -> PowerShellHelperHandler 
                     ))
                 }
                 PowerShellHelperAction::Expand7zipArchive { .. }
-                | PowerShellHelperAction::ExpandZipArchive { .. } => {
+                | PowerShellHelperAction::ExpandZipArchive { .. }
+                | PowerShellHelperAction::ExpandMsiArchive { .. } => {
                     Err(PowerShellHelperError::Rejected(
                         "archive helper requires an installation scope".to_owned(),
                     ))
@@ -148,20 +157,45 @@ pub fn lifecycle_helper_handler(
             })
         }
         action @ (PowerShellHelperAction::Expand7zipArchive { .. }
-        | PowerShellHelperAction::ExpandZipArchive { .. }) => {
-            let (path, destination, extract_dir, removal, zip_only) = match action {
+        | PowerShellHelperAction::ExpandZipArchive { .. }
+        | PowerShellHelperAction::ExpandMsiArchive { .. }) => {
+            let (path, destination, extract_dir, removal, format) = match action {
                 PowerShellHelperAction::Expand7zipArchive {
                     path,
                     destination,
                     extract_dir,
                     removal,
-                } => (path, destination, extract_dir, removal, false),
+                } => (
+                    path,
+                    destination,
+                    extract_dir,
+                    removal,
+                    crate::staging::HookArchiveFormat::SevenZip,
+                ),
                 PowerShellHelperAction::ExpandZipArchive {
                     path,
                     destination,
                     extract_dir,
                     removal,
-                } => (path, destination, extract_dir, removal, true),
+                } => (
+                    path,
+                    destination,
+                    extract_dir,
+                    removal,
+                    crate::staging::HookArchiveFormat::Zip,
+                ),
+                PowerShellHelperAction::ExpandMsiArchive {
+                    path,
+                    destination,
+                    extract_dir,
+                    removal,
+                } => (
+                    path,
+                    destination,
+                    extract_dir,
+                    removal,
+                    crate::staging::HookArchiveFormat::Msi,
+                ),
                 _ => unreachable!(),
             };
             let payload_root = payload_root.clone();
@@ -182,7 +216,7 @@ pub fn lifecycle_helper_handler(
                         crate::install::HookArchiveOptions {
                             extract_dir: extract_dir.as_deref(),
                             removal,
-                            zip_only,
+                            format,
                         },
                         staging_limits,
                         &cancel,

@@ -109,6 +109,13 @@ literal source archive after staging and merging succeed, and only if the
 operation has not been cancelled. The source is revalidated inside the payload
 and checked against the opened file before deletion. Failures and destination
 collisions leave it in place; other payload files are untouched.
+`Expand-MsiArchive` reconstructs file payloads from self-contained MSI packages
+using their embedded cabinets, without invoking `msiexec` or installer actions.
+By default it flattens the MSI `SourceDir` tree; `-ExtractDir` selects a literal
+subdirectory under `SourceDir` and also flattens that selection. External cabinet
+media is rejected without probing local paths, and `-Switches` is unsupported.
+It follows the same staging, merge, cancellation, collision, and opt-in `-Removal`
+rules as the ZIP helper.
 `Add-Path` helper supports user `PATH` entries and records
 them in the effective recipe for native journaled publication and uninstall;
 `Remove-Path` removes those entries from the current hook process while native

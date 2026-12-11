@@ -935,6 +935,327 @@ fn zip_tree_fixture(entries: &[(&str, &[u8])]) -> Vec<u8> {
     writer.finish().unwrap().into_inner()
 }
 
+fn hook_msi_fixture(cabinet_name: &str, embedded: Option<&[u8]>, has_file: bool) -> Vec<u8> {
+    use std::io::Write;
+
+    use msi::{Column, Insert, Package, PackageType, Value};
+    let mut package =
+        Package::create(PackageType::Installer, std::io::Cursor::new(Vec::new())).unwrap();
+    for (table, columns) in [
+        (
+            "Directory",
+            vec![
+                Column::build("Directory").primary_key().string(72),
+                Column::build("Directory_Parent").nullable().string(72),
+                Column::build("DefaultDir").string(255),
+            ],
+        ),
+        (
+            "Component",
+            vec![
+                Column::build("Component").primary_key().string(72),
+                Column::build("Directory_").string(72),
+            ],
+        ),
+        (
+            "File",
+            vec![
+                Column::build("File").primary_key().string(72),
+                Column::build("Component_").string(72),
+                Column::build("FileName").string(255),
+                Column::build("FileSize").int32(),
+                Column::build("Sequence").int32(),
+            ],
+        ),
+        (
+            "Media",
+            vec![
+                Column::build("DiskId").primary_key().int16(),
+                Column::build("LastSequence").int32(),
+                Column::build("Cabinet").nullable().string(255),
+            ],
+        ),
+    ] {
+        package.create_table(table, columns).unwrap();
+    }
+    package
+        .insert_rows(
+            Insert::into("Directory")
+                .row(vec![
+                    Value::from("ROOT"),
+                    Value::Null,
+                    Value::from("SourceDir"),
+                ])
+                .row(vec![
+                    Value::from("APP"),
+                    Value::from("ROOT"),
+                    Value::from("App"),
+                ]),
+        )
+        .unwrap();
+    package
+        .insert_rows(Insert::into("Component").row(vec![Value::from("C"), Value::from("APP")]))
+        .unwrap();
+    if has_file {
+        package
+            .insert_rows(Insert::into("File").row(vec![
+                Value::from("F"),
+                Value::from("C"),
+                Value::from("tool.exe"),
+                Value::from(7),
+                Value::from(1),
+            ]))
+            .unwrap();
+    }
+    package
+        .insert_rows(Insert::into("Media").row(vec![
+            Value::from(1),
+            Value::from(1),
+            if cabinet_name.is_empty() {
+                Value::Null
+            } else {
+                Value::from(cabinet_name)
+            },
+        ]))
+        .unwrap();
+    if let Some(bytes) = embedded {
+        package
+            .write_stream(cabinet_name.strip_prefix('#').unwrap())
+            .unwrap()
+            .write_all(bytes)
+            .unwrap();
+    }
+    package.into_inner().unwrap().into_inner()
+}
+
+fn hook_cabinet_fixture() -> Vec<u8> {
+    use std::io::Write;
+    let mut builder = cab::CabinetBuilder::new();
+    builder
+        .add_folder(cab::CompressionType::MsZip)
+        .add_file("F");
+    let mut writer = builder.build(std::io::Cursor::new(Vec::new())).unwrap();
+    writer
+        .next_file()
+        .unwrap()
+        .unwrap()
+        .write_all(b"payload")
+        .unwrap();
+    writer.finish().unwrap().into_inner()
+}
+
+#[tokio::test]
+async fn msi_archive_helper_flattens_selects_removes_and_rejects_external_media() {
+    for engine in engines() {
+        for (extract_dir, expected) in [(None, "App/tool.exe"), (Some("App"), "tool.exe")] {
+            let root = TempDir::new().unwrap();
+            let payload = root.path().join("apps/fixture/generation");
+            fs::create_dir_all(&payload).unwrap();
+            fs::write(
+                payload.join("package.msi"),
+                hook_msi_fixture("#payload.cab", Some(&hook_cabinet_fixture()), true),
+            )
+            .unwrap();
+            let script = match extract_dir {
+                Some(dir) => format!(
+                    "Expand-MsiArchive (Join-Path $dir 'package.msi') -ExtractDir '{dir}' -Removal"
+                ),
+                None => "Expand-MsiArchive (Join-Path $dir 'package.msi') -Removal".to_owned(),
+            };
+            let manifest = LoadedManifest::from_slice(
+                "fixture",
+                &serde_json::to_vec(&json!({"version":"1","pre_install":script})).unwrap(),
+            )
+            .unwrap();
+            let mut session = PowerShellSession::start(
+                options(&engine, root.path()),
+                context(root.path(), Architecture::X64, false),
+                &manifest,
+                &CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+            session.set_helper_handler(Some(dokan_core::lifecycle_helper_handler(
+                dokan_core::ProcessLimits::default(),
+                dokan_core::StagingLimits::default(),
+                vec![(payload.clone(), payload.clone())],
+                payload.clone(),
+            )));
+            session
+                .run(
+                    HookPhase::PreInstall,
+                    PhaseContext {
+                        dir: payload.clone(),
+                        environment: BTreeMap::new(),
+                    },
+                )
+                .await
+                .unwrap();
+            assert_eq!(fs::read(payload.join(expected)).unwrap(), b"payload");
+            assert!(!payload.join("package.msi").exists());
+            session.shutdown().await.unwrap();
+        }
+
+        let root = TempDir::new().unwrap();
+        let payload = root.path().join("apps/fixture/generation");
+        fs::create_dir_all(&payload).unwrap();
+        fs::write(
+            payload.join("package.msi"),
+            zip_tree_fixture(&[("tool.exe", b"not an MSI")]),
+        )
+        .unwrap();
+        let destination = payload.join("zip-output");
+        let manifest = LoadedManifest::from_slice(
+            "fixture",
+            &serde_json::to_vec(&json!({
+                "version": "1",
+                "pre_install": "Expand-MsiArchive (Join-Path $dir 'package.msi') (Join-Path $dir 'zip-output') -Removal"
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let mut session = PowerShellSession::start(
+            options(&engine, root.path()),
+            context(root.path(), Architecture::X64, false),
+            &manifest,
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        session.set_helper_handler(Some(dokan_core::lifecycle_helper_handler(
+            dokan_core::ProcessLimits::default(),
+            dokan_core::StagingLimits::default(),
+            vec![(payload.clone(), payload.clone())],
+            payload.clone(),
+        )));
+        assert!(
+            session
+                .run(
+                    HookPhase::PreInstall,
+                    PhaseContext {
+                        dir: payload.clone(),
+                        environment: BTreeMap::new()
+                    }
+                )
+                .await
+                .is_err()
+        );
+        assert!(payload.join("package.msi").exists());
+        assert!(!destination.exists());
+        let _ = session.shutdown().await;
+
+        let root = TempDir::new().unwrap();
+        let payload = root.path().join("apps/fixture/generation");
+        fs::create_dir_all(&payload).unwrap();
+        fs::write(payload.join("empty.msi"), hook_msi_fixture("", None, false)).unwrap();
+        let manifest = LoadedManifest::from_slice(
+            "fixture",
+            &serde_json::to_vec(&json!({
+                "version": "1",
+                "pre_install": "Expand-MsiArchive (Join-Path $dir 'empty.msi')"
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let mut session = PowerShellSession::start(
+            options(&engine, root.path()),
+            context(root.path(), Architecture::X64, false),
+            &manifest,
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        session.set_helper_handler(Some(dokan_core::lifecycle_helper_handler(
+            dokan_core::ProcessLimits::default(),
+            dokan_core::StagingLimits::default(),
+            vec![(payload.clone(), payload.clone())],
+            payload.clone(),
+        )));
+        session
+            .run(
+                HookPhase::PreInstall,
+                PhaseContext {
+                    dir: payload.clone(),
+                    environment: BTreeMap::new(),
+                },
+            )
+            .await
+            .unwrap();
+        assert!(payload.join("empty.msi").exists());
+        session.shutdown().await.unwrap();
+
+        let root = TempDir::new().unwrap();
+        let payload = root.path().join("apps/fixture/generation");
+        fs::create_dir_all(&payload).unwrap();
+        fs::write(
+            payload.join("package.msi"),
+            hook_msi_fixture("external.cab", None, true),
+        )
+        .unwrap();
+        let manifest = LoadedManifest::from_slice("fixture", &serde_json::to_vec(&json!({"version":"1","pre_install":"Expand-MsiArchive (Join-Path $dir 'package.msi')"})).unwrap()).unwrap();
+        let mut session = PowerShellSession::start(
+            options(&engine, root.path()),
+            context(root.path(), Architecture::X64, false),
+            &manifest,
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        session.set_helper_handler(Some(dokan_core::lifecycle_helper_handler(
+            dokan_core::ProcessLimits::default(),
+            dokan_core::StagingLimits::default(),
+            vec![(payload.clone(), payload.clone())],
+            payload.clone(),
+        )));
+        assert!(
+            session
+                .run(
+                    HookPhase::PreInstall,
+                    PhaseContext {
+                        dir: payload.clone(),
+                        environment: BTreeMap::new()
+                    }
+                )
+                .await
+                .is_err()
+        );
+        assert!(payload.join("package.msi").exists());
+        let _ = session.shutdown().await;
+
+        let manifest = LoadedManifest::from_slice(
+            "fixture",
+            &serde_json::to_vec(&json!({
+                "version": "1",
+                "pre_install": "Expand-MsiArchive (Join-Path $dir 'package.msi') -Switches @('/quiet')"
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let mut session = PowerShellSession::start(
+            options(&engine, root.path()),
+            context(root.path(), Architecture::X64, false),
+            &manifest,
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        assert!(
+            session
+                .run(
+                    HookPhase::PreInstall,
+                    PhaseContext {
+                        dir: payload.clone(),
+                        environment: BTreeMap::new()
+                    }
+                )
+                .await
+                .is_err()
+        );
+        assert!(payload.join("package.msi").exists());
+        let _ = session.shutdown().await;
+    }
+}
+
 #[tokio::test]
 async fn zip_archive_helper_detects_content_selects_subtrees_and_removes_only_on_success() {
     for engine in engines() {

@@ -826,6 +826,7 @@ impl PowerShellSession {
                 &action,
                 super::PowerShellHelperAction::Expand7zipArchive { .. }
                     | super::PowerShellHelperAction::ExpandZipArchive { .. }
+                    | super::PowerShellHelperAction::ExpandMsiArchive { .. }
             );
         let cancel = self.cancel.child_token();
         let cancel_on_drop = cancel.clone().drop_guard();
