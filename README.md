@@ -28,7 +28,7 @@ unsigned, so Windows SmartScreen may warn on first run.
 To install a specific release with the PowerShell installer:
 
 ```powershell
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/AtifChy/dokan/main/install.ps1))) -Version 0.0.9
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/AtifChy/dokan/main/install.ps1))) -Version 0.0.10
 ```
 
 See [`install.ps1`](install.ps1) for options such as `-Root`, `-NoPath`, and
