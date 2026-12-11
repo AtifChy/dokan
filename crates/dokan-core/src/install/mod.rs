@@ -26,12 +26,17 @@ pub(crate) fn ensure_hook_directory(
 }
 
 /// Stage a hook-requested 7z archive before merging it into the provisional payload.
+pub(crate) struct HookArchiveOptions<'a> {
+    pub extract_dir: Option<&'a str>,
+    pub removal: bool,
+    pub zip_only: bool,
+}
+
 pub(crate) fn extract_hook_archive(
     source: &std::path::Path,
     destination: &std::path::Path,
     payload: &std::path::Path,
-    extract_dir: Option<&str>,
-    removal: bool,
+    options: HookArchiveOptions<'_>,
     limits: crate::StagingLimits,
     cancel: &crate::CancellationToken,
 ) -> Result<(), HookArchiveError> {
@@ -45,7 +50,8 @@ pub(crate) fn extract_hook_archive(
         path: source.clone(),
         source: source_error,
     })?;
-    let held_source = removal
+    let held_source = options
+        .removal
         .then(|| input.try_clone())
         .transpose()
         .map_err(|source_error| StateError::Io {
@@ -53,12 +59,18 @@ pub(crate) fn extract_hook_archive(
             path: source.clone(),
             source: source_error,
         })?;
-    let staged =
-        match crate::staging::stage_7zip_archive(input, payload, extract_dir, limits, cancel) {
-            Ok(staged) => staged,
-            Err(crate::StagingError::Cancelled) => return Err(HookArchiveError::Cancelled),
-            Err(error) => return Err(HookArchiveError::Staging(error)),
-        };
+    let staged = match crate::staging::stage_hook_archive(
+        input,
+        payload,
+        options.extract_dir,
+        options.zip_only,
+        limits,
+        cancel,
+    ) {
+        Ok(staged) => staged,
+        Err(crate::StagingError::Cancelled) => return Err(HookArchiveError::Cancelled),
+        Err(error) => return Err(HookArchiveError::Staging(error)),
+    };
     if cancel.is_cancelled() {
         return Err(HookArchiveError::Cancelled);
     }
@@ -67,7 +79,7 @@ pub(crate) fn extract_hook_archive(
         Err(fs::MergeError::Cancelled) => return Err(HookArchiveError::Cancelled),
         Err(fs::MergeError::State(error)) => return Err(HookArchiveError::State(error)),
     }
-    if removal {
+    if options.removal {
         let revalidated = fs::scoped_file_path(&source, payload)?;
         let current = std::fs::File::open(&revalidated).map_err(|source_error| StateError::Io {
             operation: "reopen archive for removal",

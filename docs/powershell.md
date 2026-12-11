@@ -87,7 +87,9 @@ read-only `is_admin` and `friendly_path` helpers are also available. The
 `Get-AbsolutePath` resolves paths that may not exist, and `fullpath` remains as
 its compatibility alias. `Get-RelativePath` and `is_in_dir` provide bounded
 path comparisons without requiring target paths to exist.
-`Expand-7zipArchive` accepts literal archive paths, including strings from the
+`Expand-7zipArchive` accepts 7z or ZIP-family (`.zip`, `.nupkg`, `.msix`) archive
+bytes, detected from content rather than the filename. `Expand-ZipArchive` accepts
+only ZIP-family bytes. Both accept literal archive paths, including strings from the
 pipeline, during `pre_install` or an installer hook. Each archive extracts
 beside itself unless `-DestinationPath` is supplied. Both paths must stay in
 the provisional payload. Dokan stages the archive privately and checks the
@@ -99,7 +101,9 @@ selector fails before destination mutation. Empty `-ExtractDir` behaves like an
 omitted selector, matching Scoop's falsy empty-string behavior. The native 7z
 decoder still processes every archive entry and verifies its integrity, including
 entries outside the selected subtree. Wildcards, custom switches, and overwrite
-modes are not supported. `-Removal` defaults to false and accepts PowerShell
+overwrite modes are not supported. Unlike Scoop's ZIP helper, `-Force` is not
+supported: Dokan preflights collisions and never overwrites existing files.
+`-Removal` defaults to false and accepts PowerShell
 boolean binding, including `-Removal:$false`. When true, Dokan removes only the
 literal source archive after staging and merging succeed, and only if the
 operation has not been cancelled. The source is revalidated inside the payload

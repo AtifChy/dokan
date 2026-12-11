@@ -25,6 +25,14 @@ pub enum PowerShellHelperAction {
         #[serde(default)]
         removal: bool,
     },
+    ExpandZipArchive {
+        path: PathBuf,
+        destination: PathBuf,
+        #[serde(default)]
+        extract_dir: Option<String>,
+        #[serde(default)]
+        removal: bool,
+    },
     Process {
         executable: PathBuf,
         directory: PathBuf,
@@ -81,7 +89,8 @@ pub fn process_helper_handler(limits: ProcessLimits) -> PowerShellHelperHandler 
                         "directory helper requires an installation scope".to_owned(),
                     ))
                 }
-                PowerShellHelperAction::Expand7zipArchive { .. } => {
+                PowerShellHelperAction::Expand7zipArchive { .. }
+                | PowerShellHelperAction::ExpandZipArchive { .. } => {
                     Err(PowerShellHelperError::Rejected(
                         "archive helper requires an installation scope".to_owned(),
                     ))
@@ -138,12 +147,23 @@ pub fn lifecycle_helper_handler(
                 )))
             })
         }
-        PowerShellHelperAction::Expand7zipArchive {
-            path,
-            destination,
-            extract_dir,
-            removal,
-        } => {
+        action @ (PowerShellHelperAction::Expand7zipArchive { .. }
+        | PowerShellHelperAction::ExpandZipArchive { .. }) => {
+            let (path, destination, extract_dir, removal, zip_only) = match action {
+                PowerShellHelperAction::Expand7zipArchive {
+                    path,
+                    destination,
+                    extract_dir,
+                    removal,
+                } => (path, destination, extract_dir, removal, false),
+                PowerShellHelperAction::ExpandZipArchive {
+                    path,
+                    destination,
+                    extract_dir,
+                    removal,
+                } => (path, destination, extract_dir, removal, true),
+                _ => unreachable!(),
+            };
             let payload_root = payload_root.clone();
             let cancel = call.cancel;
             let phase = call.phase;
@@ -159,8 +179,11 @@ pub fn lifecycle_helper_handler(
                         &path,
                         &destination,
                         &payload_root,
-                        extract_dir.as_deref(),
-                        removal,
+                        crate::install::HookArchiveOptions {
+                            extract_dir: extract_dir.as_deref(),
+                            removal,
+                            zip_only,
+                        },
                         staging_limits,
                         &cancel,
                     )

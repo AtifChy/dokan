@@ -267,11 +267,12 @@ pub fn stage_package(
     stage_inner(plan, inputs, parent, limits, cancel, None)
 }
 
-/// Stage one native 7z archive with the same entry, path, and resource checks as packages.
-pub(crate) fn stage_7zip_archive(
+/// Detect ZIP-family versus 7z bytes and stage through the shared entry admission rules.
+pub(crate) fn stage_hook_archive(
     mut input: File,
     parent: &Path,
     extract_dir: Option<&str>,
+    zip_only: bool,
     limits: StagingLimits,
     cancel: &CancellationToken,
 ) -> Result<StagedPackage, StagingError> {
@@ -279,13 +280,32 @@ pub(crate) fn stage_7zip_archive(
     let metadata = input.metadata().map_err(StagingError::Input)?;
     if !metadata.is_file() {
         return Err(StagingError::UnsafePath {
-            name: "7z archive".to_owned(),
+            name: "archive".to_owned(),
             reason: "input must be an ordinary file",
         });
     }
     if metadata.len() > limits.max_input_bytes {
         return Err(StagingError::Limit {
             resource: "input bytes per artifact",
+        });
+    }
+    let mut signature = [0u8; 6];
+    let signature_len = usize::try_from(metadata.len().min(signature.len() as u64))
+        .expect("signature length is bounded by its array");
+    input
+        .read_exact(&mut signature[..signature_len])
+        .map_err(StagingError::Input)?;
+    input
+        .seek(SeekFrom::Start(0))
+        .map_err(StagingError::Input)?;
+    let is_zip = signature_len >= 4
+        && matches!(
+            &signature[..4],
+            b"PK\x03\x04" | b"PK\x05\x06" | b"PK\x07\x08"
+        );
+    if zip_only && !is_zip {
+        return Err(StagingError::UnsupportedArchive {
+            filename: "ZIP archive bytes required".to_owned(),
         });
     }
     let mut budget = Budget::default();
@@ -300,72 +320,71 @@ pub(crate) fn stage_7zip_archive(
     input
         .seek(SeekFrom::Start(0))
         .map_err(StagingError::Input)?;
-    let mut decoded = seven_zip::prepare(input, &parent, &mut budget, &limits, cancel)?;
+    let extraction = ArchiveExtraction {
+        extract_dir: extract_dir.filter(|value| !value.is_empty()),
+        extract_to: None,
+    };
+    if is_zip {
+        let archive = open_zip(input, 0, &mut budget, &limits)?;
+        let mut paths = Paths::default();
+        let entries = prepare_zip(
+            &archive,
+            0,
+            extraction,
+            &mut paths,
+            &mut budget,
+            &limits,
+            cancel,
+        )?;
+        return materialize_prepared(
+            vec![Prepared {
+                index: 0,
+                content: Content::Zip(archive),
+                entries,
+            }],
+            &parent,
+            limits,
+            cancel,
+            MaterializeOptions {
+                archives: 1,
+                paths,
+                unverified_artifacts: Vec::new(),
+                required_capabilities: Vec::new(),
+                log_completion: false,
+            },
+        );
+    }
+    let decoded = seven_zip::prepare(input, &parent, &mut budget, &limits, cancel)?;
     let mut paths = Paths::default();
     let entries = selection::prepare(
         decoded.entries.iter().cloned().map(Ok),
         0,
-        ArchiveExtraction {
-            extract_dir: extract_dir.filter(|value| !value.is_empty()),
-            extract_to: None,
-        },
+        extraction,
         &mut paths,
         &mut budget,
         &limits,
         cancel,
     )?;
-    let stage = tempfile::Builder::new()
-        .prefix(STAGING_PREFIX)
-        .tempdir_in(&parent)
-        .map_err(|source| output_error("create stage in", &parent, source))?;
-    let mut report = StagingReport {
-        archives: 1,
-        files: 0,
-        directories: paths.directory_count(),
-        bytes: 0,
-        unverified_artifacts: Vec::new(),
-        required_capabilities: Vec::new(),
-    };
-    for entry in entries {
-        check_cancel(cancel)?;
-        let destination = stage.path().join(&entry.relative);
-        create_directories(
-            stage.path(),
-            if entry.directory {
-                &entry.relative
-            } else {
-                entry.relative.parent().unwrap_or(Path::new(""))
+    materialize_prepared(
+        vec![Prepared {
+            index: 0,
+            content: Content::Indexed {
+                file: decoded.file,
+                offsets: decoded.offsets,
             },
-        )?;
-        if entry.directory {
-            continue;
-        }
-        let mut output = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&destination)
-            .map_err(|source| output_error("create file", &destination, source))?;
-        decoded
-            .file
-            .seek(SeekFrom::Start(decoded.offsets[entry.index]))
-            .map_err(StagingError::Input)?;
-        copy_entry(
-            &mut (&mut decoded.file).take(entry.size),
-            &mut output,
-            &entry,
-            0,
-            &destination,
-            &mut report,
-            &limits,
-            cancel,
-        )?;
-        report.files += 1;
-    }
-    check_cancel(cancel)?;
-    Ok(StagedPackage {
-        directory: stage,
-        report,
-    })
+            entries,
+        }],
+        &parent,
+        limits,
+        cancel,
+        MaterializeOptions {
+            archives: 1,
+            paths,
+            unverified_artifacts: Vec::new(),
+            required_capabilities: Vec::new(),
+            log_completion: false,
+        },
+    )
 }
 
 /// Stage internal verified owners while retaining cleanup guards until extraction settles.
@@ -534,43 +553,7 @@ fn stage_inner(
         check_cancel(cancel)?;
         file.seek(SeekFrom::Start(0)).map_err(StagingError::Input)?;
         if matches!(format, format::Format::Zip) {
-            let envelope = envelope::inspect(&mut file, &limits)?;
-            add(
-                &mut budget.metadata,
-                envelope.metadata_bytes,
-                limits.max_metadata_bytes,
-                "total ZIP directory bytes",
-            )?;
-            budget.entries = budget
-                .entries
-                .checked_add(envelope.entries)
-                .filter(|&n| n <= limits.max_entries)
-                .ok_or(StagingError::Limit {
-                    resource: "total archive entries",
-                })?;
-            let mut archive = ZipArchive::with_config(
-                Config {
-                    archive_offset: ArchiveOffset::Known(0),
-                },
-                file,
-            )
-            .map_err(|source| StagingError::Zip {
-                artifact: index,
-                source,
-            })?;
-            if archive.len() != envelope.entries
-                || archive.central_directory_start() != envelope.central_start
-            {
-                return Err(StagingError::UnsupportedZip {
-                    reason: "ZIP index disagrees with bounded envelope",
-                });
-            }
-            archive
-                .validate_header_consistency()
-                .map_err(|source| StagingError::Zip {
-                    artifact: index,
-                    source,
-                })?;
+            let archive = open_zip(file, index, &mut budget, &limits)?;
             let entries = prepare_zip(
                 &archive,
                 index,
@@ -681,6 +664,37 @@ fn stage_inner(
             });
         }
     }
+    materialize_prepared(
+        prepared,
+        parent,
+        limits,
+        cancel,
+        MaterializeOptions {
+            archives,
+            paths,
+            unverified_artifacts: unverified,
+            required_capabilities: plan.required_capabilities.clone(),
+            log_completion: true,
+        },
+    )
+}
+
+struct MaterializeOptions {
+    archives: usize,
+    paths: Paths,
+    unverified_artifacts: Vec<(usize, UnverifiedReason)>,
+    required_capabilities: Vec<RequiredCapability>,
+    log_completion: bool,
+}
+
+/// Materialize all admitted entries through one create-new output path.
+fn materialize_prepared(
+    prepared: Vec<Prepared>,
+    parent: &Path,
+    limits: StagingLimits,
+    cancel: &CancellationToken,
+    options: MaterializeOptions,
+) -> Result<StagedPackage, StagingError> {
     check_cancel(cancel)?;
     directory(parent)?;
     let parent = parent.canonicalize().map_err(StagingError::Input)?;
@@ -689,12 +703,12 @@ fn stage_inner(
         .tempdir_in(&parent)
         .map_err(|source| output_error("create stage in", &parent, source))?;
     let mut report = StagingReport {
-        archives,
+        archives: options.archives,
         files: 0,
-        directories: paths.directory_count(),
+        directories: options.paths.directory_count(),
         bytes: 0,
-        unverified_artifacts: unverified,
-        required_capabilities: plan.required_capabilities.clone(),
+        unverified_artifacts: options.unverified_artifacts,
+        required_capabilities: options.required_capabilities,
     };
     for mut prepared in prepared {
         for entry in prepared.entries {
@@ -839,16 +853,59 @@ fn stage_inner(
         }
     }
     check_cancel(cancel)?;
-    tracing::info!(
-        files = report.files,
-        bytes = report.bytes,
-        archives = report.archives,
-        "Package staged"
-    );
+    if options.log_completion {
+        tracing::info!(
+            files = report.files,
+            bytes = report.bytes,
+            archives = report.archives,
+            "Package staged"
+        );
+    }
     Ok(StagedPackage {
         directory: stage,
         report,
     })
+}
+
+/// Open ZIP bytes only after bounded envelope inspection and header consistency checks.
+fn open_zip(
+    mut file: File,
+    artifact: usize,
+    budget: &mut Budget,
+    limits: &StagingLimits,
+) -> Result<ZipArchive<File>, StagingError> {
+    let envelope = envelope::inspect(&mut file, limits)?;
+    add(
+        &mut budget.metadata,
+        envelope.metadata_bytes,
+        limits.max_metadata_bytes,
+        "total ZIP directory bytes",
+    )?;
+    budget.entries = budget
+        .entries
+        .checked_add(envelope.entries)
+        .filter(|&n| n <= limits.max_entries)
+        .ok_or(StagingError::Limit {
+            resource: "total archive entries",
+        })?;
+    let mut archive = ZipArchive::with_config(
+        Config {
+            archive_offset: ArchiveOffset::Known(0),
+        },
+        file,
+    )
+    .map_err(|source| StagingError::Zip { artifact, source })?;
+    if archive.len() != envelope.entries
+        || archive.central_directory_start() != envelope.central_start
+    {
+        return Err(StagingError::UnsupportedZip {
+            reason: "ZIP index disagrees with bounded envelope",
+        });
+    }
+    archive
+        .validate_header_consistency()
+        .map_err(|source| StagingError::Zip { artifact, source })?;
+    Ok(archive)
 }
 
 /// Validate ZIP-specific entry kinds before handing names to common layout admission.

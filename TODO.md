@@ -352,7 +352,7 @@ work. it is not implied by the parsing checkboxes above.
 - [x] Add read-only user-scope `Get-EnvVar`; reject unsupported global scope.
 - [x] Add Scoop's `Get-AbsolutePath` helper and `fullpath` compatibility alias.
 - [x] Add Scoop's `Get-RelativePath` and `is_in_dir` path helpers.
-- [x] Add bounded payload-scoped `Expand-7zipArchive` for install and installer hooks.
+- [x] Add bounded payload-scoped `Expand-7zipArchive` and `Expand-ZipArchive` for install and installer hooks, with content-detected ZIP-family support and preflight/no-clobber output.
 - [x] Add literal 7z archive subtree selection (`-ExtractDir`) with flattened output and pre-mutation validation, plus opt-in removal of the exact source after successful merge.
 - [x] Journal user PATH changes from supported Scoop `Add-Path` and `Remove-Path` hooks; broader mutating helpers remain unsupported.
 - [x] Execute pre_install after extraction and validate effective changes before native integrations.

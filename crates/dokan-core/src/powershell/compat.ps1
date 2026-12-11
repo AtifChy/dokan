@@ -163,6 +163,34 @@ function Expand-7zipArchive {
     }
 }
 
+# Extract one ZIP-family archive into the provisional package payload.
+function Expand-ZipArchive {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true, Position = 0, ValueFromPipeline = $true)]
+        [string] $Path,
+        [Parameter(Position = 1)]
+        [string] $DestinationPath,
+        [string] $ExtractDir,
+        [switch] $Removal
+    )
+    process {
+        $DokanArchivePath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path)
+        $DokanEffectiveDestination = $DestinationPath
+        if ([string]::IsNullOrWhiteSpace($DokanEffectiveDestination)) {
+            $DokanEffectiveDestination = Split-Path -Path $DokanArchivePath -Parent
+        }
+        $DokanDestinationPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($DokanEffectiveDestination)
+        [void] (Invoke-DokanHelper @{
+            kind = 'expand_zip_archive'
+            path = $DokanArchivePath
+            destination = $DokanDestinationPath
+            extract_dir = $ExtractDir
+            removal = [bool] $Removal
+        })
+    }
+}
+
 # Record Scoop Add-Path changes in the effective recipe so Rust can journal ownership.
 function Add-Path {
     [CmdletBinding()]
