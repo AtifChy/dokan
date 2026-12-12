@@ -16,15 +16,19 @@ use windows::{
     Win32::{
         Foundation::{HANDLE, HANDLE_FLAG_INHERIT, SetHandleInformation, WAIT_OBJECT_0},
         System::Threading::{
-            CREATE_NO_WINDOW, CreateProcessW, GetExitCodeProcess, PROCESS_INFORMATION,
-            STARTF_USESTDHANDLES, STARTUPINFOW, WaitForSingleObject,
+            CREATE_NO_WINDOW, CreateProcessW, DETACHED_PROCESS, GetExitCodeProcess,
+            GetStartupInfoW, PROCESS_INFORMATION, STARTF_USESHOWWINDOW, STARTF_USESTDHANDLES,
+            STARTUPINFOW, WaitForSingleObject,
         },
     },
     core::PCWSTR,
 };
+use windows_sys::Win32::System::Console::GetConsoleWindow;
 
 const REPORT_ENV: &str = "DOKAN_SHIM_TEST_REPORT";
 const CHECK_STDIN: &str = "expect-eof-on-stdin";
+const CHECK_CONSOLE_WINDOW: &str = "check-no-console-window";
+const CHECK_HIDDEN_STARTUP: &str = "check-hidden-startup";
 
 /// Run the same tests against a packaged launcher when one is supplied.
 fn launcher() -> OsString {
@@ -35,6 +39,25 @@ fn launcher() -> OsString {
 /// Act as the installed executable only in explicitly launched fixture children.
 #[test]
 fn target_fixture() {
+    if env::args_os()
+        .last()
+        .is_some_and(|arg| arg == CHECK_CONSOLE_WINDOW)
+    {
+        // SAFETY: GetConsoleWindow queries the calling process and takes no arguments.
+        assert!(unsafe { GetConsoleWindow() }.is_null());
+        std::process::exit(37);
+    }
+    if env::args_os()
+        .last()
+        .is_some_and(|arg| arg == CHECK_HIDDEN_STARTUP)
+    {
+        let mut startup = STARTUPINFOW::default();
+        // SAFETY: Windows fills this initialized structure.
+        unsafe { GetStartupInfoW(&mut startup) };
+        assert_eq!(startup.dwFlags & STARTF_USESHOWWINDOW, STARTF_USESHOWWINDOW);
+        assert_eq!(startup.wShowWindow, 0);
+        std::process::exit(37);
+    }
     if env::args_os().last().is_some_and(|arg| arg == CHECK_STDIN) {
         assert_eq!(io::stdin().read(&mut [0]).unwrap(), 0);
         std::process::exit(37);
@@ -55,6 +78,61 @@ fn target_fixture() {
     println!("fixture stdout");
     eprintln!("fixture stderr");
     std::process::exit(37);
+}
+
+/// Keep detached targets windowless and forward explicit hidden startup requests.
+#[test]
+fn launcher_preserves_hidden_and_detached_launches() {
+    let root = tempfile::tempdir().unwrap();
+    let alias = root.path().join("alias.exe");
+    fs::copy(launcher(), &alias).unwrap();
+    let executable: Vec<u16> = alias.as_os_str().encode_wide().chain([0]).collect();
+    let target = env::current_exe().unwrap();
+    for (check, flags, show_window) in [
+        (CHECK_HIDDEN_STARTUP, CREATE_NO_WINDOW, STARTF_USESHOWWINDOW),
+        (CHECK_CONSOLE_WINDOW, DETACHED_PROCESS, Default::default()),
+    ] {
+        fs::write(
+            alias.with_extension("shim"),
+            encode_config(
+                &target,
+                Some(&format!("--exact target_fixture --nocapture -- {check}")),
+                None,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let startup = STARTUPINFOW {
+            cb: size_of::<STARTUPINFOW>() as u32,
+            dwFlags: show_window,
+            wShowWindow: 0,
+            ..Default::default()
+        };
+        let mut child = PROCESS_INFORMATION::default();
+        // SAFETY: The strings and structures remain valid through process creation.
+        let code = unsafe {
+            CreateProcessW(
+                PCWSTR(executable.as_ptr()),
+                None,
+                None,
+                None,
+                false,
+                flags,
+                None,
+                PCWSTR::null(),
+                &startup,
+                &mut child,
+            )
+            .unwrap();
+            let _process = OwnedHandle::from_raw_handle(child.hProcess.0);
+            let _thread = OwnedHandle::from_raw_handle(child.hThread.0);
+            assert_eq!(WaitForSingleObject(child.hProcess, 10_000), WAIT_OBJECT_0);
+            let mut code = 0;
+            GetExitCodeProcess(child.hProcess, &mut code).unwrap();
+            code
+        };
+        assert_eq!(code, 37, "{check}");
+    }
 }
 
 /// Exercise the built launcher through a renamed copy with literal argument values.

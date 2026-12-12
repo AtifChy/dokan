@@ -16,13 +16,14 @@ use windows_sys::Win32::{
     },
     System::{
         Console::{
-            GetStdHandle, STD_ERROR_HANDLE, STD_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
-            SetConsoleCtrlHandler,
+            GetConsoleCP, GetStdHandle, STD_ERROR_HANDLE, STD_HANDLE, STD_INPUT_HANDLE,
+            STD_OUTPUT_HANDLE, SetConsoleCtrlHandler,
         },
         Environment::GetCommandLineW,
         LibraryLoader::GetModuleFileNameW,
         Threading::{
-            CreateProcessW, GetCurrentProcess, GetExitCodeProcess, INFINITE, PROCESS_INFORMATION,
+            CREATE_NO_WINDOW, CreateProcessW, GetCurrentProcess, GetExitCodeProcess,
+            GetStartupInfoW, INFINITE, PROCESS_INFORMATION, STARTF_USESHOWWINDOW,
             STARTF_USESTDHANDLES, STARTUPINFOW, WaitForSingleObject,
         },
     },
@@ -32,6 +33,7 @@ use crate::format::{HEADER, SHIM_CONFIG_LIMIT, parse_config};
 
 const WIDE_LIMIT: usize = 32_768;
 const LEGACY_PATH_LIMIT: usize = 260;
+const SW_HIDE: u16 = 0;
 const QUOTE: u16 = b'"' as u16;
 const SPACE: u16 = b' ' as u16;
 const TAB: u16 = b'\t' as u16;
@@ -322,21 +324,38 @@ fn command_line(buffer: &mut [u16], target: &[u16], segments: [&[u16]; 3]) -> Op
     Some(())
 }
 
-/// Start the target with inherited environment, directory and standard streams.
+/// Start the target with inherited environment, directory, streams and window visibility.
 fn start(target: &[u16], command: &mut [u16]) -> Option<u32> {
     let input = child_stream(STD_INPUT_HANDLE, GENERIC_READ)?;
     let output = child_stream(STD_OUTPUT_HANDLE, GENERIC_WRITE)?;
     let error = child_stream(STD_ERROR_HANDLE, GENERIC_WRITE)?;
     let has_streams = !input.0.is_null() || !output.0.is_null() || !error.0.is_null();
+    let mut parent_startup = STARTUPINFOW {
+        cb: size_of::<STARTUPINFOW>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: Windows fills the initialized startup structure.
+    unsafe { GetStartupInfoW(&mut parent_startup) };
+    let hide_window =
+        parent_startup.dwFlags & STARTF_USESHOWWINDOW != 0 && parent_startup.wShowWindow == SW_HIDE;
     let startup = STARTUPINFOW {
         cb: size_of::<STARTUPINFOW>() as u32,
-        dwFlags: if has_streams { STARTF_USESTDHANDLES } else { 0 },
+        dwFlags: (if has_streams { STARTF_USESTDHANDLES } else { 0 })
+            | if hide_window { STARTF_USESHOWWINDOW } else { 0 },
+        wShowWindow: SW_HIDE,
         hStdInput: input.0,
         hStdOutput: output.0,
         hStdError: error.0,
         ..Default::default()
     };
     let mut child = PROCESS_INFORMATION::default();
+    // A launcher without a console must not cause Windows to open one for the target.
+    // SAFETY: GetConsoleCP queries the calling process and takes no arguments.
+    let creation_flags = if unsafe { GetConsoleCP() } == 0 {
+        CREATE_NO_WINDOW
+    } else {
+        0
+    };
     // SAFETY: The two strings are NUL-terminated. Startup handles live through the call,
     // and the handler accesses no shared state and remains valid for the process lifetime.
     unsafe {
@@ -347,7 +366,7 @@ fn start(target: &[u16], command: &mut [u16]) -> Option<u32> {
                 null(),
                 null(),
                 1,
-                0,
+                creation_flags,
                 null(),
                 null(),
                 &startup,
