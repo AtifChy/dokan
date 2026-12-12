@@ -76,6 +76,12 @@ pub enum PowerShellHelperAction {
         icon: Option<String>,
         global: bool,
     },
+    Shim {
+        path: PathBuf,
+        name: Option<String>,
+        arguments: Option<String>,
+        global: bool,
+    },
 }
 
 /// Phase identity is supplied by Rust, never taken from an untrusted helper payload.
@@ -144,6 +150,9 @@ pub fn process_helper_handler(limits: ProcessLimits) -> PowerShellHelperHandler 
                         "startmenu_shortcut requires an installation scope".to_owned(),
                     ))
                 }
+                PowerShellHelperAction::Shim { .. } => Err(PowerShellHelperError::Rejected(
+                    "shim requires an installation scope".to_owned(),
+                )),
                 PowerShellHelperAction::Expand7zipArchive { .. }
                 | PowerShellHelperAction::ExpandZipArchive { .. }
                 | PowerShellHelperAction::ExpandMsiArchive { .. }
@@ -227,6 +236,11 @@ pub(crate) fn lifecycle_helper_handler_with_environment(
         PowerShellHelperAction::StartMenuShortcut { .. } => Box::pin(async {
             Err(PowerShellHelperError::Rejected(
                 "shortcuts must be queued by the PowerShell session".to_owned(),
+            ))
+        }),
+        PowerShellHelperAction::Shim { .. } => Box::pin(async {
+            Err(PowerShellHelperError::Rejected(
+                "shims must be queued by the PowerShell session".to_owned(),
             ))
         }),
         PowerShellHelperAction::EnsureDirectory { path } => {

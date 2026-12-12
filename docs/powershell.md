@@ -185,6 +185,13 @@ persist paths, and overlapping paths are rejected, except when moving a source
 subdirectory into an ancestor. Dokan preflights the merge, copies file contents,
 and removes the source only after the merge completes. Cancellation waits for the
 native filesystem worker to settle before lifecycle rollback.
+`shim $path $global $name $arg` queues a native command alias during
+`post_install`. It requires the Dokan launcher and a literal EXE or COM target
+inside the candidate payload. The name defaults to the filename stem. Dokan
+publishes the alias after the hook succeeds and tracks it for update and
+uninstall. Global shims, external targets, existing aliases, and script
+wrappers are outside this helper's supported subset.
+
 `ConvertToPrettyJson` is available for recipes that serialize edited manifests.
 It accepts pipeline input, applies Scoop's `normalize_values` rules to writable
 properties of `PSCustomObject` inputs (including multiline strings becoming

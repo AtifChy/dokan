@@ -753,6 +753,44 @@ function startmenu_shortcut {
         global = [bool] $Global
     })
 }
+# Queue a shim request for native lifecycle staging without creating files here.
+function shim {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true, Position = 0)]
+        [string] $Path,
+        [Parameter(Position = 1)]
+        [bool] $Global = $false,
+        [Parameter(Position = 2)]
+        [AllowNull()]
+        [AllowEmptyString()]
+        [string] $Name,
+        [Parameter(Position = 3)]
+        [AllowNull()]
+        [AllowEmptyString()]
+        [string] $Arg
+    )
+    if (-not $script:DokanLifecycle) { throw 'shim is only supported during installation' }
+    $DokanCurrentDirectory = [string] $dir
+    $DokanCandidateDirectory = [string] $original_dir
+    if (-not [string]::IsNullOrWhiteSpace($DokanCurrentDirectory) -and
+        -not [string]::IsNullOrWhiteSpace($DokanCandidateDirectory)) {
+        foreach ($DokanSeparator in '\', '/') {
+            $DokanPrefix = $DokanCurrentDirectory.TrimEnd('\', '/') + $DokanSeparator
+            if ($Path.StartsWith($DokanPrefix, [StringComparison]::OrdinalIgnoreCase)) {
+                $Path = Join-Path $DokanCandidateDirectory $Path.Substring($DokanPrefix.Length)
+                break
+            }
+        }
+    }
+    [void] (Invoke-DokanHelper @{
+        kind = 'shim'
+        path = $Path
+        name = $Name
+        arguments = $Arg
+        global = [bool] $Global
+    })
+}
 # Report portable installation state from the validated per-hook snapshot.
 function installed {
     param(

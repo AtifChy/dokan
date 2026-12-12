@@ -63,6 +63,134 @@ pub(super) struct RequestedShim {
     arguments: Option<String>,
 }
 
+/// A post-install native shim request, kept separate from manifest parsing.
+#[derive(Debug, Clone)]
+pub(super) struct LateShimRequest {
+    pub target: PathBuf,
+    pub name: String,
+    pub arguments: Option<String>,
+}
+
+/// Stage bounded EXE/COM targets for a late helper and extend candidate ownership.
+///
+/// Other payload formats and alias takeover are deliberately unsupported here.
+pub(super) fn prepare_late(
+    generation: &Path,
+    payload: &Path,
+    inputs: Inputs<'_>,
+    record: &mut super::InstalledRecord,
+    requests: Vec<LateShimRequest>,
+    root: &Path,
+) -> Result<(), StateError> {
+    if requests.is_empty() {
+        return Ok(());
+    }
+    if record.shims.len() + requests.len() > MAX_BIN_ENTRIES {
+        return Err(invalid(generation, "too many commands in bin"));
+    }
+    let launcher = inputs
+        .launcher
+        .ok_or_else(|| invalid(generation, "the native shim launcher was not supplied"))?;
+    let launcher_bytes = owned::bytes(launcher, LAUNCHER_LIMIT)?;
+    if !launcher_bytes.starts_with(b"MZ") {
+        return Err(invalid(
+            launcher,
+            "shim launcher is not a Windows executable",
+        ));
+    }
+    let launcher_hash = owned::digest(&launcher_bytes);
+    if record
+        .shim_launcher_sha256
+        .as_deref()
+        .is_some_and(|existing| existing != launcher_hash)
+    {
+        return Err(invalid(
+            generation,
+            "shim launcher differs from candidate ownership",
+        ));
+    }
+
+    let stage = generation.join(SHIMS_DIR);
+    owned::ensure_directory(&stage)?;
+    let staged_launcher = stage.join(LAUNCHER_FILE);
+    if metadata(&staged_launcher)?.is_none() {
+        owned::write_new(&staged_launcher, &launcher_bytes)?;
+    } else if owned::digest(&owned::bytes(&staged_launcher, LAUNCHER_LIMIT)?) != launcher_hash {
+        return Err(invalid(&staged_launcher, "prepared shim launcher changed"));
+    }
+
+    let mut aliases = record
+        .shims
+        .iter()
+        .map(|shim| shim.name.to_ascii_lowercase())
+        .collect::<HashSet<_>>();
+    let mut prepared = Vec::with_capacity(requests.len());
+    for request in requests {
+        let name = request.name.to_ascii_lowercase();
+        if !crate::package::valid_component(&name) || !aliases.insert(name.clone()) {
+            return Err(invalid(
+                Path::new(&request.name),
+                "invalid or duplicate bin alias",
+            ));
+        }
+        if request.arguments.as_ref().is_some_and(|arguments| {
+            arguments.contains(['\0', '\r', '\n']) || arguments.encode_utf16().count() > 8192
+        }) {
+            return Err(invalid(
+                Path::new(&request.name),
+                "bin arguments exceed their supported size",
+            ));
+        }
+        let simplified_payload = dunce::simplified(payload).to_owned();
+        let target = if request.target.is_absolute() {
+            dunce::simplified(&request.target).to_owned()
+        } else {
+            simplified_payload.join(request.target)
+        };
+        let target = owned::scoped_file_path(&target, &simplified_payload)?;
+        let extension = target
+            .extension()
+            .and_then(|value| value.to_str())
+            .unwrap_or_default();
+        if !["exe", "com"]
+            .iter()
+            .any(|known| extension.eq_ignore_ascii_case(known))
+        {
+            return Err(invalid(
+                &target,
+                "late shims support only EXE and COM payload targets",
+            ));
+        }
+        let relative = target
+            .strip_prefix(&simplified_payload)
+            .map_err(|_| invalid(&target, "bin target is outside the candidate payload"))?;
+        let config_bytes =
+            dokan_shim::encode_config(&target, request.arguments.as_deref(), None)
+                .ok_or_else(|| invalid(&stage, "shim config contains NUL or exceeds 64 KiB"))?;
+        let config = stage.join(format!("{name}.shim"));
+        owned::write_new(&config, &config_bytes)?;
+        prepared.push(InstalledShim {
+            name,
+            target: relative.to_owned(),
+            arguments: request.arguments,
+            config_sha256: owned::digest(&config_bytes),
+            external: false,
+            wrappers: BTreeMap::new(),
+        });
+    }
+    for shim in &prepared {
+        if occupied(root, shim)? {
+            return Err(invalid(
+                &root.join(format!("{}.exe", shim.name)),
+                "command is already occupied",
+            ));
+        }
+    }
+    record.shims.extend(prepared);
+    record.shim_launcher_sha256 = Some(launcher_hash);
+    Ok(())
+}
+
 /// Resolve effective bin entries and reject unsupported paths, aliases and arguments.
 pub(super) fn requested(
     manifest: &LoadedManifest,

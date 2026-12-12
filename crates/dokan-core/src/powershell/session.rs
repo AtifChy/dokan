@@ -238,6 +238,8 @@ pub struct PowerShellSession {
     allow_user_environment_writes: bool,
     start_menu_shortcuts: Vec<QueuedShortcut>,
     allow_start_menu_shortcuts: bool,
+    shims: Vec<(PathBuf, String, Option<String>)>,
+    allow_shims: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -350,6 +352,8 @@ impl PowerShellSession {
             allow_user_environment_writes: false,
             start_menu_shortcuts: Vec::new(),
             allow_start_menu_shortcuts: false,
+            shims: Vec::new(),
+            allow_shims: false,
         };
         let result = session.handshake(&nonce, deadline).await;
         match result {
@@ -408,6 +412,16 @@ impl PowerShellSession {
 
     pub(crate) fn allow_start_menu_shortcuts(&mut self, allow: bool) {
         self.allow_start_menu_shortcuts = allow;
+    }
+
+    /// Enable shim request collection only for an explicitly selected lifecycle target.
+    pub(crate) fn allow_shims(&mut self, allow: bool) {
+        self.allow_shims = allow;
+    }
+
+    /// Transfer inert shim requests to the lifecycle owner.
+    pub(crate) fn take_shims(&mut self) -> Vec<(PathBuf, String, Option<String>)> {
+        std::mem::take(&mut self.shims)
     }
 
     /// Select the caller-owned runtime action dispatcher without introducing global policy.
@@ -773,6 +787,17 @@ impl PowerShellSession {
                                     super::PowerShellHelperError::Rejected(error.to_owned())
                                 })
                         }
+                        super::PowerShellHelperAction::Shim {
+                            path,
+                            name,
+                            arguments,
+                            global,
+                        } => self
+                            .queue_shim(phase, path, name, arguments, global)
+                            .map(|()| super::PowerShellHelperResult::Value(Value::Null))
+                            .map_err(|error| {
+                                super::PowerShellHelperError::Rejected(error.to_owned())
+                            }),
                         super::PowerShellHelperAction::ReadUserEnvironment { name } => {
                             if let Some(value) = self
                                 .user_environment_writes
@@ -1089,6 +1114,25 @@ impl PowerShellSession {
         )
     }
 
+    fn queue_shim(
+        &mut self,
+        phase: HookPhase,
+        path: PathBuf,
+        name: Option<String>,
+        arguments: Option<String>,
+        global: bool,
+    ) -> Result<(), &'static str> {
+        queue_shim(
+            self.allow_shims,
+            &mut self.shims,
+            phase,
+            path,
+            name,
+            arguments,
+            global,
+        )
+    }
+
     async fn fail(&mut self, failure: SessionFailure) -> PowerShellSessionError {
         self.closed = true;
         let exiting = matches!(
@@ -1174,6 +1218,49 @@ fn queue_start_menu_shortcut(
         return Err("too many shortcuts");
     }
     queued.push(request);
+    Ok(())
+}
+
+fn queue_shim(
+    enabled: bool,
+    queued: &mut Vec<(PathBuf, String, Option<String>)>,
+    phase: HookPhase,
+    path: PathBuf,
+    name: Option<String>,
+    arguments: Option<String>,
+    global: bool,
+) -> Result<(), &'static str> {
+    if !enabled {
+        return Err("shims require an explicitly enabled lifecycle target");
+    }
+    if phase != HookPhase::PostInstall {
+        return Err("shim is only supported during post_install");
+    }
+    if global {
+        return Err("shim -Global is not supported");
+    }
+    let alias = name.unwrap_or_else(|| {
+        path.file_stem()
+            .and_then(|stem| stem.to_str())
+            .unwrap_or_default()
+            .to_owned()
+    });
+    if path.as_os_str().is_empty() || alias.trim().is_empty() {
+        return Err("shim path and name must be non-empty");
+    }
+    if path.as_os_str().len() > 2048 || alias.len() > 1024 {
+        return Err("shim path or name is too long");
+    }
+    if arguments
+        .as_ref()
+        .is_some_and(|value| value.len() > 16 * 1024)
+    {
+        return Err("shim arguments are too long");
+    }
+    if queued.len() >= 64 {
+        return Err("too many shims");
+    }
+    queued.push((path, alias, arguments));
     Ok(())
 }
 

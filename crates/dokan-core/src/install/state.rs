@@ -2291,6 +2291,57 @@ impl InstallStore {
         super::integrations::publish(record, base)
     }
 
+    /// Persist late shim ownership before publishing newly staged aliases.
+    #[cfg(windows)]
+    pub(super) fn add_late_shims(
+        &self,
+        record: &mut InstalledRecord,
+        base: &Path,
+        requests: Vec<super::shims::LateShimRequest>,
+        inputs: super::shims::Inputs<'_>,
+    ) -> Result<(), StateError> {
+        if requests.is_empty() {
+            return Ok(());
+        }
+        let first_added = self.prepare_late_shims(record, base, requests, inputs)?;
+        let _writer = self.lock()?;
+        super::shims::publish(
+            &self.shims(),
+            base,
+            &record.shims[first_added..],
+            record.shim_launcher_sha256.as_deref(),
+        )
+    }
+
+    /// Persist late shim staging and candidate ownership without publishing aliases.
+    pub(super) fn prepare_late_shims(
+        &self,
+        record: &mut InstalledRecord,
+        base: &Path,
+        requests: Vec<super::shims::LateShimRequest>,
+        inputs: super::shims::Inputs<'_>,
+    ) -> Result<usize, StateError> {
+        if requests.is_empty() {
+            return Ok(record.shims.len());
+        }
+        let _writer = self.lock()?;
+        if base != self.generation_path(&record.name, &record.generation) {
+            return Err(invalid(base, "candidate generation path mismatch"));
+        }
+        let path = base.join(RECORD_FILE);
+        let persisted: InstalledRecord = owned::json(&path, RECORD_LIMIT)?;
+        validate_record(&persisted, &record.name, &path)?;
+        if persisted != *record {
+            return Err(invalid(&path, "candidate record changed before extension"));
+        }
+
+        let payload = base.join(PAYLOAD_DIR);
+        super::shims::prepare_late(base, &payload, inputs, record, requests, &self.shims())?;
+        let first_added = persisted.shims.len();
+        super::update::write_record(self, base, record)?;
+        Ok(first_added)
+    }
+
     pub(super) fn integrate_lifecycle<'a>(
         &self,
         record: &mut InstalledRecord,

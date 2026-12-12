@@ -609,6 +609,55 @@ impl Transaction {
         Ok(self.root.apps().join(&self.record.name).join(CURRENT_DIR))
     }
 
+    /// Extend durable update selection before publishing late helper-created aliases.
+    #[cfg(windows)]
+    pub fn add_late_shims(
+        &mut self,
+        requests: Vec<shims::LateShimRequest>,
+        inputs: shims::Inputs<'_>,
+    ) -> Result<(), StateError> {
+        if requests.is_empty() {
+            return Ok(());
+        }
+        let first_added =
+            self.root
+                .prepare_late_shims(&mut self.record, &self.base, requests, inputs)?;
+
+        let _writer = self.root.lock()?;
+        if self.journal.phase != Phase::NewNative {
+            return Err(owned::invalid(
+                &self.base,
+                "late shims require an exposed update candidate",
+            ));
+        }
+        let old_selected = old_selected_shims(&self.journal);
+        let providers = self.root.list_locked()?;
+        let selected = shims::preflight_update_selection(
+            &self.root.shims(),
+            &self.journal.old.shims,
+            &old_selected,
+            &self.record.shims,
+            self.record.shim_launcher_sha256.as_deref(),
+            &providers,
+        )?;
+        let added = &self.record.shims[first_added..];
+        if added.iter().any(|shim| !selected.contains(&shim.name)) {
+            return Err(owned::invalid(
+                &self.root.shims(),
+                "late shim alias is no longer available",
+            ));
+        }
+
+        self.journal.new_selected_shims = Some(selected);
+        self.save()?;
+        shims::publish(
+            &self.root.shims(),
+            &self.base,
+            added,
+            self.record.shim_launcher_sha256.as_deref(),
+        )
+    }
+
     /// Reject required variables whose ownership was changed outside dokan before this update.
     pub fn check_environment(
         &self,
@@ -1367,6 +1416,76 @@ mod tests {
             Some("alt")
         );
         assert_eq!(fs::read(foreign).unwrap(), b"foreign command");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn rollback_after_late_shim_publication_removes_only_the_candidate_alias() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = InstallStore::initialize(directory.path()).unwrap();
+        let launcher = root.work().join("shim-launcher.exe");
+        fs::write(&launcher, b"MZfixture launcher").unwrap();
+        let (old_manifest, old_stage) = command_candidate(&root, "1");
+        let old_prepared = root
+            .prepare(
+                old_stage,
+                &old_manifest,
+                root.path().join("app.json"),
+                Architecture::X64,
+                Some(launcher.as_path()),
+            )
+            .unwrap();
+        let old = root.activate(old_prepared).unwrap();
+
+        let (manifest, stage) = command_candidate_with_alias(&root, "app", "2", "unique");
+        let mut transaction = Transaction::begin(
+            &root,
+            stage,
+            &manifest,
+            old.record.source_manifest.clone(),
+            &old,
+            InstallContext::default(),
+        )
+        .unwrap();
+        transaction.deactivate().unwrap();
+        root.lifecycle_commands(
+            &mut transaction.record,
+            &transaction.base,
+            &manifest,
+            Some(launcher.as_path()),
+        )
+        .unwrap();
+        root.prepare_integrations(
+            &mut transaction.record,
+            &transaction.base,
+            &manifest,
+            Some(launcher.as_path()),
+            None,
+            Default::default(),
+        )
+        .unwrap();
+        transaction.expose().unwrap();
+        transaction
+            .add_late_shims(
+                vec![shims::LateShimRequest {
+                    target: PathBuf::from("app.exe"),
+                    name: "late".to_owned(),
+                    arguments: Some("--literal $value".to_owned()),
+                }],
+                shims::Inputs::from(Some(launcher.as_path())),
+            )
+            .unwrap();
+        assert!(root.shims().join("late.exe").exists());
+        drop(transaction);
+
+        assert!(root.recover().unwrap());
+        assert_eq!(
+            root.find("app").unwrap().unwrap().record.generation,
+            old.record.generation
+        );
+        assert!(!root.shims().join("late.exe").exists());
+        assert!(!root.shims().join("late.shim").exists());
+        assert_eq!(root.selected_shim_provider("late").unwrap(), None);
     }
 
     /// Replace an owned JSON sidecar and its original launcher without rewriting either in place.

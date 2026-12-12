@@ -1682,6 +1682,106 @@ async fn hook_environment_writes_are_visible_locally_and_owned_by_the_lifecycle(
     }
 }
 
+/// Retain generation-owned shims requested by a post-install script.
+#[cfg(windows)]
+#[tokio::test]
+async fn post_install_shim_is_owned_across_update_and_uninstall() {
+    let server = Server::start(Vec::new()).await;
+    for engine in powershell_engines() {
+        let fixture = tempfile::tempdir().unwrap();
+        let registry = RegistryFixture::new(fixture.path());
+        let root = InstallStore::initialize(&fixture.path().join("root")).unwrap();
+        let launcher = fixture.path().join("launcher.exe");
+        fs::write(&launcher, b"MZ test launcher").unwrap();
+        let mut options = hook_options(&engine, &registry);
+        options.shim_launcher = Some(launcher);
+        let mut runner = PortableInstaller::new(options).unwrap();
+        let write_recipe = |version: &str, script: &str| {
+            manifest(
+                fixture.path(),
+                "hook-shim",
+                json!({
+                    "version": version,
+                    "url": format!("{}#/tool.exe", server.url("/app.txt")),
+                    "hash": hash(b"abc"),
+                    "post_install": script,
+                }),
+            )
+        };
+        let recipe = write_recipe(
+            "1",
+            r#"shim "$original_dir\tool.exe" $global 'recipe-tool' '--fixed "two words" $literal'"#,
+        );
+        let cancel = CancellationToken::new();
+        let installed = runner.install(&root, vec![recipe], &cancel).await.unwrap();
+        let first = installed[0].result.as_ref().unwrap();
+        assert_eq!(first.record.shims[0].name, "recipe-tool");
+        assert_eq!(
+            first.record.shims[0].arguments.as_deref(),
+            Some(r#"--fixed "two words" $literal"#)
+        );
+        let original_config = fs::read(root.shims().join("recipe-tool.shim")).unwrap();
+        assert_eq!(
+            original_config,
+            dokan_shim::encode_config(
+                dunce::simplified(&first.payload.join("tool.exe")),
+                first.record.shims[0].arguments.as_deref(),
+                None,
+            )
+            .unwrap()
+        );
+
+        for fail in [true, false] {
+            write_recipe(
+                "2",
+                if fail {
+                    r#"shim "$original_dir\tool.exe" $global 'recipe-tool' 'discard'
+                       throw 'update hook failed'"#
+                } else {
+                    r#"shim "$dir\tool.exe" $global 'recipe-tool' '--replacement'"#
+                },
+            );
+            let report = runner
+                .update_requests(
+                    &root,
+                    dokan_core::LocalRepository::new(),
+                    vec![dokan_core::UpdateRequest::All],
+                    dokan_core::UpdateOptions::default(),
+                    &cancel,
+                )
+                .await
+                .unwrap();
+            assert_eq!(report.failed_requests(), usize::from(fail), "{report:?}");
+            let active = root.find("hook-shim").unwrap().unwrap();
+            assert_eq!(active.record.version, if fail { "1" } else { "2" });
+            assert_eq!(
+                fs::read(root.shims().join("recipe-tool.shim")).unwrap() == original_config,
+                fail
+            );
+        }
+        let occupied = root.shims().join("occupied.exe");
+        fs::write(&occupied, b"foreign command").unwrap();
+        write_recipe("3", r#"shim "$original_dir\tool.exe" $global 'occupied'"#);
+        let report = runner
+            .update_requests(
+                &root,
+                dokan_core::LocalRepository::new(),
+                vec![dokan_core::UpdateRequest::All],
+                dokan_core::UpdateOptions::default(),
+                &cancel,
+            )
+            .await
+            .unwrap();
+        assert_eq!(report.failed_requests(), 1, "{report:?}");
+        assert_eq!(root.find("hook-shim").unwrap().unwrap().record.version, "2");
+        assert_eq!(fs::read(&occupied).unwrap(), b"foreign command");
+        assert!(!root.shims().join("occupied.shim").exists());
+        root.uninstall("hook-shim").unwrap();
+        assert!(!root.shims().join("recipe-tool.exe").exists());
+        assert!(!root.shims().join("recipe-tool.shim").exists());
+    }
+}
+
 /// Expand a nested 7z archive through the install lifecycle's bounded native helper.
 #[cfg(windows)]
 #[tokio::test]

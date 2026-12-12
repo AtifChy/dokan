@@ -311,6 +311,7 @@ pub(in crate::install) async fn replace(
                 .map_err(|e| InstallError::PowerShell(Box::new(e)))?;
             let helper_environment = session.take_user_environment_writes();
             let helper_shortcuts = session.take_start_menu_shortcuts();
+            let helper_shims = lifecycle::take_shim_requests(&mut session);
             let output = session
                 .shutdown()
                 .await
@@ -341,6 +342,13 @@ pub(in crate::install) async fn replace(
                     &transaction.base,
                     helper_shortcuts,
                 )?;
+            }
+            if !helper_shims.is_empty() {
+                if cancel.is_cancelled() {
+                    return Err(InstallError::Cancelled);
+                }
+                transaction
+                    .add_late_shims(helper_shims, super::super::shims::Inputs::from(options))?;
             }
             let mut installed = transaction.commit(effective.as_ref().unwrap_or(original))?;
             installed.script_output = captured.take();
