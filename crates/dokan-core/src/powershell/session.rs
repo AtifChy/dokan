@@ -215,6 +215,7 @@ pub struct PowerShellSession {
     hook_observer: Option<crate::HookObserver>,
     hook_output_observer: Option<super::HookOutputObserver>,
     helper_handler: Option<super::PowerShellHelperHandler>,
+    app_file_payloads: std::collections::BTreeMap<String, PathBuf>,
     wait_for_archive_cleanup: bool,
     helper_error: Option<super::PowerShellHelperError>,
     workspace: Arc<TempDir>,
@@ -299,6 +300,7 @@ impl PowerShellSession {
             hook_observer: None,
             hook_output_observer: None,
             helper_handler: None,
+            app_file_payloads: std::collections::BTreeMap::new(),
             wait_for_archive_cleanup: false,
             helper_error: None,
             workspace,
@@ -376,6 +378,14 @@ impl PowerShellSession {
         self.wait_for_archive_cleanup = true;
     }
 
+    /// Supply Rust-validated active payloads for read-only package file lookup.
+    pub(crate) fn set_app_file_payloads(
+        &mut self,
+        payloads: std::collections::BTreeMap<String, PathBuf>,
+    ) {
+        self.app_file_payloads = payloads;
+    }
+
     /// Run the selected manifest hook, including installer.script/uninstaller.script.
     /// This adapter does not execute installer.file or schedule lifecycle phases.
     pub async fn run(
@@ -418,7 +428,15 @@ impl PowerShellSession {
             ));
         }
         guarded(&self.cancel, &self.exited, deadline, async {
-            write_json(self.workspace.path().join(PHASE_FILE), &context).await?;
+            let mut phase_value = serde_json::to_value(&context)?;
+            phase_value
+                .as_object_mut()
+                .expect("phase context serializes as an object")
+                .insert(
+                    "app_file_payloads".to_owned(),
+                    serde_json::to_value(&self.app_file_payloads)?,
+                );
+            write_json(self.workspace.path().join(PHASE_FILE), &phase_value).await?;
             match tokio::fs::remove_file(self.workspace.path().join(EFFECTIVE_FILE)).await {
                 Ok(()) => (),
                 Err(error) if error.kind() == io::ErrorKind::NotFound => (),

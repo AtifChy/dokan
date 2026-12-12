@@ -108,6 +108,15 @@ Its optional scope accepts Scoop's positional boolean form or `-Global:$true`.
 The global path uses the explicit `global_dir` context path (the portable root
 for current Dokan operations). Both helpers use paths and state supplied by
 Dokan and never probe a Scoop root, registry, or global installation.
+
+`Get-AppFilePath APP FILE` returns an existing literal file beneath an
+installed package's current payload, or `$null` when the package or file is
+absent. It uses only the hook's installed snapshot and does not fall back to
+Scoop or provisional generations. Wildcards, rooted paths, traversal, and
+reparse-point descendants are rejected; the Dokan `current` junction itself is
+allowed only after Dokan validates it against installed state. Lifecycle hooks
+receive active payload paths from that validated snapshot; standalone PowerShell
+sessions do not infer package paths from directories or host Scoop state.
 `Expand-7zipArchive` accepts 7z or ZIP-family (`.zip`, `.nupkg`, `.msix`) archive
 bytes, detected from content rather than the filename. `Expand-ZipArchive` accepts
 only ZIP-family bytes. Both accept literal archive paths, including strings from the

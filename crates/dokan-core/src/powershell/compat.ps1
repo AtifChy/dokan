@@ -590,6 +590,47 @@ function installed {
     if ($global) { return $false }
     return $null -ne $script:DokanInstalledVersions[$DokanPackageName]
 }
+# Resolve an installed package file only beneath its portable current payload.
+function Get-AppFilePath {
+    param(
+        [Parameter(Position = 0)]
+        [string] $App,
+        [Parameter(Position = 1)]
+        [string] $File
+    )
+    $DokanPackageName = ($App -split '/|\\')[-1]
+    if ([string]::IsNullOrWhiteSpace($DokanPackageName) -or
+        $null -eq $script:DokanInstalledVersions[$DokanPackageName] -or
+        [string]::IsNullOrWhiteSpace($File) -or
+        [System.IO.Path]::IsPathRooted($File) -or
+        $File -match '[\x00-\x1f\x7f*?:"<>|]' -or
+        $File -match '(^|[\\/])\.\.?([\\/]|$)' -or
+        $File -match '(^|[\\/])([^\\/]*[ .])([\\/]|$)' -or
+        $File -match '(^|[\\/])(CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|COM[1-9\u00b9\u00b2\u00b3]|LPT[1-9\u00b9\u00b2\u00b3]) *(\.|[\\/]|$)') {
+        return $null
+    }
+
+    $DokanPayloads = $script:DokanAppFilePayloads
+    if ($null -eq $DokanPayloads -or -not $DokanPayloads.ContainsKey($DokanPackageName)) {
+        return $null
+    }
+    try {
+        $DokanCandidate = [System.IO.Path]::GetFullPath($DokanPayloads[$DokanPackageName])
+        $DokanParts = $File -split '[\\/]'
+        foreach ($DokanPart in $DokanParts) {
+            if ([string]::IsNullOrEmpty($DokanPart)) { return $null }
+            $DokanCandidate = Join-Path $DokanCandidate $DokanPart
+            $DokanItem = Get-Item -LiteralPath $DokanCandidate -ErrorAction Stop
+            if (($DokanItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+                return $null
+            }
+        }
+        if (-not (Test-Path -LiteralPath $DokanCandidate -PathType Leaf)) { return $null }
+        return $DokanCandidate
+    } catch {
+        return $null
+    }
+}
 function persistdir($app, $global) { "$(basedir $global)\persist\$app" }
 # Replace literal placeholders without evaluating manifest argument text.
 function substitute($entity, [Hashtable] $params, [Bool]$regexEscape = $false) {

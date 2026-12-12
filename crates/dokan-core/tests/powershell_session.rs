@@ -681,6 +681,50 @@ async fn installed_and_currentdir_use_the_explicit_portable_snapshot() {
 }
 
 #[tokio::test]
+async fn get_app_file_path_is_limited_to_installed_current_payloads() {
+    for engine in engines() {
+        let root = TempDir::new().unwrap();
+        let source = json!({
+            "version": "1",
+            "pre_install": [
+                "$manifest | Add-Member -NotePropertyName app_file -NotePropertyValue (Get-AppFilePath 'bucket/lua' 'bin/swift.exe') -Force",
+                "$manifest | Add-Member -NotePropertyName missing_file -NotePropertyValue (Get-AppFilePath 'lua' 'missing.exe') -Force",
+                "$manifest | Add-Member -NotePropertyName missing_app -NotePropertyValue (Get-AppFilePath 'absent' 'bin/swift.exe') -Force",
+                "$manifest | Add-Member -NotePropertyName traversal -NotePropertyValue (Get-AppFilePath 'lua' '../outside') -Force",
+                "$manifest | Add-Member -NotePropertyName rooted -NotePropertyValue (Get-AppFilePath 'lua' 'C:\\outside') -Force",
+                "$manifest | Add-Member -NotePropertyName wildcard -NotePropertyValue (Get-AppFilePath 'lua' 'bin/*.exe') -Force"
+            ]
+        });
+        let manifest =
+            LoadedManifest::from_slice("fixture", &serde_json::to_vec(&source).unwrap()).unwrap();
+        let mut session = PowerShellSession::start(
+            options(&engine, root.path()),
+            context(root.path(), Architecture::X64, false),
+            &manifest,
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        let result = session
+            .run(HookPhase::PreInstall, phase(root.path()))
+            .await
+            .unwrap();
+        let document = result.manifest.document();
+        for key in [
+            "app_file",
+            "missing_file",
+            "missing_app",
+            "traversal",
+            "rooted",
+            "wildcard",
+        ] {
+            assert!(document[key].is_null(), "{key}");
+        }
+        session.shutdown().await.unwrap();
+    }
+}
+
+#[tokio::test]
 async fn get_env_var_reads_raw_user_values_and_rejects_global_scope() {
     for engine in engines() {
         let root = TempDir::new().unwrap();

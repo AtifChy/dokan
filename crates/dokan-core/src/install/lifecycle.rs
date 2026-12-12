@@ -185,6 +185,7 @@ fn context(
     record: &InstalledRecord,
     cmd: crate::HookOperation,
     dir: PathBuf,
+    installed: &[InstalledPackage],
 ) -> Result<crate::HookContext, InstallError> {
     let script_root = dunce::simplified(root.path()).to_owned();
     let source = dunce::simplified(&record.source_manifest)
@@ -214,10 +215,9 @@ fn context(
             .map(|a| a.source.filename().to_owned())
             .collect(),
         install_info: serde_json::json!({"architecture": record.architecture, "bucket": record.bucket, "url": record.bucket.is_none().then_some(source)}),
-        installed_versions: root
-            .list_locked()?
-            .into_iter()
-            .map(|package| (package.record.name, package.record.version))
+        installed_versions: installed
+            .iter()
+            .map(|package| (package.record.name.clone(), package.record.version.clone()))
             .collect(),
     })
 }
@@ -250,11 +250,23 @@ pub(super) async fn start_session(
     session_options.execution_policy = options.execution_policy;
     session_options.process_limits = options.process_limits;
     session_options.show_hook_status = options.show_hook_status;
-    let mut context = context(root, manifest, record, cmd, payload.clone())?;
+    let installed = root.list_locked()?;
+    let mut context = context(root, manifest, record, cmd, payload.clone(), &installed)?;
     context.config = options.powershell_config.clone();
     let mut session = crate::PowerShellSession::start(session_options, context, manifest, cancel)
         .await
         .map_err(|e| InstallError::PowerShell(Box::new(e)))?;
+    let app_file_payloads = installed
+        .into_iter()
+        .map(|package| {
+            let name = package.record.name;
+            let payload = root
+                .generation_path(&name, &package.record.generation)
+                .join(PAYLOAD_DIR);
+            (name, dunce::simplified(&payload).to_owned())
+        })
+        .collect();
+    session.set_app_file_payloads(app_file_payloads);
     let payload_root = dunce::simplified(&payload).to_owned();
     let current_root =
         dunce::simplified(&root.apps().join(&record.name).join(CURRENT_DIR)).to_owned();

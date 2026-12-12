@@ -206,6 +206,89 @@ exit 37
     server.abort();
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn app_file_path_uses_validated_installed_payload_and_rejects_payload_links() {
+    let mut archive = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    archive
+        .start_file("known.txt", zip::write::SimpleFileOptions::default())
+        .unwrap();
+    archive.write_all(b"known").unwrap();
+    let bytes = archive.finish().unwrap().into_inner();
+    let hash = hex::encode(sha2::Sha256::digest(&bytes));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/payload.zip", listener.local_addr().unwrap());
+    let router = axum::Router::new().fallback(move || {
+        let bytes = bytes.clone();
+        async move { bytes }
+    });
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    for engine in engines() {
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path().join("root");
+        let log = fixture.path().join("order.txt");
+        let first = fixture.path().join("first.json");
+        fs::write(
+            &first,
+            serde_json::to_vec(&json!({
+                "version": "1",
+                "url": url.clone(),
+                "hash": hash.clone()
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        success(cli(
+            &root,
+            &engine,
+            &log,
+            &["install".as_ref(), first.as_os_str()],
+        ));
+
+        let outside = fixture.path().join("outside");
+        fs::create_dir(&outside).unwrap();
+        junction::create(&outside, root.join("apps/first/current/escape")).unwrap();
+        let report = fixture.path().join("paths.txt");
+        let report_literal = report.display().to_string().replace('\'', "''");
+        let second = fixture.path().join("second.json");
+        fs::write(
+            &second,
+            serde_json::to_vec(&json!({
+                "version": "1",
+                "url": url.clone(),
+                "hash": hash.clone(),
+                "pre_install": format!(
+                    "$known = Get-AppFilePath 'first' 'known.txt'; $escaped = Get-AppFilePath 'first' 'escape/secret.txt'; [IO.File]::WriteAllLines('{report_literal}', @($known, [string]$escaped))"
+                )
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        success(cli(
+            &root,
+            &engine,
+            &log,
+            &["install".as_ref(), second.as_os_str()],
+        ));
+        let paths: Vec<_> = fs::read_to_string(report)
+            .unwrap()
+            .lines()
+            .map(str::to_owned)
+            .collect();
+        assert!(Path::new(&paths[0]).is_file(), "{}", paths[0]);
+        assert!(paths[0].contains("generations"));
+        assert!(paths[1].is_empty(), "{}", paths[1]);
+        junction::delete(root.join("apps/first/current/escape")).unwrap();
+        let current = root.join("apps/first/current");
+        junction::delete(&current).unwrap();
+        fs::remove_dir(&current).unwrap();
+        junction::create(&outside, &current).unwrap();
+        let rejected = cli(&root, &engine, &log, &["list".as_ref()]);
+        assert!(!rejected.status.success(), "{rejected:?}");
+        junction::delete(current).unwrap();
+    }
+    server.abort();
+}
+
 /// Reject missing explicit engines before creating state or selecting a fallback engine.
 #[test]
 fn invalid_explicit_engine_fails_before_root_creation() {

@@ -136,6 +136,10 @@ function Invoke-DokanOperation($DokanContext, $DokanSource) {
         if ($DokanRequest.type -notin @('run', 'environment', 'notes')) { throw 'Unexpected control request' }
         $DokanPhase = [IO.File]::ReadAllText((Join-Path $script:DokanRoot 'phase.json'), $script:DokanUtf8) | ConvertFrom-Json -ErrorAction Stop
         $dir = $DokanPhase.dir
+        $script:DokanAppFilePayloads = @{}
+        foreach ($DokanPayload in $DokanPhase.app_file_payloads.PSObject.Properties) {
+            $script:DokanAppFilePayloads[$DokanPayload.Name] = [string] $DokanPayload.Value
+        }
         foreach ($DokanProperty in $DokanPhase.environment.PSObject.Properties) {
             [Environment]::SetEnvironmentVariable($DokanProperty.Name, $DokanProperty.Value, 'Process')
         }
