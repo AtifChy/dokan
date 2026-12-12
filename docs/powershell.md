@@ -141,7 +141,10 @@ rules as the ZIP helper.
 checksum-verifying reader and never executes setup code. Its default selector is
 `{app}`, so the selected application files are flattened into the destination.
 A relative `-ExtractDir` selects beneath `{app}`; a literal Inno constant such as
-`{tmp}` selects that constant directory directly. Unsupported switches, encrypted
+`{tmp}` selects that constant directory directly. A member rooted at a leading
+`{code:Identifier}` is represented as the literal `{code_Identifier}` path for
+Windows-safe staging; the code is never evaluated. Other colon-containing,
+malformed, or unsafe member paths remain rejected. Unsupported switches, encrypted
 or redirected members, split slices, and external setup data fail explicitly.
 It shares the same payload scope, no-clobber merge, cancellation, and `-Removal`
 semantics as the other archive helpers.

@@ -1513,6 +1513,69 @@ async fn inno_archive_helper_selects_flattens_removes_and_rejects_switches() {
 }
 
 #[tokio::test]
+async fn inno_code_root_recipe_calls_decode_select_and_remove_on_both_engines() {
+    let fixture = hex::decode(
+        include_str!("fixtures/inno/code.hex")
+            .split_whitespace()
+            .collect::<String>(),
+    )
+    .unwrap();
+    for engine in engines() {
+        let root = TempDir::new().unwrap();
+        let payload = root.path().join("apps/fixture/generation");
+        fs::create_dir_all(&payload).unwrap();
+        let archive = payload.join("archive with spaces.zip");
+        fs::write(&archive, &fixture).unwrap();
+        let manifest = LoadedManifest::from_slice(
+            "fixture",
+            &serde_json::to_vec(&json!({
+                "version": "1.32.0",
+                "installer": {"script": [
+                    "Expand-InnoArchive -Path \"$dir\\$fname\" -ExtractDir '{app}'",
+                    "Expand-InnoArchive -Path \"$dir\\$fname\" -ExtractDir '{code_GetInstallDir}' -Removal"
+                ]}
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let mut session = PowerShellSession::start(
+            options(&engine, root.path()),
+            context(root.path(), Architecture::X64, false),
+            &manifest,
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        session.set_helper_handler(Some(dokan_core::lifecycle_helper_handler(
+            dokan_core::ProcessLimits::default(),
+            dokan_core::StagingLimits::default(),
+            vec![(payload.clone(), payload.clone())],
+            payload.clone(),
+        )));
+        session
+            .run(
+                HookPhase::Installer,
+                PhaseContext {
+                    dir: payload.clone(),
+                    environment: BTreeMap::new(),
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            fs::read(payload.join("bin/zed-under-app.txt")).unwrap(),
+            b"dokan-inno-payload\n"
+        );
+        assert_eq!(
+            fs::read(payload.join("Zed.exe")).unwrap(),
+            b"dokan-inno-payload\n"
+        );
+        assert!(!archive.exists());
+        session.shutdown().await.unwrap();
+    }
+}
+
+#[tokio::test]
 async fn zip_archive_helper_detects_content_selects_subtrees_and_removes_only_on_success() {
     for engine in engines() {
         let root = TempDir::new().unwrap();

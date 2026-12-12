@@ -16,6 +16,12 @@
       "name": "unsafe",
       "decoded_bytes": 23098,
       "sha256": "3c18dbeb342a68fc266b69bc1c2aa68db195cb4b3fba70986b4c35f49bac9dfb"
+    },
+    {
+      "name": "code",
+      "compiler_version": "Inno Setup 7.1.1",
+      "decoded_bytes": 20309,
+      "sha256": "3408ff63aeaa2bca7640c7ba005dfb2479b0b865f837cc20088351d9588f8980"
     }
   ]
 }
