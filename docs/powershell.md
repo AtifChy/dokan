@@ -148,6 +148,13 @@ reparse-point descendants are rejected; the Dokan `current` junction itself is
 allowed only after Dokan validates it against installed state. Lifecycle hooks
 receive active payload paths from that validated snapshot; standalone PowerShell
 sessions do not infer package paths from directories or host Scoop state.
+`Get-HelperPath` resolves `Git`, `7zip`, `Lessmsi`, `Innounp`, `Dark`, and
+`Aria2` from installed Dokan package snapshots. It prefers `innounp-unicode`
+over `innounp` and `dark` over `wixtoolset`; Git prefers Dokan's installed
+`git/cmd/git.exe` and then the first `git.exe` Application on the caller's
+PATH. Missing helpers return `$null`. Pipeline input is handled one helper at a
+time. The helper never downloads or installs tools, executes them, or consults
+Scoop global state.
 `Expand-7zipArchive` accepts 7z, ZIP-family (`.zip`, `.nupkg`, `.msix`), or native
 cabinet (`MSCF`) archive bytes, detected from content rather than the filename.
 It also accepts plain TAR and recognized compound TAR suffixes (`.tar.gz`,

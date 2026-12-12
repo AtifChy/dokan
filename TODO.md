@@ -357,6 +357,7 @@ work. it is not implied by the parsing checkboxes above.
 - [x] Add Scoop's `Get-RelativePath` and `is_in_dir` path helpers.
 - [x] Add read-only `Get-CommandPath` and `Split-PathLikeEnvVar` helpers, tested with both local PowerShell engines.
 - [x] Add read-only `Get-AppFilePath` for literal existing files beneath installed current payloads, with snapshot-only lookup and path/reparse containment.
+- [x] Add read-only `Get-HelperPath` for installed helper snapshots, upstream fallbacks, PATH-only Git fallback, and per-request pipeline processing.
 - [x] Add read-only `shortcut_folder` lookup and queued user-scope `startmenu_shortcut` for post-install hooks, with candidate-scoped targets/icons and journaled ownership; reject global or unavailable destinations without creating directories.
 - [x] Add queued user-scope `shim` for post-install EXE and COM targets in the candidate payload, with journaled alias ownership.
 - [x] Validate lifecycle `rm_shim` requests against the installed owner, recorded alias, explicit Dokan shim root, and Rust-supplied uninstall/update hook phase; leave removal and provider promotion to the journaled native boundary.

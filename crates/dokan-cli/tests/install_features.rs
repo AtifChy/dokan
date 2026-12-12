@@ -213,6 +213,10 @@ async fn app_file_path_uses_validated_installed_payload_and_rejects_payload_link
         .start_file("known.txt", zip::write::SimpleFileOptions::default())
         .unwrap();
     archive.write_all(b"known").unwrap();
+    archive
+        .start_file("7z.exe", zip::write::SimpleFileOptions::default())
+        .unwrap();
+    archive.write_all(b"7zip").unwrap();
     let bytes = archive.finish().unwrap().into_inner();
     let hash = hex::encode(sha2::Sha256::digest(&bytes));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -226,7 +230,7 @@ async fn app_file_path_uses_validated_installed_payload_and_rejects_payload_link
         let fixture = tempfile::tempdir().unwrap();
         let root = fixture.path().join("root");
         let log = fixture.path().join("order.txt");
-        let first = fixture.path().join("first.json");
+        let first = fixture.path().join("7zip.json");
         fs::write(
             &first,
             serde_json::to_vec(&json!({
@@ -246,7 +250,7 @@ async fn app_file_path_uses_validated_installed_payload_and_rejects_payload_link
 
         let outside = fixture.path().join("outside");
         fs::create_dir(&outside).unwrap();
-        junction::create(&outside, root.join("apps/first/current/escape")).unwrap();
+        junction::create(&outside, root.join("apps/7zip/current/escape")).unwrap();
         let report = fixture.path().join("paths.txt");
         let report_literal = report.display().to_string().replace('\'', "''");
         let second = fixture.path().join("second.json");
@@ -257,7 +261,7 @@ async fn app_file_path_uses_validated_installed_payload_and_rejects_payload_link
                 "url": url.clone(),
                 "hash": hash.clone(),
                 "pre_install": format!(
-                    "$known = Get-AppFilePath 'first' 'known.txt'; $escaped = Get-AppFilePath 'first' 'escape/secret.txt'; [IO.File]::WriteAllLines('{report_literal}', @($known, [string]$escaped))"
+                    "$known = Get-AppFilePath '7zip' 'known.txt'; $escaped = Get-AppFilePath '7zip' 'escape/secret.txt'; $helpers = @('7zip', 'Aria2', '7zip') | Get-HelperPath; $missing = Get-HelperPath 'Aria2'; [IO.File]::WriteAllLines('{report_literal}', @($known, [string]$escaped) + @($helpers) + @([string]$missing))"
                 )
             }))
             .unwrap(),
@@ -277,8 +281,11 @@ async fn app_file_path_uses_validated_installed_payload_and_rejects_payload_link
         assert!(Path::new(&paths[0]).is_file(), "{}", paths[0]);
         assert!(paths[0].contains("generations"));
         assert!(paths[1].is_empty(), "{}", paths[1]);
-        junction::delete(root.join("apps/first/current/escape")).unwrap();
-        let current = root.join("apps/first/current");
+        assert!(paths[2].trim_end().ends_with("7z.exe"), "{:?}", paths);
+        assert_eq!(paths[3], paths[2], "{paths:?}");
+        assert!(paths[4].is_empty(), "{paths:?}");
+        junction::delete(root.join("apps/7zip/current/escape")).unwrap();
+        let current = root.join("apps/7zip/current");
         junction::delete(&current).unwrap();
         fs::remove_dir(&current).unwrap();
         junction::create(&outside, &current).unwrap();

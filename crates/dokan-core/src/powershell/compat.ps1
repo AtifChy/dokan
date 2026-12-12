@@ -945,6 +945,48 @@ function Get-AppFilePath {
         return $null
     }
 }
+# Resolve optional tools only from validated installed payloads, except PATH Git.
+function Get-HelperPath {
+    [CmdletBinding()]
+    [OutputType([String])]
+    param(
+        [Parameter(Mandatory = $true, Position = 0, ValueFromPipeline = $true)]
+        [ValidateSet('Git', '7zip', 'Lessmsi', 'Innounp', 'Dark', 'Aria2')]
+        [String] $Helper
+    )
+    process {
+        switch ($Helper) {
+            'Git' {
+                $DokanHelperPath = Get-AppFilePath 'git' 'cmd/git.exe'
+                if ($null -eq $DokanHelperPath) {
+                    try {
+                        $DokanHelperCommand = Get-Command git.exe -CommandType Application -ErrorAction Stop |
+                            Select-Object -First 1
+                        $DokanHelperPath = $DokanHelperCommand.Source
+                    } catch {
+                        $DokanHelperPath = $null
+                    }
+                }
+            }
+            '7zip' { $DokanHelperPath = Get-AppFilePath '7zip' '7z.exe' }
+            'Lessmsi' { $DokanHelperPath = Get-AppFilePath 'lessmsi' 'lessmsi.exe' }
+            'Innounp' {
+                $DokanHelperPath = Get-AppFilePath 'innounp-unicode' 'innounp.exe'
+                if ([String]::IsNullOrEmpty($DokanHelperPath)) {
+                    $DokanHelperPath = Get-AppFilePath 'innounp' 'innounp.exe'
+                }
+            }
+            'Dark' {
+                $DokanHelperPath = Get-AppFilePath 'dark' 'dark.exe'
+                if ([String]::IsNullOrEmpty($DokanHelperPath)) {
+                    $DokanHelperPath = Get-AppFilePath 'wixtoolset' 'wix.exe'
+                }
+            }
+            'Aria2' { $DokanHelperPath = Get-AppFilePath 'aria2' 'aria2c.exe' }
+        }
+        if ($null -ne $DokanHelperPath) { $DokanHelperPath }
+    }
+}
 function persistdir($app, $global) { "$(basedir $global)\persist\$app" }
 # Replace literal placeholders without evaluating manifest argument text.
 function substitute($entity, [Hashtable] $params, [Bool]$regexEscape = $false) {
