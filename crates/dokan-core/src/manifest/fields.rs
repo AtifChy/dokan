@@ -121,7 +121,8 @@ pub struct PersistInfo {
 }
 
 impl Entries {
-    fn entries(&self) -> impl Iterator<Item = &[String]> {
+    /// Borrow each outer entry without flattening its tuple.
+    pub(crate) fn entries(&self) -> impl Iterator<Item = &[String]> {
         let (single, many) = match self {
             Self::One(value) => (Some(std::slice::from_ref(value)), None),
             Self::Many(value) => (None, Some(value)),

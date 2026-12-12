@@ -17,6 +17,16 @@ mod uninstall;
 mod update;
 mod work;
 
+pub(crate) use persist::MAPPING_LIMIT as PERSIST_MAPPING_LIMIT;
+
+/// Apply manifest persistence path rules to a lifecycle helper request.
+pub(crate) fn validate_hook_persist_pair(
+    source: &str,
+    target: &str,
+) -> Result<(std::path::PathBuf, std::path::PathBuf), StateError> {
+    persist::validated_pair(source, target)
+}
+
 /// Create an `ensure` helper directory under the package's explicitly owned roots.
 pub(crate) fn ensure_hook_directory(
     path: &std::path::Path,

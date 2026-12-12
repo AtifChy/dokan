@@ -874,6 +874,24 @@ function rm_shim {
         name = $Name
     })
 }
+# Acknowledge a request to unlink recorded mappings from the old package payload.
+# Native removal owns the actual journaled unlink boundary.
+function unlink_persist_data {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true, Position = 0)]
+        [Alias('Manifest')]
+        [object] $Recipe,
+        [Parameter(Mandatory = $true, Position = 1)]
+        [Alias('Dir')]
+        [string] $RequestedDir
+    )
+    [void] (Invoke-DokanHelper @{
+        kind = 'unlink_persist_data'
+        persist = $Recipe.persist
+        dir = $RequestedDir
+    })
+}
 # Report portable installation state from the validated per-hook snapshot.
 function installed {
     param(

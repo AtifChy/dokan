@@ -241,6 +241,7 @@ pub struct PowerShellSession {
     shims: Vec<(PathBuf, String, Option<String>)>,
     allow_shims: bool,
     removable_shims: Option<(String, PathBuf, Vec<String>)>,
+    removable_persist: Option<(PathBuf, Vec<(PathBuf, PathBuf)>)>,
 }
 
 #[derive(Debug, Clone)]
@@ -356,6 +357,7 @@ impl PowerShellSession {
             shims: Vec::new(),
             allow_shims: false,
             removable_shims: None,
+            removable_persist: None,
         };
         let result = session.handshake(&nonce, deadline).await;
         match result {
@@ -429,6 +431,15 @@ impl PowerShellSession {
         names: Vec<String>,
     ) {
         self.removable_shims = Some((app, root, names));
+    }
+
+    /// Scope persistence acknowledgments to the old physical payload and recorded mappings.
+    pub(crate) fn allow_persist_unlink(
+        &mut self,
+        payload: PathBuf,
+        mappings: Vec<(PathBuf, PathBuf)>,
+    ) {
+        self.removable_persist = Some((payload, mappings));
     }
 
     /// Transfer inert shim requests to the lifecycle owner.
@@ -816,6 +827,12 @@ impl PowerShellSession {
                             .map_err(|error| {
                                 super::PowerShellHelperError::Rejected(error.to_owned())
                             }),
+                        super::PowerShellHelperAction::UnlinkPersistData { persist, dir } => self
+                            .validate_persist_unlink(phase, persist.as_ref(), &dir)
+                            .map(|()| super::PowerShellHelperResult::Value(Value::Null))
+                            .map_err(|error| {
+                                super::PowerShellHelperError::Rejected(error.to_owned())
+                            }),
                         super::PowerShellHelperAction::ReadUserEnvironment { name } => {
                             if let Some(value) = self
                                 .user_environment_writes
@@ -1167,6 +1184,15 @@ impl PowerShellSession {
         )
     }
 
+    fn validate_persist_unlink(
+        &self,
+        phase: HookPhase,
+        persist: Option<&crate::manifest::fields::Entries>,
+        dir: &std::path::Path,
+    ) -> Result<(), &'static str> {
+        validate_persist_unlink_request(phase, self.removable_persist.as_ref(), persist, dir)
+    }
+
     async fn fail(&mut self, failure: SessionFailure) -> PowerShellSessionError {
         self.closed = true;
         let exiting = matches!(
@@ -1380,6 +1406,50 @@ fn validate_owned_shim_removal_request(
     Ok(())
 }
 
+/// Acknowledge only recorded mappings for this package's old physical payload.
+fn validate_persist_unlink_request(
+    phase: HookPhase,
+    owner: Option<&(PathBuf, Vec<(PathBuf, PathBuf)>)>,
+    persist: Option<&crate::manifest::fields::Entries>,
+    dir: &std::path::Path,
+) -> Result<(), &'static str> {
+    if !matches!(
+        phase,
+        HookPhase::PreUninstall | HookPhase::Uninstaller | HookPhase::PostUninstall
+    ) {
+        return Err("unlink_persist_data is only supported during uninstall hooks");
+    }
+    let Some((payload, mappings)) = owner else {
+        return Err("unlink_persist_data requires an explicitly scoped installed package");
+    };
+    if !same_windows_absolute_path(dir, payload) {
+        return Err("unlink_persist_data dir does not match the old package payload");
+    }
+    let Some(entries) = persist else {
+        return Ok(());
+    };
+    for (index, entry) in entries.entries().enumerate() {
+        if index == crate::install::PERSIST_MAPPING_LIMIT {
+            return Err("unlink_persist_data has too many mappings");
+        }
+        if entry.is_empty() || entry.len() > 2 || entry.iter().any(|value| value.is_empty()) {
+            return Err("unlink_persist_data contains an invalid mapping");
+        }
+        let target = entry.get(1).map_or(entry[0].as_str(), String::as_str);
+        let Ok((source, target)) = crate::install::validate_hook_persist_pair(&entry[0], target)
+        else {
+            return Err("unlink_persist_data contains an invalid mapping");
+        };
+        if !mappings.iter().any(|(owned_source, owned_target)| {
+            windows_ordinal_eq(&source.to_string_lossy(), &owned_source.to_string_lossy())
+                && windows_ordinal_eq(&target.to_string_lossy(), &owned_target.to_string_lossy())
+        }) {
+            return Err("unlink_persist_data mapping is not owned by the installed package");
+        }
+    }
+    Ok(())
+}
+
 /// Keep generic helpers bounded, but reap lifecycle archive work before rollback.
 async fn cleanup_helper<F: Future>(
     mut future: Pin<&mut F>,
@@ -1401,6 +1471,53 @@ mod cleanup_tests {
     };
 
     use super::*;
+
+    #[test]
+    fn persist_unlink_acknowledgment_is_owner_and_phase_scoped() {
+        let payload = PathBuf::from(r"C:\root\apps\app\generation\payload");
+        let mappings = vec![(PathBuf::from("config"), PathBuf::from("saved"))];
+        let entries =
+            crate::manifest::fields::Entries::Many(vec![crate::manifest::fields::Entry::Named(
+                vec!["config".into(), "saved".into()],
+            )]);
+        assert!(
+            validate_persist_unlink_request(
+                HookPhase::PreUninstall,
+                Some(&(payload.clone(), mappings.clone())),
+                Some(&entries),
+                &payload
+            )
+            .is_ok()
+        );
+        assert!(
+            validate_persist_unlink_request(
+                HookPhase::PostInstall,
+                Some(&(payload.clone(), mappings.clone())),
+                Some(&entries),
+                &payload
+            )
+            .is_err()
+        );
+        assert!(
+            validate_persist_unlink_request(
+                HookPhase::PreUninstall,
+                Some(&(payload.clone(), mappings.clone())),
+                Some(&entries),
+                &payload.join("foreign")
+            )
+            .is_err()
+        );
+        let foreign = crate::manifest::fields::Entries::One("foreign".into());
+        assert!(
+            validate_persist_unlink_request(
+                HookPhase::PreUninstall,
+                Some(&(payload.clone(), mappings)),
+                Some(&foreign),
+                &payload
+            )
+            .is_err()
+        );
+    }
 
     #[tokio::test]
     async fn lifecycle_archive_cleanup_can_exceed_deadline_but_generic_cleanup_stays_bounded() {

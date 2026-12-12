@@ -12,7 +12,7 @@ use super::{
 };
 use crate::LoadedManifest;
 
-const MAPPING_LIMIT: usize = 64;
+pub(crate) const MAPPING_LIMIT: usize = 64;
 const ORIGINAL_SUFFIX: &str = ".original";
 const LINK_SUFFIX: &str = ".dokan-link";
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -58,6 +58,11 @@ fn relative(value: &str) -> Result<PathBuf, StateError> {
     }
     Ok(path)
 }
+
+/// Normalize helper mappings with the same checks used for manifest persistence.
+pub(super) fn validated_pair(source: &str, target: &str) -> Result<(PathBuf, PathBuf), StateError> {
+    Ok((relative(source)?, relative(target)?))
+}
 /// Verify every existing ancestor without following reparse points and optionally create parents.
 fn parents(root: &Path, relative: &Path, create: bool) -> Result<(), StateError> {
     owned::directory(root)?;
@@ -92,8 +97,7 @@ pub(super) fn requested(manifest: &LoadedManifest) -> Result<Vec<(PathBuf, PathB
     }
     let mut result: Vec<(PathBuf, PathBuf)> = Vec::new();
     for entry in entries {
-        let source = relative(&entry.source)?;
-        let target = relative(&entry.target)?;
+        let (source, target) = validated_pair(&entry.source, &entry.target)?;
         for (s, t) in &result {
             let overlaps = |a: &Path, b: &Path| {
                 let a = a.to_string_lossy().to_ascii_lowercase();

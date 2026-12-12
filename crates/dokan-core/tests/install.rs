@@ -1772,6 +1772,16 @@ async fn persist_data_uses_scoped_recipe_mappings_on_both_engines() {
                 json!({
                     "version":version, "url":server.url("/a.txt"), "hash":hash(b"abc"),
                     "persist":"existing",
+                    "pre_uninstall":[
+                        "if (!(Test-Path (Join-Path $dir 'source'))) { throw 'persist link missing before removal' }; unlink_persist_data @{ persist = @(@('source', 'saved-target'), 'directory') } $dir"
+                    ],
+                    "uninstaller":{
+                        "script":"if (!(Test-Path (Join-Path $dir 'source'))) { throw 'persist link missing in uninstaller' }; unlink_persist_data -Manifest @{ persist = @(@('source', 'saved-target'), 'directory') } -Dir $dir"
+                    },
+                    "post_uninstall":[
+                        "if ($cmd -eq 'uninstall' -and (Test-Path (Join-Path $dir 'source'))) { throw 'persist link remains after removal' }",
+                        "unlink_persist_data @{ persist = @(@('source', 'saved-target'), 'directory') } $dir"
+                    ],
                     "pre_install":[
                         "[IO.File]::WriteAllText((Join-Path $dir 'existing'), 'existing-data')",
                         "[IO.File]::WriteAllText((Join-Path $dir 'source'), 'saved-data')",
@@ -1818,7 +1828,10 @@ async fn persist_data_uses_scoped_recipe_mappings_on_both_engines() {
             fs::read(updated.prefix.join("source")).unwrap(),
             b"user-edit"
         );
-        root.uninstall_with_purge("dynamic-persist", false).unwrap();
+        runner
+            .uninstall(&root, "dynamic-persist", false, &CancellationToken::new())
+            .await
+            .unwrap();
         assert_eq!(
             fs::read(root.persist().join("dynamic-persist/saved-target")).unwrap(),
             b"user-edit"

@@ -104,6 +104,17 @@ request does not mutate files: the existing journaled uninstall/update boundary
 removes the old package's aliases or promotes a retained provider, and
 `post_uninstall` cannot remove that promoted provider.
 
+`unlink_persist_data @{ persist = ... } $dir` acknowledges Scoop's requested
+unlink of persist mappings during `pre_uninstall`, `uninstaller`, or
+`post_uninstall`. Rust requires `$dir` to be the old physical package payload
+and every source/target pair to match a mapping recorded for that package.
+Scalar, list, and two-item source/target tuple forms are accepted; a missing
+`persist` value is a no-op. The helper does not remove files or links. Standalone
+uninstall retires links at its existing journaled native removal boundary before
+`post_uninstall`; update retires the old payload and links after old hooks and
+successful candidate activation. Thus requests in hooks do not change when the
+links disappear, and saved bytes remain in persist storage.
+
 `Get-AbsolutePath` resolves paths that may not exist, and `fullpath` remains as
 its compatibility alias. `Get-RelativePath` and `is_in_dir` provide bounded
 path comparisons without requiring target paths to exist.

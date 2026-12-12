@@ -275,6 +275,14 @@ pub(super) async fn start_session(
             dunce::simplified(&root.shims()).to_owned(),
             record.shims.iter().map(|shim| shim.name.clone()).collect(),
         );
+        session.allow_persist_unlink(
+            dunce::simplified(&payload).to_owned(),
+            record
+                .persistence
+                .iter()
+                .map(|mapping| (mapping.source.clone(), mapping.target.clone()))
+                .collect(),
+        );
     }
     let app_file_payloads = installed
         .into_iter()

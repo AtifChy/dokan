@@ -88,6 +88,10 @@ pub enum PowerShellHelperAction {
         app: Option<String>,
         name: String,
     },
+    UnlinkPersistData {
+        persist: Option<crate::manifest::fields::Entries>,
+        dir: PathBuf,
+    },
 }
 
 /// Phase identity is supplied by Rust, never taken from an untrusted helper payload.
@@ -162,6 +166,11 @@ pub fn process_helper_handler(limits: ProcessLimits) -> PowerShellHelperHandler 
                 PowerShellHelperAction::RemoveOwnedShim { .. } => {
                     Err(PowerShellHelperError::Rejected(
                         "rm_shim requires an installation scope".to_owned(),
+                    ))
+                }
+                PowerShellHelperAction::UnlinkPersistData { .. } => {
+                    Err(PowerShellHelperError::Rejected(
+                        "unlink_persist_data requires an uninstall lifecycle scope".to_owned(),
                     ))
                 }
                 PowerShellHelperAction::Expand7zipArchive { .. }
@@ -257,6 +266,11 @@ pub(crate) fn lifecycle_helper_handler_with_environment(
         PowerShellHelperAction::RemoveOwnedShim { .. } => Box::pin(async {
             Err(PowerShellHelperError::Rejected(
                 "rm_shim must be validated by the PowerShell session".to_owned(),
+            ))
+        }),
+        PowerShellHelperAction::UnlinkPersistData { .. } => Box::pin(async {
+            Err(PowerShellHelperError::Rejected(
+                "unlink_persist_data must be validated by the PowerShell session".to_owned(),
             ))
         }),
         PowerShellHelperAction::EnsureDirectory { path } => {
