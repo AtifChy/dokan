@@ -57,6 +57,13 @@ pub(crate) fn extract_hook_archive(
     cancel: &crate::CancellationToken,
 ) -> Result<(), HookArchiveError> {
     let source = fs::scoped_file_path(source, payload)?;
+    let filename = source
+        .file_name()
+        .and_then(std::ffi::OsStr::to_str)
+        .ok_or_else(|| StateError::Invalid {
+            path: source.clone(),
+            reason: "archive filename must be valid text",
+        })?;
     let destination = fs::archive_destination(destination, payload)?;
     if cancel.is_cancelled() {
         return Err(HookArchiveError::Cancelled);
@@ -77,6 +84,7 @@ pub(crate) fn extract_hook_archive(
         })?;
     let staged = match crate::staging::stage_hook_archive(
         input,
+        filename,
         payload,
         options.extract_dir,
         options.format,

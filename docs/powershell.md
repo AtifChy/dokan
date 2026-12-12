@@ -132,6 +132,10 @@ receive active payload paths from that validated snapshot; standalone PowerShell
 sessions do not infer package paths from directories or host Scoop state.
 `Expand-7zipArchive` accepts 7z, ZIP-family (`.zip`, `.nupkg`, `.msix`), or native
 cabinet (`MSCF`) archive bytes, detected from content rather than the filename.
+It also accepts plain TAR and recognized compound TAR suffixes (`.tar.gz`,
+`.tgz`, `.tar.bz2`, `.tbz2`, `.tbz`, `.tar.xz`, `.txz`, `.tar.zst`, `.tzst`).
+TAR selection uses the validated source basename; single-stream `.gz`, `.bz2`,
+`.xz`, and `.zst` files are not treated as TAR archives.
 `Expand-ZipArchive` accepts only ZIP-family bytes. Both accept literal archive
 paths, including strings from the pipeline, during `pre_install` or an installer
 hook. Each archive extracts beside itself unless `-DestinationPath` is supplied.

@@ -2487,6 +2487,118 @@ async fn expand_7zip_archive_accepts_native_cabinet_bytes_with_selection_and_saf
 }
 
 #[tokio::test]
+async fn expand_7zip_archive_accepts_tar_suffixes_with_selection_and_safe_removal() {
+    for engine in engines() {
+        let root = TempDir::new().unwrap();
+        let payload = root.path().join("apps/fixture/generation");
+        fs::create_dir_all(&payload).unwrap();
+        let source = payload.join("tree.tar");
+        let mut builder = tar::Builder::new(std::io::Cursor::new(Vec::new()));
+        for (name, bytes) in [
+            ("wrapper/bin/tool.exe", &b"selected"[..]),
+            ("elsewhere/ignored.txt", &b"ignored"[..]),
+        ] {
+            let mut header = tar::Header::new_gnu();
+            header.set_size(bytes.len() as u64);
+            header.set_mode(0o644);
+            header.set_cksum();
+            builder.append_data(&mut header, name, bytes).unwrap();
+        }
+        fs::write(&source, builder.into_inner().unwrap().into_inner()).unwrap();
+
+        let manifest = LoadedManifest::from_slice(
+            "fixture",
+            &serde_json::to_vec(&json!({
+                "version": "1",
+                "pre_install": "Expand-7zipArchive (Join-Path $dir 'tree.tar') (Join-Path $dir 'selected') -ExtractDir 'wrapper' -Removal"
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let mut session = PowerShellSession::start(
+            options(&engine, root.path()),
+            context(root.path(), Architecture::X64, false),
+            &manifest,
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        session.set_helper_handler(Some(dokan_core::lifecycle_helper_handler(
+            dokan_core::ProcessLimits::default(),
+            dokan_core::StagingLimits::default(),
+            vec![(payload.clone(), payload.clone())],
+            payload.clone(),
+        )));
+        session
+            .run(
+                HookPhase::PreInstall,
+                PhaseContext {
+                    dir: payload.clone(),
+                    environment: BTreeMap::new(),
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            fs::read(payload.join("selected/bin/tool.exe")).unwrap(),
+            b"selected"
+        );
+        assert!(!payload.join("selected/elsewhere").exists());
+        assert!(!source.exists());
+        session.shutdown().await.unwrap();
+
+        for (name, bytes) in [
+            ("wrong.tar.gz", b"not gzip".as_slice()),
+            ("corrupt.tar", b"not a tar archive".as_slice()),
+        ] {
+            let source = payload.join(name);
+            fs::write(&source, bytes).unwrap();
+            let destination = payload.join("failed");
+            let manifest = LoadedManifest::from_slice(
+                "fixture",
+                &serde_json::to_vec(&json!({
+                    "version": "1",
+                    "pre_install": format!(
+                        "Expand-7zipArchive (Join-Path $dir '{name}') (Join-Path $dir 'failed') -Removal"
+                    )
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+            let mut session = PowerShellSession::start(
+                options(&engine, root.path()),
+                context(root.path(), Architecture::X64, false),
+                &manifest,
+                &CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+            session.set_helper_handler(Some(dokan_core::lifecycle_helper_handler(
+                dokan_core::ProcessLimits::default(),
+                dokan_core::StagingLimits::default(),
+                vec![(payload.clone(), payload.clone())],
+                payload.clone(),
+            )));
+            assert!(
+                session
+                    .run(
+                        HookPhase::PreInstall,
+                        PhaseContext {
+                            dir: payload.clone(),
+                            environment: BTreeMap::new(),
+                        },
+                    )
+                    .await
+                    .is_err()
+            );
+            assert!(source.exists());
+            assert!(!destination.exists());
+            drop(session);
+        }
+    }
+}
+
+#[tokio::test]
 async fn expand_7zip_archive_removal_is_opt_in_and_follows_success() {
     for engine in engines() {
         for (suffix, remove_source) in [
