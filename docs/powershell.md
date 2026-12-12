@@ -209,13 +209,15 @@ malformed, or unsafe member paths remain rejected. Unsupported switches, encrypt
 or redirected members, split slices, and external setup data fail explicitly.
 It shares the same payload scope, no-clobber merge, cancellation, and `-Removal`
 semantics as the other archive helpers.
-`Expand-DarkArchive` extracts payloads from unsigned, contiguous WiX Burn v2
+`Expand-DarkArchive` extracts payloads from contiguous WiX Burn v2
 bundles with a UX CAB and an optional attached CAB. It keeps the manifest at
 `UX/manifest.xml` and uses `SourcePath`/`FilePath` mappings for UX files under
 `UX/` and attached files under `AttachedContainer/`. The XML reader rejects
 DTDs and does not resolve custom entities. Payloads marked external are omitted
-without probing their paths. Bundles with signatures, split containers, or other
-Burn versions are rejected. The bundle is never launched. It follows the same
+without probing their paths. Split containers and other Burn versions are
+rejected. Certificate framing and envelope ranges are checked for supported
+signed layouts. Extraction does not verify Authenticode or establish publisher
+trust. The bundle is never launched. It follows the same
 payload containment, no-clobber merge, cancellation, and opt-in `-Removal` rules
 as the other archive helpers. Custom switches are unsupported.
 `movedir $from $to` is supported during `pre_install` and installer hooks for

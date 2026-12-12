@@ -1,4 +1,4 @@
-//! Bounded reader and payload mapper for unsigned, contiguous WiX Burn v2 bundles.
+//! Bounded reader and payload mapper for contiguous WiX Burn v2 bundles.
 use std::{
     collections::BTreeMap,
     fs::File,
@@ -13,6 +13,7 @@ const BURN_SECTION_SIZE: usize = 56;
 const BURN_NAMESPACE: &[u8] = b"http://schemas.microsoft.com/wix/2008/Burn";
 const MAX_SECTIONS: u64 = 16;
 const MAX_MANIFEST_DEPTH: usize = 64;
+const MAX_CERTIFICATE_RECORDS: usize = 64;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Envelope {
@@ -49,6 +50,52 @@ fn u32_at(bytes: &[u8], offset: usize) -> u32 {
         bytes[offset + 2],
         bytes[offset + 3],
     ])
+}
+
+/// Admit at most seven zero bytes before an aligned PE certificate boundary.
+fn zero_padding(file: &mut File, start: u64, end: u64) -> io::Result<bool> {
+    let Some(length @ 0..=7) = end.checked_sub(start) else {
+        return Ok(false);
+    };
+    let mut padding = [0; 7];
+    let bytes = &mut padding[..length as usize];
+    read_at(file, start, bytes)?;
+    Ok(bytes.iter().all(|byte| *byte == 0))
+}
+
+/// Validate aligned WIN_CERTIFICATE records without interpreting their contents.
+fn validate_certificate(file: &mut File, range: Range, file_size: u64) -> io::Result<()> {
+    let end = range.offset.checked_add(range.size).ok_or_else(invalid)?;
+    if range.size == 0
+        || !range.offset.is_multiple_of(8)
+        || !range.size.is_multiple_of(8)
+        || end > file_size
+    {
+        return Err(invalid());
+    }
+    let mut position = range.offset;
+    for _ in 0..MAX_CERTIFICATE_RECORDS {
+        let mut header = [0; 8];
+        read_at(file, position, &mut header)?;
+        let length = u64::from(u32_at(&header, 0));
+        if length < 8 || !matches!(u16_at(&header, 4), 0x0100 | 0x0200) || u16_at(&header, 6) != 2 {
+            return Err(invalid());
+        }
+        let padded = length.checked_add(7).ok_or_else(invalid)? & !7;
+        let record_end = position.checked_add(padded).ok_or_else(invalid)?;
+        if record_end > end {
+            return Err(invalid());
+        }
+        let payload_end = position.checked_add(length).ok_or_else(invalid)?;
+        if !zero_padding(file, payload_end, record_end)? {
+            return Err(invalid());
+        }
+        position = record_end;
+        if position == end {
+            return Ok(());
+        }
+    }
+    Err(invalid())
 }
 
 /// Read only the section table and fixed Burn record, validating every file range.
@@ -91,12 +138,13 @@ pub(super) fn inspect(file: &mut File) -> io::Result<Envelope> {
         0x20b => 144,
         _ => return Err(invalid()),
     };
-    if optional.len() < security_directory + 8
-        || u32_at(&optional, security_directory) != 0
-        || u32_at(&optional, security_directory + 4) != 0
-    {
+    if optional.len() < security_directory + 8 {
         return Err(invalid());
     }
+    let outer_certificate = Range {
+        offset: u64::from(u32_at(&optional, security_directory)),
+        size: u64::from(u32_at(&optional, security_directory + 4)),
+    };
 
     let mut wixburn = None;
     for index in 0..sections {
@@ -132,11 +180,19 @@ pub(super) fn inspect(file: &mut File) -> io::Result<Envelope> {
     {
         return Err(invalid());
     }
-    if u32_at(&data, 0) != BURN_MAGIC
-        || u32_at(&data, 4) != BURN_VERSION
-        || u32_at(&data, 40) != 1
-        || u32_at(&data, 32) != 0
-        || u32_at(&data, 36) != 0
+    if u32_at(&data, 0) != BURN_MAGIC || u32_at(&data, 4) != BURN_VERSION || u32_at(&data, 40) != 1
+    {
+        return Err(invalid());
+    }
+    let saved_certificate = Range {
+        offset: u64::from(u32_at(&data, 32)),
+        size: u64::from(u32_at(&data, 36)),
+    };
+    let saved_present = saved_certificate.offset != 0 || saved_certificate.size != 0;
+    let outer_present = outer_certificate.offset != 0 || outer_certificate.size != 0;
+    if (saved_certificate.offset == 0) != (saved_certificate.size == 0)
+        || (outer_certificate.offset == 0) != (outer_certificate.size == 0)
+        || (saved_present && !outer_present)
     {
         return Err(invalid());
     }
@@ -151,10 +207,35 @@ pub(super) fn inspect(file: &mut File) -> io::Result<Envelope> {
         return Err(invalid());
     }
     let ux_end = stub_size.checked_add(ux_size).ok_or_else(invalid)?;
-    let expected_size = ux_end
-        .checked_add(if count == 2 { attached_size } else { 0 })
+    let attached_offset = if saved_present {
+        let saved_end = saved_certificate
+            .offset
+            .checked_add(saved_certificate.size)
+            .ok_or_else(invalid)?;
+        if count != 2
+            || saved_end > outer_certificate.offset
+            || !zero_padding(file, ux_end, saved_certificate.offset)?
+        {
+            return Err(invalid());
+        }
+        validate_certificate(file, saved_certificate, file_size)?;
+        saved_end
+    } else {
+        ux_end
+    };
+    let data_end = attached_offset
+        .checked_add(attached_size)
         .ok_or_else(invalid)?;
-    if stub_size > file_size || expected_size != file_size {
+    if outer_present {
+        let outer_end = outer_certificate
+            .offset
+            .checked_add(outer_certificate.size)
+            .ok_or_else(invalid)?;
+        if outer_end != file_size || !zero_padding(file, data_end, outer_certificate.offset)? {
+            return Err(invalid());
+        }
+        validate_certificate(file, outer_certificate, file_size)?;
+    } else if data_end != file_size {
         return Err(invalid());
     }
     Ok(Envelope {
@@ -163,7 +244,7 @@ pub(super) fn inspect(file: &mut File) -> io::Result<Envelope> {
             size: ux_size,
         },
         attached: (count == 2).then_some(Range {
-            offset: ux_end,
+            offset: attached_offset,
             size: attached_size,
         }),
     })
@@ -559,6 +640,36 @@ mod tests {
         file
     }
 
+    fn signed_fixture() -> File {
+        let mut file = fixture(2, 36);
+        file.set_len(624).unwrap();
+        file.seek(SeekFrom::Start(400 + 48)).unwrap();
+        file.write_all(&40u32.to_le_bytes()).unwrap();
+        file.seek(SeekFrom::Start(400 + 32)).unwrap();
+        file.write_all(&552u32.to_le_bytes()).unwrap();
+        file.write_all(&16u32.to_le_bytes()).unwrap();
+        file.seek(SeekFrom::Start(400 + 52)).unwrap();
+        file.write_all(&36u32.to_le_bytes()).unwrap();
+        file.seek(SeekFrom::Start(512)).unwrap();
+        file.write_all(&[0x41; 40]).unwrap();
+        for offset in [552, 608] {
+            write_certificate(&mut file, offset);
+        }
+        file.seek(SeekFrom::Start(88 + 128)).unwrap();
+        file.write_all(&608u32.to_le_bytes()).unwrap();
+        file.write_all(&16u32.to_le_bytes()).unwrap();
+        file
+    }
+
+    /// Write a framed certificate with opaque test bytes and seven alignment bytes.
+    fn write_certificate(file: &mut File, offset: u64) {
+        file.seek(SeekFrom::Start(offset)).unwrap();
+        file.write_all(&9u32.to_le_bytes()).unwrap();
+        file.write_all(&0x0200u16.to_le_bytes()).unwrap();
+        file.write_all(&2u16.to_le_bytes()).unwrap();
+        file.write_all(&[0xaa, 0, 0, 0, 0, 0, 0, 0]).unwrap();
+    }
+
     #[test]
     fn reads_unsigned_contiguous_v2_container_ranges() {
         let result = inspect(&mut fixture(2, 36)).unwrap();
@@ -589,6 +700,82 @@ mod tests {
     #[test]
     fn rejects_unsupported_container_count() {
         assert!(inspect(&mut fixture(3, 36)).is_err());
+    }
+
+    #[test]
+    fn reads_signed_certificate_ranges_and_attached_start() {
+        let result = inspect(&mut signed_fixture()).unwrap();
+        assert_eq!(
+            result.ux,
+            Range {
+                offset: 512,
+                size: 40
+            }
+        );
+        assert_eq!(
+            result.attached,
+            Some(Range {
+                offset: 568,
+                size: 36
+            })
+        );
+    }
+
+    #[test]
+    fn accepts_outer_certificate_on_a_ux_only_bundle() {
+        let mut file = fixture(1, 0);
+        file.set_len(568).unwrap();
+        write_certificate(&mut file, 552);
+        file.seek(SeekFrom::Start(88 + 128)).unwrap();
+        file.write_all(&552u32.to_le_bytes()).unwrap();
+        file.write_all(&16u32.to_le_bytes()).unwrap();
+        let result = inspect(&mut file).unwrap();
+        assert_eq!(
+            result.ux,
+            Range {
+                offset: 512,
+                size: 36
+            }
+        );
+        assert_eq!(result.attached, None);
+    }
+
+    #[test]
+    fn rejects_malformed_certificate_ranges_and_framing() {
+        let mut file = signed_fixture();
+        file.seek(SeekFrom::Start(561)).unwrap();
+        file.write_all(&[1]).unwrap();
+        assert!(inspect(&mut file).is_err());
+
+        let mut file = signed_fixture();
+        file.seek(SeekFrom::Start(400 + 32)).unwrap();
+        file.write_all(&553u32.to_le_bytes()).unwrap();
+        assert!(inspect(&mut file).is_err());
+
+        let mut file = signed_fixture();
+        file.seek(SeekFrom::Start(400 + 36)).unwrap();
+        file.write_all(&0u32.to_le_bytes()).unwrap();
+        assert!(inspect(&mut file).is_err());
+
+        let mut file = signed_fixture();
+        file.seek(SeekFrom::Start(604)).unwrap();
+        file.write_all(&[1]).unwrap();
+        assert!(inspect(&mut file).is_err());
+
+        let mut file = signed_fixture();
+        file.seek(SeekFrom::Start(608)).unwrap();
+        file.write_all(&0u32.to_le_bytes()).unwrap();
+        assert!(inspect(&mut file).is_err());
+
+        let mut file = signed_fixture();
+        file.seek(SeekFrom::Start(88 + 128)).unwrap();
+        file.write_all(&600u32.to_le_bytes()).unwrap();
+        assert!(inspect(&mut file).is_err());
+
+        let mut file = signed_fixture();
+        file.seek(SeekFrom::Start(88 + 128 + 4)).unwrap();
+        file.write_all(&24u32.to_le_bytes()).unwrap();
+        assert!(inspect(&mut file).is_err());
     }
 
     #[test]
