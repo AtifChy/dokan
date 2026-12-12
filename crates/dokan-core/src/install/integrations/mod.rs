@@ -34,6 +34,104 @@ pub struct InstalledShortcut {
     pub sha256: String,
 }
 
+/// Validate queued helper requests, stage links in the candidate, and extend durable ownership.
+#[cfg(windows)]
+pub(super) fn prepare_late_shortcuts(
+    record: &mut InstalledRecord,
+    base: &Path,
+    requests: Vec<crate::powershell::QueuedShortcut>,
+) -> Result<(), StateError> {
+    if requests.is_empty() {
+        return Ok(());
+    }
+    let parent = record
+        .integration_targets
+        .shortcuts
+        .as_deref()
+        .ok_or_else(|| {
+            owned::invalid(
+                Path::new("shortcuts"),
+                "an explicit shortcut directory is required",
+            )
+        })?;
+    destination(parent)?;
+    let payload = base.join(super::state::PAYLOAD_DIR);
+    let first = record.shortcuts.len();
+    if first + requests.len() > 64 {
+        return Err(owned::invalid(parent, "at most 64 shortcuts are supported"));
+    }
+    let mut names = std::collections::HashSet::new();
+    for shortcut in &record.shortcuts {
+        if let Ok(name) = shortcut.path.strip_prefix(parent) {
+            names.insert(name.to_string_lossy().replace('\\', "/").to_lowercase());
+        }
+    }
+    for (offset, request) in requests.into_iter().enumerate() {
+        let target = candidate_shortcut_file(&request.target, &payload)?;
+        let name = relative(&request.name)?;
+        if name.as_os_str().is_empty() {
+            return Err(owned::invalid(parent, "shortcut name is empty"));
+        }
+        let key = format!("{}.lnk", name.display())
+            .replace('\\', "/")
+            .to_lowercase();
+        if !names.insert(key) {
+            return Err(owned::invalid(parent, "duplicate shortcut name"));
+        }
+        let path = parent.join(format!("{}.lnk", name.display()));
+        for ancestor in path
+            .parent()
+            .into_iter()
+            .flat_map(Path::ancestors)
+            .take_while(|ancestor| ancestor.starts_with(parent))
+        {
+            if owned::metadata(ancestor)?.is_some() {
+                owned::directory(ancestor)?;
+            }
+        }
+        if fs::symlink_metadata(&path).is_ok() {
+            return Err(owned::invalid(&path, "shortcut already exists"));
+        }
+        let icon = request
+            .icon
+            .as_deref()
+            .filter(|value| !value.is_empty())
+            .map(|value| candidate_shortcut_file(value, &payload))
+            .transpose()?;
+        let arguments = request
+            .arguments
+            .unwrap_or_default()
+            .replace(
+                "$original_dir",
+                &dunce::simplified(&payload).to_string_lossy(),
+            )
+            .replace("$dir", &dunce::simplified(&payload).to_string_lossy());
+        let staged = base.join(format!("{SHORTCUT_PREFIX}{}.lnk", first + offset));
+        windows::create(&staged, &target, &arguments, icon.as_deref())?;
+        record.shortcuts.push(InstalledShortcut {
+            path,
+            sha256: owned::digest(&owned::bytes(&staged, SHORTCUT_LIMIT)?),
+        });
+    }
+    Ok(())
+}
+
+/// Resolve helper paths only after every payload ancestor has passed reparse-point checks.
+#[cfg(windows)]
+fn candidate_shortcut_file(value: &str, payload: &Path) -> Result<PathBuf, StateError> {
+    let payload = dunce::simplified(payload).to_owned();
+    let expanded = value
+        .replace("$original_dir", &payload.to_string_lossy())
+        .replace("$dir", &payload.to_string_lossy());
+    let path = PathBuf::from(expanded);
+    let path = if path.is_absolute() {
+        dunce::simplified(&path).to_owned()
+    } else {
+        payload.join(path)
+    };
+    owned::scoped_file_path(&path, &payload)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct InstalledModule {
@@ -694,5 +792,35 @@ mod tests {
         );
         let traversal = directory.path().join("persist/../outside");
         assert!(environment_path(traversal.to_str().unwrap(), &current, &payload).is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn late_shortcut_paths_reject_nested_junctions_without_touching_external_state() {
+        let fixture = tempfile::tempdir().unwrap();
+        let payload = fixture.path().join("candidate/payload");
+        let outside = tempfile::tempdir().unwrap();
+        let external_target = outside.path().join("app.exe");
+        let external_icon = outside.path().join("icon.ico");
+        fs::create_dir_all(&payload).unwrap();
+        fs::write(&external_target, b"target").unwrap();
+        fs::write(&external_icon, b"icon").unwrap();
+        junction::create(outside.path(), payload.join("nested")).unwrap();
+
+        for path in [
+            payload.join("nested/app.exe"),
+            payload.join("nested/icon.ico"),
+        ] {
+            assert!(candidate_shortcut_file(path.to_str().unwrap(), &payload).is_err());
+        }
+        assert_eq!(fs::read(&external_target).unwrap(), b"target");
+        assert_eq!(fs::read(&external_icon).unwrap(), b"icon");
+
+        let shortcut_root = fixture.path().join("shortcuts");
+        fs::create_dir(&shortcut_root).unwrap();
+        let redirected = shortcut_root.join("redirect");
+        junction::create(outside.path(), &redirected).unwrap();
+        assert!(ensure_destination(&redirected.join("new")).is_err());
+        assert!(!outside.path().join("new").exists());
     }
 }

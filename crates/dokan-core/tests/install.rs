@@ -319,7 +319,7 @@ async fn notes_shortcuts_and_modules_install_and_remove_with_owned_state() {
             "architecture":{"64bit":{"shortcuts":[["tool.exe", "Group/Tool", "--root \"$dir\" --saved \"$persist_dir\"", "tool.exe"]]}},
             "psmodule":{"name":"DokanFixture"}, "env_add_path":".",
             "pre_install":"Set-Content -LiteralPath \"$dir/DokanFixture.psm1\" -Value \"function Get-DokanFixture { 'fixture-ok' }\"",
-            "post_install":["if ((shortcut_folder $false) -ne $env:DOKAN_TEST_SHORTCUT_ROOT) { throw 'shortcut folder differs' }", "$globalRejected = $false; try { shortcut_folder $true | Out-Null } catch { $globalRejected = $true }; if (-not $globalRejected) { throw 'global shortcut folder was accepted' }", "Import-Module DokanFixture -Force -ErrorAction Stop", "if ((Get-DokanFixture) -ne 'fixture-ok') { throw 'module unavailable' }", "$shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut($env:DOKAN_TEST_SHORTCUT)", "if ($shortcut.TargetPath -ne \"$dir\\tool.exe\" -or $shortcut.WorkingDirectory -ne $dir) { throw 'shortcut paths differ' }", "if ($shortcut.Arguments -ne ('--root \"' + $dir + '\" --saved \"' + $persist_dir + '\"')) { throw 'shortcut arguments differ' }", "if ($shortcut.IconLocation -ne \"$dir\\tool.exe,0\") { throw 'shortcut icon differs' }", "$script:note_value = 'retained'"],
+            "post_install":["if ((shortcut_folder $false) -ne $env:DOKAN_TEST_SHORTCUT_ROOT) { throw 'shortcut folder differs' }", "$globalRejected = $false; try { shortcut_folder $true | Out-Null } catch { $globalRejected = $true }; if (-not $globalRejected) { throw 'global shortcut folder was accepted' }", "Import-Module DokanFixture -Force -ErrorAction Stop", "if ((Get-DokanFixture) -ne 'fixture-ok') { throw 'module unavailable' }", "$shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut($env:DOKAN_TEST_SHORTCUT)", "if ($shortcut.TargetPath -ne \"$dir\\tool.exe\" -or $shortcut.WorkingDirectory -ne $dir) { throw 'shortcut paths differ' }", "if ($shortcut.Arguments -ne ('--root \"' + $dir + '\" --saved \"' + $persist_dir + '\"')) { throw 'shortcut arguments differ' }", "if ($shortcut.IconLocation -ne \"$dir\\tool.exe,0\") { throw 'shortcut icon differs' }", "startmenu_shortcut \"$original_dir\\tool.exe\" 'Hook/Tool' $null $null", "$script:note_value = 'retained'"],
             "notes":["package=$app value=$note_value", "prefix=$dir", "literal blank follows", "", "last"],
             "post_uninstall":["if (($env:PATH -split ';') -notcontains 'C:\\DokanFixtureCaller') { throw 'caller PATH lost' }", "if (($env:PSModulePath -split ';') -notcontains 'C:\\DokanFixtureModules') { throw 'caller PSModulePath lost' }", "if (($env:PATH -split ';') -contains $env:DOKAN_TEST_INSTALLED_PREFIX) { throw 'removed PATH retained' }"]}),
         );
@@ -373,16 +373,25 @@ async fn notes_shortcuts_and_modules_install_and_remove_with_owned_state() {
         assert!(installed.notes[0].contains("literal blank follows\r\n\r\nlast"));
         let shortcut = shortcuts.join("Group/Tool.lnk");
         assert!(fs::metadata(&shortcut).unwrap().len() > 0);
+        let late_shortcut = shortcuts.join("Hook/Tool.lnk");
+        let late_target = root
+            .path()
+            .join("apps/common/generations")
+            .join(&installed.record.generation)
+            .join("payload/tool.exe");
+        assert!(fs::metadata(&late_shortcut).unwrap().len() > 0);
+        assert!(late_target.is_file());
         assert_eq!(
             fs::read(modules.join("common/DokanFixture/tool.exe")).unwrap(),
             b"inert portable payload"
         );
-        assert_eq!(installed.record.shortcuts.len(), 1);
+        assert_eq!(installed.record.shortcuts.len(), 2);
         assert!(installed.record.module.is_some());
         runner
             .uninstall(&root, "common", false, &CancellationToken::new())
             .await
             .unwrap();
+        assert!(!late_shortcut.exists());
         assert!(!shortcut.exists());
         assert!(fs::symlink_metadata(modules.join("common/DokanFixture")).is_err());
         assert!(registry.open().get_value::<String, _>("PATH").is_err());
@@ -449,7 +458,9 @@ async fn common_integrations_update_rollback_and_removed_fields_restore_ownershi
     let archive = nested_7zip_download();
     let server = Server::start(archive.clone()).await;
     let engine = powershell_engines().remove(0);
-    for fail in [true, false] {
+    for mode in ["hook_failure", "shortcut_collision", "success"] {
+        let fail = mode != "success";
+        let script_fail = mode == "hook_failure";
         let fixture = tempfile::tempdir().unwrap();
         let registry = RegistryFixture::new(fixture.path());
         let root = InstallStore::initialize(&fixture.path().join("root")).unwrap();
@@ -477,10 +488,15 @@ async fn common_integrations_update_rollback_and_removed_fields_restore_ownershi
             .result
             .unwrap();
         let old_shortcut = fs::read(shortcuts.join("OldTool.lnk")).unwrap();
+        let foreign_shortcut = shortcuts.join("Hook/Tool.lnk");
+        if mode == "shortcut_collision" {
+            fs::create_dir_all(foreign_shortcut.parent().unwrap()).unwrap();
+            fs::write(&foreign_shortcut, b"foreign").unwrap();
+        }
         manifest(
             fixture.path(),
             "updated",
-            json!({"version":"2", "url":server.url("/app.zip"), "hash":hash(&archive), "extract_dir":"release", "shortcuts":[["tool.exe", "NewTool"]], "psmodule":{"name":"NewFixture"}, "env_add_path":"next", "pre_install":["Expand-7zipArchive (Join-Path $dir 'inner.7z') (Join-Path $dir 'expanded')", "New-Item -ItemType Directory -Path \"$dir/next\" | Out-Null"], "post_install":if fail { "throw 'late failure'" } else { "Write-Output 'new generation'" }, "notes":"updated=$app"}),
+            json!({"version":"2", "url":server.url("/app.zip"), "hash":hash(&archive), "extract_dir":"release", "shortcuts":[["tool.exe", "NewTool"]], "psmodule":{"name":"NewFixture"}, "env_add_path":"next", "pre_install":["Expand-7zipArchive (Join-Path $dir 'inner.7z') (Join-Path $dir 'expanded')", "New-Item -ItemType Directory -Path \"$dir/next\" | Out-Null"], "post_install":if script_fail { "throw 'late failure'" } else { "startmenu_shortcut \"$dir\\tool.exe\" 'Hook/Tool' $null $null; startmenu_shortcut \"$original_dir\\tool.exe\" 'Hook/Args' '--literal \"quoted\"' \"$dir\\tool.exe\"; Write-Output 'new generation'" }, "notes":"updated=$app"}),
         );
         let report = runner
             .update_requests(
@@ -501,6 +517,14 @@ async fn common_integrations_update_rollback_and_removed_fields_restore_ownershi
         );
         assert_eq!(shortcuts.join("OldTool.lnk").exists(), fail);
         assert_eq!(shortcuts.join("NewTool.lnk").exists(), !fail);
+        assert_eq!(
+            shortcuts.join("Hook/Tool.lnk").exists(),
+            mode == "shortcut_collision" || !fail
+        );
+        assert_eq!(shortcuts.join("Hook/Args.lnk").exists(), !fail);
+        if mode == "shortcut_collision" {
+            assert_eq!(fs::read(&foreign_shortcut).unwrap(), b"foreign");
+        }
         assert_eq!(modules.join("updated/OldFixture").exists(), fail);
         assert_eq!(modules.join("updated/NewFixture").exists(), !fail);
         if fail {
@@ -517,6 +541,9 @@ async fn common_integrations_update_rollback_and_removed_fields_restore_ownershi
             "updated",
             json!({"version":"3", "url":server.url("/app.zip"), "hash":hash(&archive), "extract_dir":"release"}),
         );
+        if mode == "shortcut_collision" {
+            fs::remove_file(&foreign_shortcut).unwrap();
+        }
         let report = runner
             .update_requests(
                 &root,
@@ -529,6 +556,9 @@ async fn common_integrations_update_rollback_and_removed_fields_restore_ownershi
             .unwrap();
         assert_eq!(report.updated_count(), 1, "{report:?}");
         assert!(!shortcuts.join("OldTool.lnk").exists() && !shortcuts.join("NewTool.lnk").exists());
+        assert!(
+            !shortcuts.join("Hook/Tool.lnk").exists() && !shortcuts.join("Hook/Args.lnk").exists()
+        );
         assert!(
             !modules.join("updated/OldFixture").exists()
                 && !modules.join("updated/NewFixture").exists()

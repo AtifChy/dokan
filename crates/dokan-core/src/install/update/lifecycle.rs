@@ -310,6 +310,7 @@ pub(in crate::install) async fn replace(
                 .await
                 .map_err(|e| InstallError::PowerShell(Box::new(e)))?;
             let helper_environment = session.take_user_environment_writes();
+            let helper_shortcuts = session.take_start_menu_shortcuts();
             let output = session
                 .shutdown()
                 .await
@@ -329,6 +330,16 @@ pub(in crate::install) async fn replace(
                     &transaction.base,
                     options.user_environment.as_ref(),
                     helper_environment,
+                )?;
+            }
+            if !helper_shortcuts.is_empty() {
+                if cancel.is_cancelled() {
+                    return Err(InstallError::Cancelled);
+                }
+                root.add_late_shortcuts(
+                    &mut transaction.record,
+                    &transaction.base,
+                    helper_shortcuts,
                 )?;
             }
             let mut installed = transaction.commit(effective.as_ref().unwrap_or(original))?;

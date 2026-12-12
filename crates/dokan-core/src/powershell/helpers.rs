@@ -69,6 +69,13 @@ pub enum PowerShellHelperAction {
         value: String,
         global: bool,
     },
+    StartMenuShortcut {
+        target: String,
+        name: String,
+        arguments: Option<String>,
+        icon: Option<String>,
+        global: bool,
+    },
 }
 
 /// Phase identity is supplied by Rust, never taken from an untrusted helper payload.
@@ -130,6 +137,11 @@ pub fn process_helper_handler(limits: ProcessLimits) -> PowerShellHelperHandler 
                 PowerShellHelperAction::SetUserEnvironment { .. } => {
                     Err(PowerShellHelperError::Rejected(
                         "user environment writes require a lifecycle scope".to_owned(),
+                    ))
+                }
+                PowerShellHelperAction::StartMenuShortcut { .. } => {
+                    Err(PowerShellHelperError::Rejected(
+                        "startmenu_shortcut requires an installation scope".to_owned(),
                     ))
                 }
                 PowerShellHelperAction::Expand7zipArchive { .. }
@@ -210,6 +222,11 @@ pub(crate) fn lifecycle_helper_handler_with_environment(
         PowerShellHelperAction::SetUserEnvironment { .. } => Box::pin(async {
             Err(PowerShellHelperError::Rejected(
                 "user environment writes must be queued by the PowerShell session".to_owned(),
+            ))
+        }),
+        PowerShellHelperAction::StartMenuShortcut { .. } => Box::pin(async {
+            Err(PowerShellHelperError::Rejected(
+                "shortcuts must be queued by the PowerShell session".to_owned(),
             ))
         }),
         PowerShellHelperAction::EnsureDirectory { path } => {

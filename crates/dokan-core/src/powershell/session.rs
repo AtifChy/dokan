@@ -236,6 +236,16 @@ pub struct PowerShellSession {
     hook_output_bytes: u64,
     user_environment_writes: std::collections::BTreeMap<String, String>,
     allow_user_environment_writes: bool,
+    start_menu_shortcuts: Vec<QueuedShortcut>,
+    allow_start_menu_shortcuts: bool,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct QueuedShortcut {
+    pub target: String,
+    pub name: String,
+    pub arguments: Option<String>,
+    pub icon: Option<String>,
 }
 
 struct CancelOnDrop(Option<CancellationToken>);
@@ -338,6 +348,8 @@ impl PowerShellSession {
             hook_output_bytes: 0,
             user_environment_writes: std::collections::BTreeMap::new(),
             allow_user_environment_writes: false,
+            start_menu_shortcuts: Vec::new(),
+            allow_start_menu_shortcuts: false,
         };
         let result = session.handshake(&nonce, deadline).await;
         match result {
@@ -388,6 +400,14 @@ impl PowerShellSession {
         &mut self,
     ) -> std::collections::BTreeMap<String, String> {
         std::mem::take(&mut self.user_environment_writes)
+    }
+
+    pub(crate) fn take_start_menu_shortcuts(&mut self) -> Vec<QueuedShortcut> {
+        std::mem::take(&mut self.start_menu_shortcuts)
+    }
+
+    pub(crate) fn allow_start_menu_shortcuts(&mut self, allow: bool) {
+        self.allow_start_menu_shortcuts = allow;
     }
 
     /// Select the caller-owned runtime action dispatcher without introducing global policy.
@@ -737,6 +757,22 @@ impl PowerShellSession {
                                     super::PowerShellHelperError::Rejected(error.to_owned())
                                 })
                         }
+                        super::PowerShellHelperAction::StartMenuShortcut {
+                            target,
+                            name,
+                            arguments,
+                            icon,
+                            global,
+                        } => {
+                            let result = self.queue_start_menu_shortcut(
+                                phase, target, name, arguments, icon, global,
+                            );
+                            result
+                                .map(|()| super::PowerShellHelperResult::Value(Value::Null))
+                                .map_err(|error| {
+                                    super::PowerShellHelperError::Rejected(error.to_owned())
+                                })
+                        }
                         super::PowerShellHelperAction::ReadUserEnvironment { name } => {
                             if let Some(value) = self
                                 .user_environment_writes
@@ -1029,6 +1065,30 @@ impl PowerShellSession {
         Ok(())
     }
 
+    /// Keep shortcut requests inert until native lifecycle code can journal ownership.
+    fn queue_start_menu_shortcut(
+        &mut self,
+        phase: HookPhase,
+        target: String,
+        name: String,
+        arguments: Option<String>,
+        icon: Option<String>,
+        global: bool,
+    ) -> Result<(), &'static str> {
+        queue_start_menu_shortcut(
+            self.allow_start_menu_shortcuts,
+            &mut self.start_menu_shortcuts,
+            phase,
+            QueuedShortcut {
+                target,
+                name,
+                arguments,
+                icon,
+            },
+            global,
+        )
+    }
+
     async fn fail(&mut self, failure: SessionFailure) -> PowerShellSessionError {
         self.closed = true;
         let exiting = matches!(
@@ -1075,6 +1135,46 @@ impl PowerShellSession {
         error.events = self.event_stats;
         error
     }
+}
+
+fn queue_start_menu_shortcut(
+    enabled: bool,
+    queued: &mut Vec<QueuedShortcut>,
+    phase: HookPhase,
+    request: QueuedShortcut,
+    global: bool,
+) -> Result<(), &'static str> {
+    if !enabled {
+        return Err("shortcuts require an explicitly enabled lifecycle target");
+    }
+    if phase != HookPhase::PostInstall {
+        return Err("startmenu_shortcut is only supported during post_install");
+    }
+    if global {
+        return Err("startmenu_shortcut -Global is not supported");
+    }
+    if request.target.is_empty() || request.name.is_empty() {
+        return Err("shortcut target and name must be non-empty");
+    }
+    if request.target.len() > 2048 || request.name.len() > 1024 {
+        return Err("shortcut target or name is too long");
+    }
+    if request
+        .arguments
+        .as_ref()
+        .is_some_and(|value| value.len() > 16 * 1024)
+        || request
+            .icon
+            .as_ref()
+            .is_some_and(|value| value.len() > 2048)
+    {
+        return Err("shortcut arguments or icon path is too long");
+    }
+    if queued.len() >= 64 {
+        return Err("too many shortcuts");
+    }
+    queued.push(request);
+    Ok(())
 }
 
 /// Keep generic helpers bounded, but reap lifecycle archive work before rollback.
@@ -1343,6 +1443,59 @@ mod tests {
                 Err(SessionFailure::Protocol(_))
             ));
         }
+    }
+
+    #[test]
+    fn start_menu_shortcuts_are_bounded_post_install_user_scope_requests() {
+        let mut queued = Vec::new();
+        assert!(
+            queue_start_menu_shortcut(
+                true,
+                &mut queued,
+                HookPhase::PostInstall,
+                QueuedShortcut {
+                    target: "$dir\\app.exe".into(),
+                    name: "App".into(),
+                    arguments: Some("--literal \"a b\"".into()),
+                    icon: None,
+                },
+                false,
+            )
+            .is_ok()
+        );
+        assert_eq!(queued.len(), 1);
+        assert_eq!(queued[0].target, "$dir\\app.exe");
+        assert_eq!(queued[0].arguments.as_deref(), Some("--literal \"a b\""));
+        assert_eq!(
+            queue_start_menu_shortcut(
+                true,
+                &mut queued,
+                HookPhase::PostInstall,
+                QueuedShortcut {
+                    target: "x.exe".into(),
+                    name: "Global".into(),
+                    arguments: None,
+                    icon: None,
+                },
+                true,
+            ),
+            Err("startmenu_shortcut -Global is not supported")
+        );
+        assert!(
+            queue_start_menu_shortcut(
+                true,
+                &mut queued,
+                HookPhase::PreInstall,
+                QueuedShortcut {
+                    target: "x.exe".into(),
+                    name: "WrongPhase".into(),
+                    arguments: None,
+                    icon: None,
+                },
+                false,
+            )
+            .is_err()
+        );
     }
 
     #[tokio::test]

@@ -264,6 +264,7 @@ pub(super) async fn start_session(
     .await
     .map_err(|e| InstallError::PowerShell(Box::new(e)))?;
     session.allow_user_environment_writes(options.user_environment.is_some());
+    session.allow_start_menu_shortcuts(options.integrations.shortcuts.is_some());
     let app_file_payloads = installed
         .into_iter()
         .map(|package| {
@@ -541,6 +542,7 @@ pub(super) async fn install(
                 .await
                 .map_err(|e| InstallError::PowerShell(Box::new(e)))?;
             let helper_environment = session.take_user_environment_writes();
+            let helper_shortcuts = session.take_start_menu_shortcuts();
             let output = session
                 .shutdown()
                 .await
@@ -555,6 +557,12 @@ pub(super) async fn install(
                     options.user_environment.as_ref(),
                     helper_environment,
                 )?;
+            }
+            if !helper_shortcuts.is_empty() {
+                if cancel.is_cancelled() {
+                    return Err(InstallError::Cancelled);
+                }
+                root.add_late_shortcuts(&mut record, &base, helper_shortcuts)?;
             }
             let mut installed =
                 root.finish_lifecycle(record, &base, effective.as_ref().unwrap_or(original))?;

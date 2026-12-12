@@ -2265,6 +2265,32 @@ impl InstallStore {
         Ok(())
     }
 
+    /// Persist shortcut ownership in the candidate before publishing any requested shell links.
+    #[cfg(windows)]
+    pub(super) fn add_late_shortcuts(
+        &self,
+        record: &mut InstalledRecord,
+        base: &Path,
+        requests: Vec<crate::powershell::QueuedShortcut>,
+    ) -> Result<(), StateError> {
+        if requests.is_empty() {
+            return Ok(());
+        }
+        let _writer = self.lock()?;
+        if base != self.generation_path(&record.name, &record.generation) {
+            return Err(invalid(base, "candidate generation path mismatch"));
+        }
+        let path = base.join(RECORD_FILE);
+        let persisted: InstalledRecord = owned::json(&path, RECORD_LIMIT)?;
+        validate_record(&persisted, &record.name, &path)?;
+        if persisted != *record {
+            return Err(invalid(&path, "candidate record changed before extension"));
+        }
+        super::integrations::prepare_late_shortcuts(record, base, requests)?;
+        super::update::write_record(self, base, record)?;
+        super::integrations::publish(record, base)
+    }
+
     pub(super) fn integrate_lifecycle<'a>(
         &self,
         record: &mut InstalledRecord,

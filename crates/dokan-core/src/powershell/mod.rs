@@ -24,6 +24,8 @@ pub use helpers::{
     process_helper_handler,
 };
 #[cfg(windows)]
+pub(crate) use session::QueuedShortcut;
+#[cfg(windows)]
 pub use session::{
     HookContext, HookOperation, HookResult, PhaseContext, PowerShellEngine, PowerShellSession,
     PowerShellSessionError, SessionFailure, SessionOptions,

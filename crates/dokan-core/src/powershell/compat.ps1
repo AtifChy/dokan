@@ -712,6 +712,47 @@ function shortcut_folder($global) {
     }
     return [string] $script:DokanShortcutFolder
 }
+# Queue a user shortcut for native generation staging and journaled publication.
+function startmenu_shortcut {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true, Position = 0)]
+        [string] $File,
+        [Parameter(Mandatory = $true, Position = 1)]
+        [string] $Name,
+        [Parameter(Position = 2)]
+        [AllowNull()]
+        [AllowEmptyString()]
+        [string] $Arguments,
+        [Parameter(Position = 3)]
+        [AllowNull()]
+        [string] $Icon,
+        [Parameter(Position = 4)]
+        [switch] $Global
+    )
+    if (-not $script:DokanLifecycle) { throw 'startmenu_shortcut is only supported during installation' }
+    # Hook $dir can be the current junction; links must point at this candidate generation.
+    $DokanCurrentDirectory = [string] $dir
+    $DokanCandidateDirectory = [string] $original_dir
+    if (-not [string]::IsNullOrWhiteSpace($DokanCurrentDirectory) -and
+        -not [string]::IsNullOrWhiteSpace($DokanCandidateDirectory)) {
+        $File = $File.Replace($DokanCurrentDirectory, $DokanCandidateDirectory)
+        if ($null -ne $Arguments) {
+            $Arguments = $Arguments.Replace($DokanCurrentDirectory, $DokanCandidateDirectory)
+        }
+        if ($null -ne $Icon) {
+            $Icon = $Icon.Replace($DokanCurrentDirectory, $DokanCandidateDirectory)
+        }
+    }
+    [void] (Invoke-DokanHelper @{
+        kind = 'start_menu_shortcut'
+        target = $File
+        name = $Name
+        arguments = $Arguments
+        icon = $Icon
+        global = [bool] $Global
+    })
+}
 # Report portable installation state from the validated per-hook snapshot.
 function installed {
     param(

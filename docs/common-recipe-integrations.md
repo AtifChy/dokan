@@ -37,8 +37,19 @@ literal text with `$dir`, `$original_dir` and `$persist_dir` substitution. Windo
 Shell COM creates the `.lnk` files without launching their targets.
 The Scoop `shortcut_folder` helper returns only the explicit destination recorded
 for the current install/update/removal lifecycle. It never creates that directory
-and rejects global or unavailable destinations. `startmenu_shortcut` is not
-implemented by this helper subset.
+and rejects global or unavailable destinations. `startmenu_shortcut` is accepted
+only during `post_install` for user scope. Requests are queued in PowerShell and
+staged/published natively after the hook; targets and optional icons must resolve
+within the candidate payload. `$dir` and `$original_dir` in its path/argument
+inputs both resolve to the candidate's physical generation payload, even when
+the hook's `$dir` is the `current` junction. This physical target is intentional
+for OpenSCAD-style launcher layouts, where the link needs to keep addressing the
+retained generation rather than a later `current` target. Null arguments/icons
+are treated as omitted. PowerShell does not create or mutate `.lnk` files
+directly through this helper.
+For arguments, Dokan preserves the supplied string verbatim and does not tokenize,
+evaluate, or shell-escape it. Its only textual substitutions are `$dir` and
+`$original_dir`; other argument text is not interpreted by Dokan.
 
 `psmodule.name` is required and must name one directory. The module junction is
 `<module_directory>/<package>/<module-name>`, pointing at that package generation.
