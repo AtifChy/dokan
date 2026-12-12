@@ -311,7 +311,6 @@ async fn notes_shortcuts_and_modules_install_and_remove_with_owned_state() {
         let root = InstallStore::initialize(&fixture.path().join("root")).unwrap();
         let shortcuts = fixture.path().join("shortcuts");
         let modules = fixture.path().join("modules");
-        fs::create_dir(&shortcuts).unwrap();
         let source = manifest(
             fixture.path(),
             "common",
@@ -320,7 +319,7 @@ async fn notes_shortcuts_and_modules_install_and_remove_with_owned_state() {
             "architecture":{"64bit":{"shortcuts":[["tool.exe", "Group/Tool", "--root \"$dir\" --saved \"$persist_dir\"", "tool.exe"]]}},
             "psmodule":{"name":"DokanFixture"}, "env_add_path":".",
             "pre_install":"Set-Content -LiteralPath \"$dir/DokanFixture.psm1\" -Value \"function Get-DokanFixture { 'fixture-ok' }\"",
-            "post_install":["Import-Module DokanFixture -Force -ErrorAction Stop", "if ((Get-DokanFixture) -ne 'fixture-ok') { throw 'module unavailable' }", "$shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut($env:DOKAN_TEST_SHORTCUT)", "if ($shortcut.TargetPath -ne \"$dir\\tool.exe\" -or $shortcut.WorkingDirectory -ne $dir) { throw 'shortcut paths differ' }", "if ($shortcut.Arguments -ne ('--root \"' + $dir + '\" --saved \"' + $persist_dir + '\"')) { throw 'shortcut arguments differ' }", "if ($shortcut.IconLocation -ne \"$dir\\tool.exe,0\") { throw 'shortcut icon differs' }", "$script:note_value = 'retained'"],
+            "post_install":["if ((shortcut_folder $false) -ne $env:DOKAN_TEST_SHORTCUT_ROOT) { throw 'shortcut folder differs' }", "$globalRejected = $false; try { shortcut_folder $true | Out-Null } catch { $globalRejected = $true }; if (-not $globalRejected) { throw 'global shortcut folder was accepted' }", "Import-Module DokanFixture -Force -ErrorAction Stop", "if ((Get-DokanFixture) -ne 'fixture-ok') { throw 'module unavailable' }", "$shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut($env:DOKAN_TEST_SHORTCUT)", "if ($shortcut.TargetPath -ne \"$dir\\tool.exe\" -or $shortcut.WorkingDirectory -ne $dir) { throw 'shortcut paths differ' }", "if ($shortcut.Arguments -ne ('--root \"' + $dir + '\" --saved \"' + $persist_dir + '\"')) { throw 'shortcut arguments differ' }", "if ($shortcut.IconLocation -ne \"$dir\\tool.exe,0\") { throw 'shortcut icon differs' }", "$script:note_value = 'retained'"],
             "notes":["package=$app value=$note_value", "prefix=$dir", "literal blank follows", "", "last"],
             "post_uninstall":["if (($env:PATH -split ';') -notcontains 'C:\\DokanFixtureCaller') { throw 'caller PATH lost' }", "if (($env:PSModulePath -split ';') -notcontains 'C:\\DokanFixtureModules') { throw 'caller PSModulePath lost' }", "if (($env:PATH -split ';') -contains $env:DOKAN_TEST_INSTALLED_PREFIX) { throw 'removed PATH retained' }"]}),
         );
@@ -345,6 +344,10 @@ async fn notes_shortcuts_and_modules_install_and_remove_with_owned_state() {
         options.environment.push((
             "DOKAN_TEST_SHORTCUT".into(),
             shortcuts.join("Group/Tool.lnk").into_os_string(),
+        ));
+        options.environment.push((
+            "DOKAN_TEST_SHORTCUT_ROOT".into(),
+            shortcuts.clone().into_os_string(),
         ));
         options.integrations = dokan_core::IntegrationTargets {
             shortcuts: Some(shortcuts.clone()),

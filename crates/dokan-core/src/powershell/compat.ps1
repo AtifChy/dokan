@@ -674,6 +674,14 @@ function Select-CurrentVersion {
 function currentdir($app, [bool] $global = $false) {
     return "$(appdir $app $global)\current"
 }
+# Return only the shortcut destination recorded by the active Dokan lifecycle.
+function shortcut_folder($global) {
+    if ($global) { throw 'Global shortcut folders are not supported' }
+    if ([string]::IsNullOrWhiteSpace([string] $script:DokanShortcutFolder)) {
+        throw 'Shortcut destination is unavailable'
+    }
+    return [string] $script:DokanShortcutFolder
+}
 # Report portable installation state from the validated per-hook snapshot.
 function installed {
     param(

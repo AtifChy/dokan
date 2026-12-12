@@ -35,6 +35,10 @@ entries accept target, name, optional arguments and optional icon. Targets and
 icons stay inside the payload. Names can contain subdirectories. Arguments retain
 literal text with `$dir`, `$original_dir` and `$persist_dir` substitution. Windows
 Shell COM creates the `.lnk` files without launching their targets.
+The Scoop `shortcut_folder` helper returns only the explicit destination recorded
+for the current install/update/removal lifecycle. It never creates that directory
+and rejects global or unavailable destinations. `startmenu_shortcut` is not
+implemented by this helper subset.
 
 `psmodule.name` is required and must name one directory. The module junction is
 `<module_directory>/<package>/<module-name>`, pointing at that package generation.

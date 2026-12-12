@@ -252,13 +252,23 @@ impl PowerShellSession {
         manifest: &LoadedManifest,
         cancel: &CancellationToken,
     ) -> Result<Self, PowerShellSessionError> {
+        Self::start_with_shortcut_folder(options, context, manifest, cancel, None).await
+    }
+
+    pub(crate) async fn start_with_shortcut_folder(
+        options: SessionOptions,
+        context: HookContext,
+        manifest: &LoadedManifest,
+        cancel: &CancellationToken,
+        shortcut_folder: Option<PathBuf>,
+    ) -> Result<Self, PowerShellSessionError> {
         validate_options(&options, &context, manifest).map_err(PowerShellSessionError::from)?;
         let deadline = Instant::now() + options.startup_timeout.min(Duration::from_secs(86400));
         let prepared = guarded(
             cancel,
             &CancellationToken::new(),
             deadline,
-            prepare(&options, &context, manifest),
+            prepare(&options, &context, manifest, shortcut_folder),
         )
         .await
         .map_err(PowerShellSessionError::from)?;
@@ -1081,6 +1091,7 @@ async fn prepare(
     options: &SessionOptions,
     context: &HookContext,
     manifest: &LoadedManifest,
+    shortcut_folder: Option<PathBuf>,
 ) -> Result<(Arc<TempDir>, String, NamedPipeServer), SessionFailure> {
     let parent = options.workspace_parent.clone();
     let workspace = Arc::new(
@@ -1097,7 +1108,7 @@ async fn prepare(
     getrandom::fill(&mut random)?;
     let pipe_name = format!("dokan-{}", hex::encode(random));
     let pipe = pipe::create(&pipe_name)?;
-    let bootstrap = serde_json::json!({ "pipe": pipe_name, "nonce": nonce, "context": context, "show_hook_status": options.show_hook_status });
+    let bootstrap = serde_json::json!({ "pipe": pipe_name, "nonce": nonce, "context": context, "show_hook_status": options.show_hook_status, "shortcut_folder": shortcut_folder });
     write_json(workspace.path().join(BOOTSTRAP_FILE), &bootstrap).await?;
     write_json(workspace.path().join(MANIFEST_FILE), manifest.document()).await?;
     for (name, source) in [

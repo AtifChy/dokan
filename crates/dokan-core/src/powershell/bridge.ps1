@@ -99,6 +99,7 @@ function Write-DokanErrorRecord([System.Management.Automation.ErrorRecord] $Doka
 }
 
 function Invoke-DokanOperation($DokanContext, $DokanSource) {
+    $script:DokanShortcutFolder = $DokanBootstrap.shortcut_folder
     $app = $DokanContext.app
     $version = $DokanSource.version
     $architecture = $DokanContext.architecture

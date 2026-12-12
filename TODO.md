@@ -354,6 +354,7 @@ work. it is not implied by the parsing checkboxes above.
 - [x] Add Scoop's `Get-RelativePath` and `is_in_dir` path helpers.
 - [x] Add read-only `Get-CommandPath` and `Split-PathLikeEnvVar` helpers, tested with both local PowerShell engines.
 - [x] Add read-only `Get-AppFilePath` for literal existing files beneath installed current payloads, with snapshot-only lookup and path/reparse containment.
+- [x] Add read-only `shortcut_folder` lookup for explicitly recorded lifecycle destinations; reject global or unavailable destinations without creating directories. `startmenu_shortcut` remains unsupported.
 - [x] Add bounded payload-scoped `Expand-7zipArchive`, `Expand-ZipArchive`, `Expand-MsiArchive`, and `Expand-InnoArchive` for install and installer hooks, with content-detected ZIP-family support and embedded MSI/Inno payloads. Inno selectors follow Scoop's `{app}` default, relative-under-`{app}`, and literal constant behavior. Leading `{code:Identifier}` member roots map to literal `{code_Identifier}` paths without evaluation. Unsupported switches, MSI external media, and unsupported Inno slices/members are explicitly rejected.
 - [x] Add Scoop `ConvertToPrettyJson` and manifest value normalization for recipe pipelines, preserving JSON escapes safely and testing nested values on both PowerShell engines.
 - [x] Add literal 7z archive subtree selection (`-ExtractDir`) with flattened output and pre-mutation validation, plus opt-in removal of the exact source after successful merge.

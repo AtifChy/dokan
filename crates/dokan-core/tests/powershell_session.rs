@@ -558,6 +558,44 @@ async fn pretty_json_handles_scoop_manifest_shapes_and_pipeline_boundaries_on_bo
 }
 
 #[tokio::test]
+async fn shortcut_folder_is_read_only_and_rejects_missing_or_global_destinations() {
+    for engine in engines() {
+        let root = TempDir::new().unwrap();
+        let destination = root.path().join("not-created");
+        let script_path = root.path().join("shortcut-folder.ps1");
+        let script = format!(
+            ". ([scriptblock]::Create(@'\n{}\n'@))\n\
+             $script:DokanShortcutFolder = '{}'\n\
+             $configured = shortcut_folder $false\n\
+             $created = Test-Path -LiteralPath $script:DokanShortcutFolder\n\
+             $globalRejected = $false\n\
+             try {{ shortcut_folder $true | Out-Null }} catch {{ $globalRejected = $true }}\n\
+             $script:DokanShortcutFolder = $null\n\
+             $missingRejected = $false\n\
+             try {{ shortcut_folder $false | Out-Null }} catch {{ $missingRejected = $true }}\n\
+             ConvertTo-Json -Compress -InputObject @{{ configured = $configured; created = $created; global_rejected = $globalRejected; missing_rejected = $missingRejected }}",
+            include_str!("../src/powershell/compat.ps1"),
+            destination.to_string_lossy().replace('\'', "''")
+        );
+        fs::write(&script_path, script).unwrap();
+        let settings = options(&engine, root.path());
+        let mut process = PowerShellScript::new(engine, script_path, root.path().to_owned());
+        process.environment = settings.environment;
+        process.execution_policy = settings.execution_policy;
+        let output = run_powershell(process, settings.process_limits, &CancellationToken::new())
+            .await
+            .unwrap();
+        let result: Value =
+            serde_json::from_slice(&output.stdout.tail).expect("PowerShell emits JSON");
+        assert_eq!(result["configured"], destination.to_string_lossy().as_ref());
+        assert_eq!(result["created"], false);
+        assert_eq!(result["global_rejected"], true);
+        assert_eq!(result["missing_rejected"], true);
+        assert!(!destination.exists());
+    }
+}
+
+#[tokio::test]
 async fn session_matches_pinned_scoop_context_scope_helpers_and_all_hook_phases() {
     for engine in engines() {
         for (architecture, global, operation) in [

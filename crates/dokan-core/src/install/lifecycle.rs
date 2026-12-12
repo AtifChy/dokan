@@ -253,9 +253,15 @@ pub(super) async fn start_session(
     let installed = root.list_locked()?;
     let mut context = context(root, manifest, record, cmd, payload.clone(), &installed)?;
     context.config = options.powershell_config.clone();
-    let mut session = crate::PowerShellSession::start(session_options, context, manifest, cancel)
-        .await
-        .map_err(|e| InstallError::PowerShell(Box::new(e)))?;
+    let mut session = crate::PowerShellSession::start_with_shortcut_folder(
+        session_options,
+        context,
+        manifest,
+        cancel,
+        record.integration_targets.shortcuts.clone(),
+    )
+    .await
+    .map_err(|e| InstallError::PowerShell(Box::new(e)))?;
     let app_file_payloads = installed
         .into_iter()
         .map(|package| {
