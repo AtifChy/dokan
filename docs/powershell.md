@@ -157,6 +157,22 @@ malformed, or unsafe member paths remain rejected. Unsupported switches, encrypt
 or redirected members, split slices, and external setup data fail explicitly.
 It shares the same payload scope, no-clobber merge, cancellation, and `-Removal`
 semantics as the other archive helpers.
+`ConvertToPrettyJson` is available for recipes that serialize edited manifests.
+It accepts pipeline input, applies Scoop's `normalize_values` rules to writable
+properties of `PSCustomObject` inputs (including multiline strings becoming
+trimmed arrays and singleton arrays becoming scalars), then uses
+`ConvertTo-Json -InputObject` and a bounded-linear `StringBuilder` formatter.
+Hashtable/dictionary and scalar inputs are serialized without mutation, and an
+explicit top-level array remains one JSON array. This covers recipe shapes such
+as JetBrains Toolbox's nested settings hashtable and ydl-ui's pipeline hashtable.
+The
+formatter preserves JSON string escapes exactly, including escaped quotes and
+control characters, rather than decoding them as Scoop's pinned formatter does.
+It emits four-space indentation and CRLF line endings on both PowerShell 5.1 and
+7. This intentionally differs from Scoop for empty containers (rendered compactly)
+and escaped string contents (kept JSON-safe); it does not reproduce Scoop's
+PowerShell 7-specific JSON serializer behavior.
+
 `Add-Path` helper supports user `PATH` entries and records
 them in the effective recipe for native journaled publication and uninstall;
 `Remove-Path` removes those entries from the current hook process while native

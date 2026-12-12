@@ -499,6 +499,65 @@ async fn reference(
 }
 
 #[tokio::test]
+async fn pretty_json_handles_scoop_manifest_shapes_and_pipeline_boundaries_on_both_engines() {
+    let input = json!({
+        "nested": {"values": [1, {"text": "quote: \\\" slash: \\\\ line: \\n tab: \\t"}]},
+        "one": ["single"],
+        "multiline": " first \r\n second "
+    });
+    for engine in engines() {
+        let root = TempDir::new().unwrap();
+        let script_path = root.path().join("pretty-json.ps1");
+        let script = format!(
+            ". ([scriptblock]::Create(@'\n{}\n'@))\n\
+             $manifestInput = '{}' | ConvertFrom-Json\n\
+             $jetbrains = @{{ autostart = $false; install_location = 'C:\\apps'; update = @{{ install_automatically = $false }} }}\n\
+             $ydl = @{{ UpdateInterval = 'Never'; DefaultDownloadArchive = ''; DefaultDownloadDirectory = 'C:\\persist\\download' }}\n\
+             $multi = @(@(1, 2) | ConvertToPrettyJson)\n\
+             $result = [ordered]@{{ nested = (ConvertToPrettyJson -data $manifestInput); jetbrains = (ConvertToPrettyJson -data $jetbrains); ydl = ($ydl | ConvertToPrettyJson); top_array = (ConvertToPrettyJson -data @(1, @{{ value = 2 }})); multi = $multi; empty_object = (ConvertToPrettyJson -data ([pscustomobject]@{{}})); empty_array = (ConvertToPrettyJson -data @()) }}\n\
+             ConvertTo-Json -InputObject $result -Depth 8 -Compress",
+            include_str!("../src/powershell/compat.ps1"),
+            serde_json::to_string(&input).unwrap().replace('\'', "''")
+        );
+        fs::write(&script_path, script).unwrap();
+        let settings = options(&engine, root.path());
+        let mut process = PowerShellScript::new(engine, script_path, root.path().to_owned());
+        process.environment = settings.environment;
+        process.execution_policy = settings.execution_policy;
+        let output = run_powershell(process, settings.process_limits, &CancellationToken::new())
+            .await
+            .unwrap();
+        let output = String::from_utf8(output.stdout.tail).unwrap();
+        let results: Value = serde_json::from_str(output.trim()).unwrap();
+        let pretty = results["nested"].as_str().unwrap();
+        let parsed: Value = serde_json::from_str(pretty).unwrap();
+        assert_eq!(
+            parsed["nested"]["values"][1]["text"],
+            input["nested"]["values"][1]["text"]
+        );
+        assert_eq!(parsed["one"], "single");
+        assert_eq!(parsed["multiline"], json!(["first", "second"]));
+        assert!(pretty.contains("\r\n"));
+        assert!(pretty.contains("    \"nested\""));
+        for key in ["jetbrains", "ydl"] {
+            let encoded = results[key].as_str().unwrap();
+            let value: Value = serde_json::from_str(encoded).unwrap();
+            assert!(value.is_object());
+            assert!(encoded.contains("\r\n"));
+        }
+        let top_array: Value =
+            serde_json::from_str(results["top_array"].as_str().unwrap()).unwrap();
+        assert_eq!(top_array, json!([1, {"value": 2}]));
+        let multi = results["multi"].as_array().unwrap();
+        assert_eq!(multi.len(), 2);
+        assert_eq!(multi[0], "1");
+        assert_eq!(multi[1], "2");
+        assert_eq!(results["empty_object"], "{}");
+        assert_eq!(results["empty_array"], "[]");
+    }
+}
+
+#[tokio::test]
 async fn session_matches_pinned_scoop_context_scope_helpers_and_all_hook_phases() {
     for engine in engines() {
         for (architecture, global, operation) in [

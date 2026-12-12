@@ -2,6 +2,102 @@
 # Distributed under the MIT option of the accompanying SCOOP-LICENSE.
 $script:DokanShowHookStatus = $true
 
+# Match Scoop's normalization for mutable JSON object properties.
+function ConvertTo-DokanNormalizedValues($json) {
+    if ($json -isnot [System.Management.Automation.PSCustomObject]) { return ,$json }
+    foreach ($property in $json.PSObject.Properties) {
+        $value = $property.Value
+        if ($value -is [System.Management.Automation.PSCustomObject]) {
+            $value = ConvertTo-DokanNormalizedValues $value
+        }
+        if ($value -is [string]) {
+            $parts = @((($value -split '\r?\n') | ForEach-Object { $_.Trim() }))
+            if ($parts.Count -gt 1) { $value = $parts }
+        }
+        if ($value -is [array]) {
+            if ($value.Count -eq 1) {
+                if ($value[0] -isnot [array]) { $value = $value[0] }
+            } else {
+                $normalized = [System.Collections.Generic.List[object]]::new()
+                foreach ($element in $value) {
+                    if ($element -is [array] -and $element.Count -eq 1) {
+                        $normalized.Add($element[0])
+                    } else {
+                        $normalized.Add($element)
+                    }
+                }
+                $value = $normalized.ToArray()
+            }
+        }
+        if ($property.IsSettable -and -not [object]::ReferenceEquals($property.Value, $value)) {
+            $property.Value = $value
+        }
+    }
+    return ,$json
+}
+
+# Format compact JSON without changing any quoted JSON escape sequence.
+function ConvertToPrettyJson {
+    [CmdletBinding()]
+    param([Parameter(Mandatory = $true, ValueFromPipeline = $true)] $data)
+    process {
+        $data = ConvertTo-DokanNormalizedValues $data
+        $json = [string] (ConvertTo-Json -InputObject $data -Depth 8 -Compress)
+        $output = [System.Text.StringBuilder]::new()
+        $depth = 0
+        $inString = $false
+        $escaped = $false
+        for ($i = 0; $i -lt $json.Length; $i++) {
+            $character = $json[$i]
+            if ($inString) {
+                [void] $output.Append($character)
+                if ($escaped) { $escaped = $false }
+                elseif ($character -eq '\') { $escaped = $true }
+                elseif ($character -eq '"') { $inString = $false }
+                continue
+            }
+            switch ($character) {
+                '"' {
+                    $inString = $true
+                    [void] $output.Append($character)
+                }
+                '{' {
+                    if ($i + 1 -lt $json.Length -and $json[$i + 1] -eq '}') {
+                        [void] $output.Append('{}')
+                        $i++
+                    } else {
+                        $depth++
+                        [void] $output.Append("{`r`n").Append((' ' * (4 * $depth)))
+                    }
+                }
+                '[' {
+                    if ($i + 1 -lt $json.Length -and $json[$i + 1] -eq ']') {
+                        [void] $output.Append('[]')
+                        $i++
+                    } else {
+                        $depth++
+                        [void] $output.Append("[`r`n").Append((' ' * (4 * $depth)))
+                    }
+                }
+                '}' {
+                    $depth--
+                    [void] $output.Append("`r`n").Append((' ' * (4 * $depth)))
+                    [void] $output.Append('}')
+                }
+                ']' {
+                    $depth--
+                    [void] $output.Append("`r`n").Append((' ' * (4 * $depth)))
+                    [void] $output.Append(']')
+                }
+                ':' { [void] $output.Append(': ') }
+                ',' { [void] $output.Append(",`r`n").Append((' ' * (4 * $depth))) }
+                default { [void] $output.Append($character) }
+            }
+        }
+        return $output.ToString()
+    }
+}
+
 function arch_specific($prop, $manifest, $architecture) {
     if ($manifest.architecture) {
         $val = $manifest.architecture.$architecture.$prop
