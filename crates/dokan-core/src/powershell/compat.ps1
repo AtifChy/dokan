@@ -279,6 +279,28 @@ function persist_data {
     }
 }
 
+# Scoop leaves user-scope permissions unchanged. Dokan does not change global permissions.
+function persist_permission {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true, Position = 0)]
+        [Alias('Manifest')]
+        [object] $Recipe,
+        [Parameter(Mandatory = $true, Position = 1)]
+        [Alias('Global')]
+        [bool] $IsGlobal
+    )
+    if (-not $script:DokanLifecycle) {
+        throw 'persist_permission is only supported during installation'
+    }
+    if ($script:DokanActivePhase -notin @('pre_install', 'installer', 'post_install')) {
+        throw 'persist_permission is only supported during pre_install, installer, and post_install hooks'
+    }
+    if ($IsGlobal) {
+        throw 'global persist_permission is not supported'
+    }
+}
+
 # Extract one 7z archive into the provisional package payload through bounded native staging.
 function Expand-7zipArchive {
     [CmdletBinding()]

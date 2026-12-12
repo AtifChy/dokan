@@ -1775,6 +1775,7 @@ async fn persist_data_uses_scoped_recipe_mappings_on_both_engines() {
                     "pre_install":[
                         "[IO.File]::WriteAllText((Join-Path $dir 'existing'), 'existing-data')",
                         "[IO.File]::WriteAllText((Join-Path $dir 'source'), 'saved-data')",
+                        "persist_permission $manifest $false; persist_permission -Manifest $manifest -Global:$false",
                         "$DokanPersistEntries = [Collections.Generic.List[object]]::new(); $DokanPersistEntries.Add([string[]]@('source', 'saved-target')); $DokanPersistEntries.Add('directory'); $DokanPersistInput = [pscustomobject]@{ persist = $DokanPersistEntries.ToArray() }; New-Item -ItemType Directory -Path (Join-Path $dir 'directory') | Out-Null; persist_data -Manifest $DokanPersistInput -Original_Dir $original_dir -Persist_Dir $persist_dir"
                     ]
                 }),
@@ -1842,6 +1843,33 @@ async fn persist_data_uses_scoped_recipe_mappings_on_both_engines() {
             .unwrap()
             .result;
         assert!(failure.is_err());
+
+        let global_permission_recipe = manifest(
+            fixture.path(),
+            "global-persist-permission",
+            json!({
+                "version":"1", "url":server.url("/a.txt"), "hash":hash(b"abc"),
+                "pre_install":[
+                    "persist_permission -Manifest $manifest -Global:$true"
+                ]
+            }),
+        );
+        let failure = PortableInstaller::new(hook_options(&engine, &registry))
+            .unwrap()
+            .install(
+                &root,
+                vec![global_permission_recipe],
+                &CancellationToken::new(),
+            )
+            .await
+            .unwrap()
+            .pop()
+            .unwrap()
+            .result;
+        assert!(
+            format!("{:?}", failure.unwrap_err())
+                .contains("global persist_permission is not supported")
+        );
     }
 }
 

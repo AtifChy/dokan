@@ -199,6 +199,10 @@ the resulting mappings and prepares/applies their links at the native lifecycle
 boundary; PowerShell does not create links. The mapping becomes visible after
 `pre_install`/installer completes, so a hook must not assume it is linked
 immediately after requesting it.
+`persist_permission -Manifest $manifest -Global:$false` is accepted as a
+lifecycle no-op during `pre_install`, installer, and `post_install` hooks, matching
+Scoop's user-scope behavior. Global permission changes are rejected explicitly;
+Dokan does not perform ACL operations.
 `shim $path $global $name $arg` queues a native command alias during
 `post_install`. It requires the Dokan launcher and a literal EXE or COM target
 inside the candidate payload. The name defaults to the filename stem. Dokan

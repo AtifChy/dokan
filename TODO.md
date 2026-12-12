@@ -337,6 +337,7 @@ work. it is not implied by the parsing checkboxes above.
 - [x] Add journaled `shim alter NAME --provider APP`, expose package alternatives in shim details and restore an alternative when the selected provider is removed.
 - [x] Preserve provider selection through package updates and alias changes, and recover interrupted provider transitions.
 - [x] Implement persistent file/directory mappings, saved-data precedence, backups and uninstall/purge.
+- [x] Support lifecycle `persist_permission` as a user-scope no-op and explicitly reject global permission requests without ACL operations.
 - [x] Expand user env_set in PowerShell scope and apply/remove registry values with conditional ownership undo.
 - [x] Apply/remove user recipe PATH entries with individual ownership, preserving preexisting paths, other packages and later edits.
 - [x] Publish owned shims for top-level commands in relative env_add_path directories when a shim launcher is supplied.
