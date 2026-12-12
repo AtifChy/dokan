@@ -130,21 +130,21 @@ reparse-point descendants are rejected; the Dokan `current` junction itself is
 allowed only after Dokan validates it against installed state. Lifecycle hooks
 receive active payload paths from that validated snapshot; standalone PowerShell
 sessions do not infer package paths from directories or host Scoop state.
-`Expand-7zipArchive` accepts 7z or ZIP-family (`.zip`, `.nupkg`, `.msix`) archive
-bytes, detected from content rather than the filename. `Expand-ZipArchive` accepts
-only ZIP-family bytes. Both accept literal archive paths, including strings from the
-pipeline, during `pre_install` or an installer hook. Each archive extracts
-beside itself unless `-DestinationPath` is supplied. Both paths must stay in
-the provisional payload. Dokan stages the archive privately and checks the
+`Expand-7zipArchive` accepts 7z, ZIP-family (`.zip`, `.nupkg`, `.msix`), or native
+cabinet (`MSCF`) archive bytes, detected from content rather than the filename.
+`Expand-ZipArchive` accepts only ZIP-family bytes. Both accept literal archive
+paths, including strings from the pipeline, during `pre_install` or an installer
+hook. Each archive extracts beside itself unless `-DestinationPath` is supplied.
+Both paths must stay in the provisional payload. Dokan stages the archive privately and checks the
 destination for file collisions and reparse points before merging. Existing
 ordinary directories can be reused. `-ExtractDir` selects a literal
 archive-internal directory and places its contents directly at the destination,
 without retaining that wrapper directory. A missing, non-directory, or unsafe
 selector fails before destination mutation. Empty `-ExtractDir` behaves like an
-omitted selector, matching Scoop's falsy empty-string behavior. The native 7z
-decoder still processes every archive entry and verifies its integrity, including
+omitted selector, matching Scoop's falsy empty-string behavior. Native 7z and CAB
+decoders process every archive entry and verify its integrity, including
 entries outside the selected subtree. Wildcards, custom switches, and overwrite
-overwrite modes are not supported. Unlike Scoop's ZIP helper, `-Force` is not
+modes are not supported. Unlike Scoop's ZIP helper, `-Force` is not
 supported: Dokan preflights collisions and never overwrites existing files.
 `-Removal` defaults to false and accepts PowerShell
 boolean binding, including `-Removal:$false`. When true, Dokan removes only the

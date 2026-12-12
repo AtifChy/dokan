@@ -2376,6 +2376,117 @@ async fn expand_7zip_archive_extract_dir_selects_and_flattens_before_destination
 }
 
 #[tokio::test]
+async fn expand_7zip_archive_accepts_native_cabinet_bytes_with_selection_and_safe_removal() {
+    for engine in engines() {
+        let root = TempDir::new().unwrap();
+        let payload = root.path().join("apps/fixture/generation");
+        fs::create_dir_all(&payload).unwrap();
+        let source = payload.join("zoom.bin");
+        let mut builder = cab::CabinetBuilder::new();
+        let folder = builder.add_folder(cab::CompressionType::MsZip);
+        for name in ["wrapper/Zoom.exe", "other.txt"] {
+            folder.add_file(name);
+        }
+        let mut writer = builder.build(std::io::Cursor::new(Vec::new())).unwrap();
+        use std::io::Write;
+        writer
+            .next_file()
+            .unwrap()
+            .unwrap()
+            .write_all(b"zoom payload")
+            .unwrap();
+        writer
+            .next_file()
+            .unwrap()
+            .unwrap()
+            .write_all(b"skip")
+            .unwrap();
+        fs::write(&source, writer.finish().unwrap().into_inner()).unwrap();
+
+        let manifest = LoadedManifest::from_slice(
+            "fixture",
+            &serde_json::to_vec(&json!({
+                "version": "1",
+                "pre_install": "Expand-7zipArchive (Join-Path $dir 'zoom.bin') (Join-Path $dir 'selected') -ExtractDir 'wrapper' -Removal"
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let mut session = PowerShellSession::start(
+            options(&engine, root.path()),
+            context(root.path(), Architecture::X64, false),
+            &manifest,
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        session.set_helper_handler(Some(dokan_core::lifecycle_helper_handler(
+            dokan_core::ProcessLimits::default(),
+            dokan_core::StagingLimits::default(),
+            vec![(payload.clone(), payload.clone())],
+            payload.clone(),
+        )));
+        session
+            .run(
+                HookPhase::PreInstall,
+                PhaseContext {
+                    dir: payload.clone(),
+                    environment: BTreeMap::new(),
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            fs::read(payload.join("selected/Zoom.exe")).unwrap(),
+            b"zoom payload"
+        );
+        assert!(!payload.join("selected/other.txt").exists());
+        assert!(!source.exists());
+        session.shutdown().await.unwrap();
+
+        let source = payload.join("wrong.bin");
+        fs::write(&source, b"not an archive").unwrap();
+        let manifest = LoadedManifest::from_slice(
+            "fixture",
+            &serde_json::to_vec(&json!({
+                "version": "1",
+                "pre_install": "Expand-7zipArchive (Join-Path $dir 'wrong.bin') (Join-Path $dir 'failed') -Removal"
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let mut session = PowerShellSession::start(
+            options(&engine, root.path()),
+            context(root.path(), Architecture::X64, false),
+            &manifest,
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        session.set_helper_handler(Some(dokan_core::lifecycle_helper_handler(
+            dokan_core::ProcessLimits::default(),
+            dokan_core::StagingLimits::default(),
+            vec![(payload.clone(), payload.clone())],
+            payload.clone(),
+        )));
+        assert!(
+            session
+                .run(
+                    HookPhase::PreInstall,
+                    PhaseContext {
+                        dir: payload.clone(),
+                        environment: BTreeMap::new(),
+                    },
+                )
+                .await
+                .is_err()
+        );
+        assert!(source.exists());
+        assert!(!payload.join("failed").exists());
+    }
+}
+
+#[tokio::test]
 async fn expand_7zip_archive_removal_is_opt_in_and_follows_success() {
     for engine in engines() {
         for (suffix, remove_source) in [

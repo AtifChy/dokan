@@ -303,6 +303,7 @@ pub(crate) fn stage_hook_archive(
             &signature[..4],
             b"PK\x03\x04" | b"PK\x05\x06" | b"PK\x07\x08"
         );
+    let is_cabinet = signature_len >= 4 && &signature[..4] == b"MSCF";
     if format == HookArchiveFormat::Msi && is_zip {
         return Err(StagingError::UnsupportedArchive {
             filename: "MSI package bytes required".to_owned(),
@@ -363,10 +364,14 @@ pub(crate) fn stage_hook_archive(
         );
     }
     let (decoded, selector) = match format {
-        HookArchiveFormat::SevenZip => (
-            seven_zip::prepare(input, &parent, &mut budget, &limits, cancel)?,
-            extraction.extract_dir.map(str::to_owned),
-        ),
+        HookArchiveFormat::SevenZip => {
+            let decoded = if is_cabinet {
+                cabinet::prepare(input, &parent, &mut budget, &limits, cancel)?
+            } else {
+                seven_zip::prepare(input, &parent, &mut budget, &limits, cancel)?
+            };
+            (decoded, extraction.extract_dir.map(str::to_owned))
+        }
         HookArchiveFormat::Msi => {
             let filenames = [];
             let decoded = msi::prepare(
