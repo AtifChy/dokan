@@ -261,6 +261,7 @@ work. it is not implied by the parsing checkboxes above.
 - [x] Stage native 7z solid/independent blocks and encoded headers using the unmodified upstream decoder, with path/count/output checks and checksum completion.
 - [x] Extract native CAB and MSI source trees without executing installer actions. Restrict external/loose media to declared, policy-verified handles and reject missing members.
 - [x] Extract embedded Inno user files through native checksum-verifying streams with `{app}` and explicit constant-directory selection. Exercise shared locations, unsafe paths, saved-cache installation and explicit unsupported slices.
+- [ ] Extend `Expand-DarkArchive` from one unsigned UX CAB to optional attached CAB mapping and broader real-bundle compatibility. Signed, split, external, and non-v2 variants remain unsupported.
 - [x] Expose synchronous cache/staging APIs for caller-bounded blocking workers. never spawn extraction on network pollers implicitly.
 - [x] Attempt owned TempDir cleanup on errors, token cancellation and owner drop. preserve input/cache/active installation paths.
 

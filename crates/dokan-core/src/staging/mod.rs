@@ -1,6 +1,7 @@
 //! Blocking ZIP/plain-file staging into one disposable private directory.
 //! No activation, installation state, script execution or integration effects.
 
+mod burn;
 mod cabinet;
 mod envelope;
 mod format;
@@ -417,6 +418,10 @@ pub(crate) fn stage_hook_archive(
             };
             (decoded, Some(selector))
         }
+        HookArchiveFormat::Burn => (
+            burn::prepare(input, &parent, &mut budget, &limits, cancel)?,
+            None,
+        ),
         HookArchiveFormat::Zip => unreachable!("ZIP archives are handled above"),
     };
     let mut paths = Paths::default();
@@ -460,6 +465,7 @@ pub(crate) enum HookArchiveFormat {
     SevenZip,
     Msi,
     Inno,
+    Burn,
 }
 
 /// Stage internal verified owners while retaining cleanup guards until extraction settles.

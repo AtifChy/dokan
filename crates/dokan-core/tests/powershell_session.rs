@@ -37,6 +37,44 @@ fn engines() -> Vec<PathBuf> {
     engines
 }
 
+fn burn_bundle() -> Vec<u8> {
+    let manifest = br#"<BurnManifest xmlns="http://schemas.microsoft.com/wix/2008/Burn"><UX><Payload SourcePath="u1" FilePath="named\tool.exe" /></UX></BurnManifest>"#;
+    let entries: [(&str, &[u8]); 2] = [("0", manifest), ("u1", b"burn-payload")];
+    let mut builder = cab::CabinetBuilder::new();
+    let folder = builder.add_folder(cab::CompressionType::MsZip);
+    for (name, _) in entries {
+        folder.add_file(name);
+    }
+    let mut writer = builder.build(std::io::Cursor::new(Vec::new())).unwrap();
+    use std::io::Write;
+    while let Some(mut member) = writer.next_file().unwrap() {
+        let (_, bytes) = entries
+            .iter()
+            .find(|(name, _)| *name == member.file_name())
+            .unwrap();
+        member.write_all(bytes).unwrap();
+    }
+    let cabinet = writer.finish().unwrap().into_inner();
+    let mut bundle = vec![0; 512 + cabinet.len()];
+    bundle[..2].copy_from_slice(b"MZ");
+    bundle[60..64].copy_from_slice(&64u32.to_le_bytes());
+    bundle[64..68].copy_from_slice(b"PE\0\0");
+    bundle[70..72].copy_from_slice(&1u16.to_le_bytes());
+    bundle[84..86].copy_from_slice(&224u16.to_le_bytes());
+    bundle[88..90].copy_from_slice(&0x10bu16.to_le_bytes());
+    bundle[312..320].copy_from_slice(b".wixburn");
+    bundle[328..332].copy_from_slice(&56u32.to_le_bytes());
+    bundle[332..336].copy_from_slice(&400u32.to_le_bytes());
+    bundle[400..404].copy_from_slice(&0x00f1_4300u32.to_le_bytes());
+    bundle[404..408].copy_from_slice(&2u32.to_le_bytes());
+    bundle[424..428].copy_from_slice(&512u32.to_le_bytes());
+    bundle[440..444].copy_from_slice(&1u32.to_le_bytes());
+    bundle[444..448].copy_from_slice(&1u32.to_le_bytes());
+    bundle[448..452].copy_from_slice(&(cabinet.len() as u32).to_le_bytes());
+    bundle[512..].copy_from_slice(&cabinet);
+    bundle
+}
+
 /// The helper launches only this test executable, never a user program or installed package.
 #[test]
 fn native_helper_process_fixture() {
@@ -46,6 +84,96 @@ fn native_helper_process_fixture() {
     std::io::Write::write_all(&mut std::io::stdout(), b"native-helper-bytes\xff").unwrap();
     std::io::Write::write_all(&mut std::io::stderr(), b"native-helper-stderr\xfe").unwrap();
     std::process::exit(23);
+}
+
+#[tokio::test]
+async fn expand_dark_archive_maps_ux_payload_and_removes_only_after_success() {
+    for engine in engines() {
+        let root = TempDir::new().unwrap();
+        let payload = root.path().join("apps/fixture/generation");
+        fs::create_dir_all(&payload).unwrap();
+        let source = payload.join("bundle.exe");
+        fs::write(&source, burn_bundle()).unwrap();
+        let manifest = LoadedManifest::from_slice(
+            "fixture",
+            &serde_json::to_vec(&json!({
+                "version": "1",
+                "pre_install": "Expand-DarkArchive (Join-Path $dir 'bundle.exe') (Join-Path $dir 'expanded') -Removal"
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let mut session = PowerShellSession::start(
+            options(&engine, root.path()),
+            context(root.path(), Architecture::X64, false),
+            &manifest,
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        session.set_helper_handler(Some(dokan_core::lifecycle_helper_handler(
+            dokan_core::ProcessLimits::default(),
+            dokan_core::StagingLimits::default(),
+            vec![(payload.clone(), payload.clone())],
+            payload.clone(),
+        )));
+        session
+            .run(
+                HookPhase::PreInstall,
+                PhaseContext {
+                    dir: payload.clone(),
+                    environment: BTreeMap::new(),
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            fs::read(payload.join("expanded/UX/named/tool.exe")).unwrap(),
+            b"burn-payload"
+        );
+        assert!(payload.join("expanded/UX/manifest.xml").is_file());
+        assert!(!source.exists());
+        session.shutdown().await.unwrap();
+
+        fs::write(&source, burn_bundle()).unwrap();
+        let unsupported = LoadedManifest::from_slice(
+            "fixture",
+            &serde_json::to_vec(&json!({
+                "version": "1",
+                "pre_install": "Expand-DarkArchive (Join-Path $dir 'bundle.exe') (Join-Path $dir 'failed') -Switches @('-quiet')"
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let mut session = PowerShellSession::start(
+            options(&engine, root.path()),
+            context(root.path(), Architecture::X64, false),
+            &unsupported,
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        session.set_helper_handler(Some(dokan_core::lifecycle_helper_handler(
+            dokan_core::ProcessLimits::default(),
+            dokan_core::StagingLimits::default(),
+            vec![(payload.clone(), payload.clone())],
+            payload.clone(),
+        )));
+        assert!(
+            session
+                .run(
+                    HookPhase::PreInstall,
+                    PhaseContext {
+                        dir: payload.clone(),
+                        environment: BTreeMap::new(),
+                    },
+                )
+                .await
+                .is_err()
+        );
+        assert!(source.exists());
+        assert!(!payload.join("failed").exists());
+    }
 }
 
 /// Compare actual managed helper completion and output with Scoop's explicit exit-code policy.

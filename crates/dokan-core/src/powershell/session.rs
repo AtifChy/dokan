@@ -999,6 +999,7 @@ impl PowerShellSession {
                     | super::PowerShellHelperAction::ExpandZipArchive { .. }
                     | super::PowerShellHelperAction::ExpandMsiArchive { .. }
                     | super::PowerShellHelperAction::ExpandInnoArchive { .. }
+                    | super::PowerShellHelperAction::ExpandDarkArchive { .. }
                     | super::PowerShellHelperAction::MoveDirectory { .. }
             );
         let cancel = self.cancel.child_token();

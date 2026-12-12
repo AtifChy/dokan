@@ -38,6 +38,7 @@ tokio-util = { workspace = true, features = ["rt"] }
 tracing = { workspace = true, features = ["std"] }
 url = { workspace = true, features = ["serde"] }
 zip = { workspace = true, features = ["deflate-flate2-zlib-rs"] }
+quick-xml.workspace = true
 
 [dev-dependencies]
 crc32fast.workspace = true

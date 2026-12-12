@@ -53,6 +53,12 @@ pub enum PowerShellHelperAction {
         #[serde(default)]
         removal: bool,
     },
+    ExpandDarkArchive {
+        path: PathBuf,
+        destination: PathBuf,
+        #[serde(default)]
+        removal: bool,
+    },
     Process {
         executable: PathBuf,
         directory: PathBuf,
@@ -185,7 +191,8 @@ pub fn process_helper_handler(limits: ProcessLimits) -> PowerShellHelperHandler 
                 PowerShellHelperAction::Expand7zipArchive { .. }
                 | PowerShellHelperAction::ExpandZipArchive { .. }
                 | PowerShellHelperAction::ExpandMsiArchive { .. }
-                | PowerShellHelperAction::ExpandInnoArchive { .. } => {
+                | PowerShellHelperAction::ExpandInnoArchive { .. }
+                | PowerShellHelperAction::ExpandDarkArchive { .. } => {
                     Err(PowerShellHelperError::Rejected(
                         "archive helper requires an installation scope".to_owned(),
                     ))
@@ -385,7 +392,8 @@ pub(crate) fn lifecycle_helper_handler_with_environment(
         action @ (PowerShellHelperAction::Expand7zipArchive { .. }
         | PowerShellHelperAction::ExpandZipArchive { .. }
         | PowerShellHelperAction::ExpandMsiArchive { .. }
-        | PowerShellHelperAction::ExpandInnoArchive { .. }) => {
+        | PowerShellHelperAction::ExpandInnoArchive { .. }
+        | PowerShellHelperAction::ExpandDarkArchive { .. }) => {
             let (path, destination, extract_dir, removal, format) = match action {
                 PowerShellHelperAction::Expand7zipArchive {
                     path,
@@ -434,6 +442,17 @@ pub(crate) fn lifecycle_helper_handler_with_environment(
                     extract_dir,
                     removal,
                     crate::staging::HookArchiveFormat::Inno,
+                ),
+                PowerShellHelperAction::ExpandDarkArchive {
+                    path,
+                    destination,
+                    removal,
+                } => (
+                    path,
+                    destination,
+                    None,
+                    removal,
+                    crate::staging::HookArchiveFormat::Burn,
                 ),
                 _ => unreachable!(),
             };
@@ -610,19 +629,19 @@ mod bucket_directory_tests {
         assert!(matches!(
             resolved,
             PowerShellHelperResult::Value(serde_json::Value::String(path))
-                if std::path::PathBuf::from(&path) == modern.join("bucket")
+                if std::path::Path::new(&path) == modern.join("bucket")
         ));
         let modern_root = handler(request(Some("main"), true)).await.unwrap();
         assert!(matches!(
             modern_root,
             PowerShellHelperResult::Value(serde_json::Value::String(path))
-                if std::path::PathBuf::from(&path) == modern
+                if std::path::Path::new(&path) == modern
         ));
         let legacy_path = handler(request(Some("legacy"), false)).await.unwrap();
         assert!(matches!(
             legacy_path,
             PowerShellHelperResult::Value(serde_json::Value::String(path))
-                if std::path::PathBuf::from(&path) == legacy
+                if std::path::Path::new(&path) == legacy
         ));
         for name in [Some("missing"), Some("gone")] {
             assert!(matches!(
@@ -633,7 +652,7 @@ mod bucket_directory_tests {
         assert!(matches!(
             handler(request(None, false)).await.unwrap(),
             PowerShellHelperResult::Value(serde_json::Value::String(path))
-                if std::path::PathBuf::from(&path) == modern.join("bucket")
+                if std::path::Path::new(&path) == modern.join("bucket")
         ));
     }
 }
