@@ -612,6 +612,75 @@ async fn admin_and_friendly_path_helpers_match_scoop_behavior() {
 }
 
 #[tokio::test]
+async fn installed_and_currentdir_use_the_explicit_portable_snapshot() {
+    for engine in engines() {
+        let root = TempDir::new().unwrap();
+        let source = json!({
+            "version": "1",
+            "pre_install": [
+                "$manifest | Add-Member -NotePropertyName installed_qualified -NotePropertyValue (installed 'bucket/lua') -Force",
+                "$manifest | Add-Member -NotePropertyName installed_local -NotePropertyValue (installed 'lua' $false) -Force",
+                "$manifest | Add-Member -NotePropertyName installed_global_positional -NotePropertyValue (installed 'lua' $true) -Force",
+                "$manifest | Add-Member -NotePropertyName installed_switch -NotePropertyValue (installed 'lua' -Global) -Force",
+                "$manifest | Add-Member -NotePropertyName installed_missing -NotePropertyValue (installed 'missing') -Force",
+                "$manifest | Add-Member -NotePropertyName current_local -NotePropertyValue (currentdir 'lua') -Force",
+                "$manifest | Add-Member -NotePropertyName current_global_positional -NotePropertyValue (currentdir 'lua' $true) -Force",
+                "$manifest | Add-Member -NotePropertyName current_global_switch -NotePropertyValue (currentdir 'lua' -Global:$true) -Force"
+            ]
+        });
+        let manifest =
+            LoadedManifest::from_slice("fixture", &serde_json::to_vec(&source).unwrap()).unwrap();
+        let mut session = PowerShellSession::start(
+            options(&engine, root.path()),
+            context(root.path(), Architecture::X64, false),
+            &manifest,
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        let result = session
+            .run(HookPhase::PreInstall, phase(root.path()))
+            .await
+            .unwrap();
+        let document = result.manifest.document();
+        assert_eq!(document["installed_qualified"], true);
+        assert_eq!(document["installed_local"], true);
+        assert_eq!(document["installed_global_positional"], false);
+        assert_eq!(document["installed_switch"], false);
+        assert_eq!(document["installed_missing"], false);
+        let normalize_path = |value: &str| value.replace('\\', "/");
+        assert_eq!(
+            normalize_path(document["current_local"].as_str().unwrap()),
+            normalize_path(
+                root.path()
+                    .join("user/apps/lua/current")
+                    .to_string_lossy()
+                    .as_ref()
+            )
+        );
+        assert_eq!(
+            normalize_path(document["current_global_positional"].as_str().unwrap()),
+            normalize_path(
+                root.path()
+                    .join("global/apps/lua/current")
+                    .to_string_lossy()
+                    .as_ref()
+            )
+        );
+        assert_eq!(
+            normalize_path(document["current_global_switch"].as_str().unwrap()),
+            normalize_path(
+                root.path()
+                    .join("global/apps/lua/current")
+                    .to_string_lossy()
+                    .as_ref()
+            )
+        );
+        session.shutdown().await.unwrap();
+    }
+}
+
+#[tokio::test]
 async fn get_env_var_reads_raw_user_values_and_rejects_global_scope() {
     for engine in engines() {
         let root = TempDir::new().unwrap();

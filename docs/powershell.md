@@ -87,6 +87,19 @@ read-only `is_admin` and `friendly_path` helpers are also available. The
 `Get-AbsolutePath` resolves paths that may not exist, and `fullpath` remains as
 its compatibility alias. `Get-RelativePath` and `is_in_dir` provide bounded
 path comparisons without requiring target paths to exist.
+`installed` consults only the validated installed-version snapshot supplied to
+the hook session. An omitted scope or `$false` checks Dokan's portable
+installations; `$true`/`-Global` returns false because global installs are not
+supported. Bucket-qualified names are reduced to their package name, matching
+Scoop. The snapshot is taken before the hook, so a new package is not reported
+installed during its provisional generation, while an update sees its currently
+installed version. `currentdir` returns the selected scope's Dokan
+`apps/<name>/current` path without checking whether it exists; it does not
+resolve to the provisional generation or infer installation from directories.
+Its optional scope accepts Scoop's positional boolean form or `-Global:$true`.
+The global path uses the explicit `global_dir` context path (the portable root
+for current Dokan operations). Both helpers use paths and state supplied by
+Dokan and never probe a Scoop root, registry, or global installation.
 `Expand-7zipArchive` accepts 7z or ZIP-family (`.zip`, `.nupkg`, `.msix`) archive
 bytes, detected from content rather than the filename. `Expand-ZipArchive` accepts
 only ZIP-family bytes. Both accept literal archive paths, including strings from the

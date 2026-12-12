@@ -348,7 +348,7 @@ work. it is not implied by the parsing checkboxes above.
 - [x] Apply CLI user shortcut/module destination selection, lazy directory creation and updated help. See [common recipe integrations](docs/common-recipe-integrations.md).
 - [x] Implement and test the documented Scoop variable, scope and basic helper subset against pinned upstream functions, including dependency-version lookup and deferred PATH directories.
 - [x] Implement bounded Scoop `ensure` directory creation within payload and persist roots.
-- [x] Add Scoop's read-only `is_admin` and `friendly_path` helpers.
+- [x] Add Scoop's read-only `is_admin`, `friendly_path`, `installed`, and `currentdir` helpers. Installed checks use the validated hook snapshot; currentdir returns the explicit Dokan current path without probing directory existence.
 - [x] Add read-only user-scope `Get-EnvVar`; reject unsupported global scope.
 - [x] Add Scoop's `Get-AbsolutePath` helper and `fullpath` compatibility alias.
 - [x] Add Scoop's `Get-RelativePath` and `is_in_dir` path helpers.

@@ -530,6 +530,22 @@ function Select-CurrentVersion {
         return $script:DokanInstalledVersions[$DokanPackageName]
     }
 }
+# Build the selected Dokan current path without inferring installed state.
+function currentdir($app, [bool] $global = $false) {
+    return "$(appdir $app $global)\current"
+}
+# Report portable installation state from the validated per-hook snapshot.
+function installed {
+    param(
+        [Parameter(Position = 0)]
+        [string] $app,
+        [Parameter(Position = 1)]
+        [switch] $global
+    )
+    $DokanPackageName = ($app -split '/|\\')[-1]
+    if ($global) { return $false }
+    return $null -ne $script:DokanInstalledVersions[$DokanPackageName]
+}
 function persistdir($app, $global) { "$(basedir $global)\persist\$app" }
 # Replace literal placeholders without evaluating manifest argument text.
 function substitute($entity, [Hashtable] $params, [Bool]$regexEscape = $false) {
