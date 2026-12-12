@@ -59,6 +59,27 @@ impl<'a> Sink<'a> {
         })
     }
 
+    /// Continue an existing private spool so multiple CABs share one decoded stream.
+    pub fn append(
+        parent: &Path,
+        mut decoded: native::Decoded,
+        budget: &'a mut Budget,
+        limits: &'a StagingLimits,
+        cancel: &'a CancellationToken,
+    ) -> Result<Self, StagingError> {
+        directory(parent)?;
+        decoded
+            .file
+            .seek(SeekFrom::End(0))
+            .map_err(StagingError::Input)?;
+        Ok(Self {
+            decoded,
+            budget,
+            limits,
+            cancel,
+        })
+    }
+
     /// Validate member paths and stream through EOF before final layout admission.
     pub fn push(
         &mut self,
@@ -130,9 +151,27 @@ impl<'a> Sink<'a> {
 
 /// Decode cabinet members with optional MSI identifiers mapped to their source-tree paths.
 pub(super) fn extract<R: Read + Seek>(
+    source: R,
+    sink: &mut Sink<'_>,
+    names: Option<&BTreeMap<String, (String, u64)>>,
+) -> Result<(), StagingError> {
+    extract_inner(source, sink, names, None)
+}
+
+/// Extract every cabinet member through a manifest ID-to-output mapping.
+pub(super) fn extract_paths<R: Read + Seek>(
+    source: R,
+    sink: &mut Sink<'_>,
+    paths: &BTreeMap<String, String>,
+) -> Result<(), StagingError> {
+    extract_inner(source, sink, None, Some(paths))
+}
+
+fn extract_inner<R: Read + Seek>(
     mut source: R,
     sink: &mut Sink<'_>,
     names: Option<&BTreeMap<String, (String, u64)>>,
+    paths: Option<&BTreeMap<String, String>>,
 ) -> Result<(), StagingError> {
     let mut header = [0; 36];
     source
@@ -207,6 +246,12 @@ pub(super) fn extract<R: Read + Seek>(
                 )));
             }
             output.clone()
+        } else if let Some(paths) = paths {
+            paths.get(&name).cloned().ok_or_else(|| {
+                StagingError::Input(io::Error::other(
+                    "cabinet member has no Burn manifest mapping",
+                ))
+            })?
         } else {
             name.clone()
         };
@@ -216,6 +261,11 @@ pub(super) fn extract<R: Read + Seek>(
     if names.is_some_and(|names| names.len() != seen.len()) {
         return Err(StagingError::Input(io::Error::other(
             "MSI file is missing from its cabinet",
+        )));
+    }
+    if paths.is_some_and(|paths| paths.len() != seen.len()) {
+        return Err(StagingError::Input(io::Error::other(
+            "Burn manifest payload is missing from its cabinet",
         )));
     }
     Ok(())

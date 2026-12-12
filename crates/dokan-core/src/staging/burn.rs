@@ -236,11 +236,17 @@ fn validate_cabinet_range(file: &mut File, range: Range) -> Result<(), StagingEr
 struct ManifestState {
     stack: Vec<String>,
     namespace_ok: bool,
-    payloads: BTreeMap<String, String>,
+    ux_payloads: BTreeMap<String, String>,
+    attached_payloads: BTreeMap<String, String>,
     root_seen: bool,
 }
 
-/// Admit elements and collect bounded mappings from the UX declaration.
+struct PayloadMappings {
+    ux: BTreeMap<String, String>,
+    attached: BTreeMap<String, String>,
+}
+
+/// Admit elements and collect bounded mappings from the UX and attached declarations.
 fn parse_element(
     event: quick_xml::events::BytesStart<'_>,
     empty: bool,
@@ -280,9 +286,12 @@ fn parse_element(
             }
         }
     }
-    if name == "Payload" && state.stack.as_slice() == ["BurnManifest", "UX"] {
+    let ux_payload = name == "Payload" && state.stack.as_slice() == ["BurnManifest", "UX"];
+    let attached_payload = name == "Payload" && state.stack.as_slice() == ["BurnManifest"];
+    if ux_payload || attached_payload {
         let mut source = None;
         let mut destination = None;
+        let mut packaging = None;
         for attribute in event.attributes() {
             let attribute =
                 attribute.map_err(|error| StagingError::Input(io::Error::other(error)))?;
@@ -293,30 +302,56 @@ fn parse_element(
             match attribute.key.as_ref() {
                 b"SourcePath" => source = Some(value),
                 b"FilePath" => destination = Some(value),
+                b"Packaging" => packaging = Some(value),
                 _ => {}
             }
         }
-        let source = source.ok_or_else(|| {
-            StagingError::Input(io::Error::other("Burn UX payload has no SourcePath"))
-        })?;
-        let destination = destination.ok_or_else(|| {
-            StagingError::Input(io::Error::other("Burn UX payload has no FilePath"))
-        })?;
-        if source == "0" || components(&source, false, limits)?.len() != 1 {
-            return Err(StagingError::Input(io::Error::other(
-                "invalid Burn UX payload identifier",
-            )));
-        }
-        if state.payloads.len() >= limits.max_entries {
-            return Err(StagingError::Limit {
-                resource: "Burn manifest payloads",
-            });
-        }
-        components(&destination, false, limits)?;
-        if state.payloads.insert(source, destination).is_some() {
-            return Err(StagingError::Input(io::Error::other(
-                "duplicate Burn UX payload identifier",
-            )));
+        let embedded = if ux_payload {
+            true
+        } else {
+            match packaging.as_deref() {
+                Some(value) if value.eq_ignore_ascii_case("embedded") => true,
+                Some(value) if value.eq_ignore_ascii_case("external") => false,
+                _ => {
+                    return Err(StagingError::Input(io::Error::other(
+                        "unsupported Burn payload packaging",
+                    )));
+                }
+            }
+        };
+        if embedded {
+            let label = if ux_payload { "UX" } else { "attached" };
+            let source = source.ok_or_else(|| {
+                StagingError::Input(io::Error::other(format!(
+                    "Burn {label} payload has no SourcePath"
+                )))
+            })?;
+            let destination = destination.ok_or_else(|| {
+                StagingError::Input(io::Error::other(format!(
+                    "Burn {label} payload has no FilePath"
+                )))
+            })?;
+            if source == "0" || components(&source, false, limits)?.len() != 1 {
+                return Err(StagingError::Input(io::Error::other(format!(
+                    "invalid Burn {label} payload identifier"
+                ))));
+            }
+            if state.ux_payloads.len() + state.attached_payloads.len() >= limits.max_entries {
+                return Err(StagingError::Limit {
+                    resource: "Burn manifest payloads",
+                });
+            }
+            components(&destination, false, limits)?;
+            let mappings = if ux_payload {
+                &mut state.ux_payloads
+            } else {
+                &mut state.attached_payloads
+            };
+            if mappings.insert(source, destination).is_some() {
+                return Err(StagingError::Input(io::Error::other(format!(
+                    "duplicate Burn {label} payload identifier"
+                ))));
+            }
         }
     }
     if !empty {
@@ -331,10 +366,7 @@ fn parse_element(
 }
 
 /// Parse the declarative Burn manifest without resolving DTDs or custom entities.
-fn parse_manifest(
-    bytes: &[u8],
-    limits: &StagingLimits,
-) -> Result<BTreeMap<String, String>, StagingError> {
+fn parse_manifest(bytes: &[u8], limits: &StagingLimits) -> Result<PayloadMappings, StagingError> {
     if bytes.len() as u64 > limits.max_metadata_bytes {
         return Err(StagingError::Limit {
             resource: "Burn manifest bytes",
@@ -388,10 +420,13 @@ fn parse_manifest(
             "invalid or unsupported Burn XML namespace/shape",
         )));
     }
-    Ok(state.payloads)
+    Ok(PayloadMappings {
+        ux: state.ux_payloads,
+        attached: state.attached_payloads,
+    })
 }
 
-/// Decode the UX cabinet and rename its indexed members without copying the spool.
+/// Decode and name the UX and attached cabinets in one shared spool.
 pub(super) fn prepare(
     mut file: File,
     parent: &Path,
@@ -400,12 +435,10 @@ pub(super) fn prepare(
     cancel: &CancellationToken,
 ) -> Result<native::Decoded, StagingError> {
     let envelope = inspect(&mut file).map_err(StagingError::Input)?;
-    if envelope.attached.is_some() {
-        return Err(StagingError::UnsupportedArchive {
-            filename: "Burn bundles with attached containers".to_owned(),
-        });
-    }
     validate_cabinet_range(&mut file, envelope.ux)?;
+    if let Some(attached) = envelope.attached {
+        validate_cabinet_range(&mut file, attached)?;
+    }
     let mut ux = RangeReader::new(&file, envelope.ux).map_err(StagingError::Input)?;
     let mut ux_sink = cabinet::Sink::new(parent, budget, limits, cancel)?;
     cabinet::extract(&mut ux, &mut ux_sink, None)?;
@@ -445,16 +478,31 @@ pub(super) fn prepare(
             *name = "UX/manifest.xml".to_owned();
             continue;
         }
-        let destination = mappings.remove(name).ok_or_else(|| {
+        let destination = mappings.ux.remove(name).ok_or_else(|| {
             StagingError::Input(io::Error::other(
                 "Burn UX CAB member has no manifest mapping",
             ))
         })?;
         *name = format!("UX/{destination}");
     }
-    if !mappings.is_empty() {
+    if !mappings.ux.is_empty() {
         return Err(StagingError::Input(io::Error::other(
             "Burn manifest UX payload is missing from its cabinet",
+        )));
+    }
+    if let Some(attached) = envelope.attached {
+        let attached_paths = mappings
+            .attached
+            .into_iter()
+            .map(|(id, path)| (id, format!("AttachedContainer/{path}")))
+            .collect::<BTreeMap<_, _>>();
+        let mut attached = RangeReader::new(&file, attached).map_err(StagingError::Input)?;
+        let mut sink = cabinet::Sink::append(parent, decoded, budget, limits, cancel)?;
+        cabinet::extract_paths(&mut attached, &mut sink, &attached_paths)?;
+        decoded = sink.finish();
+    } else if !mappings.attached.is_empty() {
+        return Err(StagingError::Input(io::Error::other(
+            "Burn manifest declares embedded payloads without an attached cabinet",
         )));
     }
     Ok(decoded)
@@ -548,11 +596,21 @@ mod tests {
         let limits = StagingLimits::default();
         let xml = br#"<BurnManifest xmlns="http://schemas.microsoft.com/wix/2008/Burn"><UX><Payload SourcePath="u1" FilePath="engine\host.exe" /></UX></BurnManifest>"#;
         assert_eq!(
-            parse_manifest(xml, &limits).unwrap().get("u1").unwrap(),
+            parse_manifest(xml, &limits).unwrap().ux.get("u1").unwrap(),
             "engine\\host.exe"
         );
         let entity = br#"<!DOCTYPE BurnManifest [<!ENTITY x "bad">]><BurnManifest xmlns="http://schemas.microsoft.com/wix/2008/Burn">&x;</BurnManifest>"#;
         assert!(parse_manifest(entity, &limits).is_err());
+    }
+
+    #[test]
+    fn burn_manifest_scopes_attached_embedded_ids_and_omits_external_payloads() {
+        let limits = StagingLimits::default();
+        let xml = br#"<BurnManifest xmlns="http://schemas.microsoft.com/wix/2008/Burn"><UX><Payload SourcePath="u1" FilePath="engine.exe" /></UX><Payload SourcePath="a1" FilePath="packages\setup.msi" Packaging="embedded" /><Payload SourcePath="external" FilePath="external.msi" Packaging="external" /></BurnManifest>"#;
+        let mappings = parse_manifest(xml, &limits).unwrap();
+        assert_eq!(mappings.ux.get("u1").unwrap(), "engine.exe");
+        assert_eq!(mappings.attached.get("a1").unwrap(), "packages\\setup.msi");
+        assert!(!mappings.attached.contains_key("external"));
     }
 
     #[test]

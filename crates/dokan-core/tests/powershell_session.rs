@@ -38,7 +38,7 @@ fn engines() -> Vec<PathBuf> {
 }
 
 fn burn_bundle() -> Vec<u8> {
-    let manifest = br#"<BurnManifest xmlns="http://schemas.microsoft.com/wix/2008/Burn"><UX><Payload SourcePath="u1" FilePath="named\tool.exe" /></UX></BurnManifest>"#;
+    let manifest = br#"<BurnManifest xmlns="http://schemas.microsoft.com/wix/2008/Burn"><UX><Payload SourcePath="u1" FilePath="named\tool.exe" /></UX><Payload SourcePath="a1" FilePath="packages\setup.msi" Packaging="embedded" /><Payload SourcePath="external" FilePath="external.msi" Packaging="external" /></BurnManifest>"#;
     let entries: [(&str, &[u8]); 2] = [("0", manifest), ("u1", b"burn-payload")];
     let mut builder = cab::CabinetBuilder::new();
     let folder = builder.add_folder(cab::CompressionType::MsZip);
@@ -55,7 +55,19 @@ fn burn_bundle() -> Vec<u8> {
         member.write_all(bytes).unwrap();
     }
     let cabinet = writer.finish().unwrap().into_inner();
-    let mut bundle = vec![0; 512 + cabinet.len()];
+    let attached_entries = [("a1", &b"attached-payload"[..])];
+    let mut builder = cab::CabinetBuilder::new();
+    let folder = builder.add_folder(cab::CompressionType::MsZip);
+    folder.add_file("a1");
+    let mut writer = builder.build(std::io::Cursor::new(Vec::new())).unwrap();
+    writer
+        .next_file()
+        .unwrap()
+        .unwrap()
+        .write_all(attached_entries[0].1)
+        .unwrap();
+    let attached = writer.finish().unwrap().into_inner();
+    let mut bundle = vec![0; 512 + cabinet.len() + attached.len()];
     bundle[..2].copy_from_slice(b"MZ");
     bundle[60..64].copy_from_slice(&64u32.to_le_bytes());
     bundle[64..68].copy_from_slice(b"PE\0\0");
@@ -69,9 +81,11 @@ fn burn_bundle() -> Vec<u8> {
     bundle[404..408].copy_from_slice(&2u32.to_le_bytes());
     bundle[424..428].copy_from_slice(&512u32.to_le_bytes());
     bundle[440..444].copy_from_slice(&1u32.to_le_bytes());
-    bundle[444..448].copy_from_slice(&1u32.to_le_bytes());
+    bundle[444..448].copy_from_slice(&2u32.to_le_bytes());
     bundle[448..452].copy_from_slice(&(cabinet.len() as u32).to_le_bytes());
-    bundle[512..].copy_from_slice(&cabinet);
+    bundle[452..456].copy_from_slice(&(attached.len() as u32).to_le_bytes());
+    bundle[512..512 + cabinet.len()].copy_from_slice(&cabinet);
+    bundle[512 + cabinet.len()..].copy_from_slice(&attached);
     bundle
 }
 
@@ -131,7 +145,16 @@ async fn expand_dark_archive_maps_ux_payload_and_removes_only_after_success() {
             fs::read(payload.join("expanded/UX/named/tool.exe")).unwrap(),
             b"burn-payload"
         );
+        assert_eq!(
+            fs::read(payload.join("expanded/AttachedContainer/packages/setup.msi")).unwrap(),
+            b"attached-payload"
+        );
         assert!(payload.join("expanded/UX/manifest.xml").is_file());
+        assert!(
+            !payload
+                .join("expanded/AttachedContainer/external.msi")
+                .exists()
+        );
         assert!(!source.exists());
         session.shutdown().await.unwrap();
 
@@ -173,6 +196,48 @@ async fn expand_dark_archive_maps_ux_payload_and_removes_only_after_success() {
         );
         assert!(source.exists());
         assert!(!payload.join("failed").exists());
+
+        let mut malformed = burn_bundle();
+        let ux_size = u32::from_le_bytes(malformed[448..452].try_into().unwrap()) as usize;
+        malformed[512 + ux_size] = 0;
+        fs::write(&source, malformed).unwrap();
+        let malformed_manifest = LoadedManifest::from_slice(
+            "fixture",
+            &serde_json::to_vec(&json!({
+                "version": "1",
+                "pre_install": "Expand-DarkArchive (Join-Path $dir 'bundle.exe') (Join-Path $dir 'malformed-output') -Removal"
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let mut session = PowerShellSession::start(
+            options(&engine, root.path()),
+            context(root.path(), Architecture::X64, false),
+            &malformed_manifest,
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        session.set_helper_handler(Some(dokan_core::lifecycle_helper_handler(
+            dokan_core::ProcessLimits::default(),
+            dokan_core::StagingLimits::default(),
+            vec![(payload.clone(), payload.clone())],
+            payload.clone(),
+        )));
+        assert!(
+            session
+                .run(
+                    HookPhase::PreInstall,
+                    PhaseContext {
+                        dir: payload.clone(),
+                        environment: BTreeMap::new(),
+                    },
+                )
+                .await
+                .is_err()
+        );
+        assert!(source.exists());
+        assert!(!payload.join("malformed-output").exists());
     }
 }
 
