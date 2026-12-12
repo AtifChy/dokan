@@ -116,6 +116,14 @@ subdirectory under `SourceDir` and also flattens that selection. External cabine
 media is rejected without probing local paths, and `-Switches` is unsupported.
 It follows the same staging, merge, cancellation, collision, and opt-in `-Removal`
 rules as the ZIP helper.
+`Expand-InnoArchive` extracts only embedded Inno user files through the native
+checksum-verifying reader and never executes setup code. Its default selector is
+`{app}`, so the selected application files are flattened into the destination.
+A relative `-ExtractDir` selects beneath `{app}`; a literal Inno constant such as
+`{tmp}` selects that constant directory directly. Unsupported switches, encrypted
+or redirected members, split slices, and external setup data fail explicitly.
+It shares the same payload scope, no-clobber merge, cancellation, and `-Removal`
+semantics as the other archive helpers.
 `Add-Path` helper supports user `PATH` entries and records
 them in the effective recipe for native journaled publication and uninstall;
 `Remove-Path` removes those entries from the current hook process while native

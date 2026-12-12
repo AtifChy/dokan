@@ -41,6 +41,14 @@ pub enum PowerShellHelperAction {
         #[serde(default)]
         removal: bool,
     },
+    ExpandInnoArchive {
+        path: PathBuf,
+        destination: PathBuf,
+        #[serde(default)]
+        extract_dir: Option<String>,
+        #[serde(default)]
+        removal: bool,
+    },
     Process {
         executable: PathBuf,
         directory: PathBuf,
@@ -99,7 +107,8 @@ pub fn process_helper_handler(limits: ProcessLimits) -> PowerShellHelperHandler 
                 }
                 PowerShellHelperAction::Expand7zipArchive { .. }
                 | PowerShellHelperAction::ExpandZipArchive { .. }
-                | PowerShellHelperAction::ExpandMsiArchive { .. } => {
+                | PowerShellHelperAction::ExpandMsiArchive { .. }
+                | PowerShellHelperAction::ExpandInnoArchive { .. } => {
                     Err(PowerShellHelperError::Rejected(
                         "archive helper requires an installation scope".to_owned(),
                     ))
@@ -158,7 +167,8 @@ pub fn lifecycle_helper_handler(
         }
         action @ (PowerShellHelperAction::Expand7zipArchive { .. }
         | PowerShellHelperAction::ExpandZipArchive { .. }
-        | PowerShellHelperAction::ExpandMsiArchive { .. }) => {
+        | PowerShellHelperAction::ExpandMsiArchive { .. }
+        | PowerShellHelperAction::ExpandInnoArchive { .. }) => {
             let (path, destination, extract_dir, removal, format) = match action {
                 PowerShellHelperAction::Expand7zipArchive {
                     path,
@@ -195,6 +205,18 @@ pub fn lifecycle_helper_handler(
                     extract_dir,
                     removal,
                     crate::staging::HookArchiveFormat::Msi,
+                ),
+                PowerShellHelperAction::ExpandInnoArchive {
+                    path,
+                    destination,
+                    extract_dir,
+                    removal,
+                } => (
+                    path,
+                    destination,
+                    extract_dir,
+                    removal,
+                    crate::staging::HookArchiveFormat::Inno,
                 ),
                 _ => unreachable!(),
             };

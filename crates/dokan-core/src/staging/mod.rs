@@ -397,6 +397,15 @@ pub(crate) fn stage_hook_archive(
             };
             (decoded, selector)
         }
+        HookArchiveFormat::Inno => {
+            let decoded = inno::prepare(input, &parent, &mut budget, &limits, cancel)?;
+            let selector = match extract_dir.filter(|value| !value.is_empty()) {
+                Some(value) if value.starts_with('{') => value.to_owned(),
+                Some(value) => format!("{{app}}/{value}"),
+                None => "{app}".to_owned(),
+            };
+            (decoded, Some(selector))
+        }
         HookArchiveFormat::Zip => unreachable!("ZIP archives are handled above"),
     };
     let mut paths = Paths::default();
@@ -439,6 +448,7 @@ pub(crate) enum HookArchiveFormat {
     Zip,
     SevenZip,
     Msi,
+    Inno,
 }
 
 /// Stage internal verified owners while retaining cleanup guards until extraction settles.

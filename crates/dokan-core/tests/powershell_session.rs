@@ -1257,6 +1257,107 @@ async fn msi_archive_helper_flattens_selects_removes_and_rejects_external_media(
 }
 
 #[tokio::test]
+async fn inno_archive_helper_selects_flattens_removes_and_rejects_switches() {
+    let fixture = hex::decode(
+        include_str!("fixtures/inno/stored.hex")
+            .split_whitespace()
+            .collect::<String>(),
+    )
+    .unwrap();
+    for engine in engines() {
+        for (selector, expected) in [
+            (None, "bin/tool.txt"),
+            (Some("bin"), "tool.txt"),
+            (Some("{tmp}"), "outside.txt"),
+        ] {
+            let root = TempDir::new().unwrap();
+            let payload = root.path().join("apps/fixture/generation");
+            fs::create_dir_all(&payload).unwrap();
+            fs::write(payload.join("setup.exe"), &fixture).unwrap();
+            let script = match selector {
+                Some(selector) => format!(
+                    "Expand-InnoArchive (Join-Path $dir 'setup.exe') -ExtractDir '{selector}' -Removal"
+                ),
+                None => "Expand-InnoArchive (Join-Path $dir 'setup.exe') -Removal".to_owned(),
+            };
+            let manifest = LoadedManifest::from_slice(
+                "fixture",
+                &serde_json::to_vec(&json!({"version":"1","pre_install":script})).unwrap(),
+            )
+            .unwrap();
+            let mut session = PowerShellSession::start(
+                options(&engine, root.path()),
+                context(root.path(), Architecture::X64, false),
+                &manifest,
+                &CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+            session.set_helper_handler(Some(dokan_core::lifecycle_helper_handler(
+                dokan_core::ProcessLimits::default(),
+                dokan_core::StagingLimits::default(),
+                vec![(payload.clone(), payload.clone())],
+                payload.clone(),
+            )));
+            session
+                .run(
+                    HookPhase::PreInstall,
+                    PhaseContext {
+                        dir: payload.clone(),
+                        environment: BTreeMap::new(),
+                    },
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                fs::read(payload.join(expected)).unwrap(),
+                b"dokan-inno-payload\n"
+            );
+            assert!(!payload.join("setup.exe").exists());
+            session.shutdown().await.unwrap();
+        }
+
+        let root = TempDir::new().unwrap();
+        let payload = root.path().join("apps/fixture/generation");
+        fs::create_dir_all(&payload).unwrap();
+        fs::write(payload.join("setup.exe"), &fixture).unwrap();
+        let manifest = LoadedManifest::from_slice(
+            "fixture",
+            &serde_json::to_vec(&json!({"version":"1","pre_install":"Expand-InnoArchive (Join-Path $dir 'setup.exe') -Switches @('/quiet') -Removal"})).unwrap(),
+        ).unwrap();
+        let mut session = PowerShellSession::start(
+            options(&engine, root.path()),
+            context(root.path(), Architecture::X64, false),
+            &manifest,
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        session.set_helper_handler(Some(dokan_core::lifecycle_helper_handler(
+            dokan_core::ProcessLimits::default(),
+            dokan_core::StagingLimits::default(),
+            vec![(payload.clone(), payload.clone())],
+            payload.clone(),
+        )));
+        assert!(
+            session
+                .run(
+                    HookPhase::PreInstall,
+                    PhaseContext {
+                        dir: payload.clone(),
+                        environment: BTreeMap::new(),
+                    }
+                )
+                .await
+                .is_err()
+        );
+        assert!(payload.join("setup.exe").exists());
+        assert!(!payload.join("bin").exists());
+        let _ = session.shutdown().await;
+    }
+}
+
+#[tokio::test]
 async fn zip_archive_helper_detects_content_selects_subtrees_and_removes_only_on_success() {
     for engine in engines() {
         let root = TempDir::new().unwrap();
