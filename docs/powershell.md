@@ -84,6 +84,12 @@ and `persistdir`. Scoop's `ensure` helper creates a directory only under the
 package payload or persist directory and returns its resolved path. The
 read-only `is_admin` and `friendly_path` helpers are also available. The
 `Get-EnvVar` helper reads raw user environment values; `-Global` is rejected.
+Lifecycle sessions route reads through Rust and use the caller's explicit
+`UserEnvironment` target, defaulting to `HKCU\Environment` when none was supplied.
+Standalone PowerShell sessions retain the direct current-user registry fallback.
+Lifecycle reads support `REG_SZ` and `REG_EXPAND_SZ` values up to 64 KiB and
+return their text without expanding `%NAME%` references; other registry types
+fail explicitly.
 `Get-AbsolutePath` resolves paths that may not exist, and `fullpath` remains as
 its compatibility alias. `Get-RelativePath` and `is_in_dir` provide bounded
 path comparisons without requiring target paths to exist.

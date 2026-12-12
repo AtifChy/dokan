@@ -528,6 +528,9 @@ function Get-EnvVar {
     )
     if ($Global) { throw 'Get-EnvVar -Global is not supported' }
 
+    if ($script:DokanLifecycle) {
+        return Invoke-DokanHelper @{ kind = 'read_user_environment'; name = $Name }
+    }
     $DokanEnvironmentKey = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment')
     if ($null -eq $DokanEnvironmentKey) { return $null }
     try {

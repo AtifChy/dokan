@@ -252,7 +252,7 @@ impl PowerShellSession {
         manifest: &LoadedManifest,
         cancel: &CancellationToken,
     ) -> Result<Self, PowerShellSessionError> {
-        Self::start_with_shortcut_folder(options, context, manifest, cancel, None).await
+        Self::start_with_shortcut_folder(options, context, manifest, cancel, None, false).await
     }
 
     pub(crate) async fn start_with_shortcut_folder(
@@ -261,6 +261,7 @@ impl PowerShellSession {
         manifest: &LoadedManifest,
         cancel: &CancellationToken,
         shortcut_folder: Option<PathBuf>,
+        lifecycle: bool,
     ) -> Result<Self, PowerShellSessionError> {
         validate_options(&options, &context, manifest).map_err(PowerShellSessionError::from)?;
         let deadline = Instant::now() + options.startup_timeout.min(Duration::from_secs(86400));
@@ -268,7 +269,7 @@ impl PowerShellSession {
             cancel,
             &CancellationToken::new(),
             deadline,
-            prepare(&options, &context, manifest, shortcut_folder),
+            prepare(&options, &context, manifest, shortcut_folder, lifecycle),
         )
         .await
         .map_err(PowerShellSessionError::from)?;
@@ -1092,6 +1093,7 @@ async fn prepare(
     context: &HookContext,
     manifest: &LoadedManifest,
     shortcut_folder: Option<PathBuf>,
+    lifecycle: bool,
 ) -> Result<(Arc<TempDir>, String, NamedPipeServer), SessionFailure> {
     let parent = options.workspace_parent.clone();
     let workspace = Arc::new(
@@ -1108,7 +1110,7 @@ async fn prepare(
     getrandom::fill(&mut random)?;
     let pipe_name = format!("dokan-{}", hex::encode(random));
     let pipe = pipe::create(&pipe_name)?;
-    let bootstrap = serde_json::json!({ "pipe": pipe_name, "nonce": nonce, "context": context, "show_hook_status": options.show_hook_status, "shortcut_folder": shortcut_folder });
+    let bootstrap = serde_json::json!({ "pipe": pipe_name, "nonce": nonce, "context": context, "show_hook_status": options.show_hook_status, "shortcut_folder": shortcut_folder, "lifecycle": lifecycle });
     write_json(workspace.path().join(BOOTSTRAP_FILE), &bootstrap).await?;
     write_json(workspace.path().join(MANIFEST_FILE), manifest.document()).await?;
     for (name, source) in [

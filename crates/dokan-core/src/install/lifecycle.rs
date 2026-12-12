@@ -259,6 +259,7 @@ pub(super) async fn start_session(
         manifest,
         cancel,
         record.integration_targets.shortcuts.clone(),
+        true,
     )
     .await
     .map_err(|e| InstallError::PowerShell(Box::new(e)))?;
@@ -283,16 +284,24 @@ pub(super) async fn start_session(
     )
     .to_owned();
     let persist_root = dunce::simplified(&root.persist().join(&record.name)).to_owned();
-    session.set_lifecycle_helper_handler(Some(crate::lifecycle_helper_handler(
-        options.process_limits,
-        options.staging,
-        vec![
-            (payload_root.clone(), payload_root),
-            (current_root, current_target),
-            (persist_root.clone(), persist_root),
-        ],
-        dunce::simplified(&payload).to_owned(),
-    )));
+    session.set_lifecycle_helper_handler(Some(
+        crate::powershell::lifecycle_helper_handler_with_environment(
+            options.process_limits,
+            options.staging,
+            vec![
+                (payload_root.clone(), payload_root),
+                (current_root, current_target),
+                (persist_root.clone(), persist_root),
+            ],
+            dunce::simplified(&payload).to_owned(),
+            Some(
+                options
+                    .user_environment
+                    .clone()
+                    .unwrap_or_else(crate::UserEnvironment::current_user),
+            ),
+        ),
+    ));
     Ok(session)
 }
 

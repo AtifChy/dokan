@@ -17,6 +17,14 @@ pub struct UserEnvironment {
 }
 
 impl UserEnvironment {
+    /// Read a raw string environment value without expanding `%NAME%` references.
+    pub(crate) fn read_raw_text(&self, name: &str) -> Result<Option<String>, StateError> {
+        let value = self.read(name)?;
+        value
+            .as_ref()
+            .map(|value| raw_text(Some(value)))
+            .transpose()
+    }
     /// Recheck the original baseline of still-needed variables after conditional deactivation.
     pub(super) fn check_baseline(
         &self,

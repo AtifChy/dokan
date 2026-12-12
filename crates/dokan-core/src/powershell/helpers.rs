@@ -57,6 +57,9 @@ pub enum PowerShellHelperAction {
         environment: BTreeMap<String, String>,
         success_codes: Vec<i32>,
     },
+    ReadUserEnvironment {
+        name: String,
+    },
 }
 
 /// Phase identity is supplied by Rust, never taken from an untrusted helper payload.
@@ -105,6 +108,11 @@ pub fn process_helper_handler(limits: ProcessLimits) -> PowerShellHelperHandler 
                         "directory helper requires an installation scope".to_owned(),
                     ))
                 }
+                PowerShellHelperAction::ReadUserEnvironment { .. } => {
+                    Err(PowerShellHelperError::Rejected(
+                        "user environment helper requires a lifecycle scope".to_owned(),
+                    ))
+                }
                 PowerShellHelperAction::Expand7zipArchive { .. }
                 | PowerShellHelperAction::ExpandZipArchive { .. }
                 | PowerShellHelperAction::ExpandMsiArchive { .. }
@@ -150,8 +158,36 @@ pub fn lifecycle_helper_handler(
     roots: Vec<(PathBuf, PathBuf)>,
     payload_root: PathBuf,
 ) -> PowerShellHelperHandler {
+    lifecycle_helper_handler_with_environment(limits, staging_limits, roots, payload_root, None)
+}
+
+/// Dispatch lifecycle helpers against the environment target selected by the caller.
+pub(crate) fn lifecycle_helper_handler_with_environment(
+    limits: ProcessLimits,
+    staging_limits: crate::StagingLimits,
+    roots: Vec<(PathBuf, PathBuf)>,
+    payload_root: PathBuf,
+    user_environment: Option<crate::UserEnvironment>,
+) -> PowerShellHelperHandler {
     let process_handler = process_helper_handler(limits);
     Arc::new(move |call| match call.action {
+        PowerShellHelperAction::ReadUserEnvironment { name } => {
+            let environment = user_environment.clone();
+            Box::pin(async move {
+                let environment = environment.ok_or_else(|| {
+                    PowerShellHelperError::Rejected(
+                        "user environment helper requires an explicit target".to_owned(),
+                    )
+                })?;
+                let value = tokio::task::spawn_blocking(move || environment.read_raw_text(&name))
+                    .await?
+                    .map_err(|error| PowerShellHelperError::State(Box::new(error)))?;
+                Ok(PowerShellHelperResult::Value(value.map_or(
+                    serde_json::Value::Null,
+                    serde_json::Value::String,
+                )))
+            })
+        }
         PowerShellHelperAction::EnsureDirectory { path } => {
             let roots = roots.clone();
             Box::pin(async move {
@@ -265,4 +301,68 @@ pub fn lifecycle_helper_handler(
             cancel: call.cancel,
         }),
     })
+}
+
+#[cfg(all(test, windows))]
+mod environment_tests {
+    use winreg::{RegKey, enums::HKEY_CURRENT_USER};
+
+    use super::*;
+
+    #[tokio::test]
+    async fn lifecycle_environment_reads_only_the_selected_key_and_preserves_raw_text() {
+        let key_path = format!(
+            r"Software\dokan\Tests\{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        );
+        let key = RegKey::predef(HKEY_CURRENT_USER)
+            .create_subkey(&key_path)
+            .unwrap()
+            .0;
+        key.set_value("RAW", &r"%DOKAN_SHOULD_NOT_EXPAND%\bin")
+            .unwrap();
+        let other_path = format!(r"{key_path}\Other");
+        let other = RegKey::predef(HKEY_CURRENT_USER)
+            .create_subkey(&other_path)
+            .unwrap()
+            .0;
+        other.set_value("RAW", &"wrong target").unwrap();
+
+        let target = crate::UserEnvironment::at_key(key_path.clone()).unwrap();
+        let handler = lifecycle_helper_handler_with_environment(
+            ProcessLimits::default(),
+            crate::StagingLimits::default(),
+            Vec::new(),
+            PathBuf::new(),
+            Some(target),
+        );
+        let read = |name: &str| PowerShellHelperCall {
+            phase: HookPhase::PreInstall,
+            action: PowerShellHelperAction::ReadUserEnvironment {
+                name: name.to_owned(),
+            },
+            cancel: CancellationToken::new(),
+        };
+        let raw = handler(read("RAW")).await.unwrap();
+        assert!(matches!(
+            raw,
+            PowerShellHelperResult::Value(serde_json::Value::String(value))
+                if value == r"%DOKAN_SHOULD_NOT_EXPAND%\bin"
+        ));
+        let missing = handler(read("MISSING")).await.unwrap();
+        assert!(matches!(
+            missing,
+            PowerShellHelperResult::Value(serde_json::Value::Null)
+        ));
+
+        drop(other);
+        drop(key);
+        RegKey::predef(HKEY_CURRENT_USER)
+            .delete_subkey_all(&key_path)
+            .unwrap();
+    }
 }

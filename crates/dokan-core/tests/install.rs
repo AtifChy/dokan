@@ -1496,6 +1496,20 @@ async fn lifecycle_keeps_one_installed_manifest_with_validated_hook_changes() {
     for engine in powershell_engines() {
         let fixture = tempfile::tempdir().unwrap();
         let registry = RegistryFixture::new(fixture.path());
+        let key = registry.open();
+        key.set_raw_value(
+            "DOKAN_RAW",
+            &winreg::RegValue {
+                bytes: r"%DOKAN_RAW_REFERENCE%\bin"
+                    .encode_utf16()
+                    .chain([0])
+                    .flat_map(u16::to_le_bytes)
+                    .collect::<Vec<_>>()
+                    .into(),
+                vtype: winreg::enums::REG_EXPAND_SZ,
+            },
+        )
+        .unwrap();
         let root = InstallStore::initialize(&fixture.path().join("root")).unwrap();
         let recipe = manifest(
             fixture.path(),
@@ -1503,6 +1517,8 @@ async fn lifecycle_keeps_one_installed_manifest_with_validated_hook_changes() {
             json!({
                 "version":"1", "url":server.url("/a.txt"), "hash":hash(b"abc"),
                 "pre_install":[
+                    "try { Get-EnvVar -Name 'DOKAN_RAW' -Global | Out-Null; $DokanGlobalRejected = $false } catch { $DokanGlobalRejected = $true }",
+                    "[IO.File]::WriteAllText(\"$dir\\env-result.json\", (ConvertTo-Json -InputObject @((Get-EnvVar -Name 'DOKAN_RAW'), (Get-EnvVar -Name 'DOKAN_MISSING'), [bool] $DokanGlobalRejected) -Compress))",
                     "$manifest | Add-Member -NotePropertyName persist -NotePropertyValue 'config'",
                     "[IO.File]::WriteAllText(\"$dir\\config\", 'hook-created config')"
                 ]
@@ -1522,6 +1538,12 @@ async fn lifecycle_keeps_one_installed_manifest_with_validated_hook_changes() {
         let bytes = fs::read(generation.join("manifest.json")).unwrap();
         let document: Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(document["persist"], "config");
+        let env_result: Value =
+            serde_json::from_slice(&fs::read(installed.prefix.join("env-result.json")).unwrap())
+                .unwrap();
+        assert_eq!(env_result[0], r"%DOKAN_RAW_REFERENCE%\bin");
+        assert!(env_result[1].is_null());
+        assert_eq!(env_result[2], true);
         assert_eq!(fs::read(&recipe).unwrap(), source_bytes);
         assert_eq!(
             fs::read(installed.prefix.join("config")).unwrap(),

@@ -16,6 +16,8 @@ pub use events::{
     HookObserver, HookOutputObserver, HookPhase, PowerShellErrorRecord, PowerShellEvent,
     PowerShellEventKind, PowerShellEventStats, PowerShellMessageLevel, PowerShellPosition,
 };
+#[cfg(windows)]
+pub(crate) use helpers::lifecycle_helper_handler_with_environment;
 pub use helpers::{
     PowerShellHelperAction, PowerShellHelperCall, PowerShellHelperError, PowerShellHelperFuture,
     PowerShellHelperHandler, PowerShellHelperResult, lifecycle_helper_handler,
