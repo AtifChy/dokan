@@ -188,6 +188,7 @@ function Invoke-DokanOperation($DokanContext, $DokanSource) {
             $DokanHookErrors = @()
             $DokanTerminatingError = $null
             $script:DokanCaptureHookOutput = [bool] $DokanRequest.capture_output
+            $script:DokanActivePhase = [string] $DokanRequest.phase
             try {
                 if ($DokanRequest.phase -in @('installer', 'uninstaller')) {
                     Invoke-Installer -Path $dir -Name $fname -Manifest $manifest -ProcessorArchitecture $architecture -AppName $app -Global:$global -Uninstall:($DokanRequest.phase -eq 'uninstaller') -ErrorVariable DokanHookErrors
@@ -196,6 +197,8 @@ function Invoke-DokanOperation($DokanContext, $DokanSource) {
                 }
             } catch {
                 $DokanTerminatingError = $_
+            } finally {
+                $script:DokanActivePhase = $null
             }
             foreach ($DokanHookError in $DokanHookErrors) {
                 if ($DokanHookError -is [System.Management.Automation.ErrorRecord] -and

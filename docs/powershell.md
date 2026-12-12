@@ -192,6 +192,13 @@ persist paths, and overlapping paths are rejected, except when moving a source
 subdirectory into an ancestor. Dokan preflights the merge, copies file contents,
 and removes the source only after the merge completes. Cancellation waits for the
 native filesystem worker to settle before lifecycle rollback.
+`persist_data @{ persist = ... } $original_dir $persist_dir` during `pre_install`
+or an installer hook merges the supplied outer persistence entries into the
+effective recipe. Both paths must match the active lifecycle paths. Rust validates
+the resulting mappings and prepares/applies their links at the native lifecycle
+boundary; PowerShell does not create links. The mapping becomes visible after
+`pre_install`/installer completes, so a hook must not assume it is linked
+immediately after requesting it.
 `shim $path $global $name $arg` queues a native command alias during
 `post_install`. It requires the Dokan launcher and a literal EXE or COM target
 inside the candidate payload. The name defaults to the filename stem. Dokan

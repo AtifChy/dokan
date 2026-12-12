@@ -96,7 +96,7 @@ work. it is not implied by the parsing checkboxes above.
 | `architecture` | Typed branches and inspection fallback | Host detection, explicit selection, emulation/fallback policy |
 | `depends`, `suggest` | Install/update closure execution, installed source/architecture reuse and removal protection. Suggestions aggregate after successful installation | Hold reconciliation, implicit helpers |
 | `bin` | Owned native, batch and PowerShell aliases, fixed arguments and external references | Broader compatibility coverage |
-| `persist` | File hard links, directory junctions, saved-data precedence, updates and uninstall/purge | Reset |
+| `persist` | File hard links, directory junctions, saved-data precedence, updates and uninstall/purge, plus Scoop-shaped `persist_data` effective-recipe requests | Reset; broader upstream compatibility |
 | `env_add_path`, `env_set` | User env_set expansion, individually owned PATH entries and conditional registry undo | Global environment integration |
 | `extract_dir`, `extract_to`, `innosetup` | Native ZIP/ZIP64, tar/streams, 7z, CAB, MSI and Inno staging with archive-indexed slots | Unsupported native variants and external fallback remain explicit boundaries |
 | `installer`, `uninstaller` | File-before-script execution, substitutions, keep, native supervision and retained PowerShell scope | Broader compatibility fixtures |

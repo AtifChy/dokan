@@ -238,6 +238,47 @@ function movedir($from, $to) {
     [void] (Invoke-DokanHelper @{ kind = 'move_directory'; from = $DokanFrom; to = $DokanTo })
 }
 
+# Add persistence requested by an installer to the effective recipe. Native
+# lifecycle validation owns path checks and link publication.
+function persist_data {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true, Position = 0)]
+        [Alias('Manifest')]
+        [object] $Recipe,
+        [Parameter(Mandatory = $true, Position = 1)]
+        [Alias('OriginalDir', 'Original_Dir')]
+        [string] $RequestedOriginalDir,
+        [Parameter(Mandatory = $true, Position = 2)]
+        [Alias('PersistDir', 'Persist_Dir')]
+        [string] $RequestedPersistDir
+    )
+    if (-not $script:DokanLifecycle) {
+        throw 'persist_data is only supported during installation'
+    }
+    if ($script:DokanActivePhase -notin @('pre_install', 'installer')) {
+        throw 'persist_data is only supported during pre_install and installer hooks'
+    }
+    # Compare normalized paths only; this helper never creates either directory.
+    $DokanExpectedOriginalDir = [IO.Path]::GetFullPath([string] $original_dir).TrimEnd('\', '/')
+    $DokanExpectedPersistDir = [IO.Path]::GetFullPath([string] $persist_dir).TrimEnd('\', '/')
+    $DokanActualOriginalDir = [IO.Path]::GetFullPath($RequestedOriginalDir).TrimEnd('\', '/')
+    $DokanActualPersistDir = [IO.Path]::GetFullPath($RequestedPersistDir).TrimEnd('\', '/')
+    if (-not [string]::Equals($DokanActualOriginalDir, $DokanExpectedOriginalDir, [StringComparison]::OrdinalIgnoreCase) -or
+        -not [string]::Equals($DokanActualPersistDir, $DokanExpectedPersistDir, [StringComparison]::OrdinalIgnoreCase)) {
+        throw 'persist_data paths do not match the active lifecycle paths'
+    }
+
+    if ([object]::ReferenceEquals($Recipe, $manifest) -or $null -eq $Recipe.persist) { return }
+    $DokanEntries = @($Recipe.persist)
+    if ($null -ne $manifest.persist) {
+        $DokanEntries = @($manifest.persist) + $DokanEntries
+    }
+    if ($DokanEntries.Count -gt 0) {
+        Add-Member -InputObject $manifest -NotePropertyName persist -NotePropertyValue $DokanEntries -Force
+    }
+}
+
 # Extract one 7z archive into the provisional package payload through bounded native staging.
 function Expand-7zipArchive {
     [CmdletBinding()]

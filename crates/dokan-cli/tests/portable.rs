@@ -1043,8 +1043,9 @@ async fn cli_connects_bucket_pre_install_persistence_and_purge() {
             "pre_uninstall":"Write-Output 'pre uninstall ran'",
             "uninstaller":{"script":"Write-Output 'uninstaller ran'"},
             "post_uninstall":["if (Test-Path $dir) { throw 'payload still present' }", "Write-Output 'post uninstall ran'"],
-            "persist":"config", "pre_install":[
+            "pre_install":[
             "if ($bucket -ne 'local' -or $null -ne $url -or $cmd -ne 'install') { throw 'incorrect source context' }",
+            "$DokanPersistInput = @{ persist = 'config' }; persist_data $DokanPersistInput $original_dir $persist_dir",
             "if (!(Test-Path \"$persist_dir\\config\")) { [IO.File]::WriteAllText(\"$dir\\config\", 'created before persistence') }",
             "Write-Host 'fixture hook ran'"
         ]}),

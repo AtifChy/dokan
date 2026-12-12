@@ -1756,6 +1756,95 @@ async fn lifecycle_keeps_one_installed_manifest_with_validated_hook_changes() {
     }
 }
 
+/// Merge Scoop-shaped persistence requests without flattening mappings and reject foreign roots.
+#[cfg(windows)]
+#[tokio::test]
+async fn persist_data_uses_scoped_recipe_mappings_on_both_engines() {
+    let server = Server::start(Vec::new()).await;
+    for engine in powershell_engines() {
+        let fixture = tempfile::tempdir().unwrap();
+        let registry = RegistryFixture::new(fixture.path());
+        let root = InstallStore::initialize(&fixture.path().join("root")).unwrap();
+        let write_recipe = |version: &str| {
+            manifest(
+                fixture.path(),
+                "dynamic-persist",
+                json!({
+                    "version":version, "url":server.url("/a.txt"), "hash":hash(b"abc"),
+                    "persist":"existing",
+                    "pre_install":[
+                        "[IO.File]::WriteAllText((Join-Path $dir 'existing'), 'existing-data')",
+                        "[IO.File]::WriteAllText((Join-Path $dir 'source'), 'saved-data')",
+                        "$DokanPersistEntries = [Collections.Generic.List[object]]::new(); $DokanPersistEntries.Add([string[]]@('source', 'saved-target')); $DokanPersistEntries.Add('directory'); $DokanPersistInput = [pscustomobject]@{ persist = $DokanPersistEntries.ToArray() }; New-Item -ItemType Directory -Path (Join-Path $dir 'directory') | Out-Null; persist_data -Manifest $DokanPersistInput -Original_Dir $original_dir -Persist_Dir $persist_dir"
+                    ]
+                }),
+            )
+        };
+        let recipe = write_recipe("1");
+        let installed = PortableInstaller::new(hook_options(&engine, &registry))
+            .unwrap()
+            .install(&root, vec![recipe], &CancellationToken::new())
+            .await
+            .unwrap()
+            .pop()
+            .unwrap()
+            .result
+            .unwrap();
+        assert_eq!(installed.record.persistence.len(), 3);
+        assert!(root.persist().join("dynamic-persist/directory").is_dir());
+        assert_eq!(
+            fs::read(installed.prefix.join("source")).unwrap(),
+            b"saved-data"
+        );
+        fs::write(installed.prefix.join("source"), b"user-edit").unwrap();
+        write_recipe("2");
+        let mut runner = PortableInstaller::new(hook_options(&engine, &registry)).unwrap();
+        let report = runner
+            .update_requests(
+                &root,
+                dokan_core::LocalRepository::new(),
+                vec![dokan_core::UpdateRequest::All],
+                dokan_core::UpdateOptions::default(),
+                &CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(report.failed_requests(), 0, "{report:?}");
+        let updated = root.find("dynamic-persist").unwrap().unwrap();
+        assert_eq!(updated.record.version, "2");
+        assert_eq!(updated.record.persistence.len(), 3);
+        assert_eq!(
+            fs::read(updated.prefix.join("source")).unwrap(),
+            b"user-edit"
+        );
+        root.uninstall_with_purge("dynamic-persist", false).unwrap();
+        assert_eq!(
+            fs::read(root.persist().join("dynamic-persist/saved-target")).unwrap(),
+            b"user-edit"
+        );
+
+        let wrong_root_recipe = manifest(
+            fixture.path(),
+            "wrong-persist-root",
+            json!({
+                "version":"1", "url":server.url("/a.txt"), "hash":hash(b"abc"),
+                "pre_install":[
+                    "persist_data @{ persist = 'data' } (Join-Path $original_dir 'foreign') $persist_dir"
+                ]
+            }),
+        );
+        let failure = PortableInstaller::new(hook_options(&engine, &registry))
+            .unwrap()
+            .install(&root, vec![wrong_root_recipe], &CancellationToken::new())
+            .await
+            .unwrap()
+            .pop()
+            .unwrap()
+            .result;
+        assert!(failure.is_err());
+    }
+}
+
 /// Own post-install writes across replacement and restore the original raw value on removal.
 #[cfg(windows)]
 #[tokio::test]
