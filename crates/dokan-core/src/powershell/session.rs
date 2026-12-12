@@ -903,6 +903,7 @@ impl PowerShellSession {
                     | super::PowerShellHelperAction::ExpandZipArchive { .. }
                     | super::PowerShellHelperAction::ExpandMsiArchive { .. }
                     | super::PowerShellHelperAction::ExpandInnoArchive { .. }
+                    | super::PowerShellHelperAction::MoveDirectory { .. }
             );
         let cancel = self.cancel.child_token();
         let cancel_on_drop = cancel.clone().drop_guard();

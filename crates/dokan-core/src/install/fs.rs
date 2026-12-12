@@ -183,7 +183,8 @@ pub(super) fn merge_staged_directory(
     cancel: &tokio_util::sync::CancellationToken,
 ) -> Result<(), MergeError> {
     directory(staged)?;
-    preflight_staged_entries(staged, destination, cancel)?;
+    let mut nodes = 0;
+    preflight_merge_entries(staged, destination, cancel, &mut nodes, None, None, 0)?;
     if cancel.is_cancelled() {
         return Err(MergeError::Cancelled);
     }
@@ -191,44 +192,173 @@ pub(super) fn merge_staged_directory(
     merge_staged_entries(staged, destination, cancel)
 }
 
-/// Validate all output names and conflicts before the first destination mutation.
-fn preflight_staged_entries(
+/// Flatten one payload directory into another after validating the whole merge.
+pub(super) fn move_payload_directory(
+    source: &Path,
+    destination: &Path,
+    payload: &Path,
+    cancel: &tokio_util::sync::CancellationToken,
+) -> Result<(), MergeError> {
+    directory(source)?;
+    let payload_identity = canonical_directory(payload)?;
+    let source_identity = canonical_directory(source)?;
+    let destination_identity = canonical_destination(destination)?;
+    if path_relative(&payload_identity, &source_identity).is_none()
+        || path_relative(&payload_identity, &destination_identity).is_none()
+    {
+        return Err(invalid(
+            source,
+            "directory move paths must stay in the provisional payload",
+        )
+        .into());
+    }
+    if path_relative(&payload_identity, &source_identity)
+        .is_some_and(|relative| relative.as_os_str().is_empty())
+    {
+        return Err(invalid(source, "payload root cannot be moved").into());
+    }
+    let destination_under_source = path_relative(&source_identity, &destination_identity);
+    if destination_under_source.is_some() {
+        return Err(invalid(source, "directory move paths overlap or alias").into());
+    }
+    // The sole accepted overlap is flattening a child into one of its ancestors.
+    let mut nodes = 0usize;
+    preflight_merge_entries(
+        source,
+        destination,
+        cancel,
+        &mut nodes,
+        Some(&source_identity),
+        Some(TREE_NODE_LIMIT),
+        destination.components().count(),
+    )?;
+    if cancel.is_cancelled() {
+        return Err(MergeError::Cancelled);
+    }
+    ensure_archive_directory(destination, cancel)?;
+    merge_staged_entries(source, destination, cancel)?;
+    if cancel.is_cancelled() {
+        return Err(MergeError::Cancelled);
+    }
+    fs::remove_dir_all(source)
+        .map_err(|source_error| error("remove moved payload directory", source, source_error))?;
+    Ok(())
+}
+
+/// Resolve an ordinary directory to its filesystem spelling for overlap checks.
+fn canonical_directory(path: &Path) -> Result<PathBuf, StateError> {
+    directory(path)?;
+    let resolved =
+        fs::canonicalize(path).map_err(|source| error("resolve directory", path, source))?;
+    if resolved.as_os_str().len() > 32_767 || resolved.components().count() > 128 {
+        return Err(invalid(path, "directory path exceeds limits"));
+    }
+    Ok(resolved)
+}
+
+/// Resolve the existing portion of a destination while retaining missing components.
+fn canonical_destination(path: &Path) -> Result<PathBuf, StateError> {
+    let mut ancestor = path;
+    let mut suffix = Vec::new();
+    while metadata(ancestor)?.is_none() {
+        suffix.push(
+            ancestor
+                .file_name()
+                .ok_or_else(|| invalid(path, "destination has no existing ancestor"))?
+                .to_owned(),
+        );
+        ancestor = ancestor
+            .parent()
+            .ok_or_else(|| invalid(path, "destination has no existing ancestor"))?;
+    }
+    directory(ancestor)?;
+    let mut resolved = fs::canonicalize(ancestor)
+        .map_err(|source| error("resolve destination", ancestor, source))?;
+    for name in suffix.iter().rev() {
+        resolved.push(name);
+    }
+    if resolved.as_os_str().len() > 32_767 || resolved.components().count() > 128 {
+        return Err(invalid(path, "destination exceeds path limits"));
+    }
+    Ok(resolved)
+}
+
+/// Check collisions and the optional move exclusions before copying any entries.
+fn preflight_merge_entries(
     staged: &Path,
     destination: &Path,
     cancel: &tokio_util::sync::CancellationToken,
+    nodes: &mut usize,
+    forbidden: Option<&Path>,
+    node_limit: Option<usize>,
+    depth: usize,
 ) -> Result<(), MergeError> {
-    for entry in
-        fs::read_dir(staged).map_err(|source| error("read staged directory", staged, source))?
+    for entry in fs::read_dir(staged)
+        .map_err(|source_error| error("read staged directory", staged, source_error))?
     {
         if cancel.is_cancelled() {
             return Err(MergeError::Cancelled);
         }
-        let entry = entry.map_err(|source| error("read staged entry", staged, source))?;
-        let source = entry.path();
-        let target = destination.join(entry.file_name());
-        if target.as_os_str().len() > 32_767 {
-            return Err(invalid(&target, "archive destination exceeds path limits").into());
+        *nodes += 1;
+        if node_limit.is_some_and(|limit| *nodes > limit) {
+            return Err(invalid(staged, "directory move exceeds traversal limits").into());
         }
-        validate_archive_component(&entry.file_name(), &source)?;
-        let source_meta =
-            metadata(&source)?.ok_or_else(|| invalid(&source, "staged entry disappeared"))?;
-        match (source_meta.is_dir(), metadata(&target)?) {
-            (true, Some(target_meta)) if target_meta.is_dir() => {
-                preflight_staged_entries(&source, &target, cancel)?;
+        let entry =
+            entry.map_err(|source_error| error("read staged entry", staged, source_error))?;
+        let from = entry.path();
+        let to = destination.join(entry.file_name());
+        if to.as_os_str().len() > 32_767 || depth + 1 > 128 {
+            return Err(invalid(&to, "merge destination exceeds path limits").into());
+        }
+        let target_meta = metadata(&to)?;
+        if let Some(forbidden) = forbidden {
+            let resolved = match target_meta.as_ref() {
+                Some(meta) if meta.is_dir() => Some(
+                    fs::canonicalize(&to)
+                        .map_err(|source| error("resolve merge destination", &to, source))?,
+                ),
+                _ => None,
+            };
+            if resolved
+                .as_deref()
+                .is_some_and(|resolved| path_relative(forbidden, resolved).is_some())
+                || path_relative(forbidden, &to).is_some()
+            {
+                return Err(invalid(&to, "directory move would overlap its source").into());
             }
-            (true, None) => preflight_staged_entries(&source, &target, cancel)?,
+        }
+        validate_archive_component(&entry.file_name(), &from)?;
+        let from_meta =
+            metadata(&from)?.ok_or_else(|| invalid(&from, "staged entry disappeared"))?;
+        match (from_meta.is_dir(), target_meta) {
+            (true, Some(meta)) if meta.is_dir() => {
+                preflight_merge_entries(
+                    &from,
+                    &to,
+                    cancel,
+                    nodes,
+                    forbidden,
+                    node_limit,
+                    depth + 1,
+                )?;
+            }
+            (true, None) => preflight_merge_entries(
+                &from,
+                &to,
+                cancel,
+                nodes,
+                forbidden,
+                node_limit,
+                depth + 1,
+            )?,
             (true, Some(_)) | (false, Some(_)) => {
-                return Err(MergeError::State(invalid(
-                    &target,
-                    "archive output conflicts with an existing entry",
-                )));
+                return Err(invalid(&to, "staged output conflicts with an existing entry").into());
             }
-            (false, None) if source_meta.is_file() => {}
+            (false, None) if from_meta.is_file() => {}
             _ => {
-                return Err(MergeError::State(invalid(
-                    &source,
-                    "staged entry is not an ordinary file or directory",
-                )));
+                return Err(
+                    invalid(&from, "staged entry is not an ordinary file or directory").into(),
+                );
             }
         }
     }
@@ -671,6 +801,154 @@ mod tests {
             fs::read(destination.join("later.txt")).unwrap(),
             b"existing"
         );
+    }
+
+    #[test]
+    fn payload_move_flattens_child_into_ancestor() {
+        let temp = tempfile::tempdir().unwrap();
+        let payload = temp.path().join("payload");
+        let source = payload.join("wrapper");
+        fs::create_dir_all(&source).unwrap();
+        fs::write(source.join("app.exe"), b"payload").unwrap();
+
+        move_payload_directory(
+            &source,
+            &payload,
+            &payload,
+            &tokio_util::sync::CancellationToken::new(),
+        )
+        .unwrap();
+
+        assert_eq!(fs::read(payload.join("app.exe")).unwrap(), b"payload");
+        assert!(!source.exists());
+    }
+
+    #[test]
+    fn payload_move_preflights_a_destination_alias_of_its_source() {
+        let temp = tempfile::tempdir().unwrap();
+        let payload = temp.path().join("payload");
+        let source = payload.join("wrapper");
+        fs::create_dir_all(source.join("wrapper")).unwrap();
+        fs::write(source.join("wrapper").join("nested.txt"), b"source").unwrap();
+
+        assert!(
+            move_payload_directory(
+                &source,
+                &payload,
+                &payload,
+                &tokio_util::sync::CancellationToken::new(),
+            )
+            .is_err()
+        );
+        assert_eq!(
+            fs::read(source.join("wrapper").join("nested.txt")).unwrap(),
+            b"source"
+        );
+        assert!(!payload.join("nested.txt").exists());
+    }
+
+    #[test]
+    fn payload_move_merges_disjoint_directories() {
+        let temp = tempfile::tempdir().unwrap();
+        let payload = temp.path().join("payload");
+        let source = payload.join("source");
+        let destination = payload.join("destination");
+        fs::create_dir_all(&source).unwrap();
+        fs::create_dir(&destination).unwrap();
+        fs::write(source.join("app.exe"), b"payload").unwrap();
+
+        move_payload_directory(
+            &source,
+            &destination,
+            &payload,
+            &tokio_util::sync::CancellationToken::new(),
+        )
+        .unwrap();
+
+        assert_eq!(fs::read(destination.join("app.exe")).unwrap(), b"payload");
+        assert!(!source.exists());
+    }
+
+    #[test]
+    fn payload_move_collision_leaves_source_and_destination_untouched() {
+        let temp = tempfile::tempdir().unwrap();
+        let payload = temp.path().join("payload");
+        let source = payload.join("source");
+        let destination = payload.join("destination");
+        fs::create_dir_all(&source).unwrap();
+        fs::create_dir_all(&destination).unwrap();
+        fs::write(source.join("first"), b"new").unwrap();
+        fs::write(source.join("collision"), b"source").unwrap();
+        fs::write(destination.join("collision"), b"existing").unwrap();
+
+        assert!(
+            move_payload_directory(
+                &source,
+                &destination,
+                &payload,
+                &tokio_util::sync::CancellationToken::new(),
+            )
+            .is_err()
+        );
+        assert_eq!(fs::read(source.join("first")).unwrap(), b"new");
+        assert_eq!(
+            fs::read(destination.join("collision")).unwrap(),
+            b"existing"
+        );
+        assert!(!destination.join("first").exists());
+    }
+
+    #[test]
+    fn payload_move_rejects_overlap_and_links() {
+        let temp = tempfile::tempdir().unwrap();
+        let payload = temp.path().join("payload");
+        let source = payload.join("source");
+        fs::create_dir_all(&source).unwrap();
+        assert!(
+            move_payload_directory(
+                &payload,
+                &source,
+                &payload,
+                &tokio_util::sync::CancellationToken::new(),
+            )
+            .is_err()
+        );
+        for destination in [&source, &source.join("nested")] {
+            assert!(
+                move_payload_directory(
+                    &source,
+                    destination,
+                    &payload,
+                    &tokio_util::sync::CancellationToken::new(),
+                )
+                .is_err()
+            );
+        }
+        let alias = payload.join("SOURCE");
+        assert!(
+            move_payload_directory(
+                &source,
+                &alias,
+                &payload,
+                &tokio_util::sync::CancellationToken::new(),
+            )
+            .is_err()
+        );
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(temp.path(), source.join("link")).unwrap();
+            let destination = payload.join("destination");
+            assert!(
+                move_payload_directory(
+                    &source,
+                    &destination,
+                    &payload,
+                    &tokio_util::sync::CancellationToken::new(),
+                )
+                .is_err()
+            );
+            assert!(source.join("link").exists());
+        }
     }
 
     #[test]

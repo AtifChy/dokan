@@ -25,6 +25,22 @@ pub(crate) fn ensure_hook_directory(
     fs::ensure_scoped_directory(path, roots)
 }
 
+/// Validate both hook move operands against the provisional payload before merging.
+pub(crate) fn move_hook_directory(
+    from: &std::path::Path,
+    to: &std::path::Path,
+    payload: &std::path::Path,
+    cancel: &crate::CancellationToken,
+) -> Result<(), HookArchiveError> {
+    let source = fs::archive_destination(from, payload)?;
+    let destination = fs::archive_destination(to, payload)?;
+    match fs::move_payload_directory(&source, &destination, payload, cancel) {
+        Ok(()) => Ok(()),
+        Err(fs::MergeError::Cancelled) => Err(HookArchiveError::Cancelled),
+        Err(fs::MergeError::State(error)) => Err(HookArchiveError::State(error)),
+    }
+}
+
 /// Stage a hook-requested 7z archive before merging it into the provisional payload.
 pub(crate) struct HookArchiveOptions<'a> {
     pub extract_dir: Option<&'a str>,

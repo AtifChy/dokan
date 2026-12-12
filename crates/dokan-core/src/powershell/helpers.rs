@@ -16,6 +16,10 @@ pub enum PowerShellHelperAction {
     EnsureDirectory {
         path: PathBuf,
     },
+    MoveDirectory {
+        from: PathBuf,
+        to: PathBuf,
+    },
     #[serde(rename = "expand_7zip_archive")]
     Expand7zipArchive {
         path: PathBuf,
@@ -109,6 +113,11 @@ pub fn process_helper_handler(limits: ProcessLimits) -> PowerShellHelperHandler 
         Box::pin(async move {
             match call.action {
                 PowerShellHelperAction::EnsureDirectory { .. } => {
+                    Err(PowerShellHelperError::Rejected(
+                        "directory helper requires an installation scope".to_owned(),
+                    ))
+                }
+                PowerShellHelperAction::MoveDirectory { .. } => {
                     Err(PowerShellHelperError::Rejected(
                         "directory helper requires an installation scope".to_owned(),
                     ))
@@ -214,6 +223,35 @@ pub(crate) fn lifecycle_helper_handler_with_environment(
                 Ok(PowerShellHelperResult::Value(serde_json::Value::String(
                     dunce::simplified(&result).to_string_lossy().into_owned(),
                 )))
+            })
+        }
+        PowerShellHelperAction::MoveDirectory { from, to } => {
+            let payload_root = payload_root.clone();
+            let cancel = call.cancel;
+            let phase = call.phase;
+            Box::pin(async move {
+                if !matches!(phase, HookPhase::PreInstall | HookPhase::Installer) {
+                    return Err(PowerShellHelperError::Rejected(
+                        "movedir is supported only during pre_install and installer hooks"
+                            .to_owned(),
+                    ));
+                }
+                tokio::task::spawn_blocking(move || {
+                    crate::install::move_hook_directory(&from, &to, &payload_root, &cancel)
+                })
+                .await?
+                .map_err(|error| match error {
+                    crate::install::HookArchiveError::Cancelled => {
+                        PowerShellHelperError::Rejected("directory move was cancelled".to_owned())
+                    }
+                    crate::install::HookArchiveError::State(error) => {
+                        PowerShellHelperError::State(Box::new(error))
+                    }
+                    crate::install::HookArchiveError::Staging(error) => {
+                        PowerShellHelperError::Staging(Box::new(error))
+                    }
+                })?;
+                Ok(PowerShellHelperResult::Value(serde_json::Value::Null))
             })
         }
         action @ (PowerShellHelperAction::Expand7zipArchive { .. }

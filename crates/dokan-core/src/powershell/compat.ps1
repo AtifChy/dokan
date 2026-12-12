@@ -231,6 +231,13 @@ function ensure($dir) {
     return [string] (Invoke-DokanHelper @{ kind = 'ensure_directory'; path = $DokanDirectory })
 }
 
+# Move one directory within the provisional payload through bounded native merging.
+function movedir($from, $to) {
+    $DokanFrom = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath([string] $from)
+    $DokanTo = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath([string] $to)
+    [void] (Invoke-DokanHelper @{ kind = 'move_directory'; from = $DokanFrom; to = $DokanTo })
+}
+
 # Extract one 7z archive into the provisional package payload through bounded native staging.
 function Expand-7zipArchive {
     [CmdletBinding()]

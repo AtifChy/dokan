@@ -1191,6 +1191,197 @@ async fn ensure_creates_only_under_payload_or_persist_and_returns_the_path() {
     }
 }
 
+/// Exercise Scoop movedir through the lifecycle bridge on both PowerShell engines.
+#[tokio::test]
+async fn movedir_flattens_payload_and_preserves_source_on_collision_on_both_engines() {
+    for engine in engines() {
+        let root = TempDir::new().unwrap();
+        let payload = root.path().join("apps/fixture/generation");
+        let current = payload.clone();
+        let persist = root.path().join("persist/fixture");
+        fs::create_dir_all(payload.join("wrapper")).unwrap();
+        fs::write(payload.join("wrapper").join("app.exe"), b"app").unwrap();
+        fs::write(payload.join("wrapper").join("occupied"), b"source").unwrap();
+        fs::write(payload.join("occupied"), b"destination").unwrap();
+        let source = json!({
+            "version": "1",
+            "pre_install": [
+                "movedir (Join-Path $dir 'wrapper') $dir"
+            ]
+        });
+        let manifest =
+            LoadedManifest::from_slice("fixture", &serde_json::to_vec(&source).unwrap()).unwrap();
+        let mut session = PowerShellSession::start(
+            options(&engine, root.path()),
+            context(root.path(), Architecture::X64, false),
+            &manifest,
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        session.set_helper_handler(Some(dokan_core::lifecycle_helper_handler(
+            dokan_core::ProcessLimits::default(),
+            dokan_core::StagingLimits::default(),
+            vec![(current, payload.clone()), (persist.clone(), persist)],
+            payload.clone(),
+        )));
+        assert!(
+            session
+                .run(
+                    HookPhase::PreInstall,
+                    PhaseContext {
+                        dir: payload.clone(),
+                        environment: BTreeMap::new(),
+                    },
+                )
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            fs::read(payload.join("wrapper").join("app.exe")).unwrap(),
+            b"app"
+        );
+        assert_eq!(fs::read(payload.join("occupied")).unwrap(), b"destination");
+        assert!(!payload.join("app.exe").exists());
+        session.shutdown().await.unwrap_err();
+    }
+}
+
+#[tokio::test]
+async fn movedir_successfully_flattens_and_rejects_external_or_wrong_phase_paths() {
+    for engine in engines() {
+        let root = TempDir::new().unwrap();
+        let payload = root.path().join("apps/fixture/generation");
+        let current = payload.clone();
+        let persist = root.path().join("persist/fixture");
+        fs::create_dir_all(payload.join("wrapper")).unwrap();
+        fs::write(payload.join("wrapper").join("app.exe"), b"app").unwrap();
+        let source = json!({
+            "version": "1",
+            "pre_install": ["movedir (Join-Path $dir 'wrapper') $dir"]
+        });
+        let manifest =
+            LoadedManifest::from_slice("fixture", &serde_json::to_vec(&source).unwrap()).unwrap();
+        let mut session = PowerShellSession::start(
+            options(&engine, root.path()),
+            context(root.path(), Architecture::X64, false),
+            &manifest,
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        session.set_helper_handler(Some(dokan_core::lifecycle_helper_handler(
+            dokan_core::ProcessLimits::default(),
+            dokan_core::StagingLimits::default(),
+            vec![
+                (current.clone(), payload.clone()),
+                (persist.clone(), persist.clone()),
+            ],
+            payload.clone(),
+        )));
+        session
+            .run(
+                HookPhase::PreInstall,
+                PhaseContext {
+                    dir: payload.clone(),
+                    environment: BTreeMap::new(),
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(fs::read(payload.join("app.exe")).unwrap(), b"app");
+        assert!(!payload.join("wrapper").exists());
+        session.shutdown().await.unwrap();
+
+        let external = root.path().join("outside");
+        fs::create_dir(&external).unwrap();
+        let source = json!({
+            "version": "1",
+            "post_install": [format!("movedir '{}' $dir", external.display())]
+        });
+        let manifest =
+            LoadedManifest::from_slice("fixture", &serde_json::to_vec(&source).unwrap()).unwrap();
+        let mut session = PowerShellSession::start(
+            options(&engine, root.path()),
+            context(root.path(), Architecture::X64, false),
+            &manifest,
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        session.set_helper_handler(Some(dokan_core::lifecycle_helper_handler(
+            dokan_core::ProcessLimits::default(),
+            dokan_core::StagingLimits::default(),
+            vec![(current, payload.clone()), (persist.clone(), persist)],
+            payload,
+        )));
+        assert!(
+            session
+                .run(HookPhase::PostInstall, phase(root.path()))
+                .await
+                .is_err()
+        );
+        assert!(external.is_dir());
+        session.shutdown().await.unwrap_err();
+    }
+}
+
+#[tokio::test]
+async fn movedir_rejects_payload_junctions_before_mutation_on_both_engines() {
+    for engine in engines() {
+        let root = TempDir::new().unwrap();
+        let payload = root.path().join("apps/fixture/generation");
+        let persist = root.path().join("persist/fixture");
+        let outside = root.path().join("outside");
+        fs::create_dir_all(payload.join("source")).unwrap();
+        fs::create_dir(&outside).unwrap();
+        fs::write(outside.join("keep.txt"), b"outside").unwrap();
+        junction::create(&outside, payload.join("source/linked")).unwrap();
+        let manifest = LoadedManifest::from_slice(
+            "fixture",
+            &serde_json::to_vec(&json!({
+                "version": "1",
+                "pre_install": ["movedir (Join-Path $dir 'source') (Join-Path $dir 'destination')"]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let mut session = PowerShellSession::start(
+            options(&engine, root.path()),
+            context(root.path(), Architecture::X64, false),
+            &manifest,
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        session.set_helper_handler(Some(dokan_core::lifecycle_helper_handler(
+            dokan_core::ProcessLimits::default(),
+            dokan_core::StagingLimits::default(),
+            vec![
+                (payload.clone(), payload.clone()),
+                (persist.clone(), persist),
+            ],
+            payload.clone(),
+        )));
+        let failure = session
+            .run(
+                HookPhase::PreInstall,
+                PhaseContext {
+                    dir: payload.clone(),
+                    environment: BTreeMap::new(),
+                },
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(failure.failure, SessionFailure::Helper(_)));
+        assert!(payload.join("source/linked").exists());
+        assert!(!payload.join("destination").exists());
+        assert_eq!(fs::read(outside.join("keep.txt")).unwrap(), b"outside");
+        session.shutdown().await.unwrap_err();
+        junction::delete(payload.join("source/linked")).unwrap();
+    }
+}
+
 /// Build a tiny in-memory 7z archive for helper-session tests.
 fn seven_zip_fixture(name: &str, bytes: &[u8]) -> Vec<u8> {
     use sevenz_rust2::{ArchiveEntry, ArchiveWriter};

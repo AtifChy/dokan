@@ -170,6 +170,17 @@ malformed, or unsafe member paths remain rejected. Unsupported switches, encrypt
 or redirected members, split slices, and external setup data fail explicitly.
 It shares the same payload scope, no-clobber merge, cancellation, and `-Removal`
 semantics as the other archive helpers.
+`movedir $from $to` is supported during `pre_install` and installer hooks for
+ordinary directories inside the same provisional payload. It flattens the source
+directory's contents into the destination, allowing existing ordinary directories
+but never replacing an existing file or directory entry. Both paths are checked
+against payload boundaries and reparse points before mutation. Existing
+source/destination ancestors are canonicalized to account for Windows casing and
+short-name aliases. The payload root cannot be the source. External paths,
+persist paths, and overlapping paths are rejected, except when moving a source
+subdirectory into an ancestor. Dokan preflights the merge, copies file contents,
+and removes the source only after the merge completes. Cancellation waits for the
+native filesystem worker to settle before lifecycle rollback.
 `ConvertToPrettyJson` is available for recipes that serialize edited manifests.
 It accepts pipeline input, applies Scoop's `normalize_values` rules to writable
 properties of `PSCustomObject` inputs (including multiline strings becoming
