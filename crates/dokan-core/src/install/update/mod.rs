@@ -207,3 +207,4 @@ impl PortableInstaller {
 }
 
 pub(super) use lifecycle::{Replacement, replace};
+pub(super) use state::write_record;

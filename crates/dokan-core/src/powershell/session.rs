@@ -234,6 +234,8 @@ pub struct PowerShellSession {
     event_stats: PowerShellEventStats,
     max_event_bytes: u64,
     hook_output_bytes: u64,
+    user_environment_writes: std::collections::BTreeMap<String, String>,
+    allow_user_environment_writes: bool,
 }
 
 struct CancelOnDrop(Option<CancellationToken>);
@@ -334,6 +336,8 @@ impl PowerShellSession {
             event_stats: PowerShellEventStats::default(),
             max_event_bytes: options.max_event_bytes,
             hook_output_bytes: 0,
+            user_environment_writes: std::collections::BTreeMap::new(),
+            allow_user_environment_writes: false,
         };
         let result = session.handshake(&nonce, deadline).await;
         match result {
@@ -372,6 +376,18 @@ impl PowerShellSession {
 
     pub fn event_stats(&self) -> PowerShellEventStats {
         self.event_stats
+    }
+
+    /// Opt in to queued user-environment writes only when the caller has a real target.
+    pub(crate) fn allow_user_environment_writes(&mut self, allow: bool) {
+        self.allow_user_environment_writes = allow;
+    }
+
+    /// Transfer validated writes to the lifecycle owner for durable commit.
+    pub(crate) fn take_user_environment_writes(
+        &mut self,
+    ) -> std::collections::BTreeMap<String, String> {
+        std::mem::take(&mut self.user_environment_writes)
     }
 
     /// Select the caller-owned runtime action dispatcher without introducing global policy.
@@ -708,7 +724,37 @@ impl PowerShellSession {
                         ));
                     }
                     helper_calls = call_id;
-                    let outcome = self.dispatch_helper(phase, *action, deadline).await?;
+                    let outcome = match *action {
+                        super::PowerShellHelperAction::SetUserEnvironment {
+                            name,
+                            value,
+                            global,
+                        } => {
+                            let result = self.queue_user_environment(phase, name, value, global);
+                            result
+                                .map(|()| super::PowerShellHelperResult::Value(Value::Null))
+                                .map_err(|error| {
+                                    super::PowerShellHelperError::Rejected(error.to_owned())
+                                })
+                        }
+                        super::PowerShellHelperAction::ReadUserEnvironment { name } => {
+                            if let Some(value) = self
+                                .user_environment_writes
+                                .get(&name.to_ascii_uppercase())
+                                .cloned()
+                            {
+                                Ok(super::PowerShellHelperResult::Value(Value::String(value)))
+                            } else {
+                                self.dispatch_helper(
+                                    phase,
+                                    super::PowerShellHelperAction::ReadUserEnvironment { name },
+                                    deadline,
+                                )
+                                .await?
+                            }
+                        }
+                        action => self.dispatch_helper(phase, action, deadline).await?,
+                    };
                     let (value, error) = match outcome {
                         Ok(value) => (
                             guarded(
@@ -936,6 +982,50 @@ impl PowerShellSession {
             self.event_stats.dropped_events = self.event_stats.dropped_events.saturating_add(1);
         }
         within_budget
+    }
+
+    /// Validate a post-install write and retain it for lifecycle-owned publication.
+    fn queue_user_environment(
+        &mut self,
+        phase: HookPhase,
+        name: String,
+        value: String,
+        global: bool,
+    ) -> Result<(), &'static str> {
+        if !self.allow_user_environment_writes {
+            return Err("user environment writes require an explicitly enabled lifecycle target");
+        }
+        if phase != HookPhase::PostInstall {
+            return Err("Set-EnvVar is only supported during post_install");
+        }
+        if global {
+            return Err("Set-EnvVar -Global is not supported");
+        }
+        if name.is_empty()
+            || name.len() > 255
+            || !name
+                .chars()
+                .all(|character| character.is_ascii_alphanumeric() || "_-".contains(character))
+        {
+            return Err("invalid environment variable name");
+        }
+        if ["PATH", "PATHEXT", "PSModulePath"]
+            .iter()
+            .any(|reserved| name.eq_ignore_ascii_case(reserved))
+        {
+            return Err("Set-EnvVar cannot change PATH, PATHEXT, or PSModulePath");
+        }
+        if value.is_empty() || value.len() > 32 * 1024 || value.contains('\0') {
+            return Err("environment value must be non-empty and at most 32768 bytes");
+        }
+        let name = name.to_ascii_uppercase();
+        if self.user_environment_writes.len() >= 64
+            && !self.user_environment_writes.contains_key(&name)
+        {
+            return Err("too many environment variables");
+        }
+        self.user_environment_writes.insert(name, value);
+        Ok(())
     }
 
     async fn fail(&mut self, failure: SessionFailure) -> PowerShellSessionError {

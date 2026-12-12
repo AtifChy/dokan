@@ -309,6 +309,7 @@ pub(in crate::install) async fn replace(
                 })
                 .await
                 .map_err(|e| InstallError::PowerShell(Box::new(e)))?;
+            let helper_environment = session.take_user_environment_writes();
             let output = session
                 .shutdown()
                 .await
@@ -318,6 +319,18 @@ pub(in crate::install) async fn replace(
                 output,
                 options.process_limits,
             ));
+            if !helper_environment.is_empty() {
+                if cancel.is_cancelled() {
+                    return Err(InstallError::Cancelled);
+                }
+                transaction.check_environment(&helper_environment)?;
+                root.add_late_environment_values(
+                    &mut transaction.record,
+                    &transaction.base,
+                    options.user_environment.as_ref(),
+                    helper_environment,
+                )?;
+            }
             let mut installed = transaction.commit(effective.as_ref().unwrap_or(original))?;
             installed.script_output = captured.take();
             installed.notes = notes.filter(|note| !note.is_empty()).into_iter().collect();

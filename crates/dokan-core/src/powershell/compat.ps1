@@ -544,6 +544,26 @@ function Get-EnvVar {
     }
 }
 
+# Queue a user environment change for native lifecycle publication.
+function Set-EnvVar {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)]
+        [string] $Name,
+        [Parameter(Mandatory = $true)]
+        [AllowEmptyString()]
+        [string] $Value,
+        [switch] $Global
+    )
+    if (-not $script:DokanLifecycle) { throw 'Set-EnvVar is only supported during installation' }
+    [void] (Invoke-DokanHelper @{
+        kind = 'set_user_environment'
+        name = $Name
+        value = $Value
+        global = [bool] $Global
+    })
+}
+
 function Get-AbsolutePath {
     [CmdletBinding()]
     param(

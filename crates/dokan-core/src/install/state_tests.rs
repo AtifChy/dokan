@@ -111,6 +111,81 @@ fn updated_at_is_recorded_only_at_activation_and_survives_recovery() {
     assert_eq!(root.find("tool").unwrap().unwrap().record.updated_at, None);
 }
 
+/// Late values are durable before registry publication and candidate recovery undoes them.
+#[cfg(windows)]
+#[test]
+fn late_environment_values_are_recorded_before_apply_and_undone_from_candidate() {
+    use winreg::{RegKey, enums::HKEY_CURRENT_USER};
+
+    use crate::UserEnvironment;
+
+    let directory = tempfile::tempdir().unwrap();
+    let root = InstallStore::initialize(directory.path()).unwrap();
+    let manifest = LoadedManifest::from_slice(
+        "late-env",
+        br#"{"version":"1","url":"https://example.test/tool.exe"}"#,
+    )
+    .unwrap();
+    let input = root.work().join("late-env-input");
+    fs::write(&input, b"portable").unwrap();
+    let stage = stage_package(
+        &manifest.plan(Architecture::X64).unwrap(),
+        vec![File::open(&input).unwrap()],
+        &root.work(),
+        StagingLimits::default(),
+        &CancellationToken::new(),
+    )
+    .unwrap();
+    let (_operation, mut record, base) = root
+        .begin_lifecycle(
+            stage,
+            &manifest,
+            PathBuf::from("source.json"),
+            Architecture::X64,
+        )
+        .unwrap();
+    let key_path = format!(
+        r"Software\dokan\Tests\late-env-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    );
+    let target = UserEnvironment::at_key(key_path.clone()).unwrap();
+    let record_path = base.join(RECORD_FILE);
+    owned::replace_bytes(
+        &record_path,
+        &serde_json::to_vec(&record).unwrap(),
+        &root.work(),
+    )
+    .unwrap();
+
+    let journal_path = root.activation_journal(&record.name);
+    let mut journal: Journal = owned::json(&journal_path, RECORD_LIMIT).unwrap();
+    journal.operation = Operation::InstallIntegrationsStarted;
+    owned::replace_json(&journal_path, &journal, &root.work()).unwrap();
+    root.add_late_environment_values(
+        &mut record,
+        &base,
+        Some(&target),
+        BTreeMap::from([("DOKAN_LATE_TEST".to_owned(), "literal-value".to_owned())]),
+    )
+    .unwrap();
+    let durable: InstalledRecord = owned::json(&record_path, RECORD_LIMIT).unwrap();
+    assert_eq!(durable.environment, record.environment);
+    assert_eq!(
+        target.read_raw_text("DOKAN_LATE_TEST").unwrap().as_deref(),
+        Some("literal-value")
+    );
+
+    root.abandon_lifecycle(&record.name).unwrap();
+    assert_eq!(target.read_raw_text("DOKAN_LATE_TEST").unwrap(), None);
+    RegKey::predef(HKEY_CURRENT_USER)
+        .delete_subkey_all(&key_path)
+        .unwrap();
+}
+
 /// Finish a retained-generation switch after interruption immediately following current publication.
 #[test]
 fn interrupted_retained_generation_selection_recovers_the_complete_integration_set() {

@@ -350,6 +350,7 @@ work. it is not implied by the parsing checkboxes above.
 - [x] Implement bounded Scoop `ensure` directory creation within payload and persist roots.
 - [x] Add Scoop's read-only `is_admin`, `friendly_path`, `installed`, and `currentdir` helpers. Installed checks use the validated hook snapshot; currentdir returns the explicit Dokan current path without probing directory existence.
 - [x] Add read-only user-scope `Get-EnvVar`; reject unsupported global scope. Lifecycle reads use the explicit Rust `UserEnvironment` target (or `HKCU\Environment` by default), preserve raw `REG_SZ`/`REG_EXPAND_SZ` text, and return missing values as null; standalone sessions retain PowerShell's current-user fallback.
+- [x] Queue user-scope `Set-EnvVar` post-install writes for journaled publication and removal.
 - [x] Add Scoop's `Get-AbsolutePath` helper and `fullpath` compatibility alias.
 - [x] Add Scoop's `Get-RelativePath` and `is_in_dir` path helpers.
 - [x] Add read-only `Get-CommandPath` and `Split-PathLikeEnvVar` helpers, tested with both local PowerShell engines.

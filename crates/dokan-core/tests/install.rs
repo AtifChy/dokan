@@ -1575,6 +1575,83 @@ async fn lifecycle_keeps_one_installed_manifest_with_validated_hook_changes() {
     }
 }
 
+/// Own post-install writes across replacement and restore the original raw value on removal.
+#[cfg(windows)]
+#[tokio::test]
+async fn hook_environment_writes_are_visible_locally_and_owned_by_the_lifecycle() {
+    let server = Server::start(Vec::new()).await;
+    for engine in powershell_engines() {
+        let fixture = tempfile::tempdir().unwrap();
+        let registry = RegistryFixture::new(fixture.path());
+        let key = registry.open();
+        key.set_value("DOKAN_HOOK_OWNED", &"before").unwrap();
+        let root = InstallStore::initialize(&fixture.path().join("root")).unwrap();
+        let write_recipe = |version: &str, script: &str| {
+            manifest(
+                fixture.path(),
+                "hook-env",
+                json!({
+                    "version": version,
+                    "url": server.url("/app.txt"),
+                    "hash": hash(b"abc"),
+                    "post_install": script,
+                }),
+            )
+        };
+        let recipe = write_recipe(
+            "1",
+            "Set-EnvVar -Name DOKAN_HOOK_OWNED -Value 'superseded'\n\
+             Set-EnvVar -Name dokan_hook_owned -Value '%DOKAN_RAW%\\initial'\n\
+             if ((Get-EnvVar dokan_hook_owned) -cne '%DOKAN_RAW%\\initial') { throw 'queued value not visible' }",
+        );
+        let mut runner = PortableInstaller::new(hook_options(&engine, &registry)).unwrap();
+        let cancel = CancellationToken::new();
+        let installed = runner.install(&root, vec![recipe], &cancel).await.unwrap();
+        installed[0].result.as_ref().unwrap();
+        assert_eq!(
+            key.get_value::<String, _>("DOKAN_HOOK_OWNED").unwrap(),
+            r"%DOKAN_RAW%\initial"
+        );
+
+        for fail in [true, false] {
+            write_recipe(
+                "2",
+                if fail {
+                    "Set-EnvVar -Name DOKAN_HOOK_OWNED -Value 'discard'\nthrow 'update hook failed'"
+                } else {
+                    "Set-EnvVar -Name DOKAN_HOOK_OWNED -Value 'replacement'"
+                },
+            );
+            let report = runner
+                .update_requests(
+                    &root,
+                    dokan_core::LocalRepository::new(),
+                    vec![dokan_core::UpdateRequest::All],
+                    dokan_core::UpdateOptions::default(),
+                    &cancel,
+                )
+                .await
+                .unwrap();
+            assert_eq!(report.failed_requests(), usize::from(fail), "{report:?}");
+            let active = root.find("hook-env").unwrap().unwrap();
+            assert_eq!(active.record.version, if fail { "1" } else { "2" });
+            assert_eq!(
+                key.get_value::<String, _>("DOKAN_HOOK_OWNED").unwrap(),
+                if fail {
+                    r"%DOKAN_RAW%\initial"
+                } else {
+                    "replacement"
+                }
+            );
+        }
+        root.uninstall("hook-env").unwrap();
+        assert_eq!(
+            key.get_value::<String, _>("DOKAN_HOOK_OWNED").unwrap(),
+            "before"
+        );
+    }
+}
+
 /// Expand a nested 7z archive through the install lifecycle's bounded native helper.
 #[cfg(windows)]
 #[tokio::test]

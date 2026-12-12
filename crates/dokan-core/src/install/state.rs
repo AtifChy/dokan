@@ -69,6 +69,53 @@ pub struct InstalledRecord {
     pub updated_at: Option<jiff::Timestamp>,
 }
 
+/// Reject overlapping variable ownership on the same explicit registry target.
+fn check_environment_owners(
+    store: &InstallStore,
+    record: &InstalledRecord,
+    target: &super::UserEnvironment,
+    changes: &[super::EnvironmentChange],
+) -> Result<(), StateError> {
+    for (count, entry) in fs::read_dir(store.apps())
+        .map_err(|e| error("inspect environment owners", &store.apps(), e))?
+        .enumerate()
+    {
+        if count >= 1024 {
+            return Err(invalid(
+                &store.apps(),
+                "installed package count limit exceeded",
+            ));
+        }
+        let entry = entry.map_err(|e| error("inspect environment owners", &store.apps(), e))?;
+        if entry.file_name() == record.name.as_str() {
+            continue;
+        }
+        let name = entry
+            .file_name()
+            .into_string()
+            .map_err(|_| invalid(&entry.path(), "invalid package name"))?;
+        let installed = store.read_package(&entry.path(), &name)?;
+        if installed
+            .record
+            .environment_target
+            .as_ref()
+            .is_some_and(|owner| owner.same_key(target))
+            && installed.record.environment.iter().any(|owned| {
+                changes.iter().any(|change| {
+                    change.name.eq_ignore_ascii_case(&owned.name)
+                        && (change.added.is_empty() || owned.added.is_empty())
+                })
+            })
+        {
+            return Err(invalid(
+                Path::new("env_set"),
+                "environment variable is owned by another package",
+            ));
+        }
+    }
+    Ok(())
+}
+
 #[derive(Debug, Clone)]
 pub struct InstalledPackage {
     pub record: InstalledRecord,
@@ -2101,45 +2148,7 @@ impl InstallStore {
             if !super::environment::valid(&changes) {
                 return Err(invalid(base, "environment integration limits exceeded"));
             }
-            // Refuse overlapping installed owners rather than restoring a stale package value.
-            for (count, entry) in fs::read_dir(self.apps())
-                .map_err(|e| error("inspect environment owners", &self.apps(), e))?
-                .enumerate()
-            {
-                if count >= 1024 {
-                    return Err(invalid(
-                        &self.apps(),
-                        "installed package count limit exceeded",
-                    ));
-                }
-                let entry =
-                    entry.map_err(|e| error("inspect environment owners", &self.apps(), e))?;
-                if entry.file_name() == record.name.as_str() {
-                    continue;
-                }
-                let name = entry
-                    .file_name()
-                    .into_string()
-                    .map_err(|_| invalid(&entry.path(), "invalid package name"))?;
-                let installed = self.read_package(&entry.path(), &name)?;
-                if installed
-                    .record
-                    .environment_target
-                    .as_ref()
-                    .is_some_and(|v| v.same_key(&target))
-                    && installed.record.environment.iter().any(|c| {
-                        changes.iter().any(|change| {
-                            change.name.eq_ignore_ascii_case(&c.name)
-                                && (change.added.is_empty() || c.added.is_empty())
-                        })
-                    })
-                {
-                    return Err(invalid(
-                        Path::new("env_set"),
-                        "environment variable is owned by another package",
-                    ));
-                }
-            }
+            check_environment_owners(self, record, &target, &changes)?;
             record.environment = changes;
             record.environment_target = Some(target);
         }
@@ -2166,6 +2175,93 @@ impl InstallStore {
             return Err(invalid(base, "installed record too large"));
         }
         owned::replace_bytes(&base.join(RECORD_FILE), &record_bytes, &self.work())?;
+        Ok(())
+    }
+
+    /// Persist disjoint late values in a pending candidate before making them visible.
+    ///
+    /// The caller must retain the install/update journal until commit or rollback. Recovery
+    /// trusts the candidate record as the complete undo set and never replays hook code.
+    pub(super) fn add_late_environment_values(
+        &self,
+        record: &mut InstalledRecord,
+        base: &Path,
+        requested_target: Option<&super::UserEnvironment>,
+        values: BTreeMap<String, String>,
+    ) -> Result<(), StateError> {
+        if values.is_empty() {
+            return Ok(());
+        }
+        let _writer = self.lock()?;
+        let target = requested_target.ok_or_else(|| {
+            invalid(
+                Path::new("env_set"),
+                "an explicit user environment target is required",
+            )
+        })?;
+        if record
+            .environment_target
+            .as_ref()
+            .is_some_and(|recorded| !recorded.same_key(target))
+        {
+            return Err(invalid(
+                Path::new("env_set"),
+                "environment target differs from candidate ownership",
+            ));
+        }
+        let target = target.clone();
+        if base != self.generation_path(&record.name, &record.generation) {
+            return Err(invalid(base, "candidate generation path mismatch"));
+        }
+        let path = base.join(RECORD_FILE);
+        let persisted: InstalledRecord = owned::json(&path, RECORD_LIMIT)?;
+        validate_record(&persisted, &record.name, &path)?;
+        if persisted != *record {
+            return Err(invalid(&path, "candidate record changed before extension"));
+        }
+
+        if values.values().any(String::is_empty) {
+            return Err(invalid(
+                Path::new("env_set"),
+                "late environment values must not be empty",
+            ));
+        }
+        let mut additional = target.prepare(values)?;
+        for change in &additional {
+            if change.name.eq_ignore_ascii_case("PATH")
+                || change.name.eq_ignore_ascii_case("PATHEXT")
+                || change.name.eq_ignore_ascii_case("PSModulePath")
+                || record
+                    .environment
+                    .iter()
+                    .any(|owned| owned.name.eq_ignore_ascii_case(&change.name))
+            {
+                return Err(invalid(
+                    Path::new(&change.name),
+                    "late environment value conflicts with existing ownership",
+                ));
+            }
+        }
+        check_environment_owners(self, record, &target, &additional)?;
+        if record.environment.len() + additional.len() > 64 {
+            return Err(invalid(
+                Path::new("env_set"),
+                "too many environment variables",
+            ));
+        }
+
+        record.environment_target = Some(target.clone());
+        let added_count = additional.len();
+        record.environment.append(&mut additional);
+        if !super::environment::valid(&record.environment) {
+            record
+                .environment
+                .truncate(record.environment.len() - added_count);
+            record.environment_target = persisted.environment_target;
+            return Err(invalid(base, "environment integration limits exceeded"));
+        }
+        super::update::write_record(self, base, record)?;
+        target.apply(&record.environment[record.environment.len() - added_count..])?;
         Ok(())
     }
 

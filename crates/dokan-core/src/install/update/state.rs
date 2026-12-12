@@ -790,7 +790,7 @@ fn validate_selected_shims(
 }
 
 /// Save a bounded installed record before any corresponding native effects.
-fn write_record(
+pub(in crate::install) fn write_record(
     root: &InstallStore,
     base: &Path,
     record: &InstalledRecord,

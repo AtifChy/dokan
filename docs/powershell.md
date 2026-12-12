@@ -90,6 +90,13 @@ Standalone PowerShell sessions retain the direct current-user registry fallback.
 Lifecycle reads support `REG_SZ` and `REG_EXPAND_SZ` values up to 64 KiB and
 return their text without expanding `%NAME%` references; other registry types
 fail explicitly.
+`Set-EnvVar` queues nonempty raw user values during `post_install` when a user
+environment target is configured. `Get-EnvVar` in the same session sees the
+queued value immediately. Dokan publishes it through its environment ownership
+journal after the hook session succeeds. The last write to a name wins
+regardless of case. Global writes, deletion, path-list variables, and names
+already managed by another integration are rejected.
+
 `Get-AbsolutePath` resolves paths that may not exist, and `fullpath` remains as
 its compatibility alias. `Get-RelativePath` and `is_in_dir` provide bounded
 path comparisons without requiring target paths to exist.
