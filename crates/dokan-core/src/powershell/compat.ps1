@@ -945,6 +945,25 @@ function Get-AppFilePath {
         return $null
     }
 }
+# Resolve assets only from an explicitly registered bucket checkout during lifecycle hooks.
+function Find-BucketDirectory {
+    [CmdletBinding()]
+    param(
+        [Parameter(Position = 0)]
+        [AllowNull()]
+        [AllowEmptyString()]
+        [string] $Name,
+        [switch] $Root
+    )
+    if ([string]::IsNullOrWhiteSpace($Name)) { $Name = 'main' }
+    $DokanFound = Invoke-DokanHelper @{
+        kind = 'find_bucket_directory'
+        name = $Name
+        root = [bool] $Root
+    }
+    if ($null -eq $DokanFound -or [string]::IsNullOrWhiteSpace([string] $DokanFound)) { return $null }
+    return [string] $DokanFound
+}
 # Resolve optional tools only from validated installed payloads, except PATH Git.
 function Get-HelperPath {
     [CmdletBinding()]

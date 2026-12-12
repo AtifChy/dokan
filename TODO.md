@@ -357,6 +357,7 @@ work. it is not implied by the parsing checkboxes above.
 - [x] Add Scoop's `Get-RelativePath` and `is_in_dir` path helpers.
 - [x] Add read-only `Get-CommandPath` and `Split-PathLikeEnvVar` helpers, tested with both local PowerShell engines.
 - [x] Add read-only `Get-AppFilePath` for literal existing files beneath installed current payloads, with snapshot-only lookup and path/reparse containment.
+- [x] Add lifecycle-only read-only `Find-BucketDirectory` for locally available registered checkouts. Default resolves modern manifest directories/legacy roots; `-Root` returns the canonical checkout root. Unknown/unavailable names return null; assets are not retained across refresh/removal.
 - [x] Add read-only `Get-HelperPath` for installed helper snapshots, upstream fallbacks, PATH-only Git fallback, and per-request pipeline processing.
 - [x] Add read-only `shortcut_folder` lookup and queued user-scope `startmenu_shortcut` for post-install hooks, with candidate-scoped targets/icons and journaled ownership; reject global or unavailable destinations without creating directories.
 - [x] Add queued user-scope `shim` for post-install EXE and COM targets in the candidate payload, with journaled alias ownership.
@@ -376,7 +377,7 @@ work. it is not implied by the parsing checkboxes above.
 - [x] Execute installer/uninstaller files before scripts with scalar/list substitutions, keep and managed native exit handling. Retain PowerShell files in the session and journal execution without recovery replay.
 - [ ] Expand supported template variables at the correct phase.
 - [x] Document recovery limits for hooks that alter external state.
-- [ ] Retain required bucket execution assets and record source identity for uninstall.
+- [ ] Retain required bucket execution assets and record source identity for uninstall. `Find-BucketDirectory` reads only registered checkouts; retaining snapshots across refresh/removal is separate follow-up work.
 - [x] Compare controlled context, hook selection, scope, mutation and output fixtures against pinned Scoop functions on both local PowerShell engines.
 - [ ] Expand compatibility coverage to real installation/uninstall operations before claiming drop-in behavior.
 

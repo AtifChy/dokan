@@ -90,6 +90,16 @@ Standalone PowerShell sessions retain the direct current-user registry fallback.
 Lifecycle reads support `REG_SZ` and `REG_EXPAND_SZ` values up to 64 KiB and
 return their text without expanding `%NAME%` references; other registry types
 fail explicitly.
+`Find-BucketDirectory [-Name main] [-Root]` is a read-only lifecycle helper.
+It resolves only a case-insensitive name in the selected Dokan root's registered
+bucket list, and returns null for unknown names or unavailable/invalid checkouts.
+By default, modern buckets resolve to their `bucket` manifest directory and
+legacy buckets to their checkout root. The `-Root` switch returns the canonical
+registered checkout root, including for modern buckets whose `scripts` assets
+are outside `bucket/`. It does not fetch, repair, or execute bucket assets.
+Standalone helper sessions reject the request because they have no explicit
+bucket registry. A package needing assets after a refresh or bucket removal
+requires retained snapshots, which are not implemented yet.
 `Set-EnvVar` queues nonempty raw user values during `post_install` when a user
 environment target is configured. `Get-EnvVar` in the same session sees the
 queued value immediately. Dokan publishes it through its environment ownership

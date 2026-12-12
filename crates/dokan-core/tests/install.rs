@@ -1320,6 +1320,72 @@ fn hook_options(engine: &Path, registry: &RegistryFixture) -> InstallOptions {
     options
 }
 
+/// Resolve a registered bucket's manifest directory and checkout assets through real lifecycle hooks.
+#[cfg(windows)]
+#[tokio::test]
+async fn find_bucket_directory_runs_in_install_and_uninstall_hooks() {
+    use dokan_core::{BucketSource, BucketStore, InstallRecipe, LoadedManifest};
+
+    let archive = zip();
+    let server = Server::start(archive.clone()).await;
+    for engine in powershell_engines() {
+        let fixture = tempfile::tempdir().unwrap();
+        let registry = RegistryFixture::new(fixture.path());
+        let root = InstallStore::initialize(&fixture.path().join("root")).unwrap();
+        let checkout = fixture.path().join("checkout");
+        let manifests = checkout.join("bucket");
+        fs::create_dir_all(&manifests).unwrap();
+        fs::create_dir_all(checkout.join("scripts")).unwrap();
+        fs::write(checkout.join("scripts/asset.txt"), "checkout-asset").unwrap();
+        BucketStore::new(root.path())
+            .add(
+                "test-bucket",
+                BucketSource::Local {
+                    path: checkout.clone(),
+                },
+            )
+            .unwrap();
+
+        let verify_hook = |checkout_phase: &str| {
+            format!(
+                "$manifest_root = Find-BucketDirectory -Name $bucket; \
+                 $manifest_asset = Get-Content -LiteralPath (Join-Path $manifest_root 'fixture.json') -Raw | ConvertFrom-Json; \
+                 $checkout_root = Find-BucketDirectory -Root -Name $bucket; \
+                 $checkout_asset = Get-Content -LiteralPath (Join-Path $checkout_root 'scripts/asset.txt') -Raw; \
+                 if ($manifest_asset.version -ne '1' -or $checkout_asset.Trim() -ne 'checkout-asset') {{ throw \"bucket assets unavailable during {checkout_phase}: bucket=$bucket manifest=$manifest_root root=$checkout_root\" }}"
+            )
+        };
+        let document = json!({
+            "version": "1",
+            "url": server.url("/app.zip"),
+            "hash": hash(&archive),
+            "pre_install": verify_hook("install"),
+            "pre_uninstall": verify_hook("uninstall")
+        });
+        let recipe_path = manifests.join("fixture.json");
+        fs::write(&recipe_path, serde_json::to_vec(&document).unwrap()).unwrap();
+        let recipe = InstallRecipe {
+            path: recipe_path,
+            manifest: LoadedManifest::from_slice(
+                "fixture",
+                &serde_json::to_vec(&document).unwrap(),
+            )
+            .unwrap(),
+            bucket: Some("test-bucket".to_owned()),
+        };
+        let mut runner = PortableInstaller::new(hook_options(&engine, &registry)).unwrap();
+        let installed = runner
+            .install_recipes(&root, vec![recipe], &CancellationToken::new())
+            .await
+            .unwrap();
+        assert!(installed[0].result.is_ok(), "{:?}", installed[0].result);
+        runner
+            .uninstall(&root, "fixture", false, &CancellationToken::new())
+            .await
+            .unwrap();
+    }
+}
+
 /// Package a 7z archive inside the downloaded ZIP for lifecycle-hook coverage.
 #[cfg(windows)]
 fn nested_7zip_download() -> Vec<u8> {

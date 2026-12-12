@@ -321,6 +321,7 @@ pub(super) async fn start_session(
                     .clone()
                     .unwrap_or_else(crate::UserEnvironment::current_user),
             ),
+            Some(root.path().to_owned()),
         ),
     ));
     Ok(session)

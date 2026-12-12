@@ -92,6 +92,10 @@ pub enum PowerShellHelperAction {
         persist: Option<crate::manifest::fields::Entries>,
         dir: PathBuf,
     },
+    FindBucketDirectory {
+        name: Option<String>,
+        root: bool,
+    },
 }
 
 /// Phase identity is supplied by Rust, never taken from an untrusted helper payload.
@@ -173,6 +177,11 @@ pub fn process_helper_handler(limits: ProcessLimits) -> PowerShellHelperHandler 
                         "unlink_persist_data requires an uninstall lifecycle scope".to_owned(),
                     ))
                 }
+                PowerShellHelperAction::FindBucketDirectory { .. } => {
+                    Err(PowerShellHelperError::Rejected(
+                        "Find-BucketDirectory requires an installation scope".to_owned(),
+                    ))
+                }
                 PowerShellHelperAction::Expand7zipArchive { .. }
                 | PowerShellHelperAction::ExpandZipArchive { .. }
                 | PowerShellHelperAction::ExpandMsiArchive { .. }
@@ -218,7 +227,14 @@ pub fn lifecycle_helper_handler(
     roots: Vec<(PathBuf, PathBuf)>,
     payload_root: PathBuf,
 ) -> PowerShellHelperHandler {
-    lifecycle_helper_handler_with_environment(limits, staging_limits, roots, payload_root, None)
+    lifecycle_helper_handler_with_environment(
+        limits,
+        staging_limits,
+        roots,
+        payload_root,
+        None,
+        None,
+    )
 }
 
 /// Dispatch lifecycle helpers against the environment target selected by the caller.
@@ -228,6 +244,7 @@ pub(crate) fn lifecycle_helper_handler_with_environment(
     roots: Vec<(PathBuf, PathBuf)>,
     payload_root: PathBuf,
     user_environment: Option<crate::UserEnvironment>,
+    bucket_root: Option<PathBuf>,
 ) -> PowerShellHelperHandler {
     let process_handler = process_helper_handler(limits);
     Arc::new(move |call| match call.action {
@@ -273,6 +290,56 @@ pub(crate) fn lifecycle_helper_handler_with_environment(
                 "unlink_persist_data must be validated by the PowerShell session".to_owned(),
             ))
         }),
+        PowerShellHelperAction::FindBucketDirectory { name, root } => {
+            let bucket_root = bucket_root.clone();
+            Box::pin(async move {
+                let Some(bucket_root) = bucket_root else {
+                    return Err(PowerShellHelperError::Rejected(
+                        "Find-BucketDirectory requires an explicit bucket registry".to_owned(),
+                    ));
+                };
+                let name = name
+                    .filter(|name| !name.trim().is_empty())
+                    .unwrap_or_else(|| "main".to_owned());
+                let result = tokio::task::spawn_blocking(move || {
+                    let store = crate::BucketStore::new(bucket_root);
+                    let records = store.list()?;
+                    let Some(record) = records
+                        .iter()
+                        .find(|record| record.name.eq_ignore_ascii_case(&name))
+                    else {
+                        return Ok(None);
+                    };
+                    let Ok(repository) =
+                        store.repository_from_records(std::slice::from_ref(record))
+                    else {
+                        return Ok(None);
+                    };
+                    let Some(bucket) = repository.buckets().first() else {
+                        return Ok(None);
+                    };
+                    Ok(Some(if root {
+                        bucket.checkout_directory().to_owned()
+                    } else {
+                        bucket.directory().to_owned()
+                    }))
+                })
+                .await?
+                .map_err(|error: crate::BucketError| {
+                    PowerShellHelperError::Rejected(format!(
+                        "Find-BucketDirectory registry/checkout lookup failed: {error}"
+                    ))
+                })?;
+                Ok(PowerShellHelperResult::Value(result.map_or(
+                    serde_json::Value::Null,
+                    |path| {
+                        serde_json::Value::String(
+                            dunce::simplified(&path).to_string_lossy().into_owned(),
+                        )
+                    },
+                )))
+            })
+        }
         PowerShellHelperAction::EnsureDirectory { path } => {
             let roots = roots.clone();
             Box::pin(async move {
@@ -453,6 +520,7 @@ mod environment_tests {
             Vec::new(),
             PathBuf::new(),
             Some(target),
+            None,
         );
         let read = |name: &str| PowerShellHelperCall {
             phase: HookPhase::PreInstall,
@@ -478,5 +546,94 @@ mod environment_tests {
         RegKey::predef(HKEY_CURRENT_USER)
             .delete_subkey_all(&key_path)
             .unwrap();
+    }
+}
+
+#[cfg(test)]
+mod bucket_directory_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn finds_only_registered_modern_and_legacy_bucket_assets() {
+        let temp = tempfile::tempdir().unwrap();
+        let registry = temp.path().join("dokan");
+        let modern = temp.path().join("modern");
+        let legacy = temp.path().join("legacy");
+        std::fs::create_dir_all(modern.join("bucket/tools")).unwrap();
+        std::fs::create_dir_all(legacy.join("tools")).unwrap();
+        let store = crate::BucketStore::new(&registry);
+        store
+            .add(
+                "Main",
+                crate::BucketSource::Local {
+                    path: modern.clone(),
+                },
+            )
+            .unwrap();
+        store
+            .add(
+                "legacy",
+                crate::BucketSource::Local {
+                    path: legacy.clone(),
+                },
+            )
+            .unwrap();
+        let unavailable = temp.path().join("unavailable");
+        std::fs::create_dir(&unavailable).unwrap();
+        store
+            .add(
+                "gone",
+                crate::BucketSource::Local {
+                    path: unavailable.clone(),
+                },
+            )
+            .unwrap();
+        std::fs::remove_dir(&unavailable).unwrap();
+
+        let handler = lifecycle_helper_handler_with_environment(
+            ProcessLimits::default(),
+            crate::StagingLimits::default(),
+            Vec::new(),
+            PathBuf::new(),
+            None,
+            Some(registry),
+        );
+        let request = |name: Option<&str>, root: bool| PowerShellHelperCall {
+            phase: HookPhase::PreInstall,
+            action: PowerShellHelperAction::FindBucketDirectory {
+                name: name.map(str::to_owned),
+                root,
+            },
+            cancel: CancellationToken::new(),
+        };
+        let resolved = handler(request(Some("mAIN"), false)).await.unwrap();
+        assert!(matches!(
+            resolved,
+            PowerShellHelperResult::Value(serde_json::Value::String(path))
+                if std::path::PathBuf::from(&path) == modern.join("bucket")
+        ));
+        let modern_root = handler(request(Some("main"), true)).await.unwrap();
+        assert!(matches!(
+            modern_root,
+            PowerShellHelperResult::Value(serde_json::Value::String(path))
+                if std::path::PathBuf::from(&path) == modern
+        ));
+        let legacy_path = handler(request(Some("legacy"), false)).await.unwrap();
+        assert!(matches!(
+            legacy_path,
+            PowerShellHelperResult::Value(serde_json::Value::String(path))
+                if std::path::PathBuf::from(&path) == legacy
+        ));
+        for name in [Some("missing"), Some("gone")] {
+            assert!(matches!(
+                handler(request(name, false)).await.unwrap(),
+                PowerShellHelperResult::Value(serde_json::Value::Null)
+            ));
+        }
+        assert!(matches!(
+            handler(request(None, false)).await.unwrap(),
+            PowerShellHelperResult::Value(serde_json::Value::String(path))
+                if std::path::PathBuf::from(&path) == modern.join("bucket")
+        ));
     }
 }

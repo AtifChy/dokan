@@ -11,6 +11,7 @@ const BUCKET_DIR: &str = "bucket";
 #[derive(Debug)]
 pub struct LocalBucket {
     pub(crate) name: String,
+    pub(crate) checkout_directory: PathBuf,
     pub(crate) directory: PathBuf,
     pub(crate) available: bool,
 }
@@ -23,6 +24,11 @@ impl LocalBucket {
     /// Canonical manifest directory (modern bucket/ or legacy root).
     pub fn directory(&self) -> &PathBuf {
         &self.directory
+    }
+
+    /// Canonical registered checkout root, distinct from a modern `bucket/` manifest directory.
+    pub(crate) fn checkout_directory(&self) -> &Path {
+        &self.checkout_directory
     }
 }
 
@@ -73,7 +79,7 @@ impl LocalRepository {
                 })?
             }
             Ok(_) => return Err(Error::InvalidBucketDirectory { path: nested }),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => root,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => root.clone(),
             Err(source) => {
                 return Err(Error::ReadBucket {
                     path: nested,
@@ -84,6 +90,7 @@ impl LocalRepository {
 
         self.buckets.push(LocalBucket {
             name,
+            checkout_directory: root,
             directory,
             available: true,
         });
@@ -103,6 +110,7 @@ impl LocalRepository {
         }
         self.buckets.push(LocalBucket {
             name,
+            checkout_directory: PathBuf::new(),
             directory: PathBuf::new(),
             available: false,
         });
