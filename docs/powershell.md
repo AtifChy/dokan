@@ -97,6 +97,13 @@ journal after the hook session succeeds. The last write to a name wins
 regardless of case. Global writes, deletion, path-list variables, and names
 already managed by another integration are rejected.
 
+`rm_shim NAME SHIMDIR [APP]` is an uninstall/update-hook acknowledgment for a
+shim already owned by the installed package. Rust checks the explicit Dokan
+shim root, optional app owner, recorded alias, and actual hook phase. The
+request does not mutate files: the existing journaled uninstall/update boundary
+removes the old package's aliases or promotes a retained provider, and
+`post_uninstall` cannot remove that promoted provider.
+
 `Get-AbsolutePath` resolves paths that may not exist, and `fullpath` remains as
 its compatibility alias. `Get-RelativePath` and `is_in_dir` provide bounded
 path comparisons without requiring target paths to exist.

@@ -240,6 +240,7 @@ pub struct PowerShellSession {
     allow_start_menu_shortcuts: bool,
     shims: Vec<(PathBuf, String, Option<String>)>,
     allow_shims: bool,
+    removable_shims: Option<(String, PathBuf, Vec<String>)>,
 }
 
 #[derive(Debug, Clone)]
@@ -354,6 +355,7 @@ impl PowerShellSession {
             allow_start_menu_shortcuts: false,
             shims: Vec::new(),
             allow_shims: false,
+            removable_shims: None,
         };
         let result = session.handshake(&nonce, deadline).await;
         match result {
@@ -417,6 +419,16 @@ impl PowerShellSession {
     /// Enable shim request collection only for an explicitly selected lifecycle target.
     pub(crate) fn allow_shims(&mut self, allow: bool) {
         self.allow_shims = allow;
+    }
+
+    /// Scope rm_shim acknowledgments to this installed package and its native shim root.
+    pub(crate) fn allow_owned_shim_removal(
+        &mut self,
+        app: String,
+        root: PathBuf,
+        names: Vec<String>,
+    ) {
+        self.removable_shims = Some((app, root, names));
     }
 
     /// Transfer inert shim requests to the lifecycle owner.
@@ -798,6 +810,12 @@ impl PowerShellSession {
                             .map_err(|error| {
                                 super::PowerShellHelperError::Rejected(error.to_owned())
                             }),
+                        super::PowerShellHelperAction::RemoveOwnedShim { root, app, name } => self
+                            .validate_owned_shim_removal(phase, &root, app.as_deref(), &name)
+                            .map(|()| super::PowerShellHelperResult::Value(Value::Null))
+                            .map_err(|error| {
+                                super::PowerShellHelperError::Rejected(error.to_owned())
+                            }),
                         super::PowerShellHelperAction::ReadUserEnvironment { name } => {
                             if let Some(value) = self
                                 .user_environment_writes
@@ -1133,6 +1151,22 @@ impl PowerShellSession {
         )
     }
 
+    fn validate_owned_shim_removal(
+        &self,
+        phase: HookPhase,
+        supplied_root: &std::path::Path,
+        supplied_app: Option<&str>,
+        name: &str,
+    ) -> Result<(), &'static str> {
+        validate_owned_shim_removal_request(
+            phase,
+            self.removable_shims.as_ref(),
+            supplied_root,
+            supplied_app,
+            name,
+        )
+    }
+
     async fn fail(&mut self, failure: SessionFailure) -> PowerShellSessionError {
         self.closed = true;
         let exiting = matches!(
@@ -1261,6 +1295,88 @@ fn queue_shim(
         return Err("too many shims");
     }
     queued.push((path, alias, arguments));
+    Ok(())
+}
+
+fn same_windows_absolute_path(left: &std::path::Path, right: &std::path::Path) -> bool {
+    fn valid(path: &std::path::Path) -> bool {
+        path.is_absolute()
+            && path.components().all(|component| {
+                !matches!(
+                    component,
+                    std::path::Component::CurDir | std::path::Component::ParentDir
+                )
+            })
+    }
+    if !valid(left) || !valid(right) {
+        return false;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+
+        use windows::Win32::Globalization::{CSTR_EQUAL, CompareStringOrdinal};
+        let left: Vec<_> = left
+            .as_os_str()
+            .encode_wide()
+            .map(|c| if c == b'/' as u16 { b'\\' as u16 } else { c })
+            .collect();
+        let right: Vec<_> = right
+            .as_os_str()
+            .encode_wide()
+            .map(|c| if c == b'/' as u16 { b'\\' as u16 } else { c })
+            .collect();
+        // SAFETY: Both encoded paths remain alive for this bounded comparison.
+        unsafe { CompareStringOrdinal(&left, &right, true) == CSTR_EQUAL }
+    }
+    #[cfg(not(windows))]
+    {
+        left == right
+    }
+}
+
+fn windows_ordinal_eq(left: &str, right: &str) -> bool {
+    if left.is_ascii() && right.is_ascii() {
+        return left.eq_ignore_ascii_case(right);
+    }
+    #[cfg(windows)]
+    {
+        use windows::Win32::Globalization::{CSTR_EQUAL, CompareStringOrdinal};
+        let left: Vec<_> = left.encode_utf16().collect();
+        let right: Vec<_> = right.encode_utf16().collect();
+        // SAFETY: Both strings remain alive for the comparison.
+        unsafe { CompareStringOrdinal(&left, &right, true) == CSTR_EQUAL }
+    }
+    #[cfg(not(windows))]
+    {
+        left.to_uppercase() == right.to_uppercase()
+    }
+}
+
+fn validate_owned_shim_removal_request(
+    phase: HookPhase,
+    owner: Option<&(String, PathBuf, Vec<String>)>,
+    supplied_root: &std::path::Path,
+    supplied_app: Option<&str>,
+    name: &str,
+) -> Result<(), &'static str> {
+    if !matches!(
+        phase,
+        HookPhase::PreUninstall | HookPhase::Uninstaller | HookPhase::PostUninstall
+    ) {
+        return Err("rm_shim is only supported during uninstall hooks");
+    }
+    let (owner, root, names) =
+        owner.ok_or("rm_shim requires an explicitly scoped installed package")?;
+    if !same_windows_absolute_path(supplied_root, root) {
+        return Err("rm_shim root does not match the installed package shim root");
+    }
+    if supplied_app.is_some_and(|app| !app.is_empty() && !windows_ordinal_eq(app, owner)) {
+        return Err("rm_shim app does not match the installed package owner");
+    }
+    if !names.iter().any(|owned| windows_ordinal_eq(owned, name)) {
+        return Err("rm_shim alias is not owned by the installed package");
+    }
     Ok(())
 }
 
@@ -1489,6 +1605,9 @@ async fn read_snapshot(path: PathBuf) -> Result<Vec<u8>, SessionFailure> {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(windows)]
+    use std::path::Path;
+
     use super::*;
 
     fn hello(
@@ -1580,6 +1699,74 @@ mod tests {
                     icon: None,
                 },
                 false,
+            )
+            .is_err()
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn owned_shim_removal_is_scoped_to_phase_root_owner_and_recorded_alias() {
+        let context = (
+            "owner".to_owned(),
+            PathBuf::from(r"C:\Users\test\dokan\shims"),
+            vec!["tool".to_owned()],
+        );
+        let accepted = validate_owned_shim_removal_request(
+            HookPhase::PreUninstall,
+            Some(&context),
+            Path::new(r"c:/Users/test/dokan/shims"),
+            Some("OWNER"),
+            "TOOL",
+        );
+        assert!(accepted.is_ok());
+        assert!(
+            validate_owned_shim_removal_request(
+                HookPhase::PostInstall,
+                Some(&context),
+                Path::new(r"C:\Users\test\dokan\shims"),
+                None,
+                "tool",
+            )
+            .is_err()
+        );
+        assert!(
+            validate_owned_shim_removal_request(
+                HookPhase::Uninstaller,
+                Some(&context),
+                Path::new(r"C:\Users\test\dokan\foreign"),
+                None,
+                "tool",
+            )
+            .is_err()
+        );
+        assert!(
+            validate_owned_shim_removal_request(
+                HookPhase::PostUninstall,
+                Some(&context),
+                Path::new(r"C:\Users\test\dokan\shims"),
+                Some("other"),
+                "tool",
+            )
+            .is_err()
+        );
+        assert!(
+            validate_owned_shim_removal_request(
+                HookPhase::PostUninstall,
+                Some(&context),
+                Path::new(r"C:\Users\test\dokan\shims"),
+                None,
+                "foreign",
+            )
+            .is_err()
+        );
+        assert!(
+            validate_owned_shim_removal_request(
+                HookPhase::PostUninstall,
+                Some(&context),
+                Path::new(r"C:\Users\test\dokan\shims\..\foreign"),
+                None,
+                "tool",
             )
             .is_err()
         );

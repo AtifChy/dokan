@@ -791,6 +791,26 @@ function shim {
         global = [bool] $Global
     })
 }
+# Acknowledge an owned alias removal request; native lifecycle code performs it.
+function rm_shim {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true, Position = 0)]
+        [string] $Name,
+        [Parameter(Mandatory = $true, Position = 1)]
+        [string] $ShimDir,
+        [Parameter(Position = 2)]
+        [AllowNull()]
+        [AllowEmptyString()]
+        [string] $App
+    )
+    [void] (Invoke-DokanHelper @{
+        kind = 'remove_owned_shim'
+        root = $ShimDir
+        app = $App
+        name = $Name
+    })
+}
 # Report portable installation state from the validated per-hook snapshot.
 function installed {
     param(

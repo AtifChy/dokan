@@ -1705,6 +1705,10 @@ async fn post_install_shim_is_owned_across_update_and_uninstall() {
                     "url": format!("{}#/tool.exe", server.url("/app.txt")),
                     "hash": hash(b"abc"),
                     "post_install": script,
+                    "pre_uninstall": "if (!(Test-Path (Join-Path (shimdir $false) 'recipe-tool.exe'))) { throw 'owned shim removed before pre_uninstall' }\n\
+                                     rm_shim 'recipe-tool' (shimdir $false) 'hook-shim'",
+                    "post_uninstall": "if ($cmd -eq 'uninstall' -and (Test-Path (Join-Path (shimdir $false) 'recipe-tool.exe'))) { throw 'owned shim remains after native uninstall' }\n\
+                                      rm_shim 'recipe-tool' (shimdir $false)",
                 }),
             )
         };
@@ -1776,7 +1780,10 @@ async fn post_install_shim_is_owned_across_update_and_uninstall() {
         assert_eq!(root.find("hook-shim").unwrap().unwrap().record.version, "2");
         assert_eq!(fs::read(&occupied).unwrap(), b"foreign command");
         assert!(!root.shims().join("occupied.shim").exists());
-        root.uninstall("hook-shim").unwrap();
+        runner
+            .uninstall(&root, "hook-shim", false, &cancel)
+            .await
+            .unwrap();
         assert!(!root.shims().join("recipe-tool.exe").exists());
         assert!(!root.shims().join("recipe-tool.shim").exists());
     }

@@ -82,6 +82,12 @@ pub enum PowerShellHelperAction {
         arguments: Option<String>,
         global: bool,
     },
+    RemoveOwnedShim {
+        root: PathBuf,
+        #[serde(default)]
+        app: Option<String>,
+        name: String,
+    },
 }
 
 /// Phase identity is supplied by Rust, never taken from an untrusted helper payload.
@@ -153,6 +159,11 @@ pub fn process_helper_handler(limits: ProcessLimits) -> PowerShellHelperHandler 
                 PowerShellHelperAction::Shim { .. } => Err(PowerShellHelperError::Rejected(
                     "shim requires an installation scope".to_owned(),
                 )),
+                PowerShellHelperAction::RemoveOwnedShim { .. } => {
+                    Err(PowerShellHelperError::Rejected(
+                        "rm_shim requires an installation scope".to_owned(),
+                    ))
+                }
                 PowerShellHelperAction::Expand7zipArchive { .. }
                 | PowerShellHelperAction::ExpandZipArchive { .. }
                 | PowerShellHelperAction::ExpandMsiArchive { .. }
@@ -241,6 +252,11 @@ pub(crate) fn lifecycle_helper_handler_with_environment(
         PowerShellHelperAction::Shim { .. } => Box::pin(async {
             Err(PowerShellHelperError::Rejected(
                 "shims must be queued by the PowerShell session".to_owned(),
+            ))
+        }),
+        PowerShellHelperAction::RemoveOwnedShim { .. } => Box::pin(async {
+            Err(PowerShellHelperError::Rejected(
+                "rm_shim must be validated by the PowerShell session".to_owned(),
             ))
         }),
         PowerShellHelperAction::EnsureDirectory { path } => {

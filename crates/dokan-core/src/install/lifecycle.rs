@@ -266,6 +266,16 @@ pub(super) async fn start_session(
     session.allow_user_environment_writes(options.user_environment.is_some());
     session.allow_start_menu_shortcuts(options.integrations.shortcuts.is_some());
     session.allow_shims(options.shim_launcher.is_some());
+    if matches!(
+        cmd,
+        crate::HookOperation::Uninstall | crate::HookOperation::Update
+    ) {
+        session.allow_owned_shim_removal(
+            record.name.clone(),
+            dunce::simplified(&root.shims()).to_owned(),
+            record.shims.iter().map(|shim| shim.name.clone()).collect(),
+        );
+    }
     let app_file_payloads = installed
         .into_iter()
         .map(|package| {
