@@ -62,6 +62,15 @@ fn resolved(path: &std::path::Path) -> String {
         .unwrap_or(text)
 }
 
+/// Locate the two-byte subsystem field in a known Windows test executable.
+fn subsystem_field(bytes: &[u8]) -> std::ops::Range<usize> {
+    assert_eq!(&bytes[..2], b"MZ");
+    let pe = u32::from_le_bytes(bytes[60..64].try_into().unwrap()) as usize;
+    assert_eq!(&bytes[pe..pe + 4], b"PE\0\0");
+    let offset = pe + 24 + 68;
+    offset..offset + 2
+}
+
 /// Prove bucket install, current activation, native aliases, conflicts and removal.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn bucket_zip_install_run_aliases_conflict_and_uninstall_complete_the_native_path() {
@@ -70,11 +79,22 @@ async fn bucket_zip_install_run_aliases_conflict_and_uninstall_complete_the_nati
         launcher.is_file(),
         "Build the workspace so dokan-shim.exe is beside dokan.exe"
     );
+    let launcher_bytes = fs::read(&launcher).unwrap();
+    let console = [3, 0];
+    let gui = [2, 0];
+    assert_eq!(launcher_bytes[subsystem_field(&launcher_bytes)], console);
+    let program = fs::read(env::current_exe().unwrap()).unwrap();
+    let mut gui_program = program.clone();
+    gui_program[subsystem_field(&program)].copy_from_slice(&gui);
     let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
-    zip.start_file("release/tool.exe", zip::write::SimpleFileOptions::default())
-        .unwrap();
-    zip.write_all(&fs::read(env::current_exe().unwrap()).unwrap())
-        .unwrap();
+    for (file, bytes) in [
+        ("release/tool.exe", program),
+        ("release/tool-gui.exe", gui_program),
+    ] {
+        zip.start_file(file, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(&bytes).unwrap();
+    }
     let bytes = zip.finish().unwrap().into_inner();
     let hash = hex::encode(sha2::Sha256::digest(&bytes));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -96,7 +116,7 @@ async fn bucket_zip_install_run_aliases_conflict_and_uninstall_complete_the_nati
     fs::create_dir(&recipes).unwrap();
     let doc = json!({
         "version": "opaque+release", "url": url, "hash": hash, "extract_dir": "release",
-        "bin": [["tool.exe", "demo", "--exact installed_program_fixture --nocapture --"], ["tool.exe", "demo-alias", "--exact installed_program_fixture --nocapture --"]]
+        "bin": [["tool.exe", "demo", "--exact installed_program_fixture --nocapture --"], ["tool-gui.exe", "demo-alias", "--exact installed_program_fixture --nocapture --"]]
     });
     for name in ["demo", "conflict"] {
         fs::write(
@@ -129,17 +149,22 @@ async fn bucket_zip_install_run_aliases_conflict_and_uninstall_complete_the_nati
     assert_eq!(search_json["matches"][0]["version"], "opaque+release");
     assert!(search_json["matches"][0].get("installed").is_none());
     fs::remove_file(root.join("shims/demo.exe")).unwrap();
+    fs::remove_file(root.join("shims/demo-alias.exe")).unwrap();
     assert_eq!(
         success(cli(&root, &["reset".as_ref(), "demo".as_ref()])),
         "Reset demo\n"
     );
-    assert!(root.join("shims/demo.exe").is_file());
+    let shimdir = root.join("shims");
+    for (name, expected) in [("demo", console), ("demo-alias", gui)] {
+        let bytes = fs::read(shimdir.join(format!("{name}.exe"))).unwrap();
+        assert_eq!(bytes[subsystem_field(&bytes)], expected, "{name}");
+    }
+    assert_eq!(fs::read(&launcher).unwrap(), launcher_bytes);
     let prefix = PathBuf::from(success(cli(&root, &["prefix".as_ref(), "demo".as_ref()])).trim());
     assert_eq!(resolved(&prefix), resolved(&root.join("apps/demo/current")));
     assert!(!prefix.as_os_str().to_string_lossy().starts_with(r"\\?\"));
     assert_eq!(prefix.file_name().unwrap(), "current");
     assert!(junction::exists(&prefix).unwrap());
-    let shimdir = root.join("shims");
     let listed = success(cli(
         &root,
         &["shim".as_ref(), "list".as_ref(), "^demo$".as_ref()],
@@ -163,13 +188,14 @@ async fn bucket_zip_install_run_aliases_conflict_and_uninstall_complete_the_nati
     assert!(!invalid_pattern.status.success());
     assert!(String::from_utf8_lossy(&invalid_pattern.stderr).contains("invalid shim pattern"));
     let target = env::current_exe().unwrap();
+    let gui_target = prefix.join("tool-gui.exe");
     let custom_add = cli(
         &root,
         &[
             "shim".as_ref(),
             "add".as_ref(),
             "custom-demo".as_ref(),
-            target.as_os_str(),
+            gui_target.as_os_str(),
             "--".as_ref(),
             "--exact".as_ref(),
             "installed_program_fixture".as_ref(),
@@ -208,6 +234,8 @@ async fn bucket_zip_install_run_aliases_conflict_and_uninstall_complete_the_nati
     assert!(!shimdir.join("custom-script.cmd").exists());
     assert!(!shimdir.join("custom-script.ps1").exists());
     let custom_path = shimdir.join("custom-demo.exe");
+    let bytes = fs::read(&custom_path).unwrap();
+    assert_eq!(bytes[subsystem_field(&bytes)], gui);
     let report = fixture.path().join("custom-args.json");
     let output = Command::new(&custom_path)
         .env(REPORT_ENV, &report)

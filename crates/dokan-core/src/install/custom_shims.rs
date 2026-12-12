@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use super::{
     StateError,
     fs::{self as owned, directory, error, invalid, metadata},
-    shims::{LAUNCHER_LIMIT, SHIM_CONFIG_LIMIT},
+    shims::{LAUNCHER_LIMIT, SHIM_CONFIG_LIMIT, gui_launcher, is_gui_target},
 };
 
 const REGISTRY_FILE: &str = "custom-shims.json";
@@ -149,6 +149,11 @@ pub(super) fn add_locked(
             "shim launcher is not a Windows executable",
         ));
     }
+    let launcher_bytes = if is_gui_target(target) {
+        gui_launcher(launcher, &launcher_bytes)?
+    } else {
+        launcher_bytes
+    };
     let launchers = state.join(LAUNCHERS_DIR);
     owned::ensure_directory(&launchers)?;
     let record = CustomShim {

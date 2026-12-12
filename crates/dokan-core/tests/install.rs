@@ -313,12 +313,25 @@ fn zip_files(files: &[(&str, &[u8])]) -> Vec<u8> {
     writer.finish().unwrap().into_inner()
 }
 
+/// Supply the PE32 headers needed by shim selection without running a fixture.
+#[cfg(windows)]
+fn pe_header_fixture(subsystem: u8) -> [u8; 88 + 224] {
+    let mut bytes = [0; 88 + 224];
+    bytes[..2].copy_from_slice(b"MZ");
+    bytes[60] = 64;
+    bytes[64..68].copy_from_slice(b"PE\0\0");
+    bytes[84] = 224;
+    bytes[88..90].copy_from_slice(&[0x0b, 0x01]);
+    bytes[156] = subsystem;
+    bytes
+}
+
 /// Environment PATH directories publish owned command shims and drop them on update or removal.
 #[cfg(windows)]
 #[tokio::test]
 async fn environment_path_commands_become_shims_without_scanning_nested_directories() {
     let first = zip_files(&[
-        ("release/tool.exe", b"inert"),
+        ("release/tool.exe", &pe_header_fixture(2)),
         ("release/npm.cmd", b"@echo off"),
         ("release/npm.ps1", b"Write-Output npm"),
         ("release/nested/deep.exe", b"inert"),
@@ -330,7 +343,7 @@ async fn environment_path_commands_become_shims_without_scanning_nested_director
     let registry = RegistryFixture::new(fixture.path());
     let root = InstallStore::initialize(&fixture.path().join("root")).unwrap();
     let launcher = fixture.path().join("launcher.exe");
-    fs::write(&launcher, b"MZ inert launcher fixture").unwrap();
+    fs::write(&launcher, pe_header_fixture(3)).unwrap();
     let mut options = InstallOptions::new(Architecture::X64);
     options.downloads.proxy = ProxyPolicy::Disabled;
     options.environment = std::env::vars_os().collect();
@@ -363,6 +376,14 @@ async fn environment_path_commands_become_shims_without_scanning_nested_director
         .map(|shim| shim.name.as_str())
         .collect::<Vec<_>>();
     assert_eq!(names, ["tool", "npm"]);
+    assert_eq!(
+        fs::read(root.shims().join("tool.exe")).unwrap(),
+        pe_header_fixture(2)
+    );
+    assert_eq!(
+        fs::read(root.shims().join("npm.exe")).unwrap(),
+        pe_header_fixture(3)
+    );
     for file in ["tool.shim", "tool.exe", "npm.shim", "npm.cmd", "npm.ps1"] {
         assert!(root.shims().join(file).is_file(), "missing shim {file}");
     }
@@ -2033,13 +2054,14 @@ async fn hook_environment_writes_are_visible_locally_and_owned_by_the_lifecycle(
 #[cfg(windows)]
 #[tokio::test]
 async fn post_install_shim_is_owned_across_update_and_uninstall() {
-    let server = Server::start(Vec::new()).await;
+    let artifact = zip_files(&[("tool.exe", &pe_header_fixture(2))]);
+    let server = Server::start(artifact.clone()).await;
     for engine in powershell_engines() {
         let fixture = tempfile::tempdir().unwrap();
         let registry = RegistryFixture::new(fixture.path());
         let root = InstallStore::initialize(&fixture.path().join("root")).unwrap();
         let launcher = fixture.path().join("launcher.exe");
-        fs::write(&launcher, b"MZ test launcher").unwrap();
+        fs::write(&launcher, pe_header_fixture(3)).unwrap();
         let mut options = hook_options(&engine, &registry);
         options.shim_launcher = Some(launcher);
         let mut runner = PortableInstaller::new(options).unwrap();
@@ -2049,8 +2071,8 @@ async fn post_install_shim_is_owned_across_update_and_uninstall() {
                 "hook-shim",
                 json!({
                     "version": version,
-                    "url": format!("{}#/tool.exe", server.url("/app.txt")),
-                    "hash": hash(b"abc"),
+                    "url": server.url("/app.zip"),
+                    "hash": hash(&artifact),
                     "post_install": script,
                     "pre_uninstall": "if (!(Test-Path (Join-Path (shimdir $false) 'recipe-tool.exe'))) { throw 'owned shim removed before pre_uninstall' }\n\
                                      rm_shim 'recipe-tool' (shimdir $false) 'hook-shim'",
@@ -2070,6 +2092,10 @@ async fn post_install_shim_is_owned_across_update_and_uninstall() {
         assert_eq!(
             first.record.shims[0].arguments.as_deref(),
             Some(r#"--fixed "two words" $literal"#)
+        );
+        assert_eq!(
+            fs::read(root.shims().join("recipe-tool.exe")).unwrap(),
+            pe_header_fixture(2)
         );
         let original_config = fs::read(root.shims().join("recipe-tool.shim")).unwrap();
         assert_eq!(

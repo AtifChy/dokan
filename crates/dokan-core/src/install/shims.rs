@@ -1,6 +1,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet, HashSet},
     fs,
+    io::{Cursor, Read, Seek, SeekFrom},
     path::{Component, Path, PathBuf},
 };
 
@@ -14,6 +15,8 @@ pub(super) use crate::layout::SHIMS_DIR;
 use crate::{Architecture, LoadedManifest};
 
 const LAUNCHER_FILE: &str = "launcher.exe";
+const GUI_LAUNCHER_FILE: &str = "launcher-gui.exe";
+const GUI_SUBSYSTEM: u16 = 2;
 pub(super) const LAUNCHER_LIMIT: u64 = 8 * 1024 * 1024;
 
 pub use dokan_shim::{LAUNCHER_FILE as SHIM_LAUNCHER_FILE, SHIM_CONFIG_LIMIT};
@@ -36,6 +39,93 @@ pub struct InstalledShim {
     pub config_sha256: String,
     pub external: bool,
     pub wrappers: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gui_launcher_sha256: Option<String>,
+}
+
+impl InstalledShim {
+    /// Select the staged launcher and fingerprint for this alias.
+    fn launcher<'a>(&'a self, console_hash: Option<&'a str>) -> Option<(&'static str, &'a str)> {
+        if let Some(hash) = self.gui_launcher_sha256.as_deref() {
+            Some((GUI_LAUNCHER_FILE, hash))
+        } else {
+            console_hash.map(|hash| (LAUNCHER_FILE, hash))
+        }
+    }
+}
+
+/// Read only the PE headers needed to locate and identify the Windows subsystem.
+fn pe_subsystem(mut image: impl Read + Seek) -> Option<(u64, u16)> {
+    const SUBSYSTEM_OFFSET: usize = 68;
+    let mut dos = [0; 64];
+    image.read_exact(&mut dos).ok()?;
+    let pe_offset = u64::from(u32::from_le_bytes(dos[60..64].try_into().ok()?));
+    if !dos.starts_with(b"MZ") || pe_offset < dos.len() as u64 {
+        return None;
+    }
+    image.seek(SeekFrom::Start(pe_offset)).ok()?;
+    let mut coff = [0; 24];
+    image.read_exact(&mut coff).ok()?;
+    let optional_size = u16::from_le_bytes(coff[20..22].try_into().ok()?);
+    let mut optional = [0; SUBSYSTEM_OFFSET + 2];
+    if !coff.starts_with(b"PE\0\0") || usize::from(optional_size) < optional.len() {
+        return None;
+    }
+    image.read_exact(&mut optional).ok()?;
+    if !matches!(&optional[..2], [0x0b, 0x01] | [0x0b, 0x02]) {
+        return None;
+    }
+    let optional_start = pe_offset + coff.len() as u64;
+    if optional_start + u64::from(optional_size) > image.seek(SeekFrom::End(0)).ok()? {
+        return None;
+    }
+    let subsystem = u16::from_le_bytes(optional[SUBSYSTEM_OFFSET..].try_into().ok()?);
+    Some((optional_start + SUBSYSTEM_OFFSET as u64, subsystem))
+}
+
+/// Use the GUI launcher only for native commands whose PE subsystem can be identified.
+pub(super) fn is_gui_target(path: &Path) -> bool {
+    path.extension().is_some_and(|extension| {
+        extension.eq_ignore_ascii_case("exe") || extension.eq_ignore_ascii_case("com")
+    }) && fs::File::open(path)
+        .ok()
+        .and_then(pe_subsystem)
+        .is_some_and(|(_, subsystem)| subsystem == GUI_SUBSYSTEM)
+}
+
+/// Derive a GUI launcher without modifying the packaged console launcher.
+pub(super) fn gui_launcher(launcher: &Path, bytes: &[u8]) -> Result<Vec<u8>, StateError> {
+    let (offset, _) = pe_subsystem(Cursor::new(bytes))
+        .ok_or_else(|| invalid(launcher, "shim launcher has no supported PE subsystem"))?;
+    let offset = usize::try_from(offset).map_err(|_| {
+        invalid(
+            launcher,
+            "shim launcher subsystem offset exceeds address space",
+        )
+    })?;
+    let mut gui = bytes.to_vec();
+    gui[offset..offset + 2].copy_from_slice(&GUI_SUBSYSTEM.to_le_bytes());
+    Ok(gui)
+}
+
+/// Stage at most one GUI launcher per generation and reuse its hash for all GUI aliases.
+fn stage_gui_launcher(
+    stage: &Path,
+    launcher: &Path,
+    bytes: &[u8],
+    hash: &mut Option<String>,
+) -> Result<String, StateError> {
+    if let Some(hash) = hash {
+        return Ok(hash.clone());
+    }
+    let gui = gui_launcher(launcher, bytes)?;
+    let digest = owned::digest(&gui);
+    let staged = stage.join(GUI_LAUNCHER_FILE);
+    if !matches(&staged, &digest, LAUNCHER_LIMIT)? {
+        owned::write_new(&staged, &gui)?;
+    }
+    *hash = Some(digest.clone());
+    Ok(digest)
 }
 
 /// Child command discovery uses only environment and engines supplied by the caller.
@@ -132,6 +222,7 @@ pub(super) fn prepare_late(
         .map(|shim| shim.name.to_ascii_lowercase())
         .collect::<HashSet<_>>();
     let mut prepared = Vec::with_capacity(requests.len());
+    let mut gui_hash = None;
     for request in requests {
         let name = request.name.to_ascii_lowercase();
         if !crate::package::valid_component(&name) || !aliases.insert(name.clone()) {
@@ -171,6 +262,9 @@ pub(super) fn prepare_late(
         let relative = target
             .strip_prefix(&simplified_payload)
             .map_err(|_| invalid(&target, "bin target is outside the candidate payload"))?;
+        let gui_launcher_sha256 = is_gui_target(&target)
+            .then(|| stage_gui_launcher(&stage, launcher, &launcher_bytes, &mut gui_hash))
+            .transpose()?;
         let config_bytes =
             dokan_shim::encode_config(&target, request.arguments.as_deref(), None)
                 .ok_or_else(|| invalid(&stage, "shim config contains NUL or exceeds 64 KiB"))?;
@@ -183,6 +277,7 @@ pub(super) fn prepare_late(
             config_sha256: owned::digest(&config_bytes),
             external: false,
             wrappers: BTreeMap::new(),
+            gui_launcher_sha256,
         });
     }
     for shim in &prepared {
@@ -493,7 +588,7 @@ fn command_interpreter(inputs: Inputs<'_>) -> Result<PathBuf, StateError> {
     external(Path::new("cmd.exe"), inputs)
 }
 
-/// Stage a shared launcher, immutable configs and script wrappers before install intent.
+/// Stage shared launchers, immutable configs and script wrappers before install intent.
 pub(super) fn prepare(
     directory: &Path,
     payload: &Path,
@@ -551,8 +646,17 @@ pub(super) fn prepare(
             .join(crate::layout::PERSIST_DIR)
             .join(&record.name);
         let mut records = Vec::new();
+        let mut gui_hash = None;
         for request in requests {
             let (target, external) = resolve(payload, &request.target, inputs)?;
+            let gui_target = if external {
+                is_gui_target(&target)
+            } else {
+                is_gui_target(&payload.join(&target))
+            };
+            let gui_launcher_sha256 = gui_target
+                .then(|| stage_gui_launcher(&stage, launcher, &bytes, &mut gui_hash))
+                .transpose()?;
             let absolute = if external {
                 target.clone()
             } else {
@@ -657,6 +761,7 @@ pub(super) fn prepare(
                 config_sha256: owned::digest(&config_bytes),
                 external,
                 wrappers,
+                gui_launcher_sha256,
             });
         }
         Ok((records, Some(hash)))
@@ -971,7 +1076,7 @@ pub(super) fn published_matches(
     record: &InstalledShim,
     launcher_hash: Option<&str>,
 ) -> Result<bool, StateError> {
-    let Some(launcher_hash) = launcher_hash else {
+    let Some((_, launcher_hash)) = record.launcher(launcher_hash) else {
         return Ok(false);
     };
     let expected = [
@@ -1006,7 +1111,7 @@ pub(super) fn partial_published_matches(
     record: &InstalledShim,
     launcher_hash: Option<&str>,
 ) -> Result<bool, StateError> {
-    let Some(launcher_hash) = launcher_hash else {
+    let Some((_, launcher_hash)) = record.launcher(launcher_hash) else {
         return Ok(false);
     };
     let expected = [
@@ -1324,8 +1429,9 @@ pub(super) fn verify_owned(
         let config = root.join(format!("{}.shim", record.name));
         let executable = root.join(format!("{}.exe", record.name));
         let config_exists = matches(&config, &record.config_sha256, SHIM_CONFIG_LIMIT)?;
-        let hash =
-            launcher_hash.ok_or_else(|| invalid(root, "shim launcher fingerprint is missing"))?;
+        let (_, hash) = record
+            .launcher(launcher_hash)
+            .ok_or_else(|| invalid(root, "shim launcher fingerprint is missing"))?;
         let exe_exists = matches(&executable, hash, LAUNCHER_LIMIT)?;
         for (extension, hash) in &record.wrappers {
             if !matches(
@@ -1362,6 +1468,11 @@ pub(super) fn validate(records: &[InstalledShim]) -> bool {
                     .config_sha256
                     .bytes()
                     .all(|byte| byte.is_ascii_hexdigit())
+                && record.gui_launcher_sha256.as_ref().is_none_or(|hash| {
+                    record.wrappers.is_empty()
+                        && hash.len() == 64
+                        && hash.bytes().all(|byte| byte.is_ascii_hexdigit())
+                })
                 && (if record.external {
                     record.target.is_absolute()
                 } else {
@@ -1402,7 +1513,8 @@ pub(super) fn publish(
 ) -> Result<(), StateError> {
     directory(root)?;
     for record in records {
-        let launcher_hash = launcher_hash
+        let (_, launcher_hash) = record
+            .launcher(launcher_hash)
             .ok_or_else(|| invalid(generation, "shim launcher fingerprint is missing"))?;
         for (extension, expected, limit) in [
             ("exe", Some(launcher_hash), LAUNCHER_LIMIT),
@@ -1450,10 +1562,11 @@ pub(super) fn publish(
             fs::hard_link(&staged, &config)
                 .map_err(|source| error("publish shim config", &config, source))?;
         }
-        let hash = launcher_hash
+        let (launcher_file, hash) = record
+            .launcher(launcher_hash)
             .ok_or_else(|| invalid(generation, "shim launcher fingerprint is missing"))?;
         if !matches(&executable, hash, LAUNCHER_LIMIT)? {
-            let staged = generation.join(SHIMS_DIR).join(LAUNCHER_FILE);
+            let staged = generation.join(SHIMS_DIR).join(launcher_file);
             if !matches(&staged, hash, LAUNCHER_LIMIT)? {
                 return Err(invalid(&staged, "prepared shim launcher is missing"));
             }
@@ -1508,8 +1621,9 @@ pub(super) fn remove(
         let config = root.join(format!("{}.shim", record.name));
         let executable = root.join(format!("{}.exe", record.name));
         let config_exists = matches(&config, &record.config_sha256, SHIM_CONFIG_LIMIT)?;
-        let hash =
-            launcher_hash.ok_or_else(|| invalid(root, "shim launcher fingerprint is missing"))?;
+        let (_, hash) = record
+            .launcher(launcher_hash)
+            .ok_or_else(|| invalid(root, "shim launcher fingerprint is missing"))?;
         let executable_exists = matches(&executable, hash, LAUNCHER_LIMIT)?;
         for (extension, hash) in &record.wrappers {
             let wrapper = root.join(format!("{}.{extension}", record.name));
