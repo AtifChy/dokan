@@ -299,6 +299,157 @@ async fn path_entries_can_point_into_a_new_persistent_directory() {
         .unwrap();
 }
 
+/// Build a ZIP from explicit release files for environment command fixtures.
+#[cfg(windows)]
+fn zip_files(files: &[(&str, &[u8])]) -> Vec<u8> {
+    use std::io::{Cursor, Write};
+    let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for (name, bytes) in files {
+        writer
+            .start_file(*name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        writer.write_all(bytes).unwrap();
+    }
+    writer.finish().unwrap().into_inner()
+}
+
+/// Environment PATH directories publish owned command shims and drop them on update or removal.
+#[cfg(windows)]
+#[tokio::test]
+async fn environment_path_commands_become_shims_without_scanning_nested_directories() {
+    let first = zip_files(&[
+        ("release/tool.exe", b"inert"),
+        ("release/npm.cmd", b"@echo off"),
+        ("release/npm.ps1", b"Write-Output npm"),
+        ("release/nested/deep.exe", b"inert"),
+    ]);
+    let second = zip_files(&[("release/npm.cmd", b"@echo off")]);
+    let first_server = Server::start(first.clone()).await;
+    let second_server = Server::start(second.clone()).await;
+    let fixture = tempfile::tempdir().unwrap();
+    let registry = RegistryFixture::new(fixture.path());
+    let root = InstallStore::initialize(&fixture.path().join("root")).unwrap();
+    let launcher = fixture.path().join("launcher.exe");
+    fs::write(&launcher, b"MZ inert launcher fixture").unwrap();
+    let mut options = InstallOptions::new(Architecture::X64);
+    options.downloads.proxy = ProxyPolicy::Disabled;
+    options.environment = std::env::vars_os().collect();
+    options.user_environment = Some(registry.target());
+    options.shim_launcher = Some(launcher.clone());
+    let mut runner = PortableInstaller::new(options).unwrap();
+    let recipe = manifest(
+        fixture.path(),
+        "envshim",
+        json!({
+            "version":"1",
+            "url":first_server.url("/app.zip"),
+            "hash":hash(&first),
+            "extract_dir":"release",
+            "env_add_path":"."
+        }),
+    );
+    let installed = runner
+        .install(&root, vec![recipe], &CancellationToken::new())
+        .await
+        .unwrap()
+        .pop()
+        .unwrap()
+        .result
+        .unwrap();
+    let names = installed
+        .record
+        .shims
+        .iter()
+        .map(|shim| shim.name.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(names, ["tool", "npm"]);
+    for file in ["tool.shim", "tool.exe", "npm.shim", "npm.cmd", "npm.ps1"] {
+        assert!(root.shims().join(file).is_file(), "missing shim {file}");
+    }
+    assert!(!root.shims().join("deep.shim").exists());
+
+    manifest(
+        fixture.path(),
+        "envshim",
+        json!({
+            "version":"2",
+            "url":second_server.url("/app.zip"),
+            "hash":hash(&second),
+            "extract_dir":"release",
+            "env_add_path":"."
+        }),
+    );
+    let report = runner
+        .update_requests(
+            &root,
+            dokan_core::LocalRepository::new(),
+            vec![dokan_core::UpdateRequest::All],
+            dokan_core::UpdateOptions::default(),
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(report.updated_count(), 1, "{report:?}");
+    let updated = root.find("envshim").unwrap().unwrap();
+    let names = updated
+        .record
+        .shims
+        .iter()
+        .map(|shim| shim.name.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(names, ["npm"]);
+    for file in ["tool.shim", "tool.exe"] {
+        assert!(!root.shims().join(file).exists(), "stale shim {file}");
+    }
+    assert!(root.shims().join("npm.cmd").is_file());
+
+    runner
+        .uninstall(&root, "envshim", false, &CancellationToken::new())
+        .await
+        .unwrap();
+    for file in ["npm.shim", "npm.cmd", "npm.ps1"] {
+        assert!(!root.shims().join(file).exists(), "retained shim {file}");
+    }
+
+    let no_launcher = tempfile::tempdir().unwrap();
+    let no_launcher_registry = RegistryFixture::new(no_launcher.path());
+    let no_launcher_root = InstallStore::initialize(&no_launcher.path().join("root")).unwrap();
+    let mut options = InstallOptions::new(Architecture::X64);
+    options.downloads.proxy = ProxyPolicy::Disabled;
+    options.environment = std::env::vars_os().collect();
+    options.user_environment = Some(no_launcher_registry.target());
+    let mut runner = PortableInstaller::new(options).unwrap();
+    let recipe = manifest(
+        no_launcher.path(),
+        "envshim",
+        json!({
+            "version":"1",
+            "url":first_server.url("/app.zip"),
+            "hash":hash(&first),
+            "extract_dir":"release",
+            "env_add_path":"."
+        }),
+    );
+    let installed = runner
+        .install(&no_launcher_root, vec![recipe], &CancellationToken::new())
+        .await
+        .unwrap()
+        .pop()
+        .unwrap()
+        .result
+        .unwrap();
+    assert!(installed.record.shims.is_empty());
+    assert!(!no_launcher_root.shims().join("tool.shim").exists());
+    let path: String = no_launcher_registry.open().get_value("PATH").unwrap();
+    assert!(
+        path.contains(
+            &dunce::simplified(&installed.prefix)
+                .to_string_lossy()
+                .into_owned()
+        )
+    );
+}
+
 /// Install common native integrations before post-install and expand notes in the same retained scope.
 #[cfg(windows)]
 #[tokio::test]

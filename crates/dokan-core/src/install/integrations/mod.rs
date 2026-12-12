@@ -178,8 +178,21 @@ pub(super) fn relative(value: &str) -> Result<PathBuf, StateError> {
         .collect())
 }
 
+/// Return the effective `env_add_path` entries for an architecture.
+pub(super) fn environment_entries(
+    manifest: &LoadedManifest,
+    architecture: Architecture,
+) -> Option<&crate::manifest::StringList> {
+    let source = manifest.manifest();
+    source
+        .architecture
+        .get(&architecture)
+        .and_then(|fields| fields.env_add_path.as_ref())
+        .or(source.installation.env_add_path.as_ref())
+}
+
 /// Validate existing PATH ancestors while allowing targets the package creates later.
-fn path_directory(payload: &Path, relative: &Path) -> Result<(), StateError> {
+pub(super) fn path_directory(payload: &Path, relative: &Path) -> Result<(), StateError> {
     let mut path = payload.to_owned();
     for component in relative.components() {
         path.push(component);
@@ -441,10 +454,7 @@ pub(super) fn preflight(
             ));
         }
     }
-    if let Some(paths) = branch
-        .and_then(|v| v.env_add_path.as_ref())
-        .or(root.env_add_path.as_ref())
-    {
+    if let Some(paths) = environment_entries(manifest, architecture) {
         if !paths.as_slice().is_empty()
             && env_set
                 .is_some_and(|values| values.keys().any(|name| name.eq_ignore_ascii_case("PATH")))
@@ -500,10 +510,7 @@ pub(super) fn prepare(
     let (root, branch) = fields(manifest, record.architecture);
     record.module = None;
     let mut paths = BTreeMap::new();
-    if let Some(entries) = branch
-        .and_then(|v| v.env_add_path.as_ref())
-        .or(root.env_add_path.as_ref())
-    {
+    if let Some(entries) = environment_entries(manifest, record.architecture) {
         let mut values = Vec::new();
         for entry in entries.as_slice() {
             let path = environment_path(entry, current, &base.join(super::state::PAYLOAD_DIR))?;

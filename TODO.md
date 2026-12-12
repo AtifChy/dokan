@@ -339,6 +339,7 @@ work. it is not implied by the parsing checkboxes above.
 - [x] Implement persistent file/directory mappings, saved-data precedence, backups and uninstall/purge.
 - [x] Expand user env_set in PowerShell scope and apply/remove registry values with conditional ownership undo.
 - [x] Apply/remove user recipe PATH entries with individual ownership, preserving preexisting paths, other packages and later edits.
+- [x] Publish owned shims for top-level commands in relative env_add_path directories when a shim launcher is supplied.
 - [x] Provide an opt-in PowerShell `Refresh-DokanEnvironment` helper for importing persisted environment changes into the calling shell while retaining session-only variables and process-only PATH entries.
 - [x] Add the selected root's shims directory to user PATH after successful interactive installs, preserving existing values and broadcasting the Windows environment-change notification. Keep the root entry after package uninstall so other commands remain available; noninteractive installs leave the registry unchanged.
 - [ ] Add global environment integration.

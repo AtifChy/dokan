@@ -18,7 +18,8 @@ pub struct InstallOptions {
     pub downloads: DownloadOptions,
     pub staging: StagingLimits,
     pub max_packages: usize,
-    /// Absolute path to the standalone launcher, required only for native bin entries.
+    /// Absolute path to the standalone launcher, required for native bin entries.
+    /// Also publishes top-level commands found in relative env_add_path directories.
     pub shim_launcher: Option<PathBuf>,
     pub powershell: Option<PathBuf>,
     pub user_environment: Option<super::UserEnvironment>,

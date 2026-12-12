@@ -19,6 +19,20 @@ prefix. Traversal, absolute paths, reserved Windows names and path-list separato
 are rejected. Supply `user_environment` for persistent user PATH changes.
 No PowerShell process is needed for an otherwise native-only PATH recipe.
 
+When `InstallOptions::shim_launcher` is supplied, top-level `.com`, `.exe`, `.bat`,
+`.cmd` and `.ps1` files in those relative directories also become owned command
+shims. Explicit `bin` entries take precedence, followed by directories in recipe
+order and then by extension priority `.com`, `.exe`, `.bat`, `.cmd`, `.ps1`.
+Script commands remain PATH-only when their interpreter is unavailable.
+Discovery scans at most 4,096 entries across the relative directories and uses
+the per-package limit of 128 command shims. Directories are not scanned
+recursively. Absolute entries and files created later, such as globally
+installed npm commands, remain PATH-only.
+
+For Node.js, the distribution ships `node.exe`, `npm.cmd`, and `npx.cmd` at
+the package root. Its persisted `bin` and `cache` directories start empty on a
+fresh install. npm uses them for the global installation prefix and cache.
+
 Select absolute destination directories explicitly:
 
 ```rust

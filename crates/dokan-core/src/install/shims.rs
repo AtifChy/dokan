@@ -19,6 +19,13 @@ pub(super) const LAUNCHER_LIMIT: u64 = 8 * 1024 * 1024;
 pub use dokan_shim::{LAUNCHER_FILE as SHIM_LAUNCHER_FILE, SHIM_CONFIG_LIMIT};
 
 const MAX_BIN_ENTRIES: usize = 128;
+#[cfg(windows)]
+const MAX_ENV_ENTRIES: usize = 4096;
+
+/// Search order for command extensions, matching Windows command resolution.
+#[cfg(windows)]
+const COMMAND_EXTENSIONS: [(&str, u8); 5] =
+    [("com", 0), ("exe", 1), ("bat", 2), ("cmd", 3), ("ps1", 4)];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -259,6 +266,130 @@ pub(super) fn requested(
     Ok(result)
 }
 
+/// Discover top-level commands in package-owned `env_add_path` directories.
+#[cfg(windows)]
+fn environment_requests(
+    payload: &Path,
+    manifest: &LoadedManifest,
+    architecture: Architecture,
+    has_engine: bool,
+    has_command_interpreter: bool,
+) -> Result<Vec<RequestedShim>, StateError> {
+    let Some(entries) = super::integrations::environment_entries(manifest, architecture) else {
+        return Ok(Vec::new());
+    };
+    let mut requests = Vec::new();
+    let mut names = HashSet::new();
+    let mut scanned_entries = 0;
+    for env_entry in entries.as_slice() {
+        if Path::new(env_entry).is_absolute() {
+            continue;
+        }
+        let relative = super::integrations::relative(env_entry)?;
+        super::integrations::path_directory(payload, &relative)?;
+        let directory = payload.join(&relative);
+        let Some(metadata) = owned::metadata(&directory)? else {
+            continue;
+        };
+        if !metadata.is_dir() {
+            continue;
+        }
+        let mut best = BTreeMap::new();
+        for entry in fs::read_dir(&directory)
+            .map_err(|source| error("scan environment path", &directory, source))?
+        {
+            if scanned_entries >= MAX_ENV_ENTRIES {
+                return Err(invalid(&directory, "environment path has too many entries"));
+            }
+            scanned_entries += 1;
+            let entry =
+                entry.map_err(|source| error("scan environment path", &directory, source))?;
+            let file_type = entry
+                .file_type()
+                .map_err(|source| error("scan environment path", &directory, source))?;
+            if !file_type.is_file() {
+                continue;
+            }
+            let path = entry.path();
+            let Some(extension) = path.extension().and_then(|value| value.to_str()) else {
+                continue;
+            };
+            let Some((_, rank)) = COMMAND_EXTENSIONS
+                .iter()
+                .find(|(known, _)| extension.eq_ignore_ascii_case(known))
+            else {
+                continue;
+            };
+            if (*rank == 4 && !has_engine)
+                || ((*rank == 2 || *rank == 3) && !has_command_interpreter)
+            {
+                continue;
+            }
+            let Some(name) = path.file_stem().and_then(|value| value.to_str()) else {
+                tracing::debug!(path = %path.display(), "Skipping environment command with invalid name");
+                continue;
+            };
+            if !crate::package::valid_component(name) {
+                tracing::debug!(path = %path.display(), "Skipping environment command with unsupported name");
+                continue;
+            }
+            let file = entry.file_name();
+            best.entry(name.to_ascii_lowercase())
+                .and_modify(|current: &mut (u8, PathBuf)| {
+                    if *rank < current.0 {
+                        *current = (*rank, relative.join(&file));
+                    }
+                })
+                .or_insert_with(|| (*rank, relative.join(&file)));
+        }
+        let mut candidates = best.into_iter().collect::<Vec<_>>();
+        candidates
+            .sort_by(|left, right| left.1.0.cmp(&right.1.0).then_with(|| left.0.cmp(&right.0)));
+        for (name, (_, target)) in candidates {
+            if names.insert(name.clone()) {
+                if requests.len() >= MAX_BIN_ENTRIES {
+                    return Err(invalid(&directory, "too many commands in environment path"));
+                }
+                requests.push(RequestedShim {
+                    name,
+                    target,
+                    arguments: None,
+                });
+            }
+        }
+    }
+    Ok(requests)
+}
+
+/// Append discovered PATH commands without replacing explicit bin entries.
+#[cfg(windows)]
+fn include_environment_requests(
+    requests: &mut Vec<RequestedShim>,
+    payload: &Path,
+    manifest: &LoadedManifest,
+    architecture: Architecture,
+    inputs: Inputs<'_>,
+) -> Result<(), StateError> {
+    let mut names = requests
+        .iter()
+        .map(|request| request.name.clone())
+        .collect::<HashSet<_>>();
+    let has_engine = inputs.engine.is_some_and(Path::is_absolute);
+    let has_command_interpreter = command_interpreter(inputs).is_ok();
+    for request in environment_requests(
+        payload,
+        manifest,
+        architecture,
+        has_engine,
+        has_command_interpreter,
+    )? {
+        if names.insert(request.name.clone()) {
+            requests.push(request);
+        }
+    }
+    Ok(())
+}
+
 /// Verify every target component without following links out of the staged payload.
 fn target_file(payload: &Path, relative: &Path) -> Result<PathBuf, StateError> {
     let mut path = payload.to_owned();
@@ -373,13 +504,31 @@ pub(super) fn prepare(
     inputs: Inputs<'_>,
 ) -> Result<(Vec<InstalledShim>, Option<String>), StateError> {
     let requests = requested(manifest, record.architecture)?;
-    if requests.is_empty() {
-        return Ok((Vec::new(), None));
-    }
     #[cfg(not(windows))]
-    return Err(invalid(directory, "command shims require Windows"));
+    {
+        if requests.is_empty() {
+            return Ok((Vec::new(), None));
+        }
+        return Err(invalid(directory, "command shims require Windows"));
+    }
     #[cfg(windows)]
     {
+        let mut requests = requests;
+        if inputs.launcher.is_some() {
+            include_environment_requests(
+                &mut requests,
+                payload,
+                manifest,
+                record.architecture,
+                inputs,
+            )?;
+        }
+        if requests.is_empty() {
+            return Ok((Vec::new(), None));
+        }
+        if requests.len() > MAX_BIN_ENTRIES {
+            return Err(invalid(directory, "too many commands in bin"));
+        }
         let launcher = inputs
             .launcher
             .ok_or_else(|| invalid(directory, "the native shim launcher was not supplied"))?;
@@ -1470,6 +1619,252 @@ mod tests {
                 "{bin}"
             );
         }
+    }
+
+    /// Build source data for environment command discovery without running hooks.
+    #[cfg(windows)]
+    fn environment_manifest(env: serde_json::Value) -> LoadedManifest {
+        LoadedManifest::from_slice(
+            "tool",
+            &serde_json::to_vec(&json!({
+                "version":"opaque", "env_add_path":env
+            }))
+            .unwrap(),
+        )
+        .unwrap()
+    }
+
+    /// Discover only top-level supported command files with deterministic extension precedence.
+    #[cfg(windows)]
+    #[test]
+    fn environment_directories_provide_supported_top_level_commands() {
+        let payload = tempfile::tempdir().unwrap();
+        for file in [
+            "node.exe",
+            "npm",
+            "npm.cmd",
+            "npm.ps1",
+            "nodevars.bat",
+            "install_tools.bat",
+            "README.md",
+            "foo.exe",
+            "foo.com",
+            "bad name.exe",
+        ] {
+            fs::write(payload.path().join(file), b"inert").unwrap();
+        }
+        fs::create_dir(payload.path().join("nested")).unwrap();
+        fs::write(payload.path().join("nested/node.exe"), b"inert").unwrap();
+        fs::create_dir(payload.path().join("folder.exe")).unwrap();
+
+        let requests = environment_requests(
+            payload.path(),
+            &environment_manifest(json!(".")),
+            Architecture::X64,
+            true,
+            true,
+        )
+        .unwrap();
+        let commands = requests
+            .iter()
+            .map(|request| (request.name.as_str(), request.target.to_string_lossy()))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            commands,
+            [
+                ("foo", "foo.com".into()),
+                ("node", "node.exe".into()),
+                ("install_tools", "install_tools.bat".into()),
+                ("nodevars", "nodevars.bat".into()),
+                ("npm", "npm.cmd".into()),
+            ]
+        );
+        assert!(requests.iter().all(|request| request.arguments.is_none()));
+    }
+
+    /// Explicit bin aliases win and later environment directories keep the first command.
+    #[cfg(windows)]
+    #[test]
+    fn environment_commands_respect_bin_and_directory_precedence() {
+        let payload = tempfile::tempdir().unwrap();
+        fs::create_dir(payload.path().join("first")).unwrap();
+        fs::create_dir(payload.path().join("second")).unwrap();
+        for file in [
+            "bin/tool.exe",
+            "first/shared.cmd",
+            "second/shared.exe",
+            "second/other.exe",
+        ] {
+            let path = payload.path().join(file);
+            if let Some(parent) = path.parent()
+                && !parent.exists()
+            {
+                fs::create_dir(parent).unwrap();
+            }
+            fs::write(path, b"inert").unwrap();
+        }
+
+        let manifest = LoadedManifest::from_slice(
+            "tool",
+            &serde_json::to_vec(&json!({
+                "version":"opaque",
+                "bin":[["bin/tool.exe", "tool"]],
+                "env_add_path":["first", "second"]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let mut requests = requested(&manifest, Architecture::X64).unwrap();
+        let environment = vec![(
+            std::ffi::OsString::from("COMSPEC"),
+            std::env::var_os("COMSPEC").unwrap(),
+        )];
+        include_environment_requests(
+            &mut requests,
+            payload.path(),
+            &manifest,
+            Architecture::X64,
+            Inputs {
+                environment: &environment,
+                ..Inputs::default()
+            },
+        )
+        .unwrap();
+        let commands = requests
+            .iter()
+            .map(|request| (request.name.as_str(), request.target.to_string_lossy()))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            commands,
+            [
+                ("tool", "bin/tool.exe".into()),
+                ("shared", "first\\shared.cmd".into()),
+                ("other", "second\\other.exe".into()),
+            ]
+        );
+    }
+
+    /// Architecture-specific environment entries replace the root list for discovery.
+    #[cfg(windows)]
+    #[test]
+    fn environment_discovery_uses_architecture_entries() {
+        let payload = tempfile::tempdir().unwrap();
+        fs::create_dir(payload.path().join("root")).unwrap();
+        fs::create_dir(payload.path().join("x64")).unwrap();
+        fs::write(payload.path().join("root/root.exe"), b"inert").unwrap();
+        fs::write(payload.path().join("x64/tool.exe"), b"inert").unwrap();
+        let manifest = LoadedManifest::from_slice(
+            "tool",
+            &serde_json::to_vec(&json!({
+                "version":"opaque",
+                "env_add_path":"root",
+                "architecture":{"64bit":{"env_add_path":"x64"}, "32bit":{"env_add_path":"root"}}
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let names = |architecture| {
+            environment_requests(payload.path(), &manifest, architecture, true, true)
+                .unwrap()
+                .into_iter()
+                .map(|request| request.name)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(names(Architecture::X64), ["tool"]);
+        assert_eq!(names(Architecture::X86), ["root"]);
+    }
+
+    /// Missing directories stay PATH-only and absolute entries never adopt external files.
+    #[cfg(windows)]
+    #[test]
+    fn environment_discovery_skips_missing_and_absolute_directories() {
+        let payload = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        fs::write(outside.path().join("external.exe"), b"inert").unwrap();
+        let absolute = outside.path().to_string_lossy().into_owned();
+        for env in [json!("missing"), json!([".", absolute])] {
+            let requests = environment_requests(
+                payload.path(),
+                &environment_manifest(env),
+                Architecture::X64,
+                true,
+                true,
+            )
+            .unwrap();
+            assert!(requests.is_empty());
+        }
+    }
+
+    /// Implicit script commands are omitted when their interpreter was not supplied.
+    #[cfg(windows)]
+    #[test]
+    fn environment_commands_without_interpreters_do_not_require_shim_capabilities() {
+        let payload = tempfile::tempdir().unwrap();
+        fs::create_dir(payload.path().join("first")).unwrap();
+        fs::create_dir(payload.path().join("second")).unwrap();
+        for file in ["first/tool.cmd", "first/script.ps1", "second/tool.exe"] {
+            fs::write(payload.path().join(file), b"inert").unwrap();
+        }
+        let manifest = environment_manifest(json!(["first", "second"]));
+        let mut requests = Vec::new();
+        include_environment_requests(
+            &mut requests,
+            payload.path(),
+            &manifest,
+            Architecture::X64,
+            Inputs::default(),
+        )
+        .unwrap();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].name, "tool");
+        assert_eq!(requests[0].target, PathBuf::from("second/tool.exe"));
+    }
+
+    /// Bound total directory entries across all PATH directories, not just each directory.
+    #[cfg(windows)]
+    #[test]
+    fn environment_discovery_bounds_entries_across_directories() {
+        let payload = tempfile::tempdir().unwrap();
+        for directory in ["first", "second"] {
+            let path = payload.path().join(directory);
+            fs::create_dir(&path).unwrap();
+            for index in 0..2100 {
+                fs::write(path.join(format!("data-{index}.txt")), b"data").unwrap();
+            }
+        }
+        assert!(
+            environment_requests(
+                payload.path(),
+                &environment_manifest(json!(["first", "second"])),
+                Architecture::X64,
+                true,
+                true
+            )
+            .is_err()
+        );
+    }
+
+    /// Reject redirected environment directories instead of following them.
+    #[cfg(windows)]
+    #[test]
+    fn environment_discovery_rejects_reparse_directories() {
+        let payload = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        fs::write(outside.path().join("external.exe"), b"inert").unwrap();
+        junction::create(outside.path(), payload.path().join("linked")).unwrap();
+        assert!(
+            environment_requests(
+                payload.path(),
+                &environment_manifest(json!("linked")),
+                Architecture::X64,
+                true,
+                true
+            )
+            .is_err()
+        );
+        junction::delete(payload.path().join("linked")).unwrap();
+        fs::remove_dir(payload.path().join("linked")).unwrap();
     }
 
     /// Require actual owned files for every target instead of following redirected paths.
