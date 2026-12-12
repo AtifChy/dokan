@@ -485,6 +485,50 @@ function Get-RelativePath($from, $to) {
     return ($to.Substring($from.Length).TrimStart('\', '/') -replace '/', '\')
 }
 
+# Resolve commands without consulting Scoop's installation or changing host state.
+function Get-CommandPath {
+    [CmdletBinding()]
+    [OutputType([String])]
+    param(
+        [Parameter(Mandatory = $true, ValueFromPipeline = $true)]
+        [String] $Command
+    )
+    process {
+        try { $DokanCommand = Get-Command -Name $Command -ErrorAction Stop | Select-Object -First 1 }
+        catch { return $null }
+
+        $DokanSeenAliases = @{}
+        while ($DokanCommand.CommandType -eq 'Alias') {
+            $DokanAliasKey = "$($DokanCommand.Name)|$($DokanCommand.CommandType)|$($DokanCommand.Definition)"
+            if ($DokanSeenAliases.ContainsKey($DokanAliasKey)) { return $null }
+            $DokanSeenAliases[$DokanAliasKey] = $true
+            $DokanCommand = $DokanCommand.ResolvedCommand
+            if ($null -eq $DokanCommand) { return $null }
+        }
+        if ($DokanCommand.CommandType -ne 'Application') {
+            return $null
+        }
+
+        return $DokanCommand.Source
+    }
+}
+
+# Split a semicolon-delimited value by ordered PowerShell wildcard patterns.
+function Split-PathLikeEnvVar {
+    param(
+        [string[]]$Pattern,
+        [string]$Path
+    )
+    $DokanPatterns = ($Pattern -join ';').Split(';', [System.StringSplitOptions]::RemoveEmptyEntries)
+    $DokanPaths = $Path.Split(';', [System.StringSplitOptions]::RemoveEmptyEntries)
+    $DokanMatched = @()
+    foreach ($DokanPattern in $DokanPatterns) {
+        $DokanMatched += @($DokanPaths | Where-Object { $_ -like $DokanPattern })
+        $DokanPaths = @($DokanPaths | Where-Object { $_ -notlike $DokanPattern })
+    }
+    return ($DokanMatched -join ';'), ($DokanPaths -join ';')
+}
+
 # Preserve Scoop host output and redirection. Pipe events supply Rust metadata.
 function abort($msg, [int] $exit_code = 1) {
     Write-DokanMessage 'error' "$msg"

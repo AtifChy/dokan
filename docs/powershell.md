@@ -87,6 +87,14 @@ read-only `is_admin` and `friendly_path` helpers are also available. The
 `Get-AbsolutePath` resolves paths that may not exist, and `fullpath` remains as
 its compatibility alias. `Get-RelativePath` and `is_in_dir` provide bounded
 path comparisons without requiring target paths to exist.
+`Split-PathLikeEnvVar` partitions a semicolon-delimited value by ordered
+PowerShell wildcard patterns, and `Get-CommandPath` resolves the first matching
+application and aliases against the explicit session command search path. Both
+are read-only. For launchers in Dokan's explicit user/global shim directories,
+`Get-CommandPath` returns the native launcher executable path; it does not decode
+the native `.shim` configuration or unwrap the command to its package executable.
+It does not load Scoop configuration, probe a Scoop installation, or follow
+Scoop's Sysnative shim fallback.
 `installed` consults only the validated installed-version snapshot supplied to
 the hook session. An omitted scope or `$false` checks Dokan's portable
 installations; `$true`/`-Global` returns false because global installs are not

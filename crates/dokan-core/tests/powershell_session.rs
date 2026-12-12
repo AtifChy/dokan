@@ -823,6 +823,92 @@ async fn relative_path_helpers_enforce_directory_boundaries() {
 }
 
 #[tokio::test]
+async fn command_and_path_matching_helpers_are_read_only() {
+    for engine in engines() {
+        let root = TempDir::new().unwrap();
+        let shim_dir = root.path().join("user").join("shims");
+        fs::create_dir_all(&shim_dir).unwrap();
+        let launcher = shim_dir.join("owned.exe");
+        fs::write(&launcher, b"test launcher").unwrap();
+        fs::write(shim_dir.join("owned.shim"), b"not Scoop path= syntax").unwrap();
+        let source = json!({
+            "version": "1",
+            "pre_install": [
+                "$DokanBeforePath = $env:PATH",
+                "$DokanParts = @(Split-PathLikeEnvVar -Pattern @('*\\tools', 'C:\\Apps\\*') -Path 'C:\\Apps\\one;C:\\Else;C:\\tools;;')",
+                "$DokanEmptyCount = @(Split-PathLikeEnvVar -Pattern @('*') -Path '').Count",
+                "$DokanNullCount = @(Split-PathLikeEnvVar -Pattern @('*') -Path $null).Count",
+                "$manifest | Add-Member -NotePropertyName matched_paths -NotePropertyValue $DokanParts[0] -Force",
+                "$manifest | Add-Member -NotePropertyName remaining_paths -NotePropertyValue $DokanParts[1] -Force",
+                "$manifest | Add-Member -NotePropertyName empty_split_count -NotePropertyValue $DokanEmptyCount -Force",
+                "$manifest | Add-Member -NotePropertyName null_split_count -NotePropertyValue $DokanNullCount -Force",
+                "$manifest | Add-Member -NotePropertyName path_unchanged -NotePropertyValue ($env:PATH -ceq $DokanBeforePath) -Force",
+                "$DokanKnownCommandPath = Get-CommandPath 'powershell.exe'",
+                "$manifest | Add-Member -NotePropertyName known_command -NotePropertyValue ([bool]$DokanKnownCommandPath) -Force",
+                "$manifest | Add-Member -NotePropertyName known_command_path -NotePropertyValue $DokanKnownCommandPath -Force",
+                "$manifest | Add-Member -NotePropertyName managed_command_path -NotePropertyValue (Get-CommandPath 'owned') -Force",
+                "Set-Alias -Name dokan-pwsh-alias -Value powershell.exe",
+                "$manifest | Add-Member -NotePropertyName alias_path -NotePropertyValue (Get-CommandPath 'dokan-pwsh-alias') -Force",
+                "Set-Alias -Name dokan-cycle-a -Value dokan-cycle-b",
+                "Set-Alias -Name dokan-cycle-b -Value dokan-cycle-a",
+                "$manifest | Add-Member -NotePropertyName alias_cycle_stops -NotePropertyValue ($null -eq (Get-CommandPath 'dokan-cycle-a')) -Force",
+                "$manifest | Add-Member -NotePropertyName wildcard_command -NotePropertyValue ([bool](Get-CommandPath 'powershell*')) -Force"
+            ]
+        });
+        let manifest =
+            LoadedManifest::from_slice("fixture", &serde_json::to_vec(&source).unwrap()).unwrap();
+        let mut settings = options(&engine, root.path());
+        let path = env::var_os("PATH").unwrap_or_default();
+        let mut paths = vec![shim_dir.clone()];
+        paths.extend(env::split_paths(&path));
+        let session_path = env::join_paths(paths).unwrap();
+        if let Some((_, value)) = settings
+            .environment
+            .iter_mut()
+            .find(|(name, _)| name.eq_ignore_ascii_case("PATH"))
+        {
+            *value = session_path;
+        } else {
+            settings.environment.push(("PATH".into(), session_path));
+        }
+        let mut session = PowerShellSession::start(
+            settings,
+            context(root.path(), Architecture::X64, false),
+            &manifest,
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        let result = session
+            .run(HookPhase::PreInstall, phase(root.path()))
+            .await
+            .unwrap();
+        assert_eq!(
+            result.manifest.document()["matched_paths"],
+            "C:\\tools;C:\\Apps\\one"
+        );
+        assert_eq!(result.manifest.document()["remaining_paths"], "C:\\Else");
+        assert_eq!(result.manifest.document()["empty_split_count"], 2);
+        assert_eq!(result.manifest.document()["null_split_count"], 2);
+        for key in ["path_unchanged", "known_command"] {
+            assert!(result.manifest.document()[key].as_bool().unwrap(), "{key}");
+        }
+        for key in ["alias_cycle_stops", "wildcard_command"] {
+            assert!(result.manifest.document()[key].as_bool().unwrap(), "{key}");
+        }
+        assert_eq!(
+            result.manifest.document()["managed_command_path"],
+            launcher.to_string_lossy().as_ref()
+        );
+        assert_eq!(
+            result.manifest.document()["alias_path"],
+            result.manifest.document()["known_command_path"]
+        );
+        session.shutdown().await.unwrap();
+    }
+}
+
+#[tokio::test]
 async fn scoop_add_and_remove_path_helpers_update_the_effective_integration() {
     for engine in engines() {
         let root = TempDir::new().unwrap();
