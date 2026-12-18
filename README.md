@@ -57,9 +57,12 @@ handles common Scoop recipe features such as PowerShell hooks, command shims,
 and persistent data. You can inspect a local manifest with
 `dokan info .\app.json` without running its scripts or downloading its files.
 
-New shims for native Windows GUI programs launch without opening a console
-window. Use `dokan update APP --force` to regenerate an installed package's
-shims. For an existing custom shim, remove it and add it again.
+Native shims forward standard input, output and error and return the program's
+exit code. They avoid passing extra pipe handles to background processes.
+Windows GUI programs launch without opening a console window.
+
+After upgrading Dokan, use `dokan update APP --force` to regenerate an installed
+package's shims. For an existing custom shim, remove it and add it again.
 
 Some Scoop recipes still require features Dokan doesn't support. Global installs,
 installing historical package versions, and Dokan self-update are unavailable.

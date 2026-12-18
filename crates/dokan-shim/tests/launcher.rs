@@ -7,8 +7,12 @@ use std::{
     os::windows::{
         ffi::OsStrExt,
         io::{AsRawHandle, FromRawHandle, OwnedHandle},
+        process::CommandExt,
     },
     process::{Command, Stdio},
+    sync::mpsc,
+    thread,
+    time::Duration,
 };
 
 use dokan_shim::encode_config;
@@ -29,6 +33,8 @@ const REPORT_ENV: &str = "DOKAN_SHIM_TEST_REPORT";
 const CHECK_STDIN: &str = "expect-eof-on-stdin";
 const CHECK_CONSOLE_WINDOW: &str = "check-no-console-window";
 const CHECK_HIDDEN_STARTUP: &str = "check-hidden-startup";
+const SPAWN_DETACHED: &str = "spawn-detached";
+const WAIT_FOR_INPUT: &str = "wait-for-input";
 
 /// Run the same tests against a packaged launcher when one is supplied.
 fn launcher() -> OsString {
@@ -39,6 +45,43 @@ fn launcher() -> OsString {
 /// Act as the installed executable only in explicitly launched fixture children.
 #[test]
 fn target_fixture() {
+    if env::args_os()
+        .last()
+        .is_some_and(|arg| arg == WAIT_FOR_INPUT)
+    {
+        let mut byte = [0];
+        io::stdin().read_exact(&mut byte).unwrap();
+        return;
+    }
+    if env::args_os()
+        .last()
+        .is_some_and(|arg| arg == SPAWN_DETACHED)
+    {
+        // Model a runtime that excludes its standard output streams from inheritance.
+        for stream in [io::stdout().as_raw_handle(), io::stderr().as_raw_handle()] {
+            // SAFETY: Both streams are live and only their inheritance flags change.
+            unsafe {
+                SetHandleInformation(HANDLE(stream), HANDLE_FLAG_INHERIT.0, Default::default())
+                    .unwrap();
+            }
+        }
+        let descendant = Command::new(env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "target_fixture",
+                "--nocapture",
+                "--",
+                WAIT_FOR_INPUT,
+            ])
+            .creation_flags(DETACHED_PROCESS.0)
+            .stdin(Stdio::inherit())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        drop(descendant);
+        std::process::exit(37);
+    }
     if env::args_os()
         .last()
         .is_some_and(|arg| arg == CHECK_CONSOLE_WINDOW)
@@ -78,6 +121,45 @@ fn target_fixture() {
     println!("fixture stdout");
     eprintln!("fixture stderr");
     std::process::exit(37);
+}
+
+/// A detached descendant with redirected output must not keep the caller's pipes open.
+#[test]
+fn detached_descendant_does_not_delay_output_eof() {
+    let root = tempfile::tempdir().unwrap();
+    let alias = root.path().join("alias.exe");
+    fs::copy(launcher(), &alias).unwrap();
+    fs::write(
+        alias.with_extension("shim"),
+        encode_config(
+            &env::current_exe().unwrap(),
+            Some(&format!(
+                "--exact target_fixture --nocapture -- {SPAWN_DETACHED}"
+            )),
+            None,
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let mut child = Command::new(alias)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // Keep the descendant blocked on stdin until both readers have observed EOF.
+    let mut release = child.stdin.take().unwrap();
+    let (send, recv) = mpsc::channel();
+    let reader = thread::spawn(move || {
+        let _ = send.send(child.wait_with_output());
+    });
+    let eof = recv.recv_timeout(Duration::from_secs(5));
+    release.write_all(&[1]).unwrap();
+    let output = eof
+        .expect("detached descendant held an output pipe open")
+        .unwrap();
+    reader.join().unwrap();
+    assert_eq!(output.status.code(), Some(37), "{output:?}");
 }
 
 /// Keep detached targets windowless and forward explicit hidden startup requests.

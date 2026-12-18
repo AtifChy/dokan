@@ -22,9 +22,11 @@ use windows_sys::Win32::{
         Environment::GetCommandLineW,
         LibraryLoader::GetModuleFileNameW,
         Threading::{
-            CREATE_NO_WINDOW, CreateProcessW, GetCurrentProcess, GetExitCodeProcess,
-            GetStartupInfoW, INFINITE, PROCESS_INFORMATION, STARTF_USESHOWWINDOW,
-            STARTF_USESTDHANDLES, STARTUPINFOW, WaitForSingleObject,
+            CREATE_NO_WINDOW, CreateProcessW, DeleteProcThreadAttributeList,
+            EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess, GetExitCodeProcess, GetStartupInfoW,
+            INFINITE, InitializeProcThreadAttributeList, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+            PROCESS_INFORMATION, STARTF_USESHOWWINDOW, STARTF_USESTDHANDLES, STARTUPINFOEXW,
+            STARTUPINFOW, UpdateProcThreadAttribute, WaitForSingleObject,
         },
     },
 };
@@ -329,7 +331,16 @@ fn start(target: &[u16], command: &mut [u16]) -> Option<u32> {
     let input = child_stream(STD_INPUT_HANDLE, GENERIC_READ)?;
     let output = child_stream(STD_OUTPUT_HANDLE, GENERIC_WRITE)?;
     let error = child_stream(STD_ERROR_HANDLE, GENERIC_WRITE)?;
-    let has_streams = !input.0.is_null() || !output.0.is_null() || !error.0.is_null();
+    // Inheriting the originals as well would leave extra pipe writers in descendants.
+    let mut streams = [null_mut(); 3];
+    let mut stream_count = 0;
+    for handle in [input.0, output.0, error.0] {
+        if !handle.is_null() {
+            streams[stream_count] = handle;
+            stream_count += 1;
+        }
+    }
+    let has_streams = stream_count != 0;
     let mut parent_startup = STARTUPINFOW {
         cb: size_of::<STARTUPINFOW>() as u32,
         ..Default::default()
@@ -351,28 +362,69 @@ fn start(target: &[u16], command: &mut [u16]) -> Option<u32> {
     let mut child = PROCESS_INFORMATION::default();
     // A launcher without a console must not cause Windows to open one for the target.
     // SAFETY: GetConsoleCP queries the calling process and takes no arguments.
-    let creation_flags = if unsafe { GetConsoleCP() } == 0 {
+    let mut creation_flags = if unsafe { GetConsoleCP() } == 0 {
         CREATE_NO_WINDOW
     } else {
         0
     };
-    // SAFETY: The two strings are NUL-terminated. Startup handles live through the call,
-    // and the handler accesses no shared state and remains valid for the process lifetime.
+    // Bound the opaque list to aligned stack storage. Fail closed if Windows needs more.
+    let mut attribute_storage = [0usize; 64];
+    let mut attribute_size = size_of_val(&attribute_storage);
+    let mut extended_startup = STARTUPINFOEXW {
+        StartupInfo: startup,
+        lpAttributeList: null_mut(),
+    };
+    if has_streams {
+        creation_flags |= EXTENDED_STARTUPINFO_PRESENT;
+        extended_startup.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
+        extended_startup.lpAttributeList = attribute_storage.as_mut_ptr().cast();
+        // SAFETY: The aligned storage has the supplied size and remains alive through
+        // deletion. The handle list is readable and contains only owned child handles.
+        unsafe {
+            if InitializeProcThreadAttributeList(
+                extended_startup.lpAttributeList,
+                1,
+                0,
+                &mut attribute_size,
+            ) == 0
+            {
+                return None;
+            }
+            if UpdateProcThreadAttribute(
+                extended_startup.lpAttributeList,
+                0,
+                PROC_THREAD_ATTRIBUTE_HANDLE_LIST as usize,
+                streams.as_ptr().cast(),
+                stream_count * size_of::<HANDLE>(),
+                null_mut(),
+                null_mut(),
+            ) == 0
+            {
+                DeleteProcThreadAttributeList(extended_startup.lpAttributeList);
+                return None;
+            }
+        }
+    }
+    // SAFETY: The two strings are NUL-terminated. Startup handles and attribute data
+    // live through the call, and the handler remains valid for the process lifetime.
     unsafe {
-        if SetConsoleCtrlHandler(Some(console_control), 1) == 0
-            || CreateProcessW(
+        let created = SetConsoleCtrlHandler(Some(console_control), 1) != 0
+            && CreateProcessW(
                 target.as_ptr(),
                 command.as_mut_ptr(),
                 null(),
                 null(),
-                1,
+                i32::from(has_streams),
                 creation_flags,
                 null(),
                 null(),
-                &startup,
+                core::ptr::from_ref(&extended_startup).cast(),
                 &mut child,
-            ) == 0
-        {
+            ) != 0;
+        if has_streams {
+            DeleteProcThreadAttributeList(extended_startup.lpAttributeList);
+        }
+        if !created {
             return None;
         }
         let process = Handle(child.hProcess);
