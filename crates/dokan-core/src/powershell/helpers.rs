@@ -625,23 +625,25 @@ mod bucket_directory_tests {
             },
             cancel: CancellationToken::new(),
         };
+        let modern_expected = dunce::simplified(&modern.canonicalize().unwrap()).to_owned();
+        let legacy_expected = dunce::simplified(&legacy.canonicalize().unwrap()).to_owned();
         let resolved = handler(request(Some("mAIN"), false)).await.unwrap();
         assert!(matches!(
             resolved,
             PowerShellHelperResult::Value(serde_json::Value::String(path))
-                if std::path::Path::new(&path) == modern.join("bucket")
+                if std::path::Path::new(&path) == modern_expected.join("bucket")
         ));
         let modern_root = handler(request(Some("main"), true)).await.unwrap();
         assert!(matches!(
             modern_root,
             PowerShellHelperResult::Value(serde_json::Value::String(path))
-                if std::path::Path::new(&path) == modern
+                if std::path::Path::new(&path) == modern_expected
         ));
         let legacy_path = handler(request(Some("legacy"), false)).await.unwrap();
         assert!(matches!(
             legacy_path,
             PowerShellHelperResult::Value(serde_json::Value::String(path))
-                if std::path::Path::new(&path) == legacy
+                if std::path::Path::new(&path) == legacy_expected
         ));
         for name in [Some("missing"), Some("gone")] {
             assert!(matches!(
@@ -652,7 +654,7 @@ mod bucket_directory_tests {
         assert!(matches!(
             handler(request(None, false)).await.unwrap(),
             PowerShellHelperResult::Value(serde_json::Value::String(path))
-                if std::path::Path::new(&path) == modern.join("bucket")
+                if std::path::Path::new(&path) == modern_expected.join("bucket")
         ));
     }
 }
