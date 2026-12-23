@@ -25,9 +25,9 @@ pub use buckets::{
     BucketUpdateResult, KNOWN_BUCKETS, MAX_BUCKETS,
 };
 pub use cache::{
-    ArtifactCache, CacheBypassReason, CacheEntry, CacheError, CacheKey, CacheLookup, CacheMode,
-    CacheOptions, CachePublication, CacheRecovery, CacheReference, CachedArtifact,
-    UnverifiedCacheEntry,
+    AppCacheRemoval, ArtifactCache, CacheBypassReason, CacheEntry, CacheError, CacheKey,
+    CacheLookup, CacheMode, CacheOptions, CachePublication, CacheRecovery, CacheReference,
+    CacheRemoval, CachedArtifact, UnverifiedCacheEntry,
 };
 pub use catalog::{
     CachedSearch, CatalogCacheStats, CatalogLimits, SearchCacheError, SearchCacheEvent,

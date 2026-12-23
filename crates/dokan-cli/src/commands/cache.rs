@@ -42,9 +42,11 @@ pub(crate) fn cache(path: Option<PathBuf>, args: CacheArgs) -> Result<(), CliErr
             )?;
             writeln!(
                 io::stdout().lock(),
-                "Removed {removed} cached package reference{} and {unverified} unverified download{}",
-                if removed == 1 { "" } else { "s" },
-                if unverified == 1 { "" } else { "s" },
+                "Removed {} cached package reference{} and {} unverified download{}",
+                removed.references,
+                if removed.references == 1 { "" } else { "s" },
+                unverified.references,
+                if unverified.references == 1 { "" } else { "s" },
             )?;
             Ok(())
         }

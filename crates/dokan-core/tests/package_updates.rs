@@ -547,6 +547,9 @@ async fn cleanup_removes_inactive_generations_and_preserves_current_generation()
     assert_eq!(result.packages.len(), 1);
     assert_eq!(result.packages[0].active_version, "3.0");
     assert_eq!(result.packages[0].removed_versions, ["2.0"]);
+    assert!(result.packages[0].removed_bytes > 0);
+    let clean = f.root.cleanup(Some(&["app".to_owned()])).unwrap();
+    assert_eq!(clean.packages[0].removed_bytes, 0);
     assert_eq!(fs::read(&saved).unwrap(), b"keep saved data");
     assert!(active.payload.is_dir());
     assert_eq!(

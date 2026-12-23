@@ -153,15 +153,17 @@ async fn unverified_downloads_are_retained_separately_and_removed_by_app() {
         .join("artifacts/unverified")
         .join(&entries[0].key);
     assert_eq!(fs::read(stored).unwrap(), b"abc");
-    assert_eq!(
-        ArtifactCache::remove_unverified_for_apps(root.path(), Some(&["other".to_owned()]))
-            .unwrap(),
-        0
-    );
-    assert_eq!(
-        ArtifactCache::remove_unverified_for_apps(root.path(), Some(&["test".to_owned()])).unwrap(),
-        1
-    );
+    let other = ArtifactCache::remove_unverified_for_apps(root.path(), Some(&["other".to_owned()]))
+        .unwrap();
+    assert_eq!(other.references, 0);
+    assert_eq!(other.files, 0);
+    assert_eq!(other.bytes, 0);
+    let removed =
+        ArtifactCache::remove_unverified_for_apps(root.path(), Some(&["test".to_owned()])).unwrap();
+    assert_eq!(removed.references, 1);
+    assert_eq!(removed.files, 1);
+    assert_eq!(removed.bytes, 3);
+    assert_eq!(removed.per_app["test"].bytes, 3);
     assert!(
         ArtifactCache::show_unverified(root.path(), &[])
             .unwrap()

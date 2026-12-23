@@ -101,18 +101,24 @@ fn cache_references_preserve_shared_blobs_and_app_removal_is_scoped() {
     let entries = ArtifactCache::show(root.path(), &["first".to_owned()]).unwrap();
     assert_eq!(entries.len(), 1);
     assert_eq!(entries[0].references[0].app, "first");
-    assert_eq!(
-        ArtifactCache::remove_for_apps(root.path(), Some(&["first".to_owned()]), None).unwrap(),
-        1
-    );
+    let first =
+        ArtifactCache::remove_for_apps(root.path(), Some(&["first".to_owned()]), None).unwrap();
+    assert_eq!(first.references, 1);
+    assert_eq!(first.files, 0);
+    assert_eq!(first.bytes, 0);
+    assert_eq!(first.per_app["first"].references, 1);
+    assert_eq!(first.per_app["first"].files, 0);
     let entries = ArtifactCache::show(root.path(), &[]).unwrap();
     assert_eq!(entries.len(), 1);
     assert_eq!(entries[0].references.len(), 1);
     assert_eq!(entries[0].references[0].app, "second");
-    assert_eq!(
-        ArtifactCache::remove_for_apps(root.path(), Some(&["second".to_owned()]), None).unwrap(),
-        1
-    );
+    let second =
+        ArtifactCache::remove_for_apps(root.path(), Some(&["second".to_owned()]), None).unwrap();
+    assert_eq!(second.references, 1);
+    assert_eq!(second.files, 1);
+    assert!(second.bytes > 0);
+    assert_eq!(second.per_app["second"].files, 1);
+    assert_eq!(second.per_app["second"].bytes, second.bytes);
     assert!(ArtifactCache::show(root.path(), &[]).unwrap().is_empty());
 }
 
@@ -123,7 +129,9 @@ fn clearing_cache_removes_unattributed_digest_blobs() {
     let blob = cache.directory.join(format!("sha256-{}", "a".repeat(64)));
     std::fs::write(&blob, b"legacy").unwrap();
     drop(cache);
-    ArtifactCache::remove_for_apps(root.path(), None, None).unwrap();
+    let removed = ArtifactCache::remove_for_apps(root.path(), None, None).unwrap();
+    assert_eq!(removed.files, 1);
+    assert_eq!(removed.bytes, 6);
     assert!(!blob.exists());
 }
 

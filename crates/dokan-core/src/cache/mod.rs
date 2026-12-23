@@ -51,6 +51,23 @@ pub struct CacheReference {
     pub filename: String,
 }
 
+/// Summary of cache references, files and bytes removed in one operation.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct CacheRemoval {
+    pub references: usize,
+    pub files: usize,
+    pub bytes: u64,
+    pub per_app: BTreeMap<String, AppCacheRemoval>,
+}
+
+/// Per-app cache removal counts for named cache clearing output.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct AppCacheRemoval {
+    pub references: usize,
+    pub files: usize,
+    pub bytes: u64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CacheEntry {
     pub key: String,
@@ -684,14 +701,14 @@ impl ArtifactCache {
     pub fn remove_unverified_for_apps(
         root: &Path,
         apps: Option<&[String]>,
-    ) -> Result<usize, CacheError> {
+    ) -> Result<CacheRemoval, CacheError> {
         if root_missing(root)? {
-            return Ok(0);
+            return Ok(CacheRemoval::default());
         }
         let directory = layout(root)?;
         let _guard = lease(&directory, true)?;
         let Some(files) = unverified_directory(&directory, false)? else {
-            return Ok(0);
+            return Ok(CacheRemoval::default());
         };
         let _index_guard = index_lock(&directory)?;
         let mut index = read_unverified_index(&directory)?;
@@ -706,20 +723,36 @@ impl ArtifactCache {
             .filter(|(_, record)| apps.is_none() || selected.contains(&record.reference.app))
             .map(|(key, _)| key.clone())
             .collect();
+        let mut removal = CacheRemoval::default();
         for key in &keys {
+            let Some(record) = index.entries.remove(key) else {
+                continue;
+            };
+            let app = record.reference.app;
+            removal.references += 1;
+            removal.per_app.entry(app.clone()).or_default().references += 1;
             let path = files.join(key);
             if let Some(file) = entry_file(&path)? {
+                let size = file
+                    .metadata()
+                    .map(|meta| meta.len())
+                    .unwrap_or(record.bytes);
                 drop(file);
                 match fs::remove_file(&path) {
-                    Ok(()) => (),
+                    Ok(()) => {
+                        removal.files += 1;
+                        removal.bytes = removal.bytes.saturating_add(size);
+                        let entry = removal.per_app.entry(app).or_default();
+                        entry.files += 1;
+                        entry.bytes = entry.bytes.saturating_add(size);
+                    }
                     Err(error) if error.kind() == io::ErrorKind::NotFound => (),
                     Err(source) => return Err(io_error("remove unverified entry", &path, source)),
                 }
             }
-            index.entries.remove(key);
         }
         write_unverified_index(&directory, &index)?;
-        Ok(keys.len())
+        Ok(removal)
     }
 
     /// Explicit eviction, including a corrupt entry. Never follows links or
@@ -835,9 +868,9 @@ impl ArtifactCache {
         root: &Path,
         apps: Option<&[String]>,
         keep_versions: Option<&BTreeMap<String, String>>,
-    ) -> Result<usize, CacheError> {
+    ) -> Result<CacheRemoval, CacheError> {
         if root_missing(root)? {
-            return Ok(0);
+            return Ok(CacheRemoval::default());
         }
         let directory = layout(root)?;
         let _guard = lease(&directory, true)?;
@@ -847,13 +880,13 @@ impl ArtifactCache {
             .iter()
             .map(|app| app.to_ascii_lowercase())
             .collect();
-        let mut removed = 0;
+        let mut removal = CacheRemoval::default();
         let keys: Vec<_> = index.entries.keys().cloned().collect();
         for key in keys {
             let Some(references) = index.entries.get_mut(&key) else {
                 continue;
             };
-            let before = references.len();
+            let mut removed_apps = Vec::new();
             references.retain(|reference| {
                 let app_selected = apps.is_none() || selected.contains(&reference.app);
                 let keep_active = keep_versions.is_some_and(|versions| {
@@ -861,16 +894,32 @@ impl ArtifactCache {
                         .get(&reference.app)
                         .is_some_and(|version| version == &reference.version)
                 });
-                !app_selected || keep_active
+                let keep = !app_selected || keep_active;
+                if !keep {
+                    removed_apps.push(reference.app.clone());
+                }
+                keep
             });
-            removed += before - references.len();
+            for app in &removed_apps {
+                removal.references += 1;
+                removal.per_app.entry(app.clone()).or_default().references += 1;
+            }
             if references.is_empty() {
                 index.entries.remove(&key);
                 let path = directory.join(&key);
                 if let Some(file) = entry_file(&path)? {
+                    let size = file.metadata().map(|meta| meta.len()).unwrap_or(0);
                     drop(file);
                     match fs::remove_file(&path) {
-                        Ok(()) => (),
+                        Ok(()) => {
+                            removal.files += 1;
+                            removal.bytes = removal.bytes.saturating_add(size);
+                            if let Some(owner) = removed_apps.iter().min() {
+                                let entry = removal.per_app.entry(owner.clone()).or_default();
+                                entry.files += 1;
+                                entry.bytes = entry.bytes.saturating_add(size);
+                            }
+                        }
                         Err(error) if error.kind() == io::ErrorKind::NotFound => (),
                         Err(source) => return Err(io_error("remove entry", &path, source)),
                     }
@@ -891,15 +940,18 @@ impl ArtifactCache {
                 }
                 let path = directory.join(&key);
                 if let Some(file) = entry_file(&path)? {
+                    let size = file.metadata().map(|meta| meta.len()).unwrap_or(0);
                     drop(file);
                     fs::remove_file(&path)
                         .map_err(|source| io_error("remove entry", &path, source))?;
+                    removal.files += 1;
+                    removal.bytes = removal.bytes.saturating_add(size);
                 }
             }
             index.entries.clear();
         }
         write_index(&directory, &index)?;
-        Ok(removed)
+        Ok(removal)
     }
 
     /// Recover only reserved partial names, with no active ArtifactCache lease.

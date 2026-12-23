@@ -80,6 +80,7 @@ pub struct CleanupPackageResult {
     pub name: String,
     pub active_version: String,
     pub removed_versions: Vec<String>,
+    pub removed_bytes: u64,
 }
 
 impl UpdateBatchReport {

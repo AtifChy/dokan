@@ -600,7 +600,12 @@ pub(super) fn digest(bytes: &[u8]) -> String {
 /// Bound traversal before sync/removal. Never follow links and never delete root
 /// itself. Only transaction/package paths derived from validated names call this.
 pub(super) fn tree(path: &Path, sync: bool) -> Result<(), StateError> {
-    tree_with_links(path, sync, &[])
+    tree_with_links(path, sync, &[]).map(|_| ())
+}
+
+/// Validate an owned tree without syncing and return its total file bytes.
+pub(super) fn tree_bytes(path: &Path) -> Result<u64, StateError> {
+    tree_with_links(path, false, &[])
 }
 
 /// Traverse owned files while skipping intentional links already verified by the caller.
@@ -608,10 +613,11 @@ pub(super) fn tree_with_links(
     path: &Path,
     sync: bool,
     links: &[PathBuf],
-) -> Result<(), StateError> {
+) -> Result<u64, StateError> {
     directory(path)?;
     let mut pending = vec![PathBuf::new()];
     let mut count = 0;
+    let mut bytes = 0u64;
     while let Some(relative) = pending.pop() {
         count += 1;
         if count > TREE_NODE_LIMIT
@@ -643,6 +649,7 @@ pub(super) fn tree_with_links(
                 );
             }
         } else if meta.is_file() {
+            bytes = bytes.saturating_add(meta.len());
             if sync {
                 File::options()
                     .read(true)
@@ -655,7 +662,7 @@ pub(super) fn tree_with_links(
             return Err(invalid(&target, "special file in owned tree"));
         }
     }
-    Ok(())
+    Ok(bytes)
 }
 pub(super) fn remove_tree(path: &Path) -> Result<(), StateError> {
     tree(path, false)?;

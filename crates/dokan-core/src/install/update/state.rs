@@ -256,7 +256,13 @@ impl InstallStore {
     pub fn cleanup_with_cache(
         &self,
         packages: Option<&[String]>,
-    ) -> Result<(CleanupReport, Result<usize, crate::CacheError>), StateError> {
+    ) -> Result<
+        (
+            CleanupReport,
+            Result<crate::CacheRemoval, crate::CacheError>,
+        ),
+        StateError,
+    > {
         self.cleanup_inner(packages, true)
     }
 
@@ -265,7 +271,13 @@ impl InstallStore {
         &self,
         packages: Option<&[String]>,
         clean_cache: bool,
-    ) -> Result<(CleanupReport, Result<usize, crate::CacheError>), StateError> {
+    ) -> Result<
+        (
+            CleanupReport,
+            Result<crate::CacheRemoval, crate::CacheError>,
+        ),
+        StateError,
+    > {
         let _operation = self.operation_lock()?;
         self.check_layout()?;
         let _guard = self.lock()?;
@@ -301,6 +313,7 @@ impl InstallStore {
             let generations = self.apps().join(&package.record.name).join(GENERATIONS_DIR);
             let mut remove = Vec::new();
             let mut removed_versions = Vec::new();
+            let mut removed_bytes = 0u64;
             for (count, entry) in fs::read_dir(&generations)
                 .map_err(|error| {
                     owned::error("inspect installed generations", &generations, error)
@@ -330,7 +343,7 @@ impl InstallStore {
                 if old.record.generation != generation {
                     return Err(owned::invalid(&entry.path(), "generation record mismatch"));
                 }
-                owned::tree(&entry.path(), false)?;
+                removed_bytes = removed_bytes.saturating_add(owned::tree_bytes(&entry.path())?);
                 remove.push(generation);
                 removed_versions.push(old.record.version);
             }
@@ -352,6 +365,7 @@ impl InstallStore {
                 name: package.record.name,
                 active_version: package.record.version,
                 removed_versions,
+                removed_bytes,
             });
         }
         let cache_result = if clean_cache {
@@ -367,7 +381,7 @@ impl InstallStore {
                 Some(&active_versions),
             )
         } else {
-            Ok(0)
+            Ok(crate::CacheRemoval::default())
         };
         Ok((report, cache_result))
     }

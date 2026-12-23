@@ -24,7 +24,10 @@ pub(crate) fn cleanup(path: Option<PathBuf>, args: CleanupArgs) -> Result<(), Cl
     let (report, cache_result) = if args.cache {
         store.cleanup_with_cache(selected)?
     } else {
-        (store.cleanup(selected)?, Ok(0))
+        (
+            store.cleanup(selected)?,
+            Ok(dokan_core::CacheRemoval::default()),
+        )
     };
 
     let mut output = io::stdout().lock();
@@ -49,8 +52,9 @@ pub(crate) fn cleanup(path: Option<PathBuf>, args: CleanupArgs) -> Result<(), Cl
         let removed = cache_result?;
         writeln!(
             io::stdout().lock(),
-            "Removed {removed} outdated cached package reference{}",
-            if removed == 1 { "" } else { "s" }
+            "Removed {} outdated cached package reference{}",
+            removed.references,
+            if removed.references == 1 { "" } else { "s" }
         )?;
     }
     if selected_all {
