@@ -1383,7 +1383,7 @@ fn preflight_install_failure_has_a_progress_row() {
     assert!(!text[..summary].ends_with("\n\n"), "{text}");
 }
 
-/// Notes and deduplicated suggestions follow the elapsed-time summary.
+/// Notes and deduplicated suggestions precede the summary heading and final outcome line.
 #[test]
 fn install_footer_orders_notes_and_suggestions_after_summary() {
     let (progress, term) = progress();
@@ -1406,12 +1406,15 @@ fn install_footer_orders_notes_and_suggestions_after_summary() {
         failed: 0,
     });
     let text = term.contents();
-    let summary = text.find("Installed 4 packages").unwrap();
     let notes = text.find(":: Notes").unwrap();
     let suggestions = text.find(":: Suggestions").unwrap();
-    assert!(summary < notes && notes < suggestions, "{text}");
-    assert!(!text[..summary].ends_with("\n\n"), "{text}");
-    assert!(text.contains("\n\n:: Notes"), "{text}");
+    let summary_heading = text.find(":: Summary").unwrap();
+    let outcome = text.find("Installed 4 packages").unwrap();
+    assert!(
+        notes < suggestions && suggestions < summary_heading && summary_heading < outcome,
+        "{text}"
+    );
+    assert!(text.contains("\n\n:: Summary"), "{text}");
     assert!(
         text.contains("neovim  text editor (luarocks, lua-lsp)"),
         "{text}"
@@ -1421,6 +1424,129 @@ fn install_footer_orders_notes_and_suggestions_after_summary() {
         "{text}"
     );
     assert_eq!(text.matches("neovim").count(), 2, "{text}");
+}
+
+/// Summary lists sorted failed and warned package names aligned after Notes.
+#[test]
+fn summary_block_lists_sorted_failed_and_warned_names_after_notes() {
+    let (progress, term) = progress_with_size(24, 100);
+    let session = progress.session();
+    let packages = progress.package_observer().unwrap();
+    let mut nu = fixture_installed("nu", "0.117.0");
+    nu.notices.push("Cleanup deferred.".to_owned());
+    nu.notes
+        .push("Restart shell to reload completions.".to_owned());
+    let nu_result: Result<_, dokan_core::InstallError> = Ok(nu);
+    packages(InstallPackageEvent::Installing { name: "nu" });
+    packages(InstallPackageEvent::Report {
+        manifest: Path::new("nu.json"),
+        result: &nu_result,
+    });
+    let fail_result: Result<dokan_core::InstalledPackage, dokan_core::InstallError> =
+        Err(dokan_core::InstallError::Unsupported { reason: "failed" });
+    packages(InstallPackageEvent::Installing { name: "opencode" });
+    packages(InstallPackageEvent::Report {
+        manifest: Path::new("opencode.json"),
+        result: &fail_result,
+    });
+    session.finish_with(Outcome::Update {
+        updated: 38,
+        installed: 0,
+        failed: 1,
+        buckets_failed: 0,
+    });
+    let text = term.contents();
+    let notes = text.find(":: Notes").unwrap();
+    let summary = text.find(":: Summary").unwrap();
+    let failed = text.find("✘ failed    opencode").unwrap();
+    let warned = text.find("⚠ warnings  nu").unwrap();
+    let outcome = text.find("Updated 38 packages (1 failed) in ").unwrap();
+    assert!(
+        notes < summary && summary < failed && failed < warned && warned < outcome,
+        "{text}"
+    );
+    let failed_line = term_line(&text, "✘ failed");
+    let warned_line = term_line(&text, "⚠ warnings");
+    assert_eq!(
+        console::measure_text_width(&failed_line[..failed_line.find("opencode").unwrap()]),
+        14,
+        "{failed_line:?}"
+    );
+    assert_eq!(
+        console::measure_text_width(&warned_line[..warned_line.find("nu").unwrap()]),
+        14,
+        "{warned_line:?}"
+    );
+}
+
+/// A clean run without notes, suggestions, failures or warnings omits the Summary heading.
+#[test]
+fn clean_run_without_notes_omits_summary_heading() {
+    let (progress, term) = progress_with_size(24, 100);
+    let session = progress.session();
+    session.finish_with(Outcome::Install {
+        installed: 2,
+        reused: 0,
+        failed: 0,
+    });
+    let text = term.contents();
+    assert!(text.starts_with("Installed 2 packages in "), "{text:?}");
+    assert!(!text.contains(":: Summary"), "{text:?}");
+}
+
+/// Long summary name lists sort alphabetically and wrap aligned under the first name.
+#[test]
+fn summary_wraps_long_name_lists_aligned_under_first_name() {
+    let (progress, term) = progress_with_size(24, 50);
+    let session = progress.session();
+    let names = [
+        "zeta", "alpha", "epsilon", "delta", "gamma", "beta", "eta", "theta",
+    ];
+    {
+        let mut rows = progress.inner.rows.lock().unwrap();
+        for name in names {
+            rows.record_failed(name);
+        }
+    }
+    session.finish_with(Outcome::Batch {
+        action: BatchAction::Install,
+        succeeded: 0,
+        failed: names.len(),
+    });
+    let text = term.contents();
+    let lines: Vec<&str> = text.lines().collect();
+    let start = lines
+        .iter()
+        .position(|line| line.contains("✘ failed"))
+        .unwrap();
+    let end = lines
+        .iter()
+        .position(|line| line.contains("Failed to install"))
+        .unwrap();
+    assert!(end - start >= 2, "{text}");
+    let joined: Vec<&str> = lines[start..end]
+        .iter()
+        .flat_map(|line| {
+            assert!(
+                console::measure_text_width(line) <= 50,
+                "overflow: {line:?}"
+            );
+            let body = if line.contains("✘ failed") {
+                &line[line.find("alpha").unwrap()..]
+            } else {
+                assert!(line.starts_with(&" ".repeat(14)), "{line:?}");
+                line.trim_start()
+            };
+            body.split(", ").filter(|item| !item.is_empty())
+        })
+        .collect();
+    assert_eq!(
+        joined,
+        vec![
+            "alpha", "beta", "delta", "epsilon", "eta", "gamma", "theta", "zeta"
+        ],
+        "{text}"
+    );
 }
 
 /// Reporting failures do not stop subsequent work or produce a successful summary.

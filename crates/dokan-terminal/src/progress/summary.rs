@@ -34,6 +34,15 @@ pub enum BucketChange {
     Remove,
 }
 
+/// Format session durations with one decimal under one minute and compact units above.
+pub(super) fn elapsed_text(elapsed: Duration) -> String {
+    if elapsed.as_secs() < 60 {
+        format!("{:.1}s", elapsed.as_secs_f64())
+    } else {
+        super::rate::duration_text(elapsed)
+    }
+}
+
 /// Final outcomes borrow names and receive actual counts from completed command work.
 #[derive(Clone, Copy)]
 pub enum Outcome<'a> {
@@ -142,7 +151,7 @@ impl Outcome<'_> {
                 return format!(
                     "{} {}",
                     palette.wrap(Style::new().green(), "Everything is up to date"),
-                    palette.dim(&format!("in {:.1}s", elapsed.as_secs_f64()))
+                    palette.dim(&format!("in {}", elapsed_text(elapsed)))
                 );
             }
             let message = if available == 0 && unknown == 0 {
@@ -186,7 +195,7 @@ impl Outcome<'_> {
             return format!(
                 "{} {}",
                 palette.wrap(style, &message),
-                palette.dim(&format!("in {:.1}s", elapsed.as_secs_f64()))
+                palette.dim(&format!("in {}", elapsed_text(elapsed)))
             );
         }
         if let Self::Update {
@@ -205,7 +214,7 @@ impl Outcome<'_> {
             return format!(
                 "{} {}",
                 palette.wrap(style, &wording),
-                palette.dim(&format!("in {:.1}s", elapsed.as_secs_f64()))
+                palette.dim(&format!("in {}", elapsed_text(elapsed)))
             );
         }
         if let Self::Install {
@@ -226,7 +235,7 @@ impl Outcome<'_> {
                 format!("{line} ({reused} already installed)")
             };
         }
-        let elapsed = format!("{:.1}s", elapsed.as_secs_f64());
+        let elapsed = elapsed_text(elapsed);
         let (wording, failed, partial) = match self {
             Self::CheckUpdates { .. } | Self::Install { .. } | Self::Update { .. } => {
                 unreachable!("installation summaries delegate to batch wording")
@@ -768,5 +777,25 @@ mod tests {
             partial.contains("\x1b[31m (1 failed)\x1b[0m"),
             "{partial:?}"
         );
+    }
+
+    /// Durations under a minute keep tenths while longer runs switch to compact units.
+    #[test]
+    fn elapsed_text_switches_format_at_one_minute() {
+        assert_eq!(elapsed_text(Duration::from_millis(0)), "0.0s");
+        assert_eq!(elapsed_text(Duration::from_millis(2400)), "2.4s");
+        assert_eq!(elapsed_text(Duration::from_millis(59_900)), "59.9s");
+        assert_eq!(elapsed_text(Duration::from_secs(60)), "1m 00s");
+        assert_eq!(elapsed_text(Duration::from_secs(308)), "5m 08s");
+        assert_eq!(elapsed_text(Duration::from_secs(3725)), "1h 02m");
+
+        let rendered = Outcome::Update {
+            updated: 38,
+            installed: 0,
+            failed: 1,
+            buckets_failed: 0,
+        }
+        .line(Palette { colors: false }, Duration::from_secs(308));
+        assert!(rendered.ends_with("in 5m 08s"), "{rendered:?}");
     }
 }

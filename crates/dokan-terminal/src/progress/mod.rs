@@ -157,6 +157,38 @@ fn sanitize(value: &str) -> String {
     value.chars().filter(|c| !c.is_control()).collect()
 }
 
+const SUMMARY_PREFIX: usize = 14;
+
+/// Sort, deduplicate and wrap summary package names to fit beside the row prefix.
+fn summary_name_lines(names: &[String], max_width: usize) -> Vec<String> {
+    let mut sorted: Vec<String> = names.to_vec();
+    sorted.sort();
+    sorted.dedup();
+    let budget = max_width.saturating_sub(SUMMARY_PREFIX).max(1);
+    let mut lines = Vec::new();
+    let mut current = String::new();
+    let mut used = 0usize;
+    for name in sorted {
+        let name_width = console::measure_text_width(&name);
+        if current.is_empty() {
+            current.push_str(&name);
+            used = name_width;
+        } else if used + 2 + name_width <= budget {
+            current.push_str(", ");
+            current.push_str(&name);
+            used += 2 + name_width;
+        } else {
+            lines.push(std::mem::take(&mut current));
+            current.push_str(&name);
+            used = name_width;
+        }
+    }
+    if !current.is_empty() {
+        lines.push(current);
+    }
+    lines
+}
+
 /// Merge package suggestion groups into stable target rows and one install command.
 fn suggestion_footer(suggestions: &[(String, String)]) -> Vec<String> {
     let mut targets = std::collections::BTreeMap::<String, (String, Vec<String>)>::new();
@@ -1103,7 +1135,7 @@ impl Session {
 
     /// Print persistent outcome lines only on interactive stderr.
     pub fn finish_with(self, outcome: Outcome<'_>) {
-        let (notes, suggestions) = {
+        let (notes, suggestions, failed_names, warned_names) = {
             let mut rows = self
                 .progress
                 .inner
@@ -1113,6 +1145,8 @@ impl Session {
             (
                 std::mem::take(&mut rows.footer_notes),
                 std::mem::take(&mut rows.footer_suggestions),
+                std::mem::take(&mut rows.failed_names),
+                std::mem::take(&mut rows.warned_names),
             )
         };
         self.progress.clear();
@@ -1132,10 +1166,9 @@ impl Session {
             } else {
                 outcome
             };
-            let line = outcome.line(palette, self.started.elapsed());
-            self.progress.message(&line);
             let suggestion_lines = suggestion_footer(&suggestions);
-            if !notes.is_empty() || !suggestion_lines.is_empty() {
+            let has_notes_or_suggestions = !notes.is_empty() || !suggestion_lines.is_empty();
+            if has_notes_or_suggestions {
                 self.progress.message("");
             }
             if !notes.is_empty() {
@@ -1152,14 +1185,50 @@ impl Session {
             if !suggestion_lines.is_empty() {
                 self.progress.section_heading("Suggestions");
                 for line in suggestion_lines {
-                    let line = self
-                        .progress
-                        .inner
-                        .palette
-                        .wrap(Style::new().yellow().dim(), &sanitize(&line));
+                    let line = palette.wrap(Style::new().yellow().dim(), &sanitize(&line));
                     self.progress.message(&line);
                 }
             }
+            let show_summary =
+                has_notes_or_suggestions || !failed_names.is_empty() || !warned_names.is_empty();
+            if show_summary {
+                self.progress.message("");
+                self.progress.section_heading("Summary");
+                let max_width = self.progress.width().min(columns::MAX_CONTENT);
+                let indent = " ".repeat(SUMMARY_PREFIX);
+                if !failed_names.is_empty() {
+                    let glyph = palette.wrap(Style::new().red(), "✘");
+                    let label = palette.wrap(Style::new().red(), "failed  ");
+                    for (index, chunk) in summary_name_lines(&failed_names, max_width)
+                        .into_iter()
+                        .enumerate()
+                    {
+                        let line = if index == 0 {
+                            format!("  {glyph} {label}  {chunk}")
+                        } else {
+                            format!("{indent}{chunk}")
+                        };
+                        self.progress.message(&line);
+                    }
+                }
+                if !warned_names.is_empty() {
+                    let glyph = palette.wrap(Style::new().yellow(), "⚠");
+                    let label = palette.wrap(Style::new().yellow(), "warnings");
+                    for (index, chunk) in summary_name_lines(&warned_names, max_width)
+                        .into_iter()
+                        .enumerate()
+                    {
+                        let line = if index == 0 {
+                            format!("  {glyph} {label}  {chunk}")
+                        } else {
+                            format!("{indent}{chunk}")
+                        };
+                        self.progress.message(&line);
+                    }
+                }
+            }
+            let line = outcome.line(palette, self.started.elapsed());
+            self.progress.message(&line);
         }
     }
 }
