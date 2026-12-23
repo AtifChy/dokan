@@ -4,9 +4,80 @@ use dokan_core::DownloadSegments;
 
 use super::{
     BAR_WIDTH, GAUGE_SLOT, LABEL_WIDTH, Palette, SIZE_WIDTH, TIME_WIDTH, bar_text,
-    columns::{Columns, DETAIL_GAP, INDENT, LABEL_GAP, truncate_middle},
-    label_width, time_text,
+    columns::{self, Columns, DETAIL_GAP, INDENT, LABEL_GAP, truncate_middle},
+    label_width, rate, time_text,
 };
+
+pub(super) const ACTION_WIDTH: usize = 12;
+pub(super) const INSTALL_TIME_WIDTH: usize = 6;
+const MAX_VERSION: usize = 24;
+
+/// Shared column widths for install, update and removal rows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct InstallColumns {
+    pub name: usize,
+    pub version: Option<usize>,
+    pub show_action: bool,
+    pub show_time: bool,
+    pub width: usize,
+}
+
+impl InstallColumns {
+    /// Compute aligned name, version, action and elapsed columns for this terminal width.
+    pub fn compute(terminal: usize, name_need: usize, version_need: usize) -> Self {
+        let width = terminal.min(columns::MAX_CONTENT);
+        let min_name = if width >= columns::WIDE { 24 } else { 12 };
+        let name = name_need
+            .max(min_name)
+            .min(columns::MAX_LABEL.max(min_name));
+        let version_target = if version_need == 0 {
+            0
+        } else {
+            version_need
+                .max(if width >= 90 { 20 } else { 14 })
+                .min(MAX_VERSION)
+        };
+        let show_time = width >= 50 && INDENT + name + 2 + INSTALL_TIME_WIDTH <= width;
+        let time_reserve = if show_time { 2 + INSTALL_TIME_WIDTH } else { 0 };
+        let show_action = width >= 50 && INDENT + name + 2 + ACTION_WIDTH + time_reserve <= width;
+        let version = (version_target > 0
+            && width >= 70
+            && show_action
+            && INDENT + name + 2 + version_target + 2 + ACTION_WIDTH + time_reserve <= width)
+            .then_some(version_target);
+        Self {
+            name,
+            version,
+            show_action,
+            show_time,
+            width,
+        }
+    }
+
+    /// Return the visible column where the right-aligned elapsed time ends.
+    pub fn time_end(self) -> Option<usize> {
+        if !self.show_time {
+            return None;
+        }
+        let mut col = INDENT + self.name;
+        if let Some(version) = self.version {
+            col += 2 + version;
+        }
+        if self.show_action {
+            col += 2 + ACTION_WIDTH;
+        }
+        Some(col + 2 + INSTALL_TIME_WIDTH)
+    }
+}
+
+/// Borrowed fields rendered onto one install, update or removal row.
+pub(super) struct InstallRow<'a> {
+    pub name: &'a str,
+    pub version: &'a str,
+    pub status: &'a str,
+    pub status_red: bool,
+    pub elapsed: Option<Duration>,
+}
 
 /// Share a batch's label width while dropping optional columns on small terminals.
 #[derive(Clone, Copy)]
@@ -200,6 +271,96 @@ impl RowLayout {
         } else {
             line.push_str("\n    ");
             line.push_str(detail);
+        }
+        line
+    }
+
+    /// Compute adaptive install columns for this terminal width and batch needs.
+    pub fn install_columns(self, name_need: usize, version_need: usize) -> InstallColumns {
+        InstallColumns::compute(self.terminal, name_need, version_need)
+    }
+
+    /// Render an install, update or removal row with separate name, version and action columns.
+    pub fn install_line(
+        self,
+        palette: Palette,
+        cols: InstallColumns,
+        row: InstallRow<'_>,
+    ) -> String {
+        let name_width = console::measure_text_width(row.name);
+        let mut line = if name_width <= cols.name {
+            let mut text = palette.bold(row.name);
+            text.push_str(&" ".repeat(cols.name - name_width));
+            text
+        } else {
+            let mut text = palette.bold(row.name);
+            text.push_str("\n    ");
+            text.push_str(&" ".repeat(cols.name));
+            text
+        };
+
+        if let Some(version_width) = cols.version {
+            let short = truncate_middle(row.version, version_width);
+            let short_width = console::measure_text_width(&short);
+            line.push_str("  ");
+            line.push_str(&palette.dim(&short));
+            line.push_str(&" ".repeat(version_width.saturating_sub(short_width)));
+        }
+
+        let styled_status = if row.status_red {
+            palette.wrap(console::Style::new().red(), row.status)
+        } else {
+            palette.dim(row.status)
+        };
+        if cols.show_action {
+            line.push_str("  ");
+            line.push_str(&styled_status);
+            if cols.show_time && row.elapsed.is_some() {
+                let status_width = console::measure_text_width(row.status);
+                line.push_str(&" ".repeat(ACTION_WIDTH.saturating_sub(status_width)));
+            }
+        } else if row.status_red && !row.status.is_empty() {
+            let current = line
+                .rsplit('\n')
+                .next()
+                .map_or(0, |tail| INDENT + console::measure_text_width(tail));
+            let status_width = console::measure_text_width(row.status);
+            if current + 2 + status_width <= cols.width {
+                line.push_str("  ");
+                line.push_str(&styled_status);
+            } else {
+                line.push_str("\n    ");
+                line.push_str(&styled_status);
+            }
+        }
+
+        if cols.show_time
+            && let Some(elapsed) = row.elapsed
+        {
+            let text = if elapsed.as_secs() < 60 {
+                format!("{:.1}s", elapsed.as_secs_f64())
+            } else {
+                rate::duration_text(elapsed)
+            };
+            let padded = format!("{text:>INSTALL_TIME_WIDTH$}");
+            let current = line.rsplit('\n').next().map_or(0, |tail| {
+                if line.contains('\n') {
+                    console::measure_text_width(tail)
+                } else {
+                    INDENT + console::measure_text_width(tail)
+                }
+            });
+            let time_width = console::measure_text_width(&padded);
+            if current + 2 + time_width <= cols.width {
+                line.push_str("  ");
+                line.push_str(&palette.dim(&padded));
+            }
+        }
+
+        if row.elapsed.is_none() && row.status.is_empty() {
+            while line.ends_with(' ') {
+                line.pop();
+            }
         }
         line
     }

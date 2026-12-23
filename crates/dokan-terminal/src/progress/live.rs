@@ -2,8 +2,30 @@
 
 use super::{
     Progress, ProgressBar, Rows, Style, batch_failure_line, batch_success_line, failure_line,
-    label_width, output, sanitize, success_line,
+    label_width,
+    layout::{InstallColumns, InstallRow},
+    output, sanitize, success_line,
 };
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum PackageAction {
+    Installed,
+    Updated,
+    Reinstalled,
+    Removed,
+}
+
+impl PackageAction {
+    /// Label used in the action column once a package operation succeeds.
+    pub(super) fn past_tense(self) -> &'static str {
+        match self {
+            Self::Installed => "installed",
+            Self::Updated => "updated",
+            Self::Reinstalled => "reinstalled",
+            Self::Removed => "removed",
+        }
+    }
+}
 
 #[derive(Clone, Hash, PartialEq, Eq)]
 pub(super) enum LiveId {
@@ -23,6 +45,7 @@ pub(super) struct LiveRow {
     pub(super) label: String,
     pub(super) version: String,
     pub(super) completion_detail: Option<String>,
+    pub(super) action: Option<PackageAction>,
     format: LiveFormat,
 }
 
@@ -76,19 +99,33 @@ impl Progress {
                     .max(console::measure_text_width(&label));
                 rows.bucket_max_label
             }
-            LiveFormat::PackageBatch | LiveFormat::Standard => {
+            LiveFormat::PackageBatch => {
+                rows.max_label = rows.max_label.max(label_width(&label, version));
+                rows.name_max = rows.name_max.max(console::measure_text_width(&label));
+                if !version.is_empty() {
+                    rows.version_max = rows
+                        .version_max
+                        .max(console::measure_text_width(&sanitize(version)));
+                }
+                rows.max_label
+            }
+            LiveFormat::Standard => {
                 rows.max_label = rows.max_label.max(label_width(&label, version));
                 rows.max_label
             }
         };
+        let install_cols = self
+            .layout(rows.name_max)
+            .install_columns(rows.name_max, rows.version_max);
         let row = rows.live.entry(id).or_insert_with(|| LiveRow {
             bar: self.new_bar(),
             label,
             version: sanitize(version),
             completion_detail: None,
+            action: None,
             format,
         });
-        self.draw_live(row, max_label, status, None);
+        self.draw_live(row, max_label, install_cols, status, None);
     }
 
     /// Update one active row without inferring a total from its status text.
@@ -111,9 +148,12 @@ impl Progress {
             .rows
             .lock()
             .unwrap_or_else(|error| error.into_inner());
+        let install_cols = self
+            .layout(rows.name_max)
+            .install_columns(rows.name_max, rows.version_max);
         for (id, row) in &rows.live {
             if matches!(id, LiveId::Batch(_)) {
-                self.draw_live(row, rows.bucket_max_label, "cancelling", None);
+                self.draw_live(row, rows.bucket_max_label, install_cols, "cancelling", None);
             }
         }
     }
@@ -144,7 +184,10 @@ impl Progress {
                 LiveFormat::BucketBatch => rows.bucket_max_label,
                 LiveFormat::PackageBatch | LiveFormat::Standard => rows.max_label,
             };
-            self.draw_live(row, max_label, status, counts);
+            let install_cols = self
+                .layout(rows.name_max)
+                .install_columns(rows.name_max, rows.version_max);
+            self.draw_live(row, max_label, install_cols, status, counts);
         }
     }
 
@@ -306,25 +349,46 @@ impl Progress {
     }
 
     /// Draw the latest status for this row using the shared terminal layout.
-    fn draw_live(&self, row: &LiveRow, max_label: usize, status: &str, counts: Option<(u64, u64)>) {
+    fn draw_live(
+        &self,
+        row: &LiveRow,
+        max_label: usize,
+        install_cols: InstallColumns,
+        status: &str,
+        counts: Option<(u64, u64)>,
+    ) {
         let palette = self.inner.palette;
-        let detail = palette.wrap(Style::new().dim(), &sanitize(status));
         let layout = self.layout(max_label);
-        let line = if row.format == LiveFormat::Standard {
-            layout.line(palette, &row.label, "", counts, &detail, None)
-        } else {
-            layout.batch_line(
+        let line = if row.format == LiveFormat::PackageBatch {
+            layout.install_line(
                 palette,
-                &row.label,
-                if row.format == LiveFormat::BucketBatch {
-                    ""
-                } else {
-                    &row.version
+                install_cols,
+                InstallRow {
+                    name: &row.label,
+                    version: &row.version,
+                    status: &sanitize(status),
+                    status_red: false,
+                    elapsed: None,
                 },
-                max_label,
-                counts,
-                &detail,
             )
+        } else {
+            let detail = palette.wrap(Style::new().dim(), &sanitize(status));
+            if row.format == LiveFormat::Standard {
+                layout.line(palette, &row.label, "", counts, &detail, None)
+            } else {
+                layout.batch_line(
+                    palette,
+                    &row.label,
+                    if row.format == LiveFormat::BucketBatch {
+                        ""
+                    } else {
+                        &row.version
+                    },
+                    max_label,
+                    counts,
+                    &detail,
+                )
+            }
         };
         row.bar.set_message(line);
     }

@@ -4,7 +4,8 @@ use dokan_core::DownloadSegments;
 
 use super::{
     columns::{Columns, DETAIL_GAP, INDENT, LABEL_GAP, Stats},
-    layout::BatchGauge,
+    layout::{BatchGauge, INSTALL_TIME_WIDTH, InstallRow},
+    live::PackageAction,
     rate::Rate,
     *,
 };
@@ -931,17 +932,29 @@ impl Progress {
                 version,
             } => {
                 let key = sanitize(name);
+                let previous = sanitize(previous);
+                let version = sanitize(version);
+                let reinstalled = previous == version;
+                let version_text = if reinstalled {
+                    version
+                } else {
+                    format!("{previous} → {version}")
+                };
+                let (action, status) = if reinstalled {
+                    (PackageAction::Reinstalled, "reinstalling")
+                } else {
+                    (PackageAction::Updated, "updating")
+                };
                 self.live_start_locked(
                     &mut rows,
                     super::live::LiveId::Named(key.clone()),
                     &key,
-                    version,
-                    &format!("updating {} -> {}", sanitize(previous), sanitize(version)),
+                    &version_text,
+                    status,
                     live::LiveFormat::PackageBatch,
                 );
                 if let Some(row) = rows.live.get_mut(&super::live::LiveId::Named(key.clone())) {
-                    row.completion_detail =
-                        Some(format!("{} -> {}", sanitize(previous), sanitize(version)));
+                    row.action = Some(action);
                 }
                 rows.active_package = Some(key);
             }
@@ -954,15 +967,27 @@ impl Progress {
                 manifest,
             } => {
                 rows.reported.insert(manifest.to_owned());
-                rows.max_label = rows.max_label.max(label_width(name, version));
-                let line = batch_success_line(
+                let name = sanitize(name);
+                let version = sanitize(version);
+                rows.max_label = rows.max_label.max(label_width(&name, &version));
+                rows.name_max = rows.name_max.max(console::measure_text_width(&name));
+                rows.version_max = rows.version_max.max(console::measure_text_width(&version));
+                let layout = self.layout(rows.name_max);
+                let cols = layout.install_columns(rows.name_max, rows.version_max);
+                let body = layout.install_line(
                     self.inner.palette,
-                    self.layout(rows.max_label),
-                    &sanitize(name),
-                    &sanitize(version),
-                    rows.max_label,
-                    Some("already installed"),
-                    None,
+                    cols,
+                    InstallRow {
+                        name: &name,
+                        version: &version,
+                        status: "already installed",
+                        status_red: false,
+                        elapsed: None,
+                    },
+                );
+                let line = format!(
+                    "  {} {body}",
+                    self.inner.palette.wrap(Style::new().green(), "✔")
                 );
                 self.preserve_finished(&mut rows);
                 drop(rows);
@@ -977,6 +1002,8 @@ impl Progress {
                 let name = sanitize(name);
                 let version = sanitize(version);
                 rows.max_label = rows.max_label.max(label_width(&name, &version));
+                rows.name_max = rows.name_max.max(console::measure_text_width(&name));
+                rows.version_max = rows.version_max.max(console::measure_text_width(&version));
                 rows.labels.push((name.clone(), version.clone()));
                 let row = FetchRow::new(
                     ProgressBar::hidden(),
@@ -1002,6 +1029,9 @@ impl Progress {
                     "installing",
                     live::LiveFormat::PackageBatch,
                 );
+                if let Some(row) = rows.live.get_mut(&super::live::LiveId::Named(key.clone())) {
+                    row.action = Some(PackageAction::Installed);
+                }
                 rows.active_package = Some(key);
             }
             InstallPackageEvent::Hook {
@@ -1076,6 +1106,27 @@ impl Progress {
                     .or_else(|| rows.active_package.clone())
                     .unwrap_or_else(|| manifest.display().to_string());
                 let hook_key = rows.active_package.clone();
+                let warned = matches!(
+                    result,
+                    Ok(package)
+                        if !package.notices.is_empty()
+                            || !package.record.unverified_artifacts.is_empty()
+                );
+                if let Err(error) = result
+                    && !error.is_cancelled()
+                {
+                    let failed = rows
+                        .active_package
+                        .clone()
+                        .unwrap_or_else(|| operand.clone());
+                    rows.record_failed(&failed);
+                } else if warned && let Ok(package) = result {
+                    let name = rows
+                        .active_package
+                        .clone()
+                        .unwrap_or_else(|| package.record.name.clone());
+                    rows.record_warned(&name);
+                }
                 if let Some(key) = rows.active_package.take() {
                     if result.is_err()
                         && let Some(hook) = rows.hooks.get_mut(&key).and_then(|hooks| {
@@ -1088,7 +1139,7 @@ impl Progress {
                         .as_ref()
                         .map(|_| ())
                         .map_err(|error| error.progress_reason().or(Some("failed")));
-                    self.settle_install(&mut rows, &key, outcome);
+                    self.settle_install(&mut rows, &key, outcome, warned);
                 }
                 self.preserve_finished(&mut rows);
                 let hooks = hook_key.and_then(|key| rows.hooks.remove(&key));
@@ -1111,6 +1162,9 @@ impl Progress {
                     "removing",
                     live::LiveFormat::PackageBatch,
                 );
+                if let Some(row) = rows.live.get_mut(&super::live::LiveId::Named(key.clone())) {
+                    row.action = Some(PackageAction::Removed);
+                }
                 rows.active_package = Some(key);
             }
             InstallPackageEvent::RemovalReport { name, result } => {
@@ -1118,11 +1172,16 @@ impl Progress {
                     return;
                 }
                 let key = rows.active_package.take().unwrap_or_else(|| sanitize(name));
+                if let Err(error) = result
+                    && !error.is_cancelled()
+                {
+                    rows.record_failed(&key);
+                }
                 let outcome = result
                     .as_ref()
                     .map(|_| ())
                     .map_err(|error| error.progress_reason().or(Some("failed")));
-                self.settle_install(&mut rows, &key, outcome);
+                self.settle_install(&mut rows, &key, outcome, false);
                 self.preserve_finished(&mut rows);
                 drop(rows);
                 match result {
@@ -1132,51 +1191,57 @@ impl Progress {
                 }
             }
             InstallPackageEvent::Removed { name } => {
-                self.settle_install(&mut rows, &key_of(name), Ok(()))
+                self.settle_install(&mut rows, &key_of(name), Ok(()), false);
             }
             InstallPackageEvent::Installed { name } => {
-                self.settle_install(&mut rows, &key_of(name), Ok(()));
+                self.settle_install(&mut rows, &key_of(name), Ok(()), false);
             }
             InstallPackageEvent::Failed { name, reason } => {
-                self.settle_install(&mut rows, &key_of(name), Err(reason));
+                let key = key_of(name);
+                rows.record_failed(&key);
+                self.settle_install(&mut rows, &key, Err(reason), false);
             }
         }
     }
 
-    /// Print hook results after the package row is committed and before its output.
+    /// Print failed hook rows, verbose hook timings and all hook output lines.
     pub(super) fn hook_report(&self, hooks: Vec<HookRow>) {
-        let max_label = self
-            .inner
-            .rows
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .max_label;
+        let (name_max, version_max) = {
+            let rows = self
+                .inner
+                .rows
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            (rows.name_max, rows.version_max)
+        };
+        let cols = self.layout(name_max).install_columns(name_max, version_max);
+        let verbose = self.verbose();
         for hook in hooks {
-            let mark = if hook.succeeded {
-                self.inner.palette.wrap(Style::new().green(), "✔")
-            } else {
-                self.inner.palette.wrap(Style::new().red(), "✘")
-            };
-            let elapsed = hook
-                .elapsed
-                .map(|duration| {
-                    self.inner
-                        .palette
-                        .dim(&format!("{:.0}ms", duration.as_secs_f64() * 1000.0))
-                })
-                .unwrap_or_default();
-            let hook_label = hook_label(hook.phase);
-            let hook_layout =
-                RowLayout::new(max_label.saturating_sub(2), self.width().saturating_sub(2));
-            let line = hook_layout.batch_line(
-                self.inner.palette,
-                hook_label,
-                "",
-                max_label.saturating_sub(2),
-                None,
-                &elapsed,
-            );
-            self.message(&format!("    {mark} {line}"));
+            if !hook.succeeded || verbose {
+                let mark = if hook.succeeded {
+                    self.inner.palette.wrap(Style::new().green(), "✔")
+                } else {
+                    self.inner.palette.wrap(Style::new().red(), "✘")
+                };
+                let label = hook_label(hook.phase);
+                let mut line = format!("    {mark} {label}");
+                if let Some(duration) = hook.elapsed {
+                    let text = format!("{:.0}ms", duration.as_secs_f64() * 1000.0);
+                    let padded = format!("{text:>INSTALL_TIME_WIDTH$}");
+                    let prefix_width = console::measure_text_width(&line);
+                    let right_width = console::measure_text_width(&padded);
+                    if let Some(end) = cols.time_end()
+                        && prefix_width + 2 + right_width <= end
+                    {
+                        line.push_str(&" ".repeat(end - prefix_width - right_width));
+                        line.push_str(&self.inner.palette.dim(&padded));
+                    } else {
+                        line.push_str("  ");
+                        line.push_str(&self.inner.palette.dim(&text));
+                    }
+                }
+                self.message(&line);
+            }
             for (text, truncated) in hook.output {
                 for line in text.split('\n') {
                     let marker = self.inner.palette.dim("│");
@@ -1200,6 +1265,7 @@ impl Progress {
         rows: &mut Rows,
         key: &str,
         outcome: Result<(), Option<&str>>,
+        warned: bool,
     ) {
         if rows.active_package.as_deref() == Some(key) {
             rows.active_package = None;
@@ -1210,24 +1276,44 @@ impl Progress {
         else {
             return;
         };
+        let layout = self.layout(rows.name_max);
+        let cols = layout.install_columns(rows.name_max, rows.version_max);
+        let palette = self.inner.palette;
         let line = match outcome {
-            Err(reason) => batch_failure_line(
-                self.inner.palette,
-                self.layout(rows.max_label),
-                &row.label,
-                &row.version,
-                rows.max_label,
-                reason,
-            ),
-            Ok(()) => batch_success_line(
-                self.inner.palette,
-                self.layout(rows.max_label),
-                &row.label,
-                &row.version,
-                rows.max_label,
-                row.completion_detail.as_deref(),
-                Some(row.bar.elapsed()),
-            ),
+            Err(reason) => {
+                let body = layout.install_line(
+                    palette,
+                    cols,
+                    InstallRow {
+                        name: &row.label,
+                        version: &row.version,
+                        status: reason.unwrap_or("failed"),
+                        status_red: true,
+                        elapsed: None,
+                    },
+                );
+                format!("  {} {body}", palette.wrap(Style::new().red(), "✘"))
+            }
+            Ok(()) => {
+                let glyph = if warned {
+                    palette.wrap(Style::new().yellow(), "⚠")
+                } else {
+                    palette.wrap(Style::new().green(), "✔")
+                };
+                let status = row.action.map_or("installed", PackageAction::past_tense);
+                let body = layout.install_line(
+                    palette,
+                    cols,
+                    InstallRow {
+                        name: &row.label,
+                        version: &row.version,
+                        status,
+                        status_red: false,
+                        elapsed: Some(row.bar.elapsed()),
+                    },
+                );
+                format!("  {glyph} {body}")
+            }
         };
         row.bar.disable_steady_tick();
         row.bar.set_style(self.inner.committed_style.clone());

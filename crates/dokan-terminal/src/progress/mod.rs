@@ -77,6 +77,14 @@ struct Rows {
     labels: Vec<(String, String)>,
     /// Batch-wide label column so committed rows share aligned columns.
     max_label: usize,
+    /// Shared name-only column width for install, update and removal rows.
+    name_max: usize,
+    /// Shared version column width for install and update rows.
+    version_max: usize,
+    /// Package names that failed during this session, for the final summary.
+    failed_names: Vec<String>,
+    /// Package names that completed with warnings during this session.
+    warned_names: Vec<String>,
     /// Compact label column shared only by bucket refresh rows.
     bucket_max_label: usize,
     /// Waiting rows are formatted once after the complete announcement pass.
@@ -92,6 +100,24 @@ struct Rows {
     reported: HashSet<PathBuf>,
     bucket: HashMap<String, BucketRow>,
     finished: Vec<ProgressBar>,
+}
+
+impl Rows {
+    /// Record a failed package name once for the end-of-run summary.
+    fn record_failed(&mut self, name: &str) {
+        let name = sanitize(name);
+        if !name.is_empty() && !self.failed_names.contains(&name) {
+            self.failed_names.push(name);
+        }
+    }
+
+    /// Record a warned package name once for the end-of-run summary.
+    fn record_warned(&mut self, name: &str) {
+        let name = sanitize(name);
+        if !name.is_empty() && !self.warned_names.contains(&name) {
+            self.warned_names.push(name);
+        }
+    }
 }
 
 struct HookRow {
@@ -554,9 +580,9 @@ impl Progress {
             .lock()
             .unwrap_or_else(|error| error.into_inner());
         for name in names {
-            rows.max_label = rows
-                .max_label
-                .max(console::measure_text_width(&sanitize(name)));
+            let width = console::measure_text_width(&sanitize(name));
+            rows.max_label = rows.max_label.max(width);
+            rows.name_max = rows.name_max.max(width);
         }
     }
 
@@ -580,6 +606,13 @@ impl Progress {
 
     /// Commit a preflight install failure row before placing its diagnostic beneath it.
     pub fn failed_install(&self, name: &str, detail: &str) {
+        if self.inner.enabled {
+            self.inner
+                .rows
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .record_failed(name);
+        }
         self.live_start_named(name, name, "", "installing");
         self.live_finish_named(name, name, Err(Some(detail)));
     }
@@ -1040,6 +1073,10 @@ impl Progress {
         self.preserve_finished(&mut rows);
         rows.labels.clear();
         rows.max_label = 0;
+        rows.name_max = 0;
+        rows.version_max = 0;
+        rows.failed_names.clear();
+        rows.warned_names.clear();
         rows.fetch_ready = false;
         rows.dashboard = packages::Dashboard::default();
         rows.active_package = None;

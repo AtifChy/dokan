@@ -413,7 +413,8 @@ fn update_progress_distinguishes_replacement_unchanged_and_blocked_work() {
         buckets_failed: 0,
     });
     let text = term.contents();
-    assert!(text.contains("1 -> 2"), "{text}");
+    assert!(text.contains("1 → 2"), "{text}");
+    assert!(text.contains("updated"), "{text}");
     assert!(!text.contains("is unchanged"), "{text}");
     assert!(text.contains("blocked"), "{text}");
     assert!(text.contains("Updated 1 package (1 failed)"), "{text}");
@@ -1249,12 +1250,17 @@ fn failed_install_hook_is_reported_under_its_package() {
     assert!(text.contains("    │ hook text"), "{text}");
 }
 
-/// Hook results reuse package detail columns and success marks.
+/// Hook results align their elapsed time with install rows when verbose mode is on.
 #[test]
 fn hook_rows_align_details_with_package_rows() {
     let (progress, term) = progress();
+    progress.set_verbose(true);
     let session = progress.session();
-    progress.inner.rows.lock().unwrap().max_label = LABEL_WIDTH;
+    {
+        let mut rows = progress.inner.rows.lock().unwrap();
+        rows.name_max = LABEL_WIDTH;
+        rows.version_max = 10;
+    }
     progress.hook_report(vec![HookRow {
         phase: dokan_core::HookPhase::PreInstall,
         started: Instant::now(),
@@ -1270,16 +1276,26 @@ fn hook_rows_align_details_with_package_rows() {
         .find(|line| line.contains("pre-install"))
         .unwrap();
     assert!(hook.contains("✔"), "{hook}");
-    let package_detail = batch_success_line(
-        Palette { colors: false },
-        RowLayout::new(LABEL_WIDTH, 80),
-        "luarocks",
-        "3.13.0",
-        LABEL_WIDTH,
-        None,
-        Some(Duration::from_secs_f64(1.8)),
+    let layout = RowLayout::new(LABEL_WIDTH, 80);
+    let cols = layout.install_columns(LABEL_WIDTH, 10);
+    let package_line = format!(
+        "  ✔ {}",
+        layout.install_line(
+            Palette { colors: false },
+            cols,
+            layout::InstallRow {
+                name: "luarocks",
+                version: "3.13.0",
+                status: "installed",
+                status_red: false,
+                elapsed: Some(Duration::from_secs_f64(1.8)),
+            },
+        )
     );
-    assert_eq!(hook.find("46ms"), package_detail.find("1.8s"), "{hook}");
+    let hook_end = console::measure_text_width(&hook[..hook.find("46ms").unwrap() + 4]);
+    let pkg_end =
+        console::measure_text_width(&package_line[..package_line.find("1.8s").unwrap() + 4]);
+    assert_eq!(hook_end, pkg_end, "{hook:?} vs {package_line:?}");
 }
 
 /// A cancelled package report keeps a bare row and leaves the run-wide line to the CLI.
@@ -1564,7 +1580,7 @@ fn package_batch_detail_column_stays_aligned() {
     );
 }
 
-/// Update version transitions remain in the detail column shared with bucket rows.
+/// Update version transitions align their action column with other install rows.
 #[test]
 fn update_transition_keeps_the_shared_detail_column() {
     let (progress, term) = progress();
@@ -1582,30 +1598,28 @@ fn update_transition_keeps_the_shared_detail_column() {
         previous: "1.0.0",
         version: "2.0",
     });
-    let line = rows(&progress).live[&live::LiveId::Named("tiny".to_owned())]
+    let updating_line = rows(&progress).live[&live::LiveId::Named("tiny".to_owned())]
         .bar
         .message();
-    assert!(line.contains("updating 1.0.0 -> 2.0"), "{line:?}");
-    let max_label = rows(&progress).max_label;
-    let bucket = progress.layout(max_label).batch_line(
-        Palette { colors: false },
-        "main",
-        "",
-        max_label,
-        None,
-        "bucket detail",
+    assert!(updating_line.contains("1.0.0 → 2.0"), "{updating_line:?}");
+    assert!(updating_line.contains("updating"), "{updating_line:?}");
+    packages(InstallPackageEvent::Installing { name: "other" });
+    let installing_line = rows(&progress).live[&live::LiveId::Named("other".to_owned())]
+        .bar
+        .message();
+    let update_col =
+        console::measure_text_width(&updating_line[..updating_line.find("updating").unwrap()]);
+    let install_col = console::measure_text_width(
+        &installing_line[..installing_line.find("installing").unwrap()],
     );
-    let expected = bucket.find("bucket detail").unwrap();
-    assert!(
-        line.find("updating").is_some_and(|column| {
-            console::measure_text_width(&line[..column])
-                == console::measure_text_width(&bucket[..expected])
-        }),
-        "{line:?}"
+    assert_eq!(
+        update_col, install_col,
+        "{updating_line:?} vs {installing_line:?}"
     );
     packages(InstallPackageEvent::Installed { name: "tiny" });
     let completed = term.contents();
-    assert!(completed.contains("1.0.0 -> 2.0"), "{completed}");
+    assert!(completed.contains("1.0.0 → 2.0"), "{completed}");
+    assert!(completed.contains("updated"), "{completed}");
     drop(session);
 }
 
@@ -2101,6 +2115,284 @@ fn dashboard_cancellation_commits_pending_rows_without_collapsed_summary() {
     assert!(!text.contains("packages"), "{text}");
 }
 
+/// Install rows separate name, version, action and elapsed columns and distinguish outcomes.
+#[test]
+fn install_rows_distinguish_reinstalled_updated_installed_and_align_columns() {
+    for width in [60u16, 100, 140] {
+        let (progress, term) = progress_with_size(24, width);
+        let session = progress.session();
+        let packages = progress.package_observer().unwrap();
+        packages(InstallPackageEvent::Fetched {
+            name: "bat",
+            version: "0.27.0",
+            cached: 1,
+            downloads: 0,
+        });
+        packages(InstallPackageEvent::Fetched {
+            name: "codex",
+            version: "0.177.3",
+            cached: 1,
+            downloads: 0,
+        });
+        packages(InstallPackageEvent::Fetched {
+            name: "vcredist2022",
+            version: "14.44.35211",
+            cached: 1,
+            downloads: 0,
+        });
+        progress.phase_observer().unwrap()(InstallPhase::Installing);
+        packages(InstallPackageEvent::Updating {
+            name: "bat",
+            previous: "0.27.0",
+            version: "0.27.0",
+        });
+        packages(InstallPackageEvent::Installed { name: "bat" });
+        packages(InstallPackageEvent::Updating {
+            name: "codex",
+            previous: "0.176.0",
+            version: "0.177.3",
+        });
+        packages(InstallPackageEvent::Installed { name: "codex" });
+        packages(InstallPackageEvent::Installing {
+            name: "vcredist2022",
+        });
+        packages(InstallPackageEvent::Installed {
+            name: "vcredist2022",
+        });
+        drop(session);
+        let text = term.contents();
+        let bat = term_line(&text, "reinstalled");
+        let codex = term_line(&text, "updated");
+        let vc = term_line(&text, "  installed");
+        assert!(bat.contains("bat"), "{text}");
+        assert!(codex.contains("codex"), "{text}");
+        assert!(vc.contains("vcredist2022"), "{text}");
+        let max_w = usize::from(width).min(columns::MAX_CONTENT);
+        for line in text.lines() {
+            assert!(
+                console::measure_text_width(line) <= max_w,
+                "width={width} overflow: {line:?}"
+            );
+        }
+        if width == 60 {
+            assert!(!bat.contains("0.27.0"), "{bat:?}");
+            assert!(!codex.contains("0.176.0 → 0.177.3"), "{codex:?}");
+        } else {
+            assert!(bat.contains("0.27.0"), "{bat:?}");
+            assert!(codex.contains("0.176.0 → 0.177.3"), "{codex:?}");
+            assert!(vc.contains("14.44.35211"), "{vc:?}");
+            let ver_cols = [
+                console::measure_text_width(&bat[..bat.find("0.27.0").unwrap()]),
+                console::measure_text_width(&codex[..codex.find("0.176.0").unwrap()]),
+                console::measure_text_width(&vc[..vc.find("14.44.35211").unwrap()]),
+            ];
+            assert_eq!(ver_cols[0], ver_cols[1], "{text}");
+            assert_eq!(ver_cols[1], ver_cols[2], "{text}");
+            let act_cols = [
+                console::measure_text_width(&bat[..bat.find("reinstalled").unwrap()]),
+                console::measure_text_width(&codex[..codex.find("updated").unwrap()]),
+                console::measure_text_width(&vc[..vc.find("installed").unwrap()]),
+            ];
+            assert_eq!(act_cols[0], act_cols[1], "{text}");
+            assert_eq!(act_cols[1], act_cols[2], "{text}");
+        }
+    }
+}
+
+/// Build a minimal installed package record for progress reporting tests.
+fn fixture_installed(name: &str, version: &str) -> dokan_core::InstalledPackage {
+    dokan_core::InstalledPackage {
+        record: dokan_core::InstalledRecord {
+            schema_version: 4,
+            name: name.to_owned(),
+            version: version.to_owned(),
+            architecture: dokan_core::Architecture::X64,
+            source_manifest: PathBuf::from("fixture.json"),
+            bucket: None,
+            dependencies: Vec::new(),
+            held: false,
+            generation: "gen".to_owned(),
+            manifest_sha256: "sha".to_owned(),
+            unverified_artifacts: Vec::new(),
+            shims: Vec::new(),
+            shim_launcher_sha256: None,
+            persistence: Vec::new(),
+            environment_target: None,
+            environment: Vec::new(),
+            integration_targets: dokan_core::IntegrationTargets::default(),
+            shortcuts: Vec::new(),
+            module: None,
+            extensions: std::collections::BTreeMap::new(),
+            updated_at: None,
+        },
+        prefix: PathBuf::from("prefix"),
+        payload: PathBuf::from("payload"),
+        shims_directory: PathBuf::from("shims"),
+        notices: Vec::new(),
+        script_output: None,
+        notes: Vec::new(),
+    }
+}
+
+/// Warned and failed package reports use distinct glyphs and record summary names.
+#[test]
+fn install_report_marks_warnings_with_glyph_and_records_names() {
+    assert_eq!(console::measure_text_width("⚠"), 1);
+    let (progress, term) = progress_with_size(24, 100);
+    let session = progress.session();
+    let packages = progress.package_observer().unwrap();
+    packages(InstallPackageEvent::Fetched {
+        name: "nu",
+        version: "0.117.0",
+        cached: 1,
+        downloads: 0,
+    });
+    packages(InstallPackageEvent::Fetched {
+        name: "nightly-tool",
+        version: "1.0.0",
+        cached: 1,
+        downloads: 0,
+    });
+    packages(InstallPackageEvent::Fetched {
+        name: "opencode",
+        version: "2.5.1",
+        cached: 1,
+        downloads: 0,
+    });
+    progress.phase_observer().unwrap()(InstallPhase::Installing);
+
+    let mut nu = fixture_installed("nu", "0.117.0");
+    nu.notices
+        .push("Cleanup deferred. Close running programs.".to_owned());
+    let nu_result: Result<_, dokan_core::InstallError> = Ok(nu);
+    packages(InstallPackageEvent::Updating {
+        name: "nu",
+        previous: "0.117.0",
+        version: "0.117.0",
+    });
+    packages(InstallPackageEvent::Report {
+        manifest: Path::new("nu.json"),
+        result: &nu_result,
+    });
+
+    let mut unverified = fixture_installed("nightly-tool", "1.0.0");
+    unverified
+        .record
+        .unverified_artifacts
+        .push((0, dokan_core::UnverifiedReason::MissingHash));
+    let unverified_result: Result<_, dokan_core::InstallError> = Ok(unverified);
+    packages(InstallPackageEvent::Installing {
+        name: "nightly-tool",
+    });
+    packages(InstallPackageEvent::Report {
+        manifest: Path::new("nightly-tool.json"),
+        result: &unverified_result,
+    });
+
+    let fail_result: Result<dokan_core::InstalledPackage, dokan_core::InstallError> =
+        Err(dokan_core::InstallError::Unsupported { reason: "failed" });
+    packages(InstallPackageEvent::Installing { name: "opencode" });
+    packages(InstallPackageEvent::Report {
+        manifest: Path::new("opencode.json"),
+        result: &fail_result,
+    });
+
+    {
+        let rows = rows(&progress);
+        assert_eq!(rows.warned_names, vec!["nu", "nightly-tool"]);
+        assert_eq!(rows.failed_names, vec!["opencode"]);
+    }
+    let text = term.contents();
+    assert!(text.contains("  ⚠ nu"), "{text}");
+    assert!(text.contains("  ⚠ nightly-tool"), "{text}");
+    assert!(text.contains("  ✘ opencode"), "{text}");
+    drop(session);
+}
+
+/// Successful hook timings stay hidden by default and appear only in verbose mode.
+#[test]
+fn successful_hook_timings_hide_by_default_and_show_when_verbose() {
+    for verbose in [false, true] {
+        let (progress, term) = progress_with_size(24, 100);
+        progress.set_verbose(verbose);
+        let session = progress.session();
+        let packages = progress.package_observer().unwrap();
+        packages(InstallPackageEvent::Installing { name: "bun" });
+        packages(InstallPackageEvent::Hook {
+            name: "bun",
+            phase: dokan_core::HookPhase::PostInstall,
+            running: true,
+        });
+        packages(InstallPackageEvent::HookOutput {
+            name: "bun",
+            phase: dokan_core::HookPhase::PostInstall,
+            text: "hello from hook",
+            truncated: false,
+        });
+        packages(InstallPackageEvent::Hook {
+            name: "bun",
+            phase: dokan_core::HookPhase::PostInstall,
+            running: false,
+        });
+        let pkg = Ok(fixture_installed("bun", "1.4.5"));
+        packages(InstallPackageEvent::Report {
+            manifest: Path::new("bun.json"),
+            result: &pkg,
+        });
+        let text = term.contents();
+        assert!(
+            text.contains("│ hello from hook"),
+            "verbose={verbose}: {text}"
+        );
+        assert_eq!(
+            text.contains("✔ post-install"),
+            verbose,
+            "verbose={verbose}: {text}"
+        );
+        drop(session);
+    }
+}
+
+/// Long package names stay unbroken on line 1 while version, action and time wrap aligned.
+#[test]
+fn install_rows_wrap_long_names_without_truncation() {
+    let long_name = "extremely-long-package-name-for-overflow-test";
+    let (progress, term) = progress_with_size(24, 100);
+    let session = progress.session();
+    let packages = progress.package_observer().unwrap();
+    packages(InstallPackageEvent::Fetched {
+        name: "bat",
+        version: "0.27.0",
+        cached: 1,
+        downloads: 0,
+    });
+    packages(InstallPackageEvent::Fetched {
+        name: long_name,
+        version: "1.0.0",
+        cached: 1,
+        downloads: 0,
+    });
+    progress.phase_observer().unwrap()(InstallPhase::Installing);
+    packages(InstallPackageEvent::Installing { name: "bat" });
+    packages(InstallPackageEvent::Installed { name: "bat" });
+    packages(InstallPackageEvent::Installing { name: long_name });
+    packages(InstallPackageEvent::Installed { name: long_name });
+    let text = term.contents();
+    let bat = term_line(&text, "bat");
+    let lines: Vec<&str> = text.lines().collect();
+    let long_idx = lines
+        .iter()
+        .position(|line| line.contains(long_name))
+        .unwrap();
+    assert!(lines[long_idx].contains(long_name), "{text}");
+    let cont = lines[long_idx + 1];
+    assert!(cont.starts_with("    "), "{text}");
+    let bat_ver = console::measure_text_width(&bat[..bat.find("0.27.0").unwrap()]);
+    let cont_ver = console::measure_text_width(&cont[..cont.find("1.0.0").unwrap()]);
+    assert_eq!(bat_ver, cont_ver, "{text}");
+    drop(session);
+}
+
 fn rows(progress: &Progress) -> std::sync::MutexGuard<'_, Rows> {
     progress.inner.rows.lock().unwrap()
 }
@@ -2227,11 +2519,9 @@ fn completed_packages_commit_single_lines_with_sizes_and_times() {
         0,
         "{install_line}"
     );
-    assert_eq!(
-        console::measure_text_width(&install_line[..install_line.find("installing").unwrap()]),
-        detail_column,
-        "{install_line}"
-    );
+    assert!(install_line.contains("bat"), "{install_line}");
+    assert!(install_line.contains("0.26.1"), "{install_line}");
+    assert!(install_line.contains("installing"), "{install_line}");
     drop(rows(&progress));
     packages(InstallPackageEvent::Installed { name: "bat" });
     {
@@ -2252,10 +2542,11 @@ fn completed_packages_commit_single_lines_with_sizes_and_times() {
     });
     let text = term.contents();
     assert!(text.contains("Installed 1 package in "), "{text}");
-    assert!(text.contains("4.00 KiB"), "{text}");
     assert!(text.contains("4.00 KiB ·"), "{text}");
+    assert!(text.contains("installed"), "{text}");
     assert!(text.contains("✔"), "{text}");
-    assert!(text.matches("bat 0.26.1").count() == 2, "{text}");
+    assert!(text.contains("bat 0.26.1"), "{text}");
+    assert_eq!(text.matches("0.26.1").count(), 2, "{text}");
 }
 
 /// Find the first terminal line containing the marker text.
@@ -2360,17 +2651,16 @@ fn cached_packages_commit_early_and_install_rows_align() {
     assert!(text.contains("cached 2"), "{text}");
     assert!(text.contains("hash mismatch"), "{text}");
     assert!(text.contains("Installed 1 of 2 packages in "), "{text}");
-    // Cache-only rows commit after the full announcement pass, so their
-    // detail field starts on the same column as every later failure reason.
-    let cached_line = term_line(&text, "cached 2");
+    // Install rows share aligned name, version and action columns across outcomes.
+    let installed_line = term_line(&text, "  installed");
     let failed_line = term_line(&text, "hash mismatch");
-    let cached_field =
-        console::measure_text_width(&cached_line[..cached_line.rfind("cached").unwrap()]);
+    let installed_field =
+        console::measure_text_width(&installed_line[..installed_line.find("installed").unwrap()]);
     let failed_field =
         console::measure_text_width(&failed_line[..failed_line.find("hash").unwrap()]);
     assert_eq!(
-        cached_field, failed_field,
-        "columns align: {cached_line:?} vs {failed_line:?}"
+        installed_field, failed_field,
+        "columns align: {installed_line:?} vs {failed_line:?}"
     );
     let mut previous = 0;
     for marker in [
@@ -2407,8 +2697,11 @@ fn install_failure_without_reason_never_commits_a_success_mark() {
         name: "broken",
         reason: None,
     });
-    assert!(bar.message().contains("✘ broken 1"), "{}", bar.message());
-    assert!(!bar.message().contains('✔'), "{}", bar.message());
+    let message = bar.message();
+    assert!(message.contains("✘ broken"), "{message}");
+    assert!(message.contains('1'), "{message}");
+    assert!(message.contains("failed"), "{message}");
+    assert!(!message.contains('✔'), "{message}");
     drop(session);
 }
 
