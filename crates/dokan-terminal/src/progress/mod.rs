@@ -1,4 +1,5 @@
 mod buckets;
+mod columns;
 mod layout;
 mod live;
 mod output;
@@ -545,11 +546,7 @@ impl Progress {
             .rows
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        rows.bucket_max_label = if (self.inner.width)() >= 100 {
-            LABEL_WIDTH
-        } else {
-            0
-        };
+        rows.bucket_max_label = 0;
         for name in names {
             rows.bucket_max_label = rows
                 .bucket_max_label

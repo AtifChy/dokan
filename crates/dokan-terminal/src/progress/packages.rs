@@ -92,12 +92,10 @@ impl FetchRow {
             self.bytes,
             self.total,
         );
-        if let Some(capacity) = layout
-            .batch_label_capacity()
-            .filter(|capacity| *capacity >= max_label)
-        {
+        let cols = layout.columns(max_label);
+        if cols.bar.is_some() {
             for (filename, segments) in self.segments.values() {
-                let filename = console::truncate_str(filename, capacity, "…");
+                let filename = columns::truncate_middle(filename, cols.label);
                 let bytes = segments
                     .as_slice()
                     .iter()
@@ -400,14 +398,7 @@ impl Progress {
             } => {
                 let name = sanitize(name);
                 let version = sanitize(version);
-                rows.max_label = rows
-                    .max_label
-                    .max(if (self.inner.width)() >= 100 {
-                        LABEL_WIDTH
-                    } else {
-                        0
-                    })
-                    .max(label_width(&name, &version));
+                rows.max_label = rows.max_label.max(label_width(&name, &version));
                 rows.labels.push((name.clone(), version.clone()));
                 let row = FetchRow::new(
                     ProgressBar::hidden(),
@@ -597,7 +588,10 @@ impl Progress {
                 })
                 .unwrap_or_default();
             let hook_label = hook_label(hook.phase);
-            let hook_layout = self.layout(max_label.saturating_sub(2));
+            let hook_layout = RowLayout::new(
+                max_label.saturating_sub(2),
+                (self.inner.width)().saturating_sub(2),
+            );
             let line = hook_layout.batch_line(
                 self.inner.palette,
                 hook_label,

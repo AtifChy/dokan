@@ -78,10 +78,8 @@ fn batch_live_rows_use_a_fixed_gauge_and_status_column() {
 
         let rows = rows(&progress);
         assert_eq!(rows.max_label, 0);
-        assert_eq!(
-            rows.bucket_max_label,
-            if width == 120 { LABEL_WIDTH } else { 10 }
-        );
+        assert_eq!(rows.bucket_max_label, 10);
+        let cols = columns::Columns::compute(usize::from(width), rows.bucket_max_label);
         let messages = [0, 1, 2].map(|id| {
             rows.live[&live::LiveId::Batch(id)]
                 .bar
@@ -95,14 +93,16 @@ fn batch_live_rows_use_a_fixed_gauge_and_status_column() {
                 .count()
         });
         if has_gauge {
-            assert_eq!(track_lengths, [30, 0, 30], "{messages:?}");
+            let bar = cols.bar.unwrap();
+            assert_eq!(track_lengths, [bar, 0, bar], "{messages:?}");
             let track_columns = [messages[0].as_str(), messages[2].as_str()].map(|message| {
                 let track = message.find('━').unwrap();
                 console::measure_text_width(&message[..track])
             });
+            let expected_track = cols.label + columns::LABEL_GAP;
             assert_eq!(
                 track_columns,
-                [LABEL_WIDTH + 8, LABEL_WIDTH + 8],
+                [expected_track, expected_track],
                 "{messages:?}"
             );
             let status_columns = messages.each_ref().map(|message| {
@@ -115,11 +115,11 @@ fn batch_live_rows_use_a_fixed_gauge_and_status_column() {
             assert_eq!(status_columns[0], status_columns[1], "{messages:?}");
             assert_eq!(status_columns[1], status_columns[2], "{messages:?}");
 
-            let completed = RowLayout::new(LABEL_WIDTH, usize::from(width)).batch_line(
+            let completed = RowLayout::new(rows.bucket_max_label, usize::from(width)).batch_line(
                 Palette { colors: false },
                 "main",
                 "",
-                LABEL_WIDTH,
+                rows.bucket_max_label,
                 None,
                 "1.2s",
             );
@@ -897,14 +897,17 @@ fn split_download_draws_one_horizontal_bar_per_range_and_keeps_the_total() {
         assert!(!message.contains('│'), "{message}");
         assert!(message.contains("12.0/20.0 KiB"), "{message}");
         if shows_gauges {
-            let gauge = message
-                .trim_end_matches("  12.0/20.0 KiB")
-                .split_once("        ")
-                .unwrap()
-                .1;
+            let cols = columns::Columns::compute(usize::from(width), "archive.zip".len());
+            let gauge_start = message.find(['━', '╸']).unwrap();
+            let gauge_end = message.find("  12.0/20.0 KiB").unwrap();
+            let gauge = &message[gauge_start..gauge_end];
             let bars: Vec<_> = gauge.split(' ').collect();
             assert_eq!(bars.len(), 5, "{message}");
-            assert_eq!(console::measure_text_width(gauge), 30, "{message}");
+            assert_eq!(
+                console::measure_text_width(gauge),
+                cols.bar.unwrap(),
+                "{message}"
+            );
             assert!(
                 bars[1].starts_with('╸') && bars[3].starts_with('╸'),
                 "{message}"
@@ -1551,7 +1554,8 @@ fn package_batch_detail_column_stays_aligned() {
     );
     let detail_column =
         |line: &str, detail: &str| console::measure_text_width(&line[..line.find(detail).unwrap()]);
-    let expected = LABEL_WIDTH + 8 + 30 + 2;
+    let cols = columns::Columns::compute(160, LABEL_WIDTH);
+    let expected = cols.label + columns::LABEL_GAP + cols.bar.unwrap() + columns::DETAIL_GAP;
     assert_eq!(detail_column(&fetched, "3.45 MiB"), expected, "{fetched:?}");
     assert_eq!(
         detail_column(&installing, "1.2s"),
@@ -1603,6 +1607,92 @@ fn update_transition_keeps_the_shared_detail_column() {
     let completed = term.contents();
     assert!(completed.contains("1.0.0 -> 2.0"), "{completed}");
     drop(session);
+}
+
+/// Batch rows align gauges across short, medium and overflowing labels at wide and narrow widths.
+#[test]
+fn adaptive_batch_rows_align_gauges_and_wrap_long_labels() {
+    let entries = [
+        ("bat", "0.27.0"),
+        ("vcredist2022", "14.44.35211"),
+        ("extremely-long-package-name-for-overflow-test", "1.0.0"),
+    ];
+    for width in [60u16, 100, 160] {
+        let (progress, term) = progress_with_size(30, width);
+        let session = progress.session();
+        let packages = progress.package_observer().unwrap();
+        let observe = progress.observer().unwrap();
+        for (name, version) in entries {
+            packages(InstallPackageEvent::Fetched {
+                name,
+                version,
+                cached: 0,
+                downloads: 1,
+            });
+        }
+        for (index, (name, _)) in entries.iter().enumerate() {
+            let mut event = DownloadEvent {
+                index,
+                filename: "pkg.zip",
+                package: Some(name),
+                state: DownloadState::Started,
+            };
+            observe(event);
+            observe(send(
+                &mut event,
+                DownloadState::Receiving {
+                    bytes: 5120,
+                    total: Some(10240),
+                },
+            ));
+        }
+        let max_label = rows(&progress).max_label;
+        let cols = columns::Columns::compute(usize::from(width), max_label);
+        let expected_gauge = cols.label + columns::LABEL_GAP;
+        let mut messages = Vec::new();
+        for (name, _) in entries {
+            let bar = rows(&progress).fetch[name].bar.clone();
+            bar.force_draw();
+            messages.push(bar.message().to_string());
+        }
+        for (index, message) in messages.iter().enumerate() {
+            let (gauge_line, gauge_offset) = if index == 2 {
+                let mut lines = message.lines();
+                let first = lines.next().unwrap();
+                assert!(
+                    first.contains(entries[2].0),
+                    "width={width} missing name: {message:?}"
+                );
+                let second = lines.next().unwrap();
+                assert!(
+                    second.starts_with("    "),
+                    "width={width} missing continuation indent: {message:?}"
+                );
+                (second, 4)
+            } else {
+                (message.as_str(), 0)
+            };
+            if cols.bar.is_some() {
+                let pos = gauge_line.find(['━', '╸']).unwrap_or_else(|| {
+                    panic!("width={width} missing gauge: {message:?}");
+                });
+                let col = console::measure_text_width(&gauge_line[gauge_offset..pos]);
+                assert_eq!(col, expected_gauge, "width={width} {message:?}");
+            }
+        }
+        let rendered = term.contents();
+        for (index, line) in rendered.lines().enumerate() {
+            // Unbroken overflowing package names are never truncated and may exceed narrow widths.
+            if line.contains(entries[2].0) {
+                continue;
+            }
+            assert!(
+                console::measure_text_width(line) <= usize::from(width).min(columns::MAX_CONTENT),
+                "width={width} line {index} overflowed: {line:?}"
+            );
+        }
+        drop(session);
+    }
 }
 
 fn rows(progress: &Progress) -> std::sync::MutexGuard<'_, Rows> {
@@ -1698,19 +1788,25 @@ fn completed_packages_commit_single_lines_with_sizes_and_times() {
             total: Some(4096),
         },
     ));
+    let cols = columns::Columns::compute(80, label_width("bat", "0.26.1"));
+    let bar = cols.bar.unwrap();
     let download_line = rows(&progress).fetch["bat"].bar.message();
     assert_eq!(
         download_line
             .chars()
             .filter(|character| matches!(character, '━' | '╸'))
             .count(),
-        30,
+        bar,
         "{download_line}"
     );
     assert!(download_line.contains("4.0/4.0 KiB"), "{download_line}");
     let detail_column =
         console::measure_text_width(&download_line[..download_line.find("4.0/4.0 KiB").unwrap()]);
-    assert_eq!(detail_column, 50, "{download_line}");
+    assert_eq!(
+        detail_column,
+        cols.label + columns::LABEL_GAP + bar + columns::DETAIL_GAP,
+        "{download_line}"
+    );
     drop(rows(&progress));
     observe(send(&mut ev, DownloadState::Complete));
     packages(InstallPackageEvent::Installing { name: "bat" });
@@ -1949,14 +2045,7 @@ fn consecutive_sessions_reset_batch_alignment_and_waiting_rows() {
             downloads: 0,
         });
         progress.phase_observer().unwrap()(InstallPhase::Installing);
-        assert_eq!(
-            rows(&progress).max_label,
-            (name.len() + 2).max(if (progress.inner.width)() >= 100 {
-                LABEL_WIDTH
-            } else {
-                0
-            })
-        );
+        assert_eq!(rows(&progress).max_label, name.len() + 2);
         assert!(rows(&progress).fetch[name].committed);
         drop(session);
     }

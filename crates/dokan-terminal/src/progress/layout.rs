@@ -3,14 +3,10 @@ use std::time::Duration;
 use dokan_core::DownloadSegments;
 
 use super::{
-    BAR_WIDTH, GAUGE_SLOT, LABEL_WIDTH, Palette, SIZE_WIDTH, TIME_WIDTH, bar_text, label_width,
-    time_text,
+    BAR_WIDTH, GAUGE_SLOT, LABEL_WIDTH, Palette, SIZE_WIDTH, TIME_WIDTH, bar_text,
+    columns::{Columns, DETAIL_GAP, INDENT, LABEL_GAP, truncate_middle},
+    label_width, time_text,
 };
-
-const BATCH_BAR_WIDTH: usize = 30;
-const BATCH_BAR_GAP: usize = 8;
-const BATCH_DETAIL_GAP: usize = 2;
-const BATCH_MIN_DETAIL_WIDTH: usize = 20;
 
 /// Share a batch's label width while dropping optional columns on small terminals.
 #[derive(Clone, Copy)]
@@ -126,6 +122,11 @@ impl RowLayout {
         )
     }
 
+    /// Compute adaptive batch columns for this terminal width and shared label need.
+    pub fn columns(self, label_need: usize) -> Columns {
+        Columns::compute(self.terminal, label_need)
+    }
+
     /// Render side-by-side range bars inside the same columns as a whole-file bar.
     pub fn batch_gauge_line(
         self,
@@ -136,45 +137,64 @@ impl RowLayout {
         gauge: Option<BatchGauge>,
         detail: &str,
     ) -> String {
-        let label_columns = max_label.max(label_width(name, version));
-        let prefix = 4 + label_columns;
-        let show_gauge = self.fits_batch_gauge(label_columns);
-        let mut line = super::batch_label(palette, name, version, label_columns);
+        let cols = self.columns(max_label);
+        let own = label_width(name, version);
+        let name_width = console::measure_text_width(name);
+        let mut line = if own <= cols.label {
+            super::batch_label(palette, name, version, cols.label)
+        } else if !version.is_empty() && name_width + 1 + 2 <= cols.label {
+            let version_budget = cols.label - name_width - 1;
+            let truncated = truncate_middle(version, version_budget);
+            super::batch_label(palette, name, &truncated, cols.label)
+        } else {
+            let mut overflow = palette.bold(name);
+            if !version.is_empty() {
+                overflow.push_str(&palette.dim(&format!(" {version}")));
+            }
+            overflow.push_str("\n    ");
+            overflow.push_str(&" ".repeat(cols.label));
+            overflow
+        };
 
-        if show_gauge {
-            line.push_str(&" ".repeat(BATCH_BAR_GAP));
+        if let Some(bar_width) = cols.bar {
+            line.push_str(&" ".repeat(LABEL_GAP));
             match gauge {
                 Some(BatchGauge::Whole(bytes, total)) => {
-                    line.push_str(&bar_text(palette, bytes, total, BATCH_BAR_WIDTH));
+                    line.push_str(&bar_text(palette, bytes, total, bar_width));
                 }
                 Some(BatchGauge::Split(segments)) => {
                     let segments = segments.as_slice();
                     let count = segments.len();
-                    let columns = BATCH_BAR_WIDTH - (count - 1);
-                    for (index, segment) in segments.iter().enumerate() {
-                        if index > 0 {
-                            line.push(' ');
+                    if bar_width >= 2 * count - 1 {
+                        let columns = bar_width - (count - 1);
+                        for (index, segment) in segments.iter().enumerate() {
+                            if index > 0 {
+                                line.push(' ');
+                            }
+                            let width = columns / count + usize::from(index < columns % count);
+                            line.push_str(&bar_text(palette, segment.bytes, segment.total, width));
                         }
-                        let width = columns / count + usize::from(index < columns % count);
-                        line.push_str(&bar_text(palette, segment.bytes, segment.total, width));
+                    } else {
+                        let bytes = segments.iter().map(|segment| segment.bytes).sum();
+                        let total = segments.iter().map(|segment| segment.total).sum();
+                        line.push_str(&bar_text(palette, bytes, total, bar_width));
                     }
                 }
-                None => line.push_str(&" ".repeat(BATCH_BAR_WIDTH)),
+                None => line.push_str(&" ".repeat(bar_width)),
             }
-            line.push_str(&" ".repeat(BATCH_DETAIL_GAP));
+            line.push_str(&" ".repeat(DETAIL_GAP));
         } else {
-            line.push_str(&" ".repeat(BATCH_DETAIL_GAP));
+            line.push_str(&" ".repeat(DETAIL_GAP));
         }
 
         let detail_columns = console::measure_text_width(detail);
-        let available = self.terminal.saturating_sub(
-            prefix
-                + if show_gauge {
-                    BATCH_BAR_GAP + BATCH_BAR_WIDTH + BATCH_DETAIL_GAP
-                } else {
-                    BATCH_DETAIL_GAP
-                },
-        );
+        let used = INDENT
+            + cols.label
+            + match cols.bar {
+                Some(bar_width) => LABEL_GAP + bar_width + DETAIL_GAP,
+                None => DETAIL_GAP,
+            };
+        let available = cols.width.saturating_sub(used);
         if detail_columns <= available {
             line.push_str(detail);
         } else {
@@ -182,17 +202,5 @@ impl RowLayout {
             line.push_str(detail);
         }
         line
-    }
-
-    /// Keep additional artifact gauges off terminals that cannot fit their columns.
-    pub fn fits_batch_gauge(self, label: usize) -> bool {
-        self.batch_label_capacity().is_some_and(|max| label <= max)
-    }
-
-    /// Reserve the fixed columns before fitting an optional artifact filename.
-    pub fn batch_label_capacity(self) -> Option<usize> {
-        self.terminal.checked_sub(
-            4 + BATCH_BAR_GAP + BATCH_BAR_WIDTH + BATCH_DETAIL_GAP + BATCH_MIN_DETAIL_WIDTH,
-        )
     }
 }
