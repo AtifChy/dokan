@@ -158,3 +158,35 @@ pub(super) fn inspect(file: &mut File, limits: &StagingLimits) -> Result<Envelop
         central_start,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use std::io::Write;
+
+    use super::*;
+
+    /// Ensure default budgets admit large toolchain archives without unbounded parsing.
+    #[test]
+    fn default_entry_budget_admits_large_zip_directories() {
+        let entries = 15_674usize;
+        let metadata = (entries * 46) as u64;
+        let central_start = 4u64;
+        let mut file = tempfile::tempfile().unwrap();
+        file.write_all(b"PK\x03\x04").unwrap();
+        for _ in 0..entries {
+            let mut header = [0; 46];
+            header[..4].copy_from_slice(b"PK\x01\x02");
+            file.write_all(&header).unwrap();
+        }
+        let mut end = [0; 22];
+        end[..4].copy_from_slice(b"PK\x05\x06");
+        end[8..10].copy_from_slice(&(entries as u16).to_le_bytes());
+        end[10..12].copy_from_slice(&(entries as u16).to_le_bytes());
+        end[12..16].copy_from_slice(&(metadata as u32).to_le_bytes());
+        end[16..20].copy_from_slice(&(central_start as u32).to_le_bytes());
+        file.write_all(&end).unwrap();
+
+        let envelope = inspect(&mut file, &StagingLimits::default()).unwrap();
+        assert_eq!(envelope.entries, entries);
+    }
+}
