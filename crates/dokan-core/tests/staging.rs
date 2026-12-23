@@ -288,9 +288,10 @@ fn native_cabinet_and_msi_reconstruct_payloads_without_running_installers() {
     )
     .unwrap();
     assert_eq!(
-        fs::read(stage.path().join("SourceDir/Source/tool.exe")).unwrap(),
+        fs::read(stage.path().join("Source/tool.exe")).unwrap(),
         b"payload"
     );
+    assert!(!stage.path().join("SourceDir").exists());
 }
 
 #[test]
@@ -318,7 +319,7 @@ fn msi_external_media_must_be_declared_and_missing_members_are_errors() {
     )
     .unwrap();
     assert_eq!(
-        fs::read(stage.path().join("SourceDir/App/tool.exe")).unwrap(),
+        fs::read(stage.path().join("App/tool.exe")).unwrap(),
         b"payload"
     );
     drop(stage);
@@ -351,7 +352,7 @@ fn msi_loose_files_and_path_validation_use_only_declared_artifacts() {
     )
     .unwrap();
     assert_eq!(
-        fs::read(stage.path().join("SourceDir/App/tool.exe")).unwrap(),
+        fs::read(stage.path().join("App/tool.exe")).unwrap(),
         b"payload"
     );
     drop(stage);
@@ -366,6 +367,189 @@ fn msi_loose_files_and_path_validation_use_only_declared_artifacts() {
             &CancellationToken::new()
         ),
         Err(StagingError::UnsafePath { .. })
+    ));
+    clean(parent.path());
+}
+
+/// Build a nested MSI fixture mirroring 7-Zip's Directory layout or an empty package.
+fn nested_msi_bytes(empty: bool) -> Vec<u8> {
+    use msi::{Column, Insert, Package, PackageType, Value};
+    let mut package = Package::create(PackageType::Installer, Cursor::new(Vec::new())).unwrap();
+    for (name, columns) in [
+        (
+            "Directory",
+            vec![
+                Column::build("Directory").primary_key().string(72),
+                Column::build("Directory_Parent").nullable().string(72),
+                Column::build("DefaultDir").string(255),
+            ],
+        ),
+        (
+            "Component",
+            vec![
+                Column::build("Component").primary_key().string(72),
+                Column::build("Directory_").string(72),
+            ],
+        ),
+        (
+            "File",
+            vec![
+                Column::build("File").primary_key().string(72),
+                Column::build("Component_").string(72),
+                Column::build("FileName").string(255),
+                Column::build("FileSize").int32(),
+                Column::build("Sequence").int32(),
+            ],
+        ),
+        (
+            "Media",
+            vec![
+                Column::build("DiskId").primary_key().int16(),
+                Column::build("LastSequence").int32(),
+                Column::build("Cabinet").nullable().string(255),
+            ],
+        ),
+    ] {
+        package.create_table(name, columns).unwrap();
+    }
+    package
+        .insert_rows(
+            Insert::into("Directory")
+                .row(vec![
+                    Value::from("TARGETDIR"),
+                    Value::Null,
+                    Value::from("SourceDir"),
+                ])
+                .row(vec![
+                    Value::from("ProgramFiles64Folder"),
+                    Value::from("TARGETDIR"),
+                    Value::from("PFiles|Program Files:Files"),
+                ])
+                .row(vec![
+                    Value::from("INSTALLDIR"),
+                    Value::from("ProgramFiles64Folder"),
+                    Value::from("7-Zip"),
+                ]),
+        )
+        .unwrap();
+    if !empty {
+        let cab = cabinet_bytes(&[("payload1", b"7z")]);
+        package
+            .insert_rows(
+                Insert::into("Component").row(vec![Value::from("C"), Value::from("INSTALLDIR")]),
+            )
+            .unwrap();
+        package
+            .insert_rows(Insert::into("File").row(vec![
+                Value::from("payload1"),
+                Value::from("C"),
+                Value::from("7z.exe"),
+                Value::from(2),
+                Value::from(1),
+            ]))
+            .unwrap();
+        package
+            .insert_rows(Insert::into("Media").row(vec![
+                Value::from(1),
+                Value::from(1),
+                Value::from("#payload.cab"),
+            ]))
+            .unwrap();
+        package
+            .write_stream("payload.cab")
+            .unwrap()
+            .write_all(&cab)
+            .unwrap();
+    }
+    package.into_inner().unwrap().into_inner()
+}
+
+#[test]
+fn msi_extract_dir_and_extract_to_strip_sourcedir_and_reject_missing_directory() {
+    let parent = tempfile::tempdir().unwrap();
+    let msi = nested_msi_bytes(false);
+
+    let stage = run(
+        document(&["7z.msi"]),
+        std::slice::from_ref(&msi),
+        parent.path(),
+        StagingLimits::default(),
+        &CancellationToken::new(),
+    )
+    .unwrap();
+    assert_eq!(
+        fs::read(stage.path().join("Files/7-Zip/7z.exe")).unwrap(),
+        b"7z"
+    );
+    assert!(!stage.path().join("SourceDir").exists());
+    drop(stage);
+
+    let mut doc = document(&["7z.msi"]);
+    doc["extract_dir"] = json!("Files\\7-Zip");
+    let stage = run(
+        doc,
+        std::slice::from_ref(&msi),
+        parent.path(),
+        StagingLimits::default(),
+        &CancellationToken::new(),
+    )
+    .unwrap();
+    assert_eq!(fs::read(stage.path().join("7z.exe")).unwrap(), b"7z");
+    assert!(!stage.path().join("SourceDir").exists());
+    assert!(!stage.path().join("Files").exists());
+    drop(stage);
+
+    let mut doc = document(&["7z.msi"]);
+    doc["extract_dir"] = json!("Files\\7-Zip");
+    doc["extract_to"] = json!("dest");
+    let stage = run(
+        doc,
+        std::slice::from_ref(&msi),
+        parent.path(),
+        StagingLimits::default(),
+        &CancellationToken::new(),
+    )
+    .unwrap();
+    assert_eq!(fs::read(stage.path().join("dest/7z.exe")).unwrap(), b"7z");
+    drop(stage);
+
+    let mut doc = document(&["7z.msi"]);
+    doc["extract_dir"] = json!("Files\\Missing");
+    assert!(matches!(
+        run(
+            doc,
+            std::slice::from_ref(&msi),
+            parent.path(),
+            StagingLimits::default(),
+            &CancellationToken::new(),
+        ),
+        Err(StagingError::MissingExtractDir { artifact: 0, .. })
+    ));
+    clean(parent.path());
+
+    let empty = nested_msi_bytes(true);
+    let stage = run(
+        document(&["empty.msi"]),
+        std::slice::from_ref(&empty),
+        parent.path(),
+        StagingLimits::default(),
+        &CancellationToken::new(),
+    )
+    .unwrap();
+    assert_eq!(stage.report().files, 0);
+    drop(stage);
+
+    let mut doc = document(&["empty.msi"]);
+    doc["extract_dir"] = json!("Files\\7-Zip");
+    assert!(matches!(
+        run(
+            doc,
+            &[empty],
+            parent.path(),
+            StagingLimits::default(),
+            &CancellationToken::new(),
+        ),
+        Err(StagingError::MissingExtractDir { artifact: 0, .. })
     ));
     clean(parent.path());
 }

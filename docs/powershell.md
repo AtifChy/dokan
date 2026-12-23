@@ -73,8 +73,8 @@ boundaries.
 ## Scoop context and helpers
 
 The bridge supplies the supported recipe context, including `$app`, `$version`,
-`$architecture`, `$global`, `$cmd`, `$manifest`, `$dir`, `$original_dir`, and
-`$persist_dir`. It receives explicit bucket/config paths; it does not read the
+`$architecture`, `$global`, `$cmd`, `$manifest`, `$dir`, `$original_dir`,
+`$persist_dir`, and `$bucketsdir`. It receives explicit bucket/config paths; it does not read the
 user's Scoop configuration. `$scoopConfig` is the supported config variable for
 the pinned reference.
 

@@ -3806,3 +3806,42 @@ async fn installer_files_reject_traversal_absolute_paths_and_reparse_points() {
         junction::delete(payload.join("linked")).unwrap();
     }
 }
+
+/// Expose Scoop's bucketsdir variable relative to the explicit scoop_dir root.
+#[tokio::test]
+async fn hook_context_exposes_bucketsdir_under_scoop_dir() {
+    for engine in engines() {
+        let root = TempDir::new().unwrap();
+        let manifest = LoadedManifest::from_slice(
+            "fixture",
+            &serde_json::to_vec(&json!({
+                "version": "1",
+                "pre_install": "$manifest | Add-Member -NotePropertyName _bucketsdir -NotePropertyValue $bucketsdir -Force"
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let ctx = context(root.path(), Architecture::X64, false);
+        let expected = ctx.scoop_dir.join("buckets");
+        let mut session = PowerShellSession::start(
+            options(&engine, root.path()),
+            ctx,
+            &manifest,
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        let outcome = session
+            .run(HookPhase::PreInstall, phase(root.path()))
+            .await
+            .unwrap();
+        let recorded = outcome
+            .manifest
+            .document()
+            .pointer("/_bucketsdir")
+            .unwrap()
+            .as_str()
+            .unwrap();
+        assert_eq!(Path::new(recorded), expected);
+    }
+}

@@ -390,33 +390,12 @@ pub(crate) fn stage_hook_archive(
                 &limits,
                 cancel,
             )?;
-            if decoded
-                .entries
-                .iter()
-                .any(|(_, name, _, _)| name != "SourceDir" && !name.starts_with("SourceDir/"))
-            {
-                return Err(StagingError::Input(io::Error::other(
-                    "invalid MSI source tree",
-                )));
-            }
-            let selector = if decoded.entries.is_empty() && extract_dir.is_none_or(str::is_empty) {
-                None
-            } else {
-                Some(match extract_dir.filter(|value| !value.is_empty()) {
-                    Some(value) => format!("SourceDir/{value}"),
-                    None => "SourceDir".to_owned(),
-                })
-            };
+            let selector = msi_selector(&decoded.entries, extract_dir)?;
             (decoded, selector)
         }
         HookArchiveFormat::Inno => {
             let decoded = inno::prepare(input, &parent, &mut budget, &limits, cancel)?;
-            let selector = match extract_dir.filter(|value| !value.is_empty()) {
-                Some(value) if value.starts_with('{') => value.to_owned(),
-                Some(value) => format!("{{app}}/{value}"),
-                None => "{app}".to_owned(),
-            };
-            (decoded, Some(selector))
+            (decoded, Some(inno_selector(extract_dir)))
         }
         HookArchiveFormat::Burn => (
             burn::prepare(input, &parent, &mut budget, &limits, cancel)?,
@@ -513,6 +492,38 @@ pub(crate) fn stage_owned(
     drop(owners);
     drop(guards);
     result
+}
+
+/// Validate the MSI SourceDir root and wrap any non-empty extract_dir selector inside it.
+fn msi_selector(
+    entries: &[(usize, String, bool, u64)],
+    extract_dir: Option<&str>,
+) -> Result<Option<String>, StagingError> {
+    if entries
+        .iter()
+        .any(|(_, name, _, _)| name != "SourceDir" && !name.starts_with("SourceDir/"))
+    {
+        return Err(StagingError::Input(io::Error::other(
+            "invalid MSI source tree",
+        )));
+    }
+    let extract_dir = extract_dir.filter(|value| !value.is_empty());
+    if entries.is_empty() && extract_dir.is_none() {
+        return Ok(None);
+    }
+    Ok(Some(match extract_dir {
+        Some(value) => format!("SourceDir/{value}"),
+        None => "SourceDir".to_owned(),
+    }))
+}
+
+/// Resolve an Inno extract_dir relative to {app} unless it already starts with a constant.
+fn inno_selector(extract_dir: Option<&str>) -> String {
+    match extract_dir.filter(|value| !value.is_empty()) {
+        Some(value) if value.starts_with('{') => value.to_owned(),
+        Some(value) => format!("{{app}}/{value}"),
+        None => "{app}".to_owned(),
+    }
 }
 
 /// Share all extraction validation between arbitrary files and owned verified inputs.
@@ -679,18 +690,17 @@ fn stage_inner(
                 )?
             };
             let extraction = plan.extraction.for_archive(archive_index);
-            let inno_wrapper = match extraction.extract_dir {
-                Some(value) if value.starts_with('{') => value.to_owned(),
-                Some(value) => format!("{{app}}/{value}"),
-                None => "{app}".to_owned(),
+            let wrapped_extract_dir = match format {
+                format::Format::Inno => Some(inno_selector(extraction.extract_dir)),
+                format::Format::Msi => msi_selector(&decoded.entries, extraction.extract_dir)?,
+                _ => None,
             };
-            let extraction = if matches!(format, format::Format::Inno) {
-                ArchiveExtraction {
-                    extract_dir: Some(&inno_wrapper),
+            let extraction = match wrapped_extract_dir.as_deref() {
+                Some(selector) => ArchiveExtraction {
+                    extract_dir: Some(selector),
                     extract_to: extraction.extract_to,
-                }
-            } else {
-                extraction
+                },
+                None => extraction,
             };
             let entries = selection::prepare(
                 decoded.entries.into_iter().map(Ok),

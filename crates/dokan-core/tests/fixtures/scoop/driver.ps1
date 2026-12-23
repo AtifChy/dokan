@@ -26,6 +26,7 @@ function Invoke-ReferenceOperation($Context, $Source, $Phases) {
     $scoopdir = $Context.scoop_dir
     $globaldir = $Context.global_dir
     $cachedir = $Context.cache_dir
+    $bucketsdir = Join-Path $scoopdir 'buckets'
     $configFile = $Context.config_file
     $scoopConfig = $Context.config
     $snapshots = @()

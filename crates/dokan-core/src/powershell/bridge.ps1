@@ -118,6 +118,7 @@ function Invoke-DokanOperation($DokanContext, $DokanSource) {
     $scoopdir = $DokanContext.scoop_dir
     $globaldir = $DokanContext.global_dir
     $cachedir = $DokanContext.cache_dir
+    $bucketsdir = Join-Path $scoopdir 'buckets'
     $configFile = $DokanContext.config_file
     $scoopConfig = $DokanContext.config
     $script:DokanInstalledVersions = @{}
