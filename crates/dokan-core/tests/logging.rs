@@ -97,7 +97,7 @@ fn git_bucket_logs_transfer_checkout_and_refresh_phases_without_source_paths() {
     let fixture = tempfile::tempdir().unwrap();
     let source = fixture.path().join("private-upstream");
     let mut options = git2::RepositoryInitOptions::new();
-    options.initial_head("main");
+    options.initial_head("main").unwrap();
     let repo = git2::Repository::init_opts(&source, &options).unwrap();
     repo.config()
         .unwrap()

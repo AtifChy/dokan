@@ -71,7 +71,7 @@ fn commit(repo: &Repository, version: usize) -> String {
 fn fixture() -> (TempDir, Repository, BucketStore) {
     let temp = tempfile::tempdir().unwrap();
     let mut options = RepositoryInitOptions::new();
-    options.initial_head("trunk");
+    options.initial_head("trunk").unwrap();
     let repo = Repository::init_opts(temp.path().join("source"), &options).unwrap();
     repo.config()
         .unwrap()

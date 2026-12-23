@@ -13,7 +13,7 @@ use super::{
 const BURN_MAGIC: u32 = 0x00f1_4300;
 const BURN_VERSION: u32 = 2;
 const BURN_SECTION_SIZE: usize = 56;
-const BURN_NAMESPACE: &[u8] = b"http://schemas.microsoft.com/wix/2008/Burn";
+const BURN_NAMESPACE: &str = "http://schemas.microsoft.com/wix/2008/Burn";
 const MAX_SECTIONS: u64 = 16;
 const MAX_MANIFEST_DEPTH: usize = 64;
 
@@ -166,18 +166,15 @@ struct PayloadMappings {
 fn parse_element(
     event: quick_xml::events::BytesStart<'_>,
     empty: bool,
-    decoder: quick_xml::encoding::Decoder,
     state: &mut ManifestState,
     limits: &StagingLimits,
 ) -> Result<(), StagingError> {
-    if event.name().as_ref().contains(&b':') {
+    if event.name().as_ref().contains(':') {
         return Err(StagingError::Input(io::Error::other(
             "prefixed Burn XML elements are unsupported",
         )));
     }
-    let name = std::str::from_utf8(event.local_name().as_ref())
-        .map_err(|_| StagingError::Input(io::Error::other("invalid Burn XML name")))?
-        .to_owned();
+    let name = event.local_name().as_ref().to_owned();
     if state.stack.is_empty() {
         if state.root_seen || name != "BurnManifest" {
             return Err(StagingError::Input(io::Error::other(
@@ -188,11 +185,11 @@ fn parse_element(
     }
     for attribute in event.attributes() {
         let attribute = attribute.map_err(|error| StagingError::Input(io::Error::other(error)))?;
-        if attribute.key.as_ref().starts_with(b"xmlns") {
+        if attribute.key.as_ref().starts_with("xmlns") {
             let value = attribute
-                .decode_and_unescape_value(decoder)
+                .normalized_value(quick_xml::XmlVersion::Implicit1_0)
                 .map_err(|error| StagingError::Input(io::Error::other(error)))?;
-            if attribute.key.as_ref() != b"xmlns" || value.as_bytes() != BURN_NAMESPACE {
+            if attribute.key.as_ref() != "xmlns" || value.as_ref() != BURN_NAMESPACE {
                 return Err(StagingError::Input(io::Error::other(
                     "unsupported Burn XML namespace declaration",
                 )));
@@ -212,13 +209,13 @@ fn parse_element(
             let attribute =
                 attribute.map_err(|error| StagingError::Input(io::Error::other(error)))?;
             let value = attribute
-                .decode_and_unescape_value(decoder)
+                .normalized_value(quick_xml::XmlVersion::Implicit1_0)
                 .map_err(|error| StagingError::Input(io::Error::other(error)))?
                 .into_owned();
             match attribute.key.as_ref() {
-                b"SourcePath" => source = Some(value),
-                b"FilePath" => destination = Some(value),
-                b"Packaging" => packaging = Some(value),
+                "SourcePath" => source = Some(value),
+                "FilePath" => destination = Some(value),
+                "Packaging" => packaging = Some(value),
                 _ => {}
             }
         }
@@ -298,10 +295,10 @@ fn parse_manifest(bytes: &[u8], limits: &StagingLimits) -> Result<PayloadMapping
             .map_err(|error| StagingError::Input(io::Error::other(error)))?
         {
             quick_xml::events::Event::Start(event) => {
-                parse_element(event, false, reader.decoder(), &mut state, limits)?
+                parse_element(event, false, &mut state, limits)?
             }
             quick_xml::events::Event::Empty(event) => {
-                parse_element(event, true, reader.decoder(), &mut state, limits)?
+                parse_element(event, true, &mut state, limits)?
             }
             quick_xml::events::Event::End(_) => {
                 state
@@ -316,8 +313,7 @@ fn parse_manifest(bytes: &[u8], limits: &StagingLimits) -> Result<PayloadMapping
             }
             quick_xml::events::Event::Text(text) => {
                 if !text
-                    .decode()
-                    .map_err(|error| StagingError::Input(io::Error::other(error)))?
+                    .xml_content(quick_xml::XmlVersion::Implicit1_0)
                     .trim()
                     .is_empty()
                 {

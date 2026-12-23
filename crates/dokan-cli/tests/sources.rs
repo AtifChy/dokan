@@ -163,8 +163,11 @@ fn native_bucket_to_search_info_cat_refresh_and_remove_workflow() {
     let fixture = TempDir::new().unwrap();
     let root = fixture.path().join("dokan root");
     let source = fixture.path().join("upstream repo");
-    let repo =
-        Repository::init_opts(&source, RepositoryInitOptions::new().initial_head("trunk")).unwrap();
+    let repo = Repository::init_opts(
+        &source,
+        RepositoryInitOptions::new().initial_head("trunk").unwrap(),
+    )
+    .unwrap();
     repo.config()
         .unwrap()
         .set_bool("core.autocrlf", false)
@@ -553,8 +556,11 @@ fn bucket_refresh_reports_failures_and_keeps_independent_successes() {
     let fixture = TempDir::new().unwrap();
     let root = fixture.path().join("dokan");
     let source = fixture.path().join("upstream");
-    let repo =
-        Repository::init_opts(&source, RepositoryInitOptions::new().initial_head("trunk")).unwrap();
+    let repo = Repository::init_opts(
+        &source,
+        RepositoryInitOptions::new().initial_head("trunk").unwrap(),
+    )
+    .unwrap();
     repo.config()
         .unwrap()
         .set_bool("core.autocrlf", false)

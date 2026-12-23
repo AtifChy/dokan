@@ -360,8 +360,11 @@ fn commit(repo: &Repository) -> String {
 }
 fn git(parent: &Path) -> (BucketStore, Repository, PathBuf) {
     let source = parent.join("upstream");
-    let repo =
-        Repository::init_opts(&source, RepositoryInitOptions::new().initial_head("trunk")).unwrap();
+    let repo = Repository::init_opts(
+        &source,
+        RepositoryInitOptions::new().initial_head("trunk").unwrap(),
+    )
+    .unwrap();
     repo.config()
         .unwrap()
         .set_bool("core.autocrlf", false)

@@ -36,7 +36,7 @@ fn commit(repo: &Repository, version: &str) -> String {
 
 fn upstream(path: &Path) -> Repository {
     let mut options = RepositoryInitOptions::new();
-    options.initial_head("trunk");
+    options.initial_head("trunk").unwrap();
     let repo = Repository::init_opts(path, &options).unwrap();
     repo.config()
         .unwrap()

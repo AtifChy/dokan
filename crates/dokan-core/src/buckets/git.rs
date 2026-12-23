@@ -814,7 +814,7 @@ mod tests {
         // Name the branch explicitly so host git configuration cannot decide it.
         let repo = Repository::init_opts(
             fixture.path().join("checkout"),
-            RepositoryInitOptions::new().initial_head("main"),
+            RepositoryInitOptions::new().initial_head("main").unwrap(),
         )
         .unwrap();
         commit_fixture(&repo, "1");

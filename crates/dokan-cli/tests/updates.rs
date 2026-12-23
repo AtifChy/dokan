@@ -336,7 +336,7 @@ fn status_checks_remote_bucket_state_and_local_skips_remote() {
     let root = fixture.path().join("root");
     let upstream = fixture.path().join("upstream");
     let mut options = RepositoryInitOptions::new();
-    options.initial_head("main");
+    options.initial_head("main").unwrap();
     let repository = Repository::init_opts(&upstream, &options).unwrap();
     fs::write(
         upstream.join("app.json"),
