@@ -12,6 +12,8 @@ pub enum BatchAction {
     UpdateBuckets,
     UpdatePackages,
     Download,
+    Clean,
+    ClearCache,
 }
 
 impl BatchAction {
@@ -23,6 +25,8 @@ impl BatchAction {
             Self::UpdateBuckets => ("Updated", "update", "bucket"),
             Self::UpdatePackages => ("Updated", "update", "package"),
             Self::Download => ("Downloaded", "download", "artifact"),
+            Self::Clean => ("Cleaned", "clean", "package"),
+            Self::ClearCache => ("Cleared", "clear", "cache"),
         }
     }
 }
@@ -74,6 +78,19 @@ pub enum Outcome<'a> {
         change: BucketChange,
         name: &'a str,
         succeeded: bool,
+    },
+    CacheRm {
+        all: bool,
+        checked_files: usize,
+        unverified_files: usize,
+        references: usize,
+        bytes: u64,
+    },
+    Cleanup {
+        packages: usize,
+        cache_files: usize,
+        cache_references: usize,
+        bytes: u64,
     },
     Failed(BatchAction),
     NoBuckets,
@@ -131,6 +148,8 @@ impl Outcome<'_> {
                 name,
                 succeeded: false,
             },
+            Self::CacheRm { .. } => Self::Failed(BatchAction::ClearCache),
+            Self::Cleanup { .. } => Self::Failed(BatchAction::Clean),
             Self::NoBuckets => Self::Failed(BatchAction::UpdateBuckets),
             Self::Sources => Self::Failed(BatchAction::UpdateBuckets),
             _ => self,
@@ -235,10 +254,70 @@ impl Outcome<'_> {
                 format!("{line} ({reused} already installed)")
             };
         }
+        if let Self::CacheRm {
+            all,
+            checked_files,
+            unverified_files,
+            references,
+            bytes,
+        } = self
+        {
+            let elapsed = elapsed_text(elapsed);
+            let message = if checked_files == 0 && unverified_files == 0 && references == 0 {
+                if all {
+                    "Cache is already empty".to_owned()
+                } else {
+                    "No cached downloads matched".to_owned()
+                }
+            } else if all {
+                "Cleared cache".to_owned()
+            } else {
+                let total_files = checked_files + unverified_files;
+                let base = if total_files > 0 {
+                    format!(
+                        "Removed {total_files} file{}",
+                        if total_files == 1 { "" } else { "s" }
+                    )
+                } else {
+                    format!(
+                        "Removed {references} cached reference{}",
+                        if references == 1 { "" } else { "s" }
+                    )
+                };
+                if bytes > 0 {
+                    format!("{base} · {} freed", super::size_text(bytes))
+                } else {
+                    base
+                }
+            };
+            return format!(
+                "{} {}",
+                palette.wrap(Style::new().green(), &message),
+                palette.dim(&format!("in {elapsed}"))
+            );
+        }
+        if let Self::Cleanup {
+            packages,
+            cache_files,
+            cache_references,
+            bytes,
+        } = self
+        {
+            let wording = cleanup_wording(packages, cache_files, cache_references, bytes);
+            return format!(
+                "{} {}",
+                palette.wrap(Style::new().green(), &wording),
+                palette.dim(&format!("in {}", elapsed_text(elapsed)))
+            );
+        }
         let elapsed = elapsed_text(elapsed);
         let (wording, failed, partial) = match self {
-            Self::CheckUpdates { .. } | Self::Install { .. } | Self::Update { .. } => {
-                unreachable!("installation summaries delegate to batch wording")
+            Self::CheckUpdates { .. }
+            | Self::Install { .. }
+            | Self::Update { .. }
+            | Self::CacheRm { .. }
+            | Self::Cleanup { .. } => {
+                unreachable!("specialized summaries return before batch wording")
             }
             Self::Batch {
                 action,
@@ -295,6 +374,113 @@ impl Outcome<'_> {
             line.push_str(&palette.wrap(Style::new().red(), &format!(" ({failed} failed)")));
         }
         line
+    }
+}
+
+/// Compact interactive detail line for `cache rm --all`.
+pub fn cache_rm_detail(
+    checked_files: usize,
+    unverified_files: usize,
+    references: usize,
+    bytes: u64,
+) -> String {
+    let mut parts = Vec::new();
+    if checked_files > 0 {
+        parts.push(format!(
+            "{checked_files} cached file{}",
+            if checked_files == 1 { "" } else { "s" }
+        ));
+    }
+    if unverified_files > 0 {
+        parts.push(format!("{unverified_files} unverified"));
+    }
+    if checked_files == 0 && unverified_files == 0 && references > 0 {
+        parts.push(format!(
+            "{references} cached reference{}",
+            if references == 1 { "" } else { "s" }
+        ));
+    }
+    if bytes > 0 {
+        parts.push(format!("{} freed", super::size_text(bytes)));
+    }
+    parts.join(" · ")
+}
+
+/// Plain redirected summary line for `cache rm`.
+pub fn cache_rm_plain(
+    all: bool,
+    checked_files: usize,
+    unverified_files: usize,
+    references: usize,
+    bytes: u64,
+) -> String {
+    if checked_files == 0 && unverified_files == 0 && references == 0 {
+        return if all {
+            "Cache is already empty".to_owned()
+        } else {
+            "No cached downloads matched".to_owned()
+        };
+    }
+    let mut items = Vec::new();
+    if checked_files > 0 {
+        items.push(format!(
+            "{checked_files} cached file{}",
+            if checked_files == 1 { "" } else { "s" }
+        ));
+    }
+    if unverified_files > 0 {
+        items.push(format!(
+            "{unverified_files} unverified download{}",
+            if unverified_files == 1 { "" } else { "s" }
+        ));
+    }
+    if checked_files == 0 && unverified_files == 0 && references > 0 {
+        items.push(format!(
+            "{references} cached reference{}",
+            if references == 1 { "" } else { "s" }
+        ));
+    }
+    let items = items.join(" and ");
+    if bytes > 0 {
+        format!("Removed {items} ({} freed)", super::size_text(bytes))
+    } else {
+        format!("Removed {items}")
+    }
+}
+
+/// Shared wording for interactive and redirected cleanup summaries.
+pub fn cleanup_wording(
+    packages: usize,
+    cache_files: usize,
+    cache_references: usize,
+    bytes: u64,
+) -> String {
+    if packages == 0 && cache_files == 0 && cache_references == 0 {
+        return "Everything is already clean".to_owned();
+    }
+    let mut parts = Vec::new();
+    if packages > 0 {
+        parts.push(format!(
+            "{packages} package{}",
+            if packages == 1 { "" } else { "s" }
+        ));
+    }
+    if cache_files > 0 {
+        parts.push(format!(
+            "{cache_files} cached file{}",
+            if cache_files == 1 { "" } else { "s" }
+        ));
+    } else if cache_references > 0 {
+        parts.push(format!(
+            "{cache_references} cached reference{}",
+            if cache_references == 1 { "" } else { "s" }
+        ));
+    }
+    let parts = parts.join(" and ");
+    if bytes > 0 {
+        format!("Cleaned {parts} · {} freed", super::size_text(bytes))
+    } else {
+        format!("Cleaned {parts}")
     }
 }
 
@@ -797,5 +983,87 @@ mod tests {
         }
         .line(Palette { colors: false }, Duration::from_secs(308));
         assert!(rendered.ends_with("in 5m 08s"), "{rendered:?}");
+    }
+
+    /// Cache removal and cleanup wording handles empty, singular, plural and byte totals.
+    #[test]
+    fn cache_rm_and_cleanup_wording_and_outcomes() {
+        let palette = Palette { colors: false };
+        let elapsed = Duration::from_millis(200);
+        assert_eq!(
+            cache_rm_detail(14, 2, 16, 1024 * 1024),
+            "14 cached files · 2 unverified · 1.00 MiB freed"
+        );
+        assert_eq!(cache_rm_detail(0, 0, 2, 0), "2 cached references");
+        assert_eq!(cache_rm_plain(true, 0, 0, 0, 0), "Cache is already empty");
+        assert_eq!(
+            cache_rm_plain(false, 0, 0, 0, 0),
+            "No cached downloads matched"
+        );
+        assert_eq!(
+            cache_rm_plain(false, 1, 1, 2, 2048),
+            "Removed 1 cached file and 1 unverified download (2.00 KiB freed)"
+        );
+        assert_eq!(cleanup_wording(0, 0, 0, 0), "Everything is already clean");
+        assert_eq!(
+            cleanup_wording(2, 1, 1, 1536),
+            "Cleaned 2 packages and 1 cached file · 1.50 KiB freed"
+        );
+        assert_eq!(cleanup_wording(0, 0, 3, 0), "Cleaned 3 cached references");
+        assert_eq!(
+            Outcome::CacheRm {
+                all: true,
+                checked_files: 3,
+                unverified_files: 0,
+                references: 3,
+                bytes: 1024,
+            }
+            .line(palette, elapsed),
+            "Cleared cache in 0.2s"
+        );
+        assert_eq!(
+            Outcome::CacheRm {
+                all: false,
+                checked_files: 1,
+                unverified_files: 1,
+                references: 2,
+                bytes: 1024,
+            }
+            .line(palette, elapsed),
+            "Removed 2 files · 1.00 KiB freed in 0.2s"
+        );
+        assert_eq!(
+            Outcome::Cleanup {
+                packages: 1,
+                cache_files: 0,
+                cache_references: 0,
+                bytes: 512,
+            }
+            .line(palette, elapsed),
+            "Cleaned 1 package · 512 B freed in 0.2s"
+        );
+        assert_eq!(
+            Outcome::CacheRm {
+                all: true,
+                checked_files: 0,
+                unverified_files: 0,
+                references: 0,
+                bytes: 0,
+            }
+            .reporting_failed()
+            .line(palette, elapsed),
+            "Failed to clear caches in 0.2s"
+        );
+        assert_eq!(
+            Outcome::Cleanup {
+                packages: 0,
+                cache_files: 0,
+                cache_references: 0,
+                bytes: 0,
+            }
+            .reporting_failed()
+            .line(palette, elapsed),
+            "Failed to clean packages in 0.2s"
+        );
     }
 }

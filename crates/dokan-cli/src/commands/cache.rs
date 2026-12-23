@@ -9,10 +9,15 @@ use dokan_core::{ArtifactCache, CacheEntry, PackageSpec, UnverifiedCacheEntry};
 use crate::{
     cli::{CacheAction, CacheArgs},
     error::CliError,
+    progress::{Outcome, Progress, ResultRow, cache_rm_detail, cache_rm_plain},
 };
 
 /// Manage checked and unverified downloads without touching search indexes.
-pub(crate) fn cache(path: Option<PathBuf>, args: CacheArgs) -> Result<(), CliError> {
+pub(crate) fn cache(
+    path: Option<PathBuf>,
+    args: CacheArgs,
+    progress: &Progress,
+) -> Result<(), CliError> {
     let root = crate::root::path(path)?;
     super::install::ordinary_root(&root, true)?;
     let cache_root = root.join("cache");
@@ -40,14 +45,87 @@ pub(crate) fn cache(path: Option<PathBuf>, args: CacheArgs) -> Result<(), CliErr
                 &cache_root,
                 if all { None } else { Some(&apps) },
             )?;
-            writeln!(
-                io::stdout().lock(),
-                "Removed {} cached package reference{} and {} unverified download{}",
-                removed.references,
-                if removed.references == 1 { "" } else { "s" },
-                unverified.references,
-                if unverified.references == 1 { "" } else { "s" },
-            )?;
+            let total_bytes = removed.bytes.saturating_add(unverified.bytes);
+            let total_refs = removed.references + unverified.references;
+            let nothing = removed.files == 0 && unverified.files == 0 && total_refs == 0;
+            if progress.enabled() {
+                let session = progress.session();
+                if !nothing {
+                    progress.heading("Clearing cache");
+                    if all {
+                        progress.summary_item(&cache_rm_detail(
+                            removed.files,
+                            unverified.files,
+                            total_refs,
+                            total_bytes,
+                        ));
+                    } else {
+                        let names: BTreeSet<&str> = removed
+                            .per_app
+                            .keys()
+                            .chain(unverified.per_app.keys())
+                            .map(String::as_str)
+                            .collect();
+                        let owned: Vec<(&str, String, Option<u64>)> = names
+                            .into_iter()
+                            .map(|name| {
+                                let checked =
+                                    removed.per_app.get(name).copied().unwrap_or_default();
+                                let unv = unverified.per_app.get(name).copied().unwrap_or_default();
+                                let mut parts = Vec::new();
+                                if checked.files > 0 {
+                                    parts.push(format!(
+                                        "{} file{}",
+                                        checked.files,
+                                        if checked.files == 1 { "" } else { "s" }
+                                    ));
+                                } else if checked.references > 0 {
+                                    parts.push(format!(
+                                        "{} reference{}",
+                                        checked.references,
+                                        if checked.references == 1 { "" } else { "s" }
+                                    ));
+                                }
+                                let unv_count = unv.files.max(unv.references);
+                                if unv_count > 0 {
+                                    parts.push(format!("{unv_count} unverified"));
+                                }
+                                let bytes = checked.bytes.saturating_add(unv.bytes);
+                                (name, parts.join(", "), (bytes > 0).then_some(bytes))
+                            })
+                            .collect();
+                        let rows: Vec<ResultRow<'_>> = owned
+                            .iter()
+                            .map(|(name, detail, size)| ResultRow {
+                                name,
+                                detail,
+                                size: *size,
+                            })
+                            .collect();
+                        progress.result_rows(&rows);
+                    }
+                }
+                session.finish_with(Outcome::CacheRm {
+                    all,
+                    checked_files: removed.files,
+                    unverified_files: unverified.files,
+                    references: total_refs,
+                    bytes: total_bytes,
+                });
+                progress.take_output_error().map_or(Ok(()), Err)?;
+            } else {
+                writeln!(
+                    io::stdout().lock(),
+                    "{}",
+                    cache_rm_plain(
+                        all,
+                        removed.files,
+                        unverified.files,
+                        total_refs,
+                        total_bytes
+                    )
+                )?;
+            }
             Ok(())
         }
     }

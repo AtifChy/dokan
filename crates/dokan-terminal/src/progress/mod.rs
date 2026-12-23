@@ -30,7 +30,10 @@ use dokan_core::{
 use indicatif::{MultiProgress, ProgressBar, ProgressDrawTarget, ProgressStyle};
 use layout::RowLayout;
 use packages::FetchRow;
-pub use summary::{BatchAction, BucketChange, Outcome, batch_wording, update_wording};
+pub use summary::{
+    BatchAction, BucketChange, Outcome, batch_wording, cache_rm_detail, cache_rm_plain,
+    cleanup_wording, update_wording,
+};
 pub use writer::ProgressWriter;
 
 const REFRESH_HZ: u8 = 10;
@@ -228,8 +231,17 @@ fn suggestion_footer(suggestions: &[(String, String)]) -> Vec<String> {
     lines
 }
 
+/// One completed row for non-streaming commands such as cache removal and cleanup.
+pub struct ResultRow<'a> {
+    pub name: &'a str,
+    pub detail: &'a str,
+    pub size: Option<u64>,
+}
+
+const RESULT_SIZE_WIDTH: usize = 10;
+
 /// Binary byte sizes with two decimals, matching the reference layout.
-fn size_text(bytes: u64) -> String {
+pub fn size_text(bytes: u64) -> String {
     const UNITS: [&str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"];
     if bytes == 0 {
         return "0 B".to_owned();
@@ -517,6 +529,102 @@ impl Progress {
                 .lock()
                 .unwrap_or_else(|error| error.into_inner())
                 .line(&self.inner.multi, text);
+        }
+    }
+
+    /// Write one green-checked summary line inside an interactive command section.
+    pub fn summary_item(&self, text: &str) {
+        if self.inner.enabled {
+            let line = format!(
+                "  {} {}",
+                self.inner.palette.wrap(Style::new().green(), "✔"),
+                sanitize(text)
+            );
+            self.message(&line);
+        }
+    }
+
+    /// Render aligned permanent result rows for commands such as cache rm and cleanup.
+    pub fn result_rows(&self, rows: &[ResultRow<'_>]) {
+        if !self.inner.enabled || rows.is_empty() {
+            return;
+        }
+        let palette = self.inner.palette;
+        let width = self.width().min(columns::MAX_CONTENT);
+        let prepared: Vec<(String, String, Option<u64>)> = rows
+            .iter()
+            .map(|row| (sanitize(row.name), sanitize(row.detail), row.size))
+            .collect();
+        let name_need = prepared
+            .iter()
+            .map(|(name, _, _)| console::measure_text_width(name))
+            .max()
+            .unwrap_or(0);
+        let detail_need = prepared
+            .iter()
+            .map(|(_, detail, _)| console::measure_text_width(detail))
+            .max()
+            .unwrap_or(0);
+        let has_size = prepared.iter().any(|(_, _, size)| size.is_some());
+        let min_name = if width >= columns::WIDE { 24 } else { 12 };
+        let name_col = name_need
+            .max(min_name)
+            .min(columns::MAX_LABEL.max(min_name));
+        let show_size =
+            has_size && width >= 50 && columns::INDENT + name_col + 2 + RESULT_SIZE_WIDTH <= width;
+        let size_reserve = if show_size { 2 + RESULT_SIZE_WIDTH } else { 0 };
+        let avail_detail = width.saturating_sub(columns::INDENT + name_col + 2 + size_reserve);
+        let detail_col = if detail_need == 0 || width < 50 || avail_detail < 8 {
+            None
+        } else {
+            Some(detail_need.clamp(16, 36).min(avail_detail))
+        };
+        let check = palette.wrap(Style::new().green(), "✔");
+        for (name, detail, size) in prepared {
+            let name_width = console::measure_text_width(&name);
+            let mut line = if name_width <= name_col {
+                let mut text = format!("  {check} {}", palette.bold(&name));
+                text.push_str(&" ".repeat(name_col - name_width));
+                text
+            } else {
+                format!(
+                    "  {check} {}\n    {}",
+                    palette.bold(&name),
+                    " ".repeat(name_col)
+                )
+            };
+            if let Some(d_col) = detail_col {
+                let short = columns::truncate_middle(&detail, d_col);
+                let short_width = console::measure_text_width(&short);
+                line.push_str("  ");
+                line.push_str(&palette.dim(&short));
+                if show_size && size.is_some() {
+                    line.push_str(&" ".repeat(d_col.saturating_sub(short_width)));
+                }
+            } else if !detail.is_empty() {
+                let current = line
+                    .rsplit('\n')
+                    .next()
+                    .map_or(0, console::measure_text_width);
+                let detail_width = console::measure_text_width(&detail);
+                if !show_size && current + 2 + detail_width <= width {
+                    line.push_str("  ");
+                    line.push_str(&palette.dim(&detail));
+                } else {
+                    line.push_str("\n    ");
+                    line.push_str(&palette.dim(&detail));
+                }
+            }
+            if show_size && let Some(bytes) = size {
+                let formatted = format!("{:>RESULT_SIZE_WIDTH$}", size_text(bytes));
+                line.push_str("  ");
+                line.push_str(&palette.dim(&formatted));
+            } else if size.is_none() {
+                while line.ends_with(' ') {
+                    line.pop();
+                }
+            }
+            self.message(&line);
         }
     }
 

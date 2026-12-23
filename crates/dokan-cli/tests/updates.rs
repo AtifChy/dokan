@@ -283,11 +283,11 @@ async fn active_cli_refreshes_then_updates_named_all_and_wildcard_with_truthful_
         &root,
         &["cleanup".as_ref(), "app".as_ref(), "--cache".as_ref()],
     ));
-    assert!(cleaned.contains("Removed app:"), "{cleaned}");
     assert!(
-        cleaned.contains("outdated cached package reference"),
+        cleaned.contains("Removed app:") && cleaned.contains(" B)"),
         "{cleaned}"
     );
+    assert!(cleaned.contains("outdated cached reference"), "{cleaned}");
     assert!(
         InstallStore::open(&root)
             .unwrap()

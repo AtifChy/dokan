@@ -2519,6 +2519,148 @@ fn install_rows_wrap_long_names_without_truncation() {
     drop(session);
 }
 
+/// Result rows align detail and right-aligned size columns and wrap overflowing names.
+#[test]
+fn result_rows_align_columns_and_wrap_long_names() {
+    let long_name = "extremely-long-package-name-for-overflow-test";
+    for width in [100u16, 60] {
+        let (progress, term) = progress_with_size(24, width);
+        let session = progress.session();
+        progress.heading("Cleaning up packages");
+        progress.result_rows(&[
+            ResultRow {
+                name: "bat",
+                detail: "0.26.0, 0.26.1",
+                size: Some(14_889_779),
+            },
+            ResultRow {
+                name: "codex",
+                detail: "0.176.0",
+                size: Some(197_656_576),
+            },
+            ResultRow {
+                name: long_name,
+                detail: "1.0.0",
+                size: Some(1024),
+            },
+        ]);
+        session.finish_with(Outcome::Cleanup {
+            packages: 3,
+            cache_files: 0,
+            cache_references: 0,
+            bytes: 212_547_379,
+        });
+        let text = term.contents();
+        let bat = term_line(&text, "0.26.0");
+        let codex = term_line(&text, "0.176.0");
+        if width == 100 {
+            let bat_size_end = console::measure_text_width(&bat[..bat.find("MiB").unwrap() + 3]);
+            let codex_size_end =
+                console::measure_text_width(&codex[..codex.find("MiB").unwrap() + 3]);
+            assert_eq!(bat_size_end, codex_size_end, "{text}");
+            let lines: Vec<&str> = text.lines().collect();
+            let idx = lines.iter().position(|l| l.contains(long_name)).unwrap();
+            assert!(lines[idx].contains(long_name), "{text}");
+            assert!(lines[idx + 1].starts_with("    "), "{text}");
+        } else {
+            assert!(text.contains("14.20 MiB"), "{text}");
+            assert!(text.contains("188.50 MiB"), "{text}");
+        }
+    }
+}
+
+/// Interactive cache rm and cleanup transcripts match headings, rows and final outcomes.
+#[test]
+fn cache_rm_and_cleanup_render_interactive_transcripts() {
+    let (progress, term) = progress_with_size(24, 100);
+    let session = progress.session();
+    progress.heading("Clearing cache");
+    progress.result_rows(&[
+        ResultRow {
+            name: "bat",
+            detail: "1 file",
+            size: Some(4_016_046),
+        },
+        ResultRow {
+            name: "nightly-tool",
+            detail: "1 unverified",
+            size: Some(4_299_161),
+        },
+    ]);
+    session.finish_with(Outcome::CacheRm {
+        all: false,
+        checked_files: 1,
+        unverified_files: 1,
+        references: 2,
+        bytes: 8_315_207,
+    });
+    let named = term.contents();
+    assert!(named.contains(":: Clearing cache…"), "{named}");
+    assert!(named.contains("✔ bat"), "{named}");
+    assert!(
+        named.contains("Removed 2 files · 7.93 MiB freed in "),
+        "{named}"
+    );
+
+    let (progress, term) = progress_with_size(24, 100);
+    let session = progress.session();
+    progress.heading("Clearing cache");
+    progress.summary_item(&cache_rm_detail(14, 2, 16, 432_852_172));
+    session.finish_with(Outcome::CacheRm {
+        all: true,
+        checked_files: 14,
+        unverified_files: 2,
+        references: 16,
+        bytes: 432_852_172,
+    });
+    let all = term.contents();
+    assert!(
+        all.contains("✔ 14 cached files · 2 unverified · 412.80 MiB freed"),
+        "{all}"
+    );
+    assert!(all.contains("Cleared cache in "), "{all}");
+
+    let (progress, term) = progress_with_size(24, 100);
+    let session = progress.session();
+    session.finish_with(Outcome::CacheRm {
+        all: true,
+        checked_files: 0,
+        unverified_files: 0,
+        references: 0,
+        bytes: 0,
+    });
+    assert!(term.contents().contains("Cache is already empty in "));
+
+    let (progress, term) = progress_with_size(24, 100);
+    let session = progress.session();
+    progress.heading("Cleaning up packages");
+    progress.result_rows(&[
+        ResultRow {
+            name: "bat",
+            detail: "0.26.0, 0.26.1",
+            size: Some(14_889_779),
+        },
+        ResultRow {
+            name: "cache",
+            detail: "4 outdated files",
+            size: Some(257_005_977),
+        },
+    ]);
+    session.finish_with(Outcome::Cleanup {
+        packages: 1,
+        cache_files: 4,
+        cache_references: 4,
+        bytes: 271_895_756,
+    });
+    let cleaned = term.contents();
+    assert!(cleaned.contains(":: Cleaning up packages…"), "{cleaned}");
+    assert!(cleaned.contains("4 outdated files"), "{cleaned}");
+    assert!(
+        cleaned.contains("Cleaned 1 package and 4 cached files · 259.30 MiB freed in "),
+        "{cleaned}"
+    );
+}
+
 fn rows(progress: &Progress) -> std::sync::MutexGuard<'_, Rows> {
     progress.inner.rows.lock().unwrap()
 }

@@ -47,8 +47,8 @@ fn run(cli: Cli) -> Result<(), CliError> {
             Ok(())
         }
         Some(Command::Bucket(args)) => commands::bucket(cli.root, args, progress),
-        Some(Command::Cache(args)) => commands::cache(cli.root, args),
-        Some(Command::Cleanup(args)) => commands::cleanup(cli.root, args),
+        Some(Command::Cache(args)) => commands::cache(cli.root, args, &progress),
+        Some(Command::Cleanup(args)) => commands::cleanup(cli.root, args, &progress),
         Some(Command::Create { url }) => commands::create(&url),
         Some(Command::Search { query, json }) => commands::search(cli.root, query, json),
         Some(Command::Shim(args)) => commands::shim(cli.root, args),
