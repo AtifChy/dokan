@@ -80,6 +80,7 @@ pub(crate) fn update(
         VerificationPolicy::Check
     };
     options.show_hook_status = !args.quiet && !progress.enabled();
+    progress.set_verbose(args.verbose);
     let session = progress.session();
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()

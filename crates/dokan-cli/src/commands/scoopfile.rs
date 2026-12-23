@@ -383,6 +383,7 @@ pub(crate) fn import(
             skip_hash_check: false,
             no_update_scoop: true,
             arch: architecture,
+            verbose: false,
         };
         match super::install::install(Some(root.clone()), args, powershell.clone(), progress) {
             Ok(()) => (),

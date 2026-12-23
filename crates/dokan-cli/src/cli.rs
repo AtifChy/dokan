@@ -336,6 +336,9 @@ pub(crate) struct InstallArgs {
     /// Requested architecture (Scoop aliases accepted, case-insensitively).
     #[arg(short, long, value_enum, ignore_case = true)]
     pub arch: Option<Architecture>,
+    /// Show per-package download rows and successful hook timings.
+    #[arg(long)]
+    pub verbose: bool,
 }
 
 #[derive(Debug, Args)]
@@ -416,6 +419,9 @@ pub(crate) struct UpdateArgs {
     /// Hide progress and routine messages.
     #[arg(short, long)]
     pub quiet: bool,
+    /// Show per-package download rows and successful hook timings.
+    #[arg(long, conflicts_with = "quiet")]
+    pub verbose: bool,
     /// Update all installed apps and their dependencies.
     #[arg(short, long, conflicts_with = "apps")]
     pub all: bool,
@@ -452,6 +458,48 @@ mod tests {
                 let cli = Cli::try_parse_from(args).unwrap();
                 assert_eq!(cli.powershell, Some(PathBuf::from("C:/tools/pwsh.exe")));
             }
+        }
+    }
+
+    /// Expose a long-only verbose flag on install and update, conflicting with quiet on update.
+    #[test]
+    fn install_and_update_accept_long_verbose_flag() {
+        let cli = Cli::try_parse_from(["dokan", "install", "app"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Some(Command::Install(InstallArgs { verbose: false, .. }))
+        ));
+        let cli = Cli::try_parse_from(["dokan", "install", "app", "--verbose"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Some(Command::Install(InstallArgs { verbose: true, .. }))
+        ));
+        let cli = Cli::try_parse_from(["dokan", "update", "--all"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Some(Command::Update(UpdateArgs { verbose: false, .. }))
+        ));
+        for args in [
+            vec!["dokan", "update", "--all", "--verbose"],
+            vec!["dokan", "update", "app", "--verbose"],
+        ] {
+            let cli = Cli::try_parse_from(args).unwrap();
+            assert!(matches!(
+                cli.command,
+                Some(Command::Update(UpdateArgs { verbose: true, .. }))
+            ));
+        }
+        assert!(Cli::try_parse_from(["dokan", "update", "--all", "--quiet", "--verbose"]).is_err());
+
+        let mut cmd = <Cli as clap::CommandFactory>::command();
+        for name in ["install", "update"] {
+            let help = cmd
+                .find_subcommand_mut(name)
+                .unwrap()
+                .render_help()
+                .to_string();
+            assert!(help.contains("--verbose"), "{name}: {help}");
+            assert!(!help.contains("-v, --verbose"), "{name}: {help}");
         }
     }
 }

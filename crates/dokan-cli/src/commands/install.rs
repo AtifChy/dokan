@@ -140,6 +140,7 @@ pub(crate) fn install(
     let mut recipes = Vec::new();
     let mut labels = Vec::new();
     let mut rejected = Vec::new();
+    progress.set_verbose(args.verbose);
     let session = progress.session();
 
     for app in args.apps {
