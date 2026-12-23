@@ -1,14 +1,15 @@
 # Local search measurements
 
-Search uses a disposable per-bucket redb index with postcard rows. JSON remains
-installation authority. Core bucket mutations never implicitly index. CLI source
-mutations explicitly reconcile successful sources and remove indexes on removal.
+Search uses a disposable per-bucket flat postcard index (`.idx`) with separate
+CRC32-checked header and rows sections. JSON remains installation authority.
+Core bucket mutations never implicitly index. CLI source mutations explicitly
+reconcile successful sources and remove indexes on removal.
 
-redb 4.4.0 enables only `std`, and postcard 1.1.3 enables only `alloc` in the core.
-They provide transactional row/revision publication and compact metadata encoding.
-Rayon and its unused worker dependencies are removed. These restored dependencies
-need no additional native C toolchain. Each opened bucket has an 8 MiB redb page
-cache budget, separate from decoded rows and discovery allocations.
+`postcard` enables only `alloc` in the core and reuses the existing `crc32fast`
+dependency for integrity verification. The header stores the schema version,
+bucket directory, inventory fingerprint, Git revision and counts so unchanged
+revision checks never decode rows. No database engine or additional native C
+toolchain is required.
 
 ## Reproduce
 
@@ -32,7 +33,23 @@ Rayon implementation or proof of latency on a user's actual bucket collection.
 The freshness policy still enumerates source metadata on every query, so the
 inventory phase can remain a latency source even when no manifests are opened.
 
-## Observed run
+## Observed run (flat postcard index, `opt-level = "z"`)
+
+On Windows x64 with Rust 1.93.0 on 2026-12-23, using the flat `.idx` index and
+`regex` without `perf`/`unicode-perl`:
+
+| Operation | Elapsed |
+| --- | --- |
+| Direct sequential metadata search | 302.8 ms |
+| Initial index construction and search | 468.9 ms |
+| Five existing-index searches | 30.6–34.6 ms |
+| Existing index after 30 seconds idle | 29.7 ms |
+
+Inventory traversal and fingerprinting took 16.4–19.3 ms on existing-index calls,
+while index verification, decode and regex matching took 10.9–12.9 ms. No
+manifests were parsed on those calls.
+
+## Previous run (redb)
 
 On Windows x64 with Rust 1.99.1 on 2026-11-01, with concurrent build activity:
 
@@ -53,7 +70,7 @@ promise or a controlled reproduction of the reported 3–5 second idle delay.
 ## Maintenance without matches
 
 The benchmark also calls `maintain_search_cache` on the same existing index.
-On Windows with Rust 1.99.1 on 2026-11-01, that call took 19.1 ms, including
-14.4 ms of inventory work and 3.8 ms of cache work. Same-run ordinary searches
-took 20.4–21.1 ms. This is one warm local sample, not a general speed guarantee.
+With the flat postcard index on Rust 1.93.0 (2026-12-23), that call took 22.8 ms
+(16.9 ms inventory, 4.7 ms index check). Previously with redb on Rust 1.99.1
+(2026-11-01), it took 19.1 ms (14.4 ms inventory, 3.8 ms cache work).
 Maintenance still validates all rows and returns malformed-manifest diagnostics.

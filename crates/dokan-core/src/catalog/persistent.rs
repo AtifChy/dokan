@@ -1,16 +1,15 @@
-//! Rebuildable search metadata, never installation authority. Per-bucket redb
-//! files permit independent recovery. Shared leases protect readers from cache
-//! replacement. Writers use one transaction for rows and indexed revision.
+//! Rebuildable search metadata, never installation authority. Per-bucket flat
+//! postcard files permit independent recovery. Shared leases protect readers
+//! from cache replacement. Writers publish header and rows via atomic rename.
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs::{self, File, TryLockError},
-    io,
+    io::{self, Read, Write},
     path::{Path, PathBuf},
     sync::Arc,
     time::Instant,
 };
 
-use redb::{Database, ReadTransaction, ReadableDatabase, ReadableTable, TableDefinition};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -24,16 +23,19 @@ use crate::{
     BucketError, BucketRecord, BucketSource, BucketStore, Error, LocalBucket, layout::CACHE_DIR,
 };
 
-const ROWS: TableDefinition<&str, &[u8]> = TableDefinition::new("metadata_v1");
-const STATE: TableDefinition<&str, &[u8]> = TableDefinition::new("state");
 const SEARCH_DIR: &str = "search";
-const DATABASE_EXTENSION: &str = "redb";
+const DATABASE_EXTENSION: &str = "idx";
 const LOCK_EXTENSION: &str = "lock";
 const CORRUPT_PREFIX: &str = "corrupt-";
+const TEMP_PREFIX: &str = ".idx-tmp-";
+const MAGIC: &[u8; 8] = b"DOKANIDX";
+const FORMAT_VERSION: u32 = 1;
+const MAX_STATE_BYTES: usize = 16 * 1024;
 const MAX_DATABASE_BYTES: u64 = 512 * 1024 * 1024;
 const MAX_ROW_BYTES: usize = 2 * 1024 * 1024;
 const MAX_CACHE_ROWS: usize = 50_000;
 const MAX_CATALOG_BYTES: usize = 128 * 1024 * 1024;
+const MAX_BODY_BYTES: u64 = (MAX_CATALOG_BYTES + 32 * 1024 * 1024) as u64;
 // Version 3 also records whether the indexed revision contains invalid manifests.
 const INDEX_SCHEMA: u32 = 3;
 
@@ -90,8 +92,6 @@ pub type SearchCacheObserver = Arc<dyn Fn(SearchCacheEvent<'_>) + Send + Sync>;
 
 #[derive(Debug, thiserror::Error)]
 pub enum SearchCacheError {
-    #[error("search cache database failed: {0}")]
-    Database(#[source] redb::Error),
     #[error("search cache encoding failed: {0}")]
     Encoding(#[from] postcard::Error),
     #[error("cannot {operation} search cache '{}': {source}", dunce::simplified(path).display())]
@@ -112,9 +112,6 @@ pub enum SearchCacheError {
     #[error("search metadata source failed: {0}")]
     Source(#[source] Error),
 }
-fn db(error: impl Into<redb::Error>) -> SearchCacheError {
-    SearchCacheError::Database(error.into())
-}
 fn io_error(operation: &'static str, path: &Path, source: io::Error) -> SearchCacheError {
     SearchCacheError::Io {
         operation,
@@ -125,16 +122,10 @@ fn io_error(operation: &'static str, path: &Path, source: io::Error) -> SearchCa
 fn recoverable(error: &SearchCacheError) -> bool {
     match error {
         SearchCacheError::Encoding(_) | SearchCacheError::Invalid(_) => true,
-        SearchCacheError::Database(error) => match error {
-            redb::Error::Corrupted(_)
-            | redb::Error::UpgradeRequired(_)
-            | redb::Error::RepairAborted => true,
-            redb::Error::Io(error) => matches!(
-                error.kind(),
-                io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof
-            ),
-            _ => false,
-        },
+        SearchCacheError::Io { source, .. } => matches!(
+            source.kind(),
+            io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof
+        ),
         _ => false,
     }
 }
@@ -354,73 +345,134 @@ fn lease(path: &Path, exclusive: bool) -> Result<File, SearchCacheError> {
         Err(TryLockError::Error(error)) => Err(io_error("lock", path, error)),
     }
 }
-fn builder() -> redb::Builder {
-    let mut builder = Database::builder();
-    builder.set_cache_size(8 * 1024 * 1024);
-    builder
+/// Open a flat index file and validate only its CRC-checked header prefix.
+fn open_header(path: &Path) -> Result<(File, IndexState, u64), SearchCacheError> {
+    let mut file = File::open(path).map_err(|error| io_error("open index", path, error))?;
+    let file_len = file
+        .metadata()
+        .map_err(|error| io_error("inspect index", path, error))?
+        .len();
+    if file_len > MAX_DATABASE_BYTES {
+        return Err(SearchCacheError::Limit("database exceeds 512 MiB"));
+    }
+    let mut prefix = [0_u8; 16];
+    file.read_exact(&mut prefix)
+        .map_err(|_| SearchCacheError::Invalid("truncated index header"))?;
+    if &prefix[..8] != MAGIC {
+        return Err(SearchCacheError::Invalid("invalid index magic"));
+    }
+    let version = u32::from_le_bytes(prefix[8..12].try_into().unwrap());
+    if version != FORMAT_VERSION {
+        return Err(SearchCacheError::Invalid("unsupported index format"));
+    }
+    let header_len = u32::from_le_bytes(prefix[12..16].try_into().unwrap()) as usize;
+    if header_len == 0 || header_len > MAX_STATE_BYTES {
+        return Err(SearchCacheError::Invalid("oversized state"));
+    }
+    let mut tail = vec![0_u8; header_len + 4];
+    file.read_exact(&mut tail)
+        .map_err(|_| SearchCacheError::Invalid("truncated index state"))?;
+    let header_bytes = &tail[..header_len];
+    let expected_crc = u32::from_le_bytes(tail[header_len..].try_into().unwrap());
+    let mut hasher = crc32fast::Hasher::new();
+    hasher.update(&prefix);
+    hasher.update(header_bytes);
+    if hasher.finalize() != expected_crc {
+        return Err(SearchCacheError::Invalid("index header checksum mismatch"));
+    }
+    let state: IndexState = postcard::from_bytes(header_bytes)?;
+    let body_len = file_len
+        .checked_sub(16 + header_len as u64 + 4)
+        .ok_or(SearchCacheError::Invalid("truncated index body"))?;
+    Ok((file, state, body_len))
 }
 
-fn state(transaction: &ReadTransaction) -> Result<Option<IndexState>, SearchCacheError> {
-    let table = match transaction.open_table(STATE) {
-        Ok(table) => table,
-        Err(redb::TableError::TableDoesNotExist(_)) => return Ok(None),
-        Err(error) => return Err(db(error)),
-    };
-    let value = table.get("index").map_err(db)?;
-    value
-        .map(|value| {
-            if value.value().len() > 16 * 1024 {
-                return Err(SearchCacheError::Invalid("oversized state"));
-            }
-            Ok(postcard::from_bytes(value.value())?)
-        })
-        .transpose()
+/// Read and CRC-verify the rows section following the header.
+fn read_verified_body(file: &mut File, body_len: u64) -> Result<Vec<u8>, SearchCacheError> {
+    if !(8..=MAX_BODY_BYTES).contains(&body_len) {
+        return Err(SearchCacheError::Invalid("invalid index body length"));
+    }
+    let mut body = Vec::with_capacity(body_len as usize);
+    file.take(body_len + 1)
+        .read_to_end(&mut body)
+        .map_err(|_| SearchCacheError::Invalid("failed reading index body"))?;
+    if body.len() as u64 != body_len {
+        return Err(SearchCacheError::Invalid("index body size changed"));
+    }
+    let expected_crc = u32::from_le_bytes(body[..4].try_into().unwrap());
+    if crc32fast::hash(&body[4..]) != expected_crc {
+        return Err(SearchCacheError::Invalid("index rows checksum mismatch"));
+    }
+    Ok(body)
 }
 
-fn read_rows(transaction: &ReadTransaction) -> Result<BTreeMap<String, Row>, SearchCacheError> {
-    let table = match transaction.open_table(ROWS) {
-        Ok(table) => table,
-        Err(redb::TableError::TableDoesNotExist(_)) => return Ok(BTreeMap::new()),
-        Err(error) => return Err(db(error)),
-    };
+/// Iterate length-prefixed `(key, encoded_row)` pairs from a verified rows section.
+fn iter_records(body: &[u8]) -> Result<Vec<(&str, &[u8])>, SearchCacheError> {
+    let count = u32::from_le_bytes(body[4..8].try_into().unwrap()) as usize;
+    if count > MAX_CACHE_ROWS {
+        return Err(SearchCacheError::Invalid("cache row limit exceeded"));
+    }
+    let mut cursor = &body[8..];
+    let mut records = Vec::with_capacity(count);
+    for _ in 0..count {
+        if cursor.len() < 4 {
+            return Err(SearchCacheError::Invalid("truncated row key length"));
+        }
+        let key_len = u32::from_le_bytes(cursor[..4].try_into().unwrap()) as usize;
+        cursor = &cursor[4..];
+        if cursor.len() < key_len + 4 {
+            return Err(SearchCacheError::Invalid("truncated row key"));
+        }
+        let key = std::str::from_utf8(&cursor[..key_len])
+            .map_err(|_| SearchCacheError::Invalid("non-UTF-8 row key"))?;
+        cursor = &cursor[key_len..];
+        let val_len = u32::from_le_bytes(cursor[..4].try_into().unwrap()) as usize;
+        cursor = &cursor[4..];
+        if val_len > MAX_ROW_BYTES || cursor.len() < val_len {
+            return Err(SearchCacheError::Invalid("invalid row value length"));
+        }
+        let value = &cursor[..val_len];
+        cursor = &cursor[val_len..];
+        records.push((key, value));
+    }
+    if !cursor.is_empty() {
+        return Err(SearchCacheError::Invalid("unexpected trailing index bytes"));
+    }
+    Ok(records)
+}
+
+/// Read raw encoded rows so unchanged entries can be rewritten without re-encoding.
+fn read_encoded_rows(
+    file: &mut File,
+    body_len: u64,
+) -> Result<BTreeMap<String, (Row, Vec<u8>)>, SearchCacheError> {
+    let body = read_verified_body(file, body_len)?;
     let mut rows = BTreeMap::new();
     let mut budget = DecodeBudget::default();
-    for entry in table.iter().map_err(db)? {
-        let (key, value) = entry.map_err(db)?;
-        rows.insert(
-            key.value().to_owned(),
-            budget.row(key.value(), value.value())?,
-        );
+    for (key, value) in iter_records(&body)? {
+        let row = budget.row(key, value)?;
+        rows.insert(key.to_owned(), (row, value.to_vec()));
     }
     Ok(rows)
 }
 
 fn query(
-    transaction: &ReadTransaction,
+    file: &mut File,
+    body_len: u64,
     snapshot: &Snapshot<'_>,
     regex: Option<&Regex>,
 ) -> Result<SearchReport, SearchCacheError> {
-    let table = match transaction.open_table(ROWS) {
-        Ok(table) => table,
-        Err(redb::TableError::TableDoesNotExist(_)) => {
-            return Err(SearchCacheError::Invalid("missing cached metadata table"));
-        }
-        Err(error) => return Err(db(error)),
-    };
+    let body = read_verified_body(file, body_len)?;
     let mut report = SearchReport {
         matches: Vec::new(),
         errors: Vec::new(),
     };
     let mut budget = DecodeBudget::default();
-    for entry in table.iter().map_err(db)? {
-        let (key, value) = entry.map_err(db)?;
-        let row = budget.row(key.value(), value.value())?;
-        let file = snapshot
-            .files
-            .get(key.value())
-            .ok_or(SearchCacheError::Invalid(
-                "cache row outside source inventory",
-            ))?;
+    for (key, value) in iter_records(&body)? {
+        let row = budget.row(key, value)?;
+        let file = snapshot.files.get(key).ok_or(SearchCacheError::Invalid(
+            "cache row outside source inventory",
+        ))?;
         if row.name != file.location.id.name() || row.stamp != file.stamp {
             return Err(SearchCacheError::Invalid("cached row identity mismatch"));
         }
@@ -442,6 +494,79 @@ fn query(
         return Err(SearchCacheError::Invalid("cache row count mismatch"));
     }
     Ok(report)
+}
+
+/// Atomically serialize header and rows with separate CRC32 checksums.
+fn write_index(
+    path: &Path,
+    state: &IndexState,
+    entries: &[(&str, &[u8])],
+) -> Result<(), SearchCacheError> {
+    if entries.len() > MAX_CACHE_ROWS {
+        return Err(SearchCacheError::Limit("cache row count"));
+    }
+    let header_bytes = postcard::to_allocvec(state)?;
+    if header_bytes.is_empty() || header_bytes.len() > MAX_STATE_BYTES {
+        return Err(SearchCacheError::Invalid("oversized state"));
+    }
+    let mut prefix = [0_u8; 16];
+    prefix[..8].copy_from_slice(MAGIC);
+    prefix[8..12].copy_from_slice(&FORMAT_VERSION.to_le_bytes());
+    prefix[12..16].copy_from_slice(&(header_bytes.len() as u32).to_le_bytes());
+    let mut header_hasher = crc32fast::Hasher::new();
+    header_hasher.update(&prefix);
+    header_hasher.update(&header_bytes);
+    let header_crc = header_hasher.finalize();
+
+    let mut total_row_bytes = 0_usize;
+    let mut rows_hasher = crc32fast::Hasher::new();
+    let count_bytes = (entries.len() as u32).to_le_bytes();
+    rows_hasher.update(&count_bytes);
+    for (key, value) in entries {
+        total_row_bytes = total_row_bytes.saturating_add(value.len());
+        if value.len() > MAX_ROW_BYTES {
+            return Err(SearchCacheError::Limit("encoded row bytes"));
+        }
+        if total_row_bytes > MAX_CATALOG_BYTES {
+            return Err(SearchCacheError::Limit("encoded catalog bytes"));
+        }
+        rows_hasher.update(&(key.len() as u32).to_le_bytes());
+        rows_hasher.update(key.as_bytes());
+        rows_hasher.update(&(value.len() as u32).to_le_bytes());
+        rows_hasher.update(value);
+    }
+    let rows_crc = rows_hasher.finalize();
+
+    let parent = path
+        .parent()
+        .ok_or(SearchCacheError::Invalid("index path missing parent"))?;
+    let mut temp = tempfile::Builder::new()
+        .prefix(TEMP_PREFIX)
+        .tempfile_in(parent)
+        .map_err(|error| io_error("create temp index", path, error))?;
+    let write_result = (|| -> io::Result<()> {
+        let mut writer = io::BufWriter::new(temp.as_file_mut());
+        writer.write_all(&prefix)?;
+        writer.write_all(&header_bytes)?;
+        writer.write_all(&header_crc.to_le_bytes())?;
+        writer.write_all(&rows_crc.to_le_bytes())?;
+        writer.write_all(&count_bytes)?;
+        for (key, value) in entries {
+            writer.write_all(&(key.len() as u32).to_le_bytes())?;
+            writer.write_all(key.as_bytes())?;
+            writer.write_all(&(value.len() as u32).to_le_bytes())?;
+            writer.write_all(value)?;
+        }
+        writer.flush()?;
+        Ok(())
+    })();
+    write_result.map_err(|error| io_error("write index", path, error))?;
+    temp.as_file()
+        .sync_all()
+        .map_err(|error| io_error("sync index", path, error))?;
+    temp.persist(path)
+        .map_err(|error| io_error("replace index", path, error.error))?;
+    Ok(())
 }
 
 fn git_changes(snapshot: &Snapshot<'_>, previous: &IndexState) -> Option<BTreeSet<String>> {
@@ -519,19 +644,23 @@ fn rebuild(
             .keep()
             .map_err(|error| io_error("retain quarantine", path, error.error))?;
     }
-    let database = builder().create(path).map_err(db)?;
-    let read = database.begin_read().map_err(db)?;
-    let previous = state(&read)?;
+    let (previous, previous_rows) = if database_file(path)? {
+        let (mut file, previous, body_len) = open_header(path)?;
+        let compatible = previous.schema == INDEX_SCHEMA
+            && snapshot.bucket.directory.to_str() == Some(previous.directory.as_str());
+        let rows = if compatible {
+            read_encoded_rows(&mut file, body_len)?
+        } else {
+            BTreeMap::new()
+        };
+        (Some(previous), rows)
+    } else {
+        (None, BTreeMap::new())
+    };
     let compatible = previous.as_ref().is_some_and(|previous| {
         previous.schema == INDEX_SCHEMA
             && snapshot.bucket.directory.to_str() == Some(previous.directory.as_str())
     });
-    let previous_rows = if compatible {
-        read_rows(&read)?
-    } else {
-        BTreeMap::new()
-    };
-    drop(read);
     let changed = previous
         .as_ref()
         .filter(|_| compatible)
@@ -549,80 +678,69 @@ fn rebuild(
         errors: Vec::new(),
     };
     let mut error_count = 0;
-    let mut replacements = Vec::new();
-    for (path, file) in &snapshot.files {
-        let reusable = previous_rows.get(path).is_some_and(|row| {
+    let mut parsed_rows = Vec::new();
+    let mut final_entries: Vec<(&str, &[u8])> = Vec::with_capacity(snapshot.files.len());
+    for (key, file) in &snapshot.files {
+        let reusable = previous_rows.get(key).is_some_and(|(row, _)| {
             row.name == file.location.id.name()
                 && row.stamp == file.stamp
                 && row.stamp.modified.is_some()
-        }) && !changed.as_ref().is_some_and(|paths| paths.contains(path))
+        }) && !changed.as_ref().is_some_and(|paths| paths.contains(key))
             && !(revision_changed && changed.is_none());
-        let parsed;
-        let row = if reusable {
+        if reusable {
             stats.reused += 1;
-            &previous_rows[path]
-        } else {
-            parsed = parse(file, reader)?;
-            let row = &parsed;
-            let encoded = postcard::to_allocvec(&row)?;
-            if encoded.len() > MAX_ROW_BYTES {
-                return Err(SearchCacheError::Limit("encoded row bytes"));
-            }
-            replacements.push((path, encoded));
-            stats.parsed += 1;
-            row
-        };
-        if let Err(message) = &row.metadata {
-            error_count += 1;
-            if regex.is_none() {
+            let (row, _) = &previous_rows[key];
+            if let Err(message) = &row.metadata {
+                error_count += 1;
                 report.errors.push(Error::CachedSearchDiagnostic {
                     package: file.location.id.to_string(),
                     message: message.clone(),
                 });
             }
-        }
-    }
-    let transaction = database.begin_write().map_err(db)?;
-    if !compatible {
-        transaction.delete_table(ROWS).map_err(db)?;
-    }
-    {
-        let mut rows = transaction.open_table(ROWS).map_err(db)?;
-        for key in previous_rows
-            .keys()
-            .filter(|key| !snapshot.files.contains_key(*key))
-        {
-            rows.remove(key.as_str()).map_err(db)?;
-            stats.removed += 1;
-        }
-        for (key, bytes) in &replacements {
-            rows.insert(key.as_str(), bytes.as_slice()).map_err(db)?;
-        }
-        // Check the final encoded size before committing, so an over-budget
-        // update cannot replace a usable committed generation.
-        let mut bytes = 0usize;
-        for entry in rows.iter().map_err(db)? {
-            let (_, value) = entry.map_err(db)?;
-            bytes = bytes.saturating_add(value.value().len());
-            if bytes > MAX_CATALOG_BYTES {
-                return Err(SearchCacheError::Limit("encoded catalog bytes"));
+            if let Some(regex) = regex
+                && let Ok(fields) = &row.metadata
+                && let Some(found) = fields.clone().into_match(&file.location, regex)
+            {
+                report.matches.push(found);
             }
+            parsed_rows.push((key.as_str(), None));
+        } else {
+            let row = parse(file, reader)?;
+            let encoded = postcard::to_allocvec(&row)?;
+            if encoded.len() > MAX_ROW_BYTES {
+                return Err(SearchCacheError::Limit("encoded row bytes"));
+            }
+            stats.parsed += 1;
+            if let Err(message) = &row.metadata {
+                error_count += 1;
+                report.errors.push(Error::CachedSearchDiagnostic {
+                    package: file.location.id.to_string(),
+                    message: message.clone(),
+                });
+            }
+            if let Some(regex) = regex
+                && let Ok(fields) = row.metadata
+                && let Some(found) = fields.into_match(&file.location, regex)
+            {
+                report.matches.push(found);
+            }
+            parsed_rows.push((key.as_str(), Some(encoded)));
         }
-        let mut state = snapshot.state()?;
-        state.errors = error_count;
-        let state = postcard::to_allocvec(&state)?;
-        transaction
-            .open_table(STATE)
-            .map_err(db)?
-            .insert("index", state.as_slice())
-            .map_err(db)?;
     }
-    transaction.commit().map_err(db)?;
-    let report = if regex.is_some() {
-        query(&database.begin_read().map_err(db)?, snapshot, regex)?
-    } else {
-        report
-    };
+    stats.removed = previous_rows
+        .keys()
+        .filter(|key| !snapshot.files.contains_key(*key))
+        .count();
+    for (key, new_bytes) in &parsed_rows {
+        let bytes = match new_bytes {
+            Some(encoded) => encoded.as_slice(),
+            None => previous_rows[*key].1.as_slice(),
+        };
+        final_entries.push((*key, bytes));
+    }
+    let mut state = snapshot.state()?;
+    state.errors = error_count;
+    write_index(path, &state, &final_entries)?;
     Ok((report, stats))
 }
 
@@ -642,13 +760,9 @@ fn cached(
         if !database_file(&path)? {
             return Ok(None);
         }
-        let database = builder().open_read_only(&path).map_err(db)?;
-        let transaction = database.begin_read().map_err(db)?;
-        if state(&transaction)?
-            .as_ref()
-            .is_some_and(|state| snapshot.current(state))
-        {
-            return query(&transaction, snapshot, regex).map(Some);
+        let (mut file, state, body_len) = open_header(&path)?;
+        if snapshot.current(&state) {
+            return query(&mut file, body_len, snapshot, regex).map(Some);
         }
         Ok(None)
     })();
@@ -713,11 +827,9 @@ fn indexed_revision(store: &BucketStore, record: &BucketRecord) -> Option<Catalo
         false,
     )
     .ok()?;
-    let database = builder().open_read_only(&path).ok()?;
-    let transaction = database.begin_read().ok()?;
-    let state = state(&transaction).ok()??;
-    transaction.open_table(ROWS).ok()?;
-    if state.schema != INDEX_SCHEMA
+    let (_file, state, body_len) = open_header(&path).ok()?;
+    if body_len < 8
+        || state.schema != INDEX_SCHEMA
         || state.directory != indexed_directory
         || state.revision.as_deref() != Some(revision)
         || state.errors != 0
@@ -967,11 +1079,10 @@ mod tests {
         )
         .unwrap();
         let snapshot = Snapshot::new(bucket, &files, &records[0], &store).unwrap();
-        let path = store.root().join("cache/search/main.redb");
+        let path = store.root().join("cache/search/main.idx");
         let before = {
-            let database = builder().open_read_only(&path).unwrap();
-            postcard::to_allocvec(&state(&database.begin_read().unwrap()).unwrap().unwrap())
-                .unwrap()
+            let (_, state, _) = open_header(&path).unwrap();
+            postcard::to_allocvec(&state).unwrap()
         };
         fs::write(
             &file,
@@ -989,10 +1100,8 @@ mod tests {
             result,
             Err(SearchCacheError::SourceChanged { .. })
         ));
-        let database = builder().open_read_only(&path).unwrap();
-        let after =
-            postcard::to_allocvec(&state(&database.begin_read().unwrap()).unwrap().unwrap())
-                .unwrap();
+        let (_, state, _) = open_header(&path).unwrap();
+        let after = postcard::to_allocvec(&state).unwrap();
         assert_eq!(after, before);
         assert!(
             !fs::read_dir(path.parent().unwrap())
@@ -1003,7 +1112,6 @@ mod tests {
                     .to_string_lossy()
                     .starts_with(CORRUPT_PREFIX))
         );
-        drop(database);
         assert_eq!(
             store
                 .search_cached(None, CatalogLimits::default())
@@ -1018,7 +1126,7 @@ mod tests {
     #[test]
     fn database_size_guard_is_distinct_from_row_size_and_accepts_the_boundary() {
         let fixture = tempfile::tempdir().unwrap();
-        let path = fixture.path().join("cache.redb");
+        let path = fixture.path().join("cache.idx");
         let file = File::create(&path).unwrap();
         file.set_len(MAX_ROW_BYTES as u64 + 1).unwrap();
         assert!(database_file(&path).unwrap());

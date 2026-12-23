@@ -149,26 +149,29 @@ impl<'a> Sink<'a> {
     }
 }
 
+trait ReadSeek: Read + Seek {}
+impl<T: Read + Seek + ?Sized> ReadSeek for T {}
+
 /// Decode cabinet members with optional MSI identifiers mapped to their source-tree paths.
 pub(super) fn extract<R: Read + Seek>(
-    source: R,
+    mut source: R,
     sink: &mut Sink<'_>,
     names: Option<&BTreeMap<String, (String, u64)>>,
 ) -> Result<(), StagingError> {
-    extract_inner(source, sink, names, None)
+    extract_inner(&mut source, sink, names, None)
 }
 
 /// Extract every cabinet member through a manifest ID-to-output mapping.
 pub(super) fn extract_paths<R: Read + Seek>(
-    source: R,
+    mut source: R,
     sink: &mut Sink<'_>,
     paths: &BTreeMap<String, String>,
 ) -> Result<(), StagingError> {
-    extract_inner(source, sink, None, Some(paths))
+    extract_inner(&mut source, sink, None, Some(paths))
 }
 
-fn extract_inner<R: Read + Seek>(
-    mut source: R,
+fn extract_inner(
+    source: &mut dyn ReadSeek,
     sink: &mut Sink<'_>,
     names: Option<&BTreeMap<String, (String, u64)>>,
     paths: Option<&BTreeMap<String, String>>,

@@ -95,7 +95,7 @@ pub struct BucketRecord {
     /// Last successful recorded Git revision. Local buckets have no revision.
     pub revision: Option<String>,
     /// UTC committer time of `revision`, not the refresh time. Unknown for local or older records.
-    pub updated_at: Option<jiff::Timestamp>,
+    pub updated_at: Option<crate::Timestamp>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -183,7 +183,7 @@ pub enum BucketError {
     CommitTime {
         bucket: String,
         #[source]
-        source: jiff::Error,
+        source: crate::TimestampError,
     },
 
     #[error(

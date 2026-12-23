@@ -30,7 +30,7 @@ pub(crate) fn status(
         progress.heading("Checking buckets");
         match check_remote_status(root.clone(), progress) {
             Ok(results) => results,
-            Err(CliError::Bucket(BucketError::Cancelled)) => {
+            Err(CliError::Bucket(error)) if matches!(error.as_ref(), BucketError::Cancelled) => {
                 super::report_cancelled(progress, true)?;
                 session.finish_cancelled();
                 return Err(CliError::Partial { count: 0 });

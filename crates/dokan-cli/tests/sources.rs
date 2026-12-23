@@ -180,7 +180,7 @@ fn native_bucket_to_search_info_cat_refresh_and_remove_workflow() {
         ],
     ));
     let listing = success(cli(&root, &["bucket", "list"]));
-    let stamp = jiff::Timestamp::from_second(
+    let stamp = dokan_core::Timestamp::from_second(
         repo.head()
             .unwrap()
             .peel_to_commit()
@@ -189,9 +189,7 @@ fn native_bucket_to_search_info_cat_refresh_and_remove_workflow() {
             .seconds(),
     )
     .unwrap()
-    .to_zoned_datetime(jiff::tz::TimeZone::UTC)
-    .strftime("%Y-%m-%d %H:%M")
-    .to_string();
+    .format_offset_minute(0);
     let rows = table_rows(&listing);
     assert_eq!(rows.len(), 2);
     assert_eq!(rows[0], ["Name", "Source", "Manifests", "Updated"]);
@@ -199,7 +197,7 @@ fn native_bucket_to_search_info_cat_refresh_and_remove_workflow() {
     assert_eq!(rows[1][0], "main");
     assert_eq!(rows[1][3], stamp);
     assert_eq!(rows[1][2], "1");
-    assert!(root.join("cache/search/main.redb").is_file());
+    assert!(root.join("cache/search/main.idx").is_file());
     let result: Value =
         serde_json::from_str(&success(cli(&root, &["search", "^rg$", "--json"]))).unwrap();
     assert_eq!(result["matches"][0]["id"]["bucket"], "main");
@@ -280,7 +278,7 @@ fn native_bucket_to_search_info_cat_refresh_and_remove_workflow() {
     success(cli(&root, &["bucket", "rm", "main"]));
     assert!(source.join("bucket/r/ripgrep.json").exists());
     assert!(!root.join("buckets/main").exists());
-    assert!(!root.join("cache/search/main.redb").exists());
+    assert!(!root.join("cache/search/main.idx").exists());
     assert!(!cli(&root, &["info", "ripgrep"]).status.success());
 }
 

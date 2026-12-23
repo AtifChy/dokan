@@ -17,6 +17,7 @@ mod repository;
 mod resolve;
 mod staging;
 mod stream_verification;
+mod timestamp;
 mod verification;
 mod version;
 pub use buckets::{
@@ -80,6 +81,7 @@ pub use staging::{StagedPackage, StagingError, StagingLimits, StagingReport, sta
 pub use stream_verification::{
     ArtifactVerifier, VerificationError, VerificationOutcome, verify_reader,
 };
+pub use timestamp::{Timestamp, TimestampError};
 pub use tokio_util::sync::CancellationToken;
 pub use verification::{ArtifactVerification, UnverifiedReason, VerificationPolicy};
 pub use version::{VersionError, compare_versions};

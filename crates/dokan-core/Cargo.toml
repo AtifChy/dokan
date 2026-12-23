@@ -14,18 +14,15 @@ flate2 = { workspace = true, features = ["zlib-rs"] }
 lzma-rust2 = { workspace = true, features = ["std", "xz"] }
 tar.workspace = true
 zstd.workspace = true
-bytesize.workspace = true
 dokan-shim = { path = "../dokan-shim" }
 dunce.workspace = true
 futures-util = { workspace = true, features = ["async-await", "std"] }
 git2 = { workspace = true, features = ["https", "vendored-libgit2"] }
 hex.workspace = true
-jiff = { workspace = true, features = ["serde", "std"] }
 md-5.workspace = true
 percent-encoding.workspace = true
 postcard = { workspace = true, features = ["alloc"] }
-redb = { workspace = true, features = ["std"] }
-regex = { workspace = true, features = ["perf", "std", "unicode-case", "unicode-perl"] }
+regex = { workspace = true, features = ["std", "unicode-case"] }
 reqwest = { workspace = true, features = ["http2", "native-tls", "stream", "system-proxy"] }
 serde.workspace = true
 serde_json = { workspace = true, features = ["raw_value"] }
@@ -52,5 +49,5 @@ tracing-subscriber = { workspace = true, features = ["fmt"] }
 getrandom = { workspace = true, features = ["std"] }
 junction.workspace = true
 process-wrap = { workspace = true, features = ["creation-flags", "job-object", "kill-on-drop", "tokio1"] }
-windows = { workspace = true, features = ["Win32_Globalization", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+windows = { workspace = true, features = ["Win32_Globalization", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Threading", "Win32_System_Time", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 winreg.workspace = true

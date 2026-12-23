@@ -141,23 +141,32 @@ pub(super) fn prepare(
     file.seek(SeekFrom::Start(0)).map_err(StagingError::Input)?;
     if read == 2 && &prefix == b"MZ" {
         let range = locate_sfx_archive(&mut file, budget, limits, cancel)?;
-        let reader = io::BufReader::with_capacity(
+        let mut reader = io::BufReader::with_capacity(
             SFX_READ_BUFFER,
             pe::RangeReader::new(&file, range).map_err(StagingError::Input)?,
         );
-        let archive = sevenz_rust2::ArchiveReader::new(reader, sevenz_rust2::Password::empty())
-            .map_err(StagingError::SevenZip)?;
+        let archive = sevenz_rust2::ArchiveReader::new(
+            &mut reader as &mut dyn ReadSeek,
+            sevenz_rust2::Password::empty(),
+        )
+        .map_err(StagingError::SevenZip)?;
         decode_archive(archive, parent, budget, limits, cancel)
     } else {
-        let archive = sevenz_rust2::ArchiveReader::new(file, sevenz_rust2::Password::empty())
-            .map_err(StagingError::SevenZip)?;
+        let archive = sevenz_rust2::ArchiveReader::new(
+            &mut file as &mut dyn ReadSeek,
+            sevenz_rust2::Password::empty(),
+        )
+        .map_err(StagingError::SevenZip)?;
         decode_archive(archive, parent, budget, limits, cancel)
     }
 }
 
+trait ReadSeek: Read + Seek {}
+impl<T: Read + Seek + ?Sized> ReadSeek for T {}
+
 /// Reject special entries and spool every solid-stream member through its checksum boundary.
-fn decode_archive<R: Read + Seek>(
-    mut archive: sevenz_rust2::ArchiveReader<R>,
+fn decode_archive(
+    mut archive: sevenz_rust2::ArchiveReader<&mut dyn ReadSeek>,
     parent: &Path,
     budget: &mut Budget,
     limits: &StagingLimits,

@@ -1626,8 +1626,14 @@ async fn prepare(
     write_json(workspace.path().join(BOOTSTRAP_FILE), &bootstrap).await?;
     write_json(workspace.path().join(MANIFEST_FILE), manifest.document()).await?;
     for (name, source) in [
-        (BRIDGE_FILE, include_str!("bridge.ps1")),
-        (COMPAT_FILE, include_str!("compat.ps1")),
+        (
+            BRIDGE_FILE,
+            include_str!(concat!(env!("OUT_DIR"), "/bridge.ps1")),
+        ),
+        (
+            COMPAT_FILE,
+            include_str!(concat!(env!("OUT_DIR"), "/compat.ps1")),
+        ),
     ] {
         let mut bytes = UTF8_BOM.to_vec();
         bytes.extend_from_slice(source.as_bytes());

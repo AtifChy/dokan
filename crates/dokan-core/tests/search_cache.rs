@@ -6,10 +6,37 @@ use std::{
 
 use dokan_core::{BucketSource, BucketStore, CatalogLimits, Error};
 use git2::{IndexAddOption, Repository, RepositoryInitOptions, Signature};
-use redb::{ReadableDatabase, ReadableTable, TableDefinition};
 
-const STATE: TableDefinition<&str, &[u8]> = TableDefinition::new("state");
-const ROWS: TableDefinition<&str, &[u8]> = TableDefinition::new("metadata_v1");
+const INDEX_MAGIC: &[u8; 8] = b"DOKANIDX";
+const INDEX_FORMAT_VERSION: u32 = 1;
+
+fn write_raw_index(path: &Path, header_bytes: &[u8], rows: &[(&str, &[u8])]) {
+    let mut prefix = [0_u8; 16];
+    prefix[..8].copy_from_slice(INDEX_MAGIC);
+    prefix[8..12].copy_from_slice(&INDEX_FORMAT_VERSION.to_le_bytes());
+    prefix[12..16].copy_from_slice(&(header_bytes.len() as u32).to_le_bytes());
+    let mut header_crc = crc32fast::Hasher::new();
+    header_crc.update(&prefix);
+    header_crc.update(header_bytes);
+
+    let mut body = Vec::new();
+    body.extend_from_slice(&(rows.len() as u32).to_le_bytes());
+    for (key, value) in rows {
+        body.extend_from_slice(&(key.len() as u32).to_le_bytes());
+        body.extend_from_slice(key.as_bytes());
+        body.extend_from_slice(&(value.len() as u32).to_le_bytes());
+        body.extend_from_slice(value);
+    }
+    let rows_crc = crc32fast::hash(&body);
+
+    let mut file = Vec::new();
+    file.extend_from_slice(&prefix);
+    file.extend_from_slice(header_bytes);
+    file.extend_from_slice(&header_crc.finalize().to_le_bytes());
+    file.extend_from_slice(&rows_crc.to_le_bytes());
+    file.extend_from_slice(&body);
+    fs::write(path, file).unwrap();
+}
 
 /// Reconciliation starts before publication, settles once and stays silent on warm hits.
 #[test]
@@ -229,21 +256,12 @@ fn outdated_schema_rebuilds_without_decoding_old_row_layout() {
     let mut state: State = postcard::from_bytes(&indexed_state(&store)).unwrap();
     assert_eq!(state.schema, 3);
     state.schema = 1;
-    {
-        let database = redb::Database::open(cache(&store)).unwrap();
-        let transaction = database.begin_write().unwrap();
-        transaction
-            .open_table(STATE)
-            .unwrap()
-            .insert("index", postcard::to_allocvec(&state).unwrap().as_slice())
-            .unwrap();
-        transaction
-            .open_table(ROWS)
-            .unwrap()
-            .insert("a.json", b"old row format".as_slice())
-            .unwrap();
-        transaction.commit().unwrap();
-    }
+    let encoded_state = postcard::to_allocvec(&state).unwrap();
+    write_raw_index(
+        &cache(&store),
+        &encoded_state,
+        &[("a.json", b"old row format")],
+    );
     let rebuilt = store.search_cached(None, CatalogLimits::default()).unwrap();
     assert!(rebuilt.notices.is_empty(), "{:?}", rebuilt.notices);
     assert_eq!(rebuilt.stats.rebuilds, 1);
@@ -264,20 +282,19 @@ fn corrupt_row_paths_and_missing_tables_rebuild_before_returning_results() {
     let fixture = tempfile::tempdir().unwrap();
     let (store, source) = local(fixture.path());
     store.search_cached(None, CatalogLimits::default()).unwrap();
+    let state = indexed_state(&store);
     for missing in [false, true] {
-        {
-            let database = redb::Database::open(cache(&store)).unwrap();
-            let transaction = database.begin_write().unwrap();
-            if missing {
-                transaction.delete_table(ROWS).unwrap();
-            } else {
-                transaction
-                    .open_table(ROWS)
-                    .unwrap()
-                    .insert("../escape.json", b"invalid row".as_slice())
-                    .unwrap();
-            }
-            transaction.commit().unwrap();
+        if missing {
+            let mut bytes = fs::read(cache(&store)).unwrap();
+            let header_len = u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize;
+            bytes.truncate(16 + header_len + 4);
+            fs::write(cache(&store), bytes).unwrap();
+        } else {
+            write_raw_index(
+                &cache(&store),
+                &state,
+                &[("../escape.json", b"invalid row")],
+            );
         }
         let rebuilt = store.search_cached(None, CatalogLimits::default()).unwrap();
         assert!(rebuilt.notices.is_empty(), "{:?}", rebuilt.notices);
@@ -313,21 +330,13 @@ fn cached_and_direct_search_share_binary_deduplication() {
     }
 }
 fn cache(store: &BucketStore) -> PathBuf {
-    store.root().join("cache/search/main.redb")
+    store.root().join("cache/search/main.idx")
 }
 fn indexed_state(store: &BucketStore) -> Vec<u8> {
-    let database = redb::Database::builder()
-        .open_read_only(cache(store))
-        .unwrap();
-    let transaction = database.begin_read().unwrap();
-    transaction
-        .open_table(STATE)
-        .unwrap()
-        .get("index")
-        .unwrap()
-        .unwrap()
-        .value()
-        .to_vec()
+    let bytes = fs::read(cache(store)).unwrap();
+    assert_eq!(&bytes[..8], INDEX_MAGIC);
+    let header_len = u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize;
+    bytes[16..16 + header_len].to_vec()
 }
 fn commit(repo: &Repository) -> String {
     let mut index = repo.index().unwrap();
@@ -644,15 +653,7 @@ fn corrupt_database_and_corrupt_rows_rebuild_without_losing_source() {
     let result = store.search_cached(None, CatalogLimits::default()).unwrap();
     assert!(result.notices.is_empty(), "{:?}", result.notices);
     assert_eq!(result.stats.parsed, 2);
-    {
-        let database = redb::Database::open(cache(&store)).unwrap();
-        let tx = database.begin_write().unwrap();
-        tx.open_table(STATE)
-            .unwrap()
-            .insert("index", b"invalid postcard".as_slice())
-            .unwrap();
-        tx.commit().unwrap();
-    }
+    write_raw_index(&cache(&store), b"invalid postcard", &[]);
     let result = store.search_cached(None, CatalogLimits::default()).unwrap();
     assert!(result.notices.is_empty(), "{:?}", result.notices);
     assert_eq!(result.stats.parsed, 2);
@@ -793,7 +794,7 @@ fn cache_directory_reparse_points_are_not_followed() {
     assert!(!result.notices.is_empty());
     assert_eq!(result.report.matches.len(), 2);
     assert_eq!(fs::read(outside.join("keep")).unwrap(), b"user");
-    assert!(!outside.join("main.redb").exists());
+    assert!(!outside.join("main.idx").exists());
     junction::delete(store.root().join("cache/search")).unwrap();
 }
 

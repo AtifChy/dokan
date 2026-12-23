@@ -531,9 +531,11 @@ pub(crate) fn uninstall(
                 if (!progress.was_reported(Path::new(&app))
                     || matches!(
                         &result,
-                        Err(CliError::Install(
-                            dokan_core::InstallError::DuplicateUninstall { .. }
-                        ))
+                        Err(CliError::Install(error))
+                            if matches!(
+                                error.as_ref(),
+                                dokan_core::InstallError::DuplicateUninstall { .. }
+                            )
                     ))
                     && let Err(error) = result
                     && !matches!(&error, CliError::Install(error) if error.is_cancelled())

@@ -287,7 +287,7 @@ pub(crate) fn info(root: Option<PathBuf>, args: InfoArgs) -> Result<(), CliError
         let modified = fs::metadata(&recipe.path)
             .ok()
             .and_then(|metadata| metadata.modified().ok())
-            .and_then(|time| jiff::Timestamp::try_from(time).ok());
+            .and_then(|time| dokan_core::Timestamp::try_from(time).ok());
         let manifest_path = fs::canonicalize(&recipe.path).unwrap_or_else(|_| recipe.path.clone());
         let source = recipe.bucket.as_deref().unwrap_or("local manifest");
         let terminal = io::stdout().is_terminal();

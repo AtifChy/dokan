@@ -70,7 +70,7 @@ checkouts are rejected rather than reset.
 
 Search reads only package names, descriptions, and supported binary metadata. It
 does not validate install recipes or execute hooks. The optional per-bucket
-redb/postcard index is rebuildable metadata, separate from authoritative
+flat CRC-checked postcard index is rebuildable metadata, separate from authoritative
 installation records. The CLI explicitly refreshes indexes after source changes.
 
 ## Installation state and recovery

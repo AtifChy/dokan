@@ -36,7 +36,7 @@ pub(super) const RECORD_LIMIT: u64 = 64 * 1024;
 pub(super) const MANIFEST_LIMIT: u64 = 2 * 1024 * 1024;
 const MAX_RECORDED_DEPENDENCIES: usize = 1024;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InstalledRecord {
     pub schema_version: u32,
     pub name: String,
@@ -44,9 +44,7 @@ pub struct InstalledRecord {
     pub architecture: Architecture,
     pub source_manifest: PathBuf,
     pub bucket: Option<String>,
-    #[serde(default)]
     pub dependencies: Vec<PackageId>,
-    #[serde(default)]
     pub held: bool,
     pub generation: String,
     pub manifest_sha256: String,
@@ -56,17 +54,163 @@ pub struct InstalledRecord {
     pub persistence: Vec<super::PersistMapping>,
     pub environment_target: Option<super::UserEnvironment>,
     pub environment: Vec<super::EnvironmentChange>,
-    #[serde(default)]
     pub integration_targets: super::IntegrationTargets,
-    #[serde(default)]
     pub shortcuts: Vec<super::InstalledShortcut>,
-    #[serde(default)]
     pub module: Option<super::InstalledModule>,
-    #[serde(flatten)]
     pub extensions: BTreeMap<String, serde_json::Value>,
     /// UTC time recorded before successful install/update commit intent. Recovery and reuse preserve it.
     /// Older records and unfinished preparations have no timestamp.
-    pub updated_at: Option<jiff::Timestamp>,
+    pub updated_at: Option<crate::Timestamp>,
+}
+
+impl Serialize for InstalledRecord {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        let mut map = serializer.serialize_map(None)?;
+        map.serialize_entry("schema_version", &self.schema_version)?;
+        map.serialize_entry("name", &self.name)?;
+        map.serialize_entry("version", &self.version)?;
+        map.serialize_entry("architecture", &self.architecture)?;
+        map.serialize_entry("source_manifest", &self.source_manifest)?;
+        map.serialize_entry("bucket", &self.bucket)?;
+        map.serialize_entry("dependencies", &self.dependencies)?;
+        map.serialize_entry("held", &self.held)?;
+        map.serialize_entry("generation", &self.generation)?;
+        map.serialize_entry("manifest_sha256", &self.manifest_sha256)?;
+        map.serialize_entry("unverified_artifacts", &self.unverified_artifacts)?;
+        map.serialize_entry("shims", &self.shims)?;
+        map.serialize_entry("shim_launcher_sha256", &self.shim_launcher_sha256)?;
+        map.serialize_entry("persistence", &self.persistence)?;
+        map.serialize_entry("environment_target", &self.environment_target)?;
+        map.serialize_entry("environment", &self.environment)?;
+        map.serialize_entry("integration_targets", &self.integration_targets)?;
+        map.serialize_entry("shortcuts", &self.shortcuts)?;
+        map.serialize_entry("module", &self.module)?;
+        for (key, value) in &self.extensions {
+            map.serialize_entry(key, value)?;
+        }
+        map.serialize_entry("updated_at", &self.updated_at)?;
+        map.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for InstalledRecord {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use serde::de::{self, MapAccess, Visitor};
+
+        fn set<'de, T: Deserialize<'de>, A: MapAccess<'de>>(
+            slot: &mut Option<T>,
+            field: &'static str,
+            map: &mut A,
+        ) -> Result<(), A::Error> {
+            if slot.is_some() {
+                return Err(de::Error::duplicate_field(field));
+            }
+            *slot = Some(map.next_value()?);
+            Ok(())
+        }
+
+        struct RecordVisitor;
+        impl<'de> Visitor<'de> for RecordVisitor {
+            type Value = InstalledRecord;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("struct InstalledRecord")
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut schema_version = None;
+                let mut name = None;
+                let mut version = None;
+                let mut architecture = None;
+                let mut source_manifest = None;
+                let mut bucket = None;
+                let mut dependencies = None;
+                let mut held = None;
+                let mut generation = None;
+                let mut manifest_sha256 = None;
+                let mut unverified_artifacts = None;
+                let mut shims = None;
+                let mut shim_launcher_sha256 = None;
+                let mut persistence = None;
+                let mut environment_target = None;
+                let mut environment = None;
+                let mut integration_targets = None;
+                let mut shortcuts = None;
+                let mut module = None;
+                let mut updated_at = None;
+                let mut extensions = BTreeMap::new();
+                while let Some(key) = map.next_key::<String>()? {
+                    match key.as_str() {
+                        "schema_version" => set(&mut schema_version, "schema_version", &mut map)?,
+                        "name" => set(&mut name, "name", &mut map)?,
+                        "version" => set(&mut version, "version", &mut map)?,
+                        "architecture" => set(&mut architecture, "architecture", &mut map)?,
+                        "source_manifest" => {
+                            set(&mut source_manifest, "source_manifest", &mut map)?;
+                        }
+                        "bucket" => set(&mut bucket, "bucket", &mut map)?,
+                        "dependencies" => set(&mut dependencies, "dependencies", &mut map)?,
+                        "held" => set(&mut held, "held", &mut map)?,
+                        "generation" => set(&mut generation, "generation", &mut map)?,
+                        "manifest_sha256" => {
+                            set(&mut manifest_sha256, "manifest_sha256", &mut map)?;
+                        }
+                        "unverified_artifacts" => {
+                            set(&mut unverified_artifacts, "unverified_artifacts", &mut map)?;
+                        }
+                        "shims" => set(&mut shims, "shims", &mut map)?,
+                        "shim_launcher_sha256" => {
+                            set(&mut shim_launcher_sha256, "shim_launcher_sha256", &mut map)?;
+                        }
+                        "persistence" => set(&mut persistence, "persistence", &mut map)?,
+                        "environment_target" => {
+                            set(&mut environment_target, "environment_target", &mut map)?;
+                        }
+                        "environment" => set(&mut environment, "environment", &mut map)?,
+                        "integration_targets" => {
+                            set(&mut integration_targets, "integration_targets", &mut map)?;
+                        }
+                        "shortcuts" => set(&mut shortcuts, "shortcuts", &mut map)?,
+                        "module" => set(&mut module, "module", &mut map)?,
+                        "updated_at" => set(&mut updated_at, "updated_at", &mut map)?,
+                        _ => {
+                            extensions.insert(key, map.next_value()?);
+                        }
+                    }
+                }
+                Ok(InstalledRecord {
+                    schema_version: schema_version
+                        .ok_or_else(|| de::Error::missing_field("schema_version"))?,
+                    name: name.ok_or_else(|| de::Error::missing_field("name"))?,
+                    version: version.ok_or_else(|| de::Error::missing_field("version"))?,
+                    architecture: architecture
+                        .ok_or_else(|| de::Error::missing_field("architecture"))?,
+                    source_manifest: source_manifest
+                        .ok_or_else(|| de::Error::missing_field("source_manifest"))?,
+                    bucket: bucket.flatten(),
+                    dependencies: dependencies.unwrap_or_default(),
+                    held: held.unwrap_or_default(),
+                    generation: generation.ok_or_else(|| de::Error::missing_field("generation"))?,
+                    manifest_sha256: manifest_sha256
+                        .ok_or_else(|| de::Error::missing_field("manifest_sha256"))?,
+                    unverified_artifacts: unverified_artifacts
+                        .ok_or_else(|| de::Error::missing_field("unverified_artifacts"))?,
+                    shims: shims.ok_or_else(|| de::Error::missing_field("shims"))?,
+                    shim_launcher_sha256: shim_launcher_sha256.flatten(),
+                    persistence: persistence
+                        .ok_or_else(|| de::Error::missing_field("persistence"))?,
+                    environment_target: environment_target.flatten(),
+                    environment: environment
+                        .ok_or_else(|| de::Error::missing_field("environment"))?,
+                    integration_targets: integration_targets.unwrap_or_default(),
+                    shortcuts: shortcuts.unwrap_or_default(),
+                    module: module.flatten(),
+                    extensions,
+                    updated_at: updated_at.flatten(),
+                })
+            }
+        }
+        deserializer.deserialize_map(RecordVisitor)
+    }
 }
 
 /// Reject overlapping variable ownership on the same explicit registry target.
@@ -2443,7 +2587,7 @@ impl InstallStore {
         }
         record.manifest_sha256 = owned::digest(&bytes);
         // Persist the completion time before intent so recovery never substitutes its own clock.
-        record.updated_at = Some(jiff::Timestamp::now());
+        record.updated_at = Some(crate::Timestamp::now());
         let record_bytes = serde_json::to_vec(&record).map_err(|source| StateError::Json {
             path: base.to_owned(),
             source,
@@ -2547,7 +2691,7 @@ impl InstallStore {
         }
         self.preflight_install_shims(&record.name, &record.shims)?;
         // Preparation may precede activation by a long time. Stamp only after preflight succeeds.
-        record.updated_at = Some(jiff::Timestamp::now());
+        record.updated_at = Some(crate::Timestamp::now());
         let path = prepared.directory.path().join(RECORD_FILE);
         let bytes = serde_json::to_vec(&record).map_err(|source| StateError::Json {
             path: path.clone(),

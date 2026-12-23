@@ -786,7 +786,19 @@ async fn cli_reports_partial_failure_and_preserves_independent_installations() {
     let cells = &rows[1];
     assert_eq!(cells.len(), 5);
     assert_eq!(&cells[..3], ["good", "1", "local"]);
-    assert!(jiff::civil::DateTime::strptime("%Y-%m-%d %H:%M", cells[3]).is_ok());
+    assert_eq!(cells[3].len(), 16);
+    assert!(
+        cells[3]
+            .as_bytes()
+            .iter()
+            .enumerate()
+            .all(|(i, b)| match i {
+                4 | 7 => *b == b'-',
+                10 => *b == b' ',
+                13 => *b == b':',
+                _ => b.is_ascii_digit(),
+            })
+    );
     let output = cli(&[
         "--root".as_ref(),
         root.as_os_str(),

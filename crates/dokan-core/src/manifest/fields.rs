@@ -1,6 +1,10 @@
 use std::collections::BTreeMap;
 
-use serde::{Deserialize, Serialize};
+use serde::{
+    Deserialize, Deserializer, Serialize, Serializer,
+    de::{self, MapAccess, Visitor},
+    ser::SerializeMap,
+};
 use serde_json::Value;
 
 use crate::Error;
@@ -44,13 +48,53 @@ pub enum License {
     Details(LicenseDetails),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LicenseDetails {
     pub identifier: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
-    #[serde(flatten)]
     pub extensions: Extensions,
+}
+
+impl Serialize for LicenseDetails {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut map = serializer.serialize_map(None)?;
+        map.serialize_entry("identifier", &self.identifier)?;
+        serialize_opt(&mut map, "url", &self.url)?;
+        serialize_extensions(&mut map, &self.extensions)?;
+        map.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for LicenseDetails {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct LicenseDetailsVisitor;
+        impl<'de> Visitor<'de> for LicenseDetailsVisitor {
+            type Value = LicenseDetails;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("struct LicenseDetails")
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut identifier = None;
+                let mut url = None;
+                let mut extensions = Extensions::new();
+                while let Some(key) = map.next_key::<String>()? {
+                    match key.as_str() {
+                        "identifier" => set_once(&mut identifier, "identifier", &mut map)?,
+                        "url" => set_opt_once(&mut url, "url", &mut map)?,
+                        _ => {
+                            extensions.insert(key, map.next_value()?);
+                        }
+                    }
+                }
+                Ok(LicenseDetails {
+                    identifier: identifier.ok_or_else(|| de::Error::missing_field("identifier"))?,
+                    url: url.flatten(),
+                    extensions,
+                })
+            }
+        }
+        deserializer.deserialize_map(LicenseDetailsVisitor)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -172,21 +216,68 @@ impl Entries {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Installer {
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub file: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub args: Option<StringList>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub script: Option<StringList>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub keep: Option<bool>,
-    #[serde(rename = "_comment")]
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub comment: Option<String>,
-    #[serde(flatten)]
     pub extensions: Extensions,
+}
+
+impl Serialize for Installer {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut map = serializer.serialize_map(None)?;
+        serialize_opt(&mut map, "file", &self.file)?;
+        serialize_opt(&mut map, "args", &self.args)?;
+        serialize_opt(&mut map, "script", &self.script)?;
+        serialize_opt(&mut map, "keep", &self.keep)?;
+        serialize_opt(&mut map, "_comment", &self.comment)?;
+        serialize_extensions(&mut map, &self.extensions)?;
+        map.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for Installer {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct InstallerVisitor;
+        impl<'de> Visitor<'de> for InstallerVisitor {
+            type Value = Installer;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("struct Installer")
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut file = None;
+                let mut args = None;
+                let mut script = None;
+                let mut keep = None;
+                let mut comment = None;
+                let mut extensions = Extensions::new();
+                while let Some(key) = map.next_key::<String>()? {
+                    match key.as_str() {
+                        "file" => set_opt_once(&mut file, "file", &mut map)?,
+                        "args" => set_opt_once(&mut args, "args", &mut map)?,
+                        "script" => set_opt_once(&mut script, "script", &mut map)?,
+                        "keep" => set_opt_once(&mut keep, "keep", &mut map)?,
+                        "_comment" => set_opt_once(&mut comment, "_comment", &mut map)?,
+                        _ => {
+                            extensions.insert(key, map.next_value()?);
+                        }
+                    }
+                }
+                Ok(Installer {
+                    file: file.flatten(),
+                    args: args.flatten(),
+                    script: script.flatten(),
+                    keep: keep.flatten(),
+                    comment: comment.flatten(),
+                    extensions,
+                })
+            }
+        }
+        deserializer.deserialize_map(InstallerVisitor)
+    }
 }
 
 impl Installer {
@@ -244,12 +335,109 @@ impl Shortcuts {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PowerShellModule {
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
-    #[serde(flatten)]
     pub extensions: Extensions,
+}
+
+impl Serialize for PowerShellModule {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut map = serializer.serialize_map(None)?;
+        serialize_opt(&mut map, "name", &self.name)?;
+        serialize_extensions(&mut map, &self.extensions)?;
+        map.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for PowerShellModule {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct ModuleVisitor;
+        impl<'de> Visitor<'de> for ModuleVisitor {
+            type Value = PowerShellModule;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("struct PowerShellModule")
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut name = None;
+                let mut extensions = Extensions::new();
+                while let Some(key) = map.next_key::<String>()? {
+                    match key.as_str() {
+                        "name" => set_opt_once(&mut name, "name", &mut map)?,
+                        _ => {
+                            extensions.insert(key, map.next_value()?);
+                        }
+                    }
+                }
+                Ok(PowerShellModule {
+                    name: name.flatten(),
+                    extensions,
+                })
+            }
+        }
+        deserializer.deserialize_map(ModuleVisitor)
+    }
+}
+
+/// Record a required or non-optional map field at most once.
+pub(super) fn set_once<'de, T, A>(
+    slot: &mut Option<T>,
+    field: &'static str,
+    map: &mut A,
+) -> Result<(), A::Error>
+where
+    T: Deserialize<'de>,
+    A: MapAccess<'de>,
+{
+    if slot.is_some() {
+        return Err(de::Error::duplicate_field(field));
+    }
+    *slot = Some(map.next_value()?);
+    Ok(())
+}
+
+/// Record an optional map field at most once while preserving explicit JSON null.
+pub(super) fn set_opt_once<'de, T, A>(
+    slot: &mut Option<Option<T>>,
+    field: &'static str,
+    map: &mut A,
+) -> Result<(), A::Error>
+where
+    T: Deserialize<'de>,
+    A: MapAccess<'de>,
+{
+    if slot.is_some() {
+        return Err(de::Error::duplicate_field(field));
+    }
+    *slot = Some(map.next_value()?);
+    Ok(())
+}
+
+/// Serialize an optional field only when present.
+pub(super) fn serialize_opt<T, M>(
+    map: &mut M,
+    key: &'static str,
+    value: &Option<T>,
+) -> Result<(), M::Error>
+where
+    T: Serialize,
+    M: SerializeMap,
+{
+    if let Some(value) = value {
+        map.serialize_entry(key, value)?;
+    }
+    Ok(())
+}
+
+/// Serialize preserved unknown extension fields into the current map.
+pub(super) fn serialize_extensions<M: SerializeMap>(
+    map: &mut M,
+    extensions: &Extensions,
+) -> Result<(), M::Error> {
+    for (key, value) in extensions {
+        map.serialize_entry(key, value)?;
+    }
+    Ok(())
 }
 
 pub(super) fn collect_extensions(value: &Extensions, prefix: &str, fields: &mut Vec<String>) {

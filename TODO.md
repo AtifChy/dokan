@@ -178,7 +178,7 @@ work. it is not implied by the parsing checkboxes above.
 - [x] Search metadata with bounded Rust regex, avoiding installation validation and repeated field decoding.
 - [x] Rank search results by exact package name, other package-name matches, qualified name, then binary/alias, preserving bucket and package order within each tier.
 - [x] Color known bucket names distinctly in terminal search and bucket tables, using one generic color for custom buckets.
-- [x] Persist redb/postcard search rows, reconcile Git/local edits and publish rows/revision in one transaction.
+- [x] Persist flat CRC-checked postcard search rows, reconcile Git/local edits and publish rows/revision atomically.
 - [x] Recover corrupt/incompatible caches or fall back to fresh metadata, preserving diagnostics and incomplete-result errors.
 - [x] Bound source reads across indexing/fallback. keep database, row and aggregate byte limits distinct.
 - [x] Test cold/warm parity, locked-source hits, outdated-schema rebuilds, changed/deleted/renamed paths, corruption, limits and junctions.

@@ -3,7 +3,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-use bytesize::ByteSize;
 use git2::{
     BranchType, Repository, RepositoryState, StatusOptions, Tree,
     build::{CheckoutBuilder, CloneLocal, RepoBuilder},
@@ -19,6 +18,21 @@ use crate::CancellationToken;
 const GIT_DIR: &str = ".git";
 const PROGRESS_INTERVAL: Duration = Duration::from_secs(1);
 const INITIAL_CLONE_DEPTH: i32 = 1;
+
+/// Format byte counts with IEC units for throttled Git transfer diagnostics.
+fn format_iec_bytes(bytes: u64) -> String {
+    const UNITS: [&str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"];
+    if bytes < 1024 {
+        return format!("{bytes} B");
+    }
+    let mut value = bytes as f64;
+    let mut unit = 0;
+    while value >= 1024.0 && unit + 1 < UNITS.len() {
+        value /= 1024.0;
+        unit += 1;
+    }
+    format!("{value:.1} {}", UNITS[unit])
+}
 
 #[derive(Default)]
 struct ProgressLog {
@@ -158,20 +172,14 @@ fn fetch_options<'a>(
                 let received = progress.received_objects();
                 let indexed = progress.indexed_objects();
                 let total = progress.total_objects();
-                let bytes = ByteSize::b(progress.received_bytes() as u64);
+                let bytes = format_iec_bytes(progress.received_bytes() as u64);
                 if complete {
-                    tracing::debug!(
-                        "Git transfer complete: {total} objects, {}",
-                        bytes.display().iec()
-                    );
+                    tracing::debug!("Git transfer complete: {total} objects, {bytes}");
                 } else if total == 0 {
-                    tracing::debug!("Receiving objects: {received}, {}", bytes.display().iec());
+                    tracing::debug!("Receiving objects: {received}, {bytes}");
                 } else if received < total {
                     let percent = received as u128 * 100 / total as u128;
-                    tracing::debug!(
-                        "Receiving objects: {percent}% ({received}/{total}), {}",
-                        bytes.display().iec()
-                    );
+                    tracing::debug!("Receiving objects: {percent}% ({received}/{total}), {bytes}");
                 } else if indexed < total {
                     let percent = indexed as u128 * 100 / total as u128;
                     tracing::debug!("Indexing objects: {percent}% ({indexed}/{total})");
@@ -310,7 +318,7 @@ fn open(bucket: &str, path: &Path) -> Result<Repository, BucketError> {
 pub(super) fn head_metadata(
     bucket: &str,
     checkout: &Path,
-) -> Result<(String, jiff::Timestamp), BucketError> {
+) -> Result<(String, crate::Timestamp), BucketError> {
     let repo = open(bucket, checkout)?;
     let commit = repo
         .head()
@@ -321,7 +329,7 @@ pub(super) fn head_metadata(
             source,
         })?;
     // Git seconds already identify a UTC instant. The stored offset is only presentation metadata.
-    let updated_at = jiff::Timestamp::from_second(commit.time().seconds()).map_err(|source| {
+    let updated_at = crate::Timestamp::from_second(commit.time().seconds()).map_err(|source| {
         BucketError::CommitTime {
             bucket: bucket.to_owned(),
             source,

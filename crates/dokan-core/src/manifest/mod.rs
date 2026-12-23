@@ -6,7 +6,11 @@ use std::{collections::BTreeMap, fs::File, io::Read, path::Path};
 
 pub use fields::{BinaryInfo, PersistInfo, StringList};
 pub use remote::{RemoteManifestError, load_remote};
-use serde::{Deserialize, Serialize};
+use serde::{
+    Deserialize, Deserializer, Serialize, Serializer,
+    de::{self, MapAccess, Visitor},
+    ser::SerializeMap,
+};
 use serde_json::Value;
 
 use crate::{
@@ -14,7 +18,7 @@ use crate::{
     manifest::{
         fields::{
             Entries, Extensions, Installer, License, LicenseInfo, PowerShellModule, ShortcutInfo,
-            Shortcuts, collect_extensions, strings,
+            Shortcuts, collect_extensions, serialize_extensions, set_once, set_opt_once, strings,
         },
         updates::{AutoUpdate, CheckVersion},
     },
@@ -42,7 +46,7 @@ impl Architecture {
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone)]
 pub struct Manifest {
     pub version: String,
     pub description: Option<String>,
@@ -55,20 +59,15 @@ pub struct Manifest {
     pub psmodule: Option<PowerShellModule>,
     pub autoupdate: Option<AutoUpdate>,
     pub cookie: Option<BTreeMap<String, String>>,
-    #[serde(rename = "$schema")]
     pub schema: Option<String>,
-    #[serde(rename = "##")]
     pub comments: Option<StringList>,
-    #[serde(rename = "_comment")]
     pub legacy_comments: Option<StringList>,
-    #[serde(default)]
     pub architecture: BTreeMap<Architecture, InstallFields>,
-    #[serde(flatten)]
     pub installation: InstallFields,
 }
 
 /// Properties that may be supplied generically or for an architecture.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct InstallFields {
     pub url: Option<StringList>,
     pub hash: Option<StringList>,
@@ -86,8 +85,197 @@ pub struct InstallFields {
     pub post_uninstall: Option<StringList>,
     pub shortcuts: Option<Shortcuts>,
     pub checkver: Option<CheckVersion>,
-    #[serde(flatten)]
     pub extensions: Extensions,
+}
+
+#[derive(Default)]
+struct InstallFieldsBuilder {
+    url: Option<Option<StringList>>,
+    hash: Option<Option<StringList>>,
+    bin: Option<Option<Entries>>,
+    env_add_path: Option<Option<StringList>>,
+    env_set: Option<Option<BTreeMap<String, String>>>,
+    extract_dir: Option<Option<StringList>>,
+    extract_to: Option<Option<StringList>>,
+    innosetup: Option<Option<bool>>,
+    installer: Option<Option<Installer>>,
+    uninstaller: Option<Option<Installer>>,
+    pre_install: Option<Option<StringList>>,
+    post_install: Option<Option<StringList>>,
+    pre_uninstall: Option<Option<StringList>>,
+    post_uninstall: Option<Option<StringList>>,
+    shortcuts: Option<Option<Shortcuts>>,
+    checkver: Option<Option<CheckVersion>>,
+    extensions: Extensions,
+}
+
+impl InstallFieldsBuilder {
+    /// Capture one installation field if recognized, returning whether it matched.
+    fn insert<'de, A: MapAccess<'de>>(&mut self, key: &str, map: &mut A) -> Result<bool, A::Error> {
+        match key {
+            "url" => set_opt_once(&mut self.url, "url", map)?,
+            "hash" => set_opt_once(&mut self.hash, "hash", map)?,
+            "bin" => set_opt_once(&mut self.bin, "bin", map)?,
+            "env_add_path" => set_opt_once(&mut self.env_add_path, "env_add_path", map)?,
+            "env_set" => set_opt_once(&mut self.env_set, "env_set", map)?,
+            "extract_dir" => set_opt_once(&mut self.extract_dir, "extract_dir", map)?,
+            "extract_to" => set_opt_once(&mut self.extract_to, "extract_to", map)?,
+            "innosetup" => set_opt_once(&mut self.innosetup, "innosetup", map)?,
+            "installer" => set_opt_once(&mut self.installer, "installer", map)?,
+            "uninstaller" => set_opt_once(&mut self.uninstaller, "uninstaller", map)?,
+            "pre_install" => set_opt_once(&mut self.pre_install, "pre_install", map)?,
+            "post_install" => set_opt_once(&mut self.post_install, "post_install", map)?,
+            "pre_uninstall" => set_opt_once(&mut self.pre_uninstall, "pre_uninstall", map)?,
+            "post_uninstall" => set_opt_once(&mut self.post_uninstall, "post_uninstall", map)?,
+            "shortcuts" => set_opt_once(&mut self.shortcuts, "shortcuts", map)?,
+            "checkver" => set_opt_once(&mut self.checkver, "checkver", map)?,
+            _ => return Ok(false),
+        }
+        Ok(true)
+    }
+
+    fn finish(self) -> InstallFields {
+        InstallFields {
+            url: self.url.flatten(),
+            hash: self.hash.flatten(),
+            bin: self.bin.flatten(),
+            env_add_path: self.env_add_path.flatten(),
+            env_set: self.env_set.flatten(),
+            extract_dir: self.extract_dir.flatten(),
+            extract_to: self.extract_to.flatten(),
+            innosetup: self.innosetup.flatten(),
+            installer: self.installer.flatten(),
+            uninstaller: self.uninstaller.flatten(),
+            pre_install: self.pre_install.flatten(),
+            post_install: self.post_install.flatten(),
+            pre_uninstall: self.pre_uninstall.flatten(),
+            post_uninstall: self.post_uninstall.flatten(),
+            shortcuts: self.shortcuts.flatten(),
+            checkver: self.checkver.flatten(),
+            extensions: self.extensions,
+        }
+    }
+}
+
+impl Serialize for InstallFields {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut map = serializer.serialize_map(None)?;
+        map.serialize_entry("url", &self.url)?;
+        map.serialize_entry("hash", &self.hash)?;
+        map.serialize_entry("bin", &self.bin)?;
+        map.serialize_entry("env_add_path", &self.env_add_path)?;
+        map.serialize_entry("env_set", &self.env_set)?;
+        map.serialize_entry("extract_dir", &self.extract_dir)?;
+        map.serialize_entry("extract_to", &self.extract_to)?;
+        map.serialize_entry("innosetup", &self.innosetup)?;
+        map.serialize_entry("installer", &self.installer)?;
+        map.serialize_entry("uninstaller", &self.uninstaller)?;
+        map.serialize_entry("pre_install", &self.pre_install)?;
+        map.serialize_entry("post_install", &self.post_install)?;
+        map.serialize_entry("pre_uninstall", &self.pre_uninstall)?;
+        map.serialize_entry("post_uninstall", &self.post_uninstall)?;
+        map.serialize_entry("shortcuts", &self.shortcuts)?;
+        map.serialize_entry("checkver", &self.checkver)?;
+        serialize_extensions(&mut map, &self.extensions)?;
+        map.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for InstallFields {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct InstallFieldsVisitor;
+        impl<'de> Visitor<'de> for InstallFieldsVisitor {
+            type Value = InstallFields;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("struct InstallFields")
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut builder = InstallFieldsBuilder::default();
+                while let Some(key) = map.next_key::<String>()? {
+                    if !builder.insert(&key, &mut map)? {
+                        builder.extensions.insert(key, map.next_value()?);
+                    }
+                }
+                Ok(builder.finish())
+            }
+        }
+        deserializer.deserialize_map(InstallFieldsVisitor)
+    }
+}
+
+impl<'de> Deserialize<'de> for Manifest {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct ManifestVisitor;
+        impl<'de> Visitor<'de> for ManifestVisitor {
+            type Value = Manifest;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("struct Manifest")
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut version = None;
+                let mut description = None;
+                let mut homepage = None;
+                let mut license = None;
+                let mut depends = None;
+                let mut persist = None;
+                let mut notes = None;
+                let mut suggest = None;
+                let mut psmodule = None;
+                let mut autoupdate = None;
+                let mut cookie = None;
+                let mut schema = None;
+                let mut comments = None;
+                let mut legacy_comments = None;
+                let mut architecture = None;
+                let mut installation = InstallFieldsBuilder::default();
+                while let Some(key) = map.next_key::<String>()? {
+                    match key.as_str() {
+                        "version" => set_once(&mut version, "version", &mut map)?,
+                        "description" => set_opt_once(&mut description, "description", &mut map)?,
+                        "homepage" => set_opt_once(&mut homepage, "homepage", &mut map)?,
+                        "license" => set_opt_once(&mut license, "license", &mut map)?,
+                        "depends" => set_opt_once(&mut depends, "depends", &mut map)?,
+                        "persist" => set_opt_once(&mut persist, "persist", &mut map)?,
+                        "notes" => set_opt_once(&mut notes, "notes", &mut map)?,
+                        "suggest" => set_opt_once(&mut suggest, "suggest", &mut map)?,
+                        "psmodule" => set_opt_once(&mut psmodule, "psmodule", &mut map)?,
+                        "autoupdate" => set_opt_once(&mut autoupdate, "autoupdate", &mut map)?,
+                        "cookie" => set_opt_once(&mut cookie, "cookie", &mut map)?,
+                        "$schema" => set_opt_once(&mut schema, "$schema", &mut map)?,
+                        "##" => set_opt_once(&mut comments, "##", &mut map)?,
+                        "_comment" => {
+                            set_opt_once(&mut legacy_comments, "_comment", &mut map)?;
+                        }
+                        "architecture" => set_once(&mut architecture, "architecture", &mut map)?,
+                        _ => {
+                            if !installation.insert(&key, &mut map)? {
+                                installation.extensions.insert(key, map.next_value()?);
+                            }
+                        }
+                    }
+                }
+                Ok(Manifest {
+                    version: version.ok_or_else(|| de::Error::missing_field("version"))?,
+                    description: description.flatten(),
+                    homepage: homepage.flatten(),
+                    license: license.flatten(),
+                    depends: depends.flatten(),
+                    persist: persist.flatten(),
+                    notes: notes.flatten(),
+                    suggest: suggest.flatten(),
+                    psmodule: psmodule.flatten(),
+                    autoupdate: autoupdate.flatten(),
+                    cookie: cookie.flatten(),
+                    schema: schema.flatten(),
+                    comments: comments.flatten(),
+                    legacy_comments: legacy_comments.flatten(),
+                    architecture: architecture.unwrap_or_default(),
+                    installation: installation.finish(),
+                })
+            }
+        }
+        deserializer.deserialize_map(ManifestVisitor)
+    }
 }
 
 /// A parsed manifest with its original JSON values, including unmodeled fields.

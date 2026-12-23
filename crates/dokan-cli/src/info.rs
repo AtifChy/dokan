@@ -14,7 +14,7 @@ pub(crate) struct InfoDetails<'a> {
     pub installed: Option<&'a InstalledPackage>,
     pub root: Option<&'a Path>,
     pub cached_bytes: Option<u64>,
-    pub modified: Option<jiff::Timestamp>,
+    pub modified: Option<dokan_core::Timestamp>,
 }
 
 struct Row {

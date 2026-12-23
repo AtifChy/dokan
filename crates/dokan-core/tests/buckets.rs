@@ -669,7 +669,7 @@ fn updated_at_tracks_the_recorded_commit_instead_of_refresh_time() {
         } else {
             store.update("main").unwrap()
         };
-        expected = Some(jiff::Timestamp::from_second(seconds).unwrap());
+        expected = Some(dokan_core::Timestamp::from_second(seconds).unwrap());
         assert_eq!(record.updated_at, expected);
         assert_eq!(record.revision, Some(oid.to_string()));
         assert_eq!(store.list().unwrap()[0].updated_at, expected);

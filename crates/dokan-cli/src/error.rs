@@ -9,25 +9,25 @@ pub(crate) enum CliError {
     Logging(#[from] crate::logging::LoggingError),
 
     #[error(transparent)]
-    Core(#[from] dokan_core::Error),
+    Core(Box<dokan_core::Error>),
 
     #[error(transparent)]
-    Bucket(#[from] dokan_core::BucketError),
+    Bucket(Box<dokan_core::BucketError>),
 
     #[error(transparent)]
-    State(#[from] dokan_core::StateError),
+    State(Box<dokan_core::StateError>),
 
     #[error(transparent)]
-    Cache(#[from] dokan_core::CacheError),
+    Cache(Box<dokan_core::CacheError>),
 
     #[error(transparent)]
-    DownloadSetup(#[from] dokan_core::DownloadSetupError),
+    DownloadSetup(Box<dokan_core::DownloadSetupError>),
 
     #[error(transparent)]
-    RemoteManifestFetch(#[from] dokan_core::RemoteManifestError),
+    RemoteManifestFetch(Box<dokan_core::RemoteManifestError>),
 
     #[error(transparent)]
-    Install(#[from] dokan_core::InstallError),
+    Install(Box<dokan_core::InstallError>),
 
     #[error(transparent)]
     Worker(#[from] tokio::task::JoinError),
@@ -134,6 +134,28 @@ impl CliError {
             _ => false,
         }
     }
+}
+
+macro_rules! impl_boxed_from {
+    ($($variant:ident => $ty:ty),+ $(,)?) => {
+        $(
+            impl From<$ty> for CliError {
+                fn from(value: $ty) -> Self {
+                    Self::$variant(Box::new(value))
+                }
+            }
+        )+
+    };
+}
+
+impl_boxed_from! {
+    Core => dokan_core::Error,
+    Bucket => dokan_core::BucketError,
+    State => dokan_core::StateError,
+    Cache => dokan_core::CacheError,
+    DownloadSetup => dokan_core::DownloadSetupError,
+    RemoteManifestFetch => dokan_core::RemoteManifestError,
+    Install => dokan_core::InstallError,
 }
 
 #[cfg(test)]

@@ -77,7 +77,7 @@ fn updated_at_is_recorded_only_at_activation_and_survives_recovery() {
     let root = InstallStore::initialize(directory.path()).unwrap();
     let staged = prepared(&root, "tool");
     assert_eq!(staged.record.updated_at, None);
-    let before = jiff::Timestamp::now();
+    let before = crate::Timestamp::now();
     root.activate_with(staged, |point| {
         if point == Boundary::InstallIntent {
             Err(interrupt())
@@ -86,7 +86,7 @@ fn updated_at_is_recorded_only_at_activation_and_survives_recovery() {
         }
     })
     .unwrap_err();
-    let after = jiff::Timestamp::now();
+    let after = crate::Timestamp::now();
     let journal: Journal = owned::json(&root.activation_journal("tool"), RECORD_LIMIT).unwrap();
     let path = root
         .transactions()
@@ -252,10 +252,10 @@ fn lifecycle_updated_at_is_recorded_at_final_commit() {
     root.integrate_lifecycle(&mut record, &base, &manifest, None, None, BTreeMap::new())
         .unwrap();
     assert_eq!(record.updated_at, None);
-    let before = jiff::Timestamp::now();
+    let before = crate::Timestamp::now();
     let installed = root.finish_lifecycle(record, &base, &manifest).unwrap();
     let stamp = installed.record.updated_at.unwrap();
-    assert!(before <= stamp && stamp <= jiff::Timestamp::now());
+    assert!(before <= stamp && stamp <= crate::Timestamp::now());
     drop(lease);
     assert_eq!(
         root.find("hook").unwrap().unwrap().record.updated_at,

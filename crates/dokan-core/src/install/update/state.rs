@@ -718,7 +718,7 @@ impl Transaction {
             return Err(owned::invalid(&self.base, "installed manifest too large"));
         }
         self.record.manifest_sha256 = owned::digest(&bytes);
-        self.record.updated_at = Some(jiff::Timestamp::now());
+        self.record.updated_at = Some(crate::Timestamp::now());
         owned::replace_bytes(&self.base.join(MANIFEST_FILE), &bytes, &self.root.work())?;
         write_record(&self.root, &self.base, &self.record)?;
         restore_program(&self.root, &self.journal)?;

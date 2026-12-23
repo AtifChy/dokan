@@ -49,7 +49,7 @@ fn bucket_and_installation_storage_use_the_requested_layout_in_either_order() {
         assert!(path.join("state/install/transactions").is_dir());
         assert!(path.join("temp/install").is_dir());
         assert!(path.join("temp/buckets").is_dir());
-        assert!(path.join("cache/search/local.redb").is_file());
+        assert!(path.join("cache/search/local.idx").is_file());
         assert_eq!(fs::read(path.join("state/buckets.json")).unwrap(), registry);
     }
 }
