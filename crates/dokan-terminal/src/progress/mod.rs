@@ -14,7 +14,10 @@ use std::{
     collections::{HashMap, HashSet},
     io::{self, IsTerminal},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -58,7 +61,8 @@ struct Inner {
     rows: Mutex<Rows>,
     output: Mutex<output::Output>,
     target: Box<dyn Fn() -> ProgressDrawTarget + Send + Sync>,
-    width: Box<dyn Fn() -> usize + Send + Sync>,
+    size: Box<dyn Fn() -> (usize, usize) + Send + Sync>,
+    verbose: AtomicBool,
     enabled: bool,
     palette: Palette,
     active_style: ProgressStyle,
@@ -78,6 +82,7 @@ struct Rows {
     /// Waiting rows are formatted once after the complete announcement pass.
     fetch_ready: bool,
     fetch: HashMap<String, FetchRow>,
+    dashboard: packages::Dashboard,
     suggestions: HashMap<String, String>,
     footer_suggestions: Vec<(String, String)>,
     footer_notes: Vec<(String, String)>,
@@ -409,7 +414,27 @@ fn time_text(elapsed: Duration) -> String {
 impl Progress {
     /// Apply the same terminal budget to package, bucket and completed rows.
     fn layout(&self, max_label: usize) -> RowLayout {
-        RowLayout::new(max_label, (self.inner.width)())
+        RowLayout::new(max_label, self.width())
+    }
+
+    /// Return the current terminal column count.
+    fn width(&self) -> usize {
+        (self.inner.size)().1
+    }
+
+    /// Return the current terminal row count.
+    fn height(&self) -> usize {
+        (self.inner.size)().0
+    }
+
+    /// Enable or disable per-package fetch rows and detailed progress output.
+    pub fn set_verbose(&self, verbose: bool) {
+        self.inner.verbose.store(verbose, Ordering::Relaxed);
+    }
+
+    /// Report whether verbose progress output was requested for this instance.
+    fn verbose(&self) -> bool {
+        self.inner.verbose.load(Ordering::Relaxed)
     }
 
     /// Select the coordinated terminal path without changing redirected output.
@@ -492,7 +517,7 @@ impl Progress {
     fn block_columns(&self, max_label: usize) -> usize {
         let columns = max_label.max(LABEL_WIDTH) + GAUGE_SLOT + SIZE_WIDTH;
         columns
-            .min((self.inner.width)().saturating_sub(output::PREFIX_COLUMNS))
+            .min(self.width().saturating_sub(output::PREFIX_COLUMNS))
             .max(1)
     }
 
@@ -664,13 +689,14 @@ impl Progress {
             io::stderr().is_terminal() && io::stdout().is_terminal() && !target().is_hidden();
         let colors = enabled && console::colors_enabled_stderr();
         Self::with_flags(target, enabled, colors, || {
-            usize::from(console::Term::stderr().size().1)
+            let (rows, cols) = console::Term::stderr().size();
+            (usize::from(rows), usize::from(cols))
         })
     }
 
     /// Keep quiet commands free of progress callbacks and routine notices.
     pub fn quiet() -> Result<Self, indicatif::style::TemplateError> {
-        Self::with_flags(ProgressDrawTarget::hidden, false, false, || 80)
+        Self::with_flags(ProgressDrawTarget::hidden, false, false, || (24, 80))
     }
 
     /// Test-friendly constructor with manual colors off and a fixed draw target.
@@ -679,7 +705,7 @@ impl Progress {
         target: impl Fn() -> ProgressDrawTarget + Send + Sync + 'static,
         enabled: bool,
     ) -> Result<Self, indicatif::style::TemplateError> {
-        Self::with_flags(target, enabled, false, || 80)
+        Self::with_flags(target, enabled, false, || (24, 80))
     }
 
     /// Share one progress owner between downloads, phases and diagnostic writes.
@@ -687,7 +713,7 @@ impl Progress {
         target: impl Fn() -> ProgressDrawTarget + Send + Sync + 'static,
         enabled: bool,
         colors: bool,
-        width: impl Fn() -> usize + Send + Sync + 'static,
+        size: impl Fn() -> (usize, usize) + Send + Sync + 'static,
     ) -> Result<Self, indicatif::style::TemplateError> {
         Ok(Self {
             inner: Arc::new(Inner {
@@ -695,7 +721,8 @@ impl Progress {
                 rows: Mutex::new(Rows::default()),
                 output: Mutex::new(output::Output::default()),
                 target: Box::new(target),
-                width: Box::new(width),
+                size: Box::new(size),
+                verbose: AtomicBool::new(false),
                 enabled,
                 palette: Palette { colors },
                 active_style: ProgressStyle::with_template(SPINNER_TEMPLATE)?
@@ -723,7 +750,7 @@ impl Progress {
                     InstallPhase::Preparing => "Preparing packages",
                     InstallPhase::Fetching => "Fetching packages",
                     InstallPhase::Installing => {
-                        progress.commit_cached();
+                        progress.finish_fetch();
                         "Installing packages"
                     }
                 };
@@ -837,6 +864,74 @@ impl Progress {
         self.prepare_fetch(&mut rows);
         let palette = self.inner.palette;
         let max_label = rows.max_label;
+        if rows.dashboard.mode == packages::FetchMode::Dashboard {
+            rows.dashboard.collapsed = true;
+            self.clear_dashboard_bars(&mut rows);
+            let mut lines = Vec::new();
+            let ordered: Vec<String> = rows.labels.iter().map(|(name, _)| name.clone()).collect();
+            let mut seen = HashSet::new();
+            for name in ordered {
+                seen.insert(name.clone());
+                if let Some(row) = rows.fetch.get_mut(&name)
+                    && !row.committed
+                {
+                    let line = if row.downloads == 0 && row.cached > 0 {
+                        batch_success_line(
+                            palette,
+                            self.layout(max_label),
+                            &row.label,
+                            &row.version,
+                            max_label,
+                            Some("cached"),
+                            None,
+                        )
+                    } else {
+                        batch_failure_line(
+                            palette,
+                            self.layout(max_label),
+                            &row.label,
+                            &row.version,
+                            max_label,
+                            Some("cancelled"),
+                        )
+                    };
+                    row.committed = true;
+                    lines.push(line);
+                }
+            }
+            for (key, row) in rows.fetch.iter_mut() {
+                if !seen.contains(key) && !row.committed {
+                    let line = if row.downloads == 0 && row.cached > 0 {
+                        batch_success_line(
+                            palette,
+                            self.layout(max_label),
+                            &row.label,
+                            &row.version,
+                            max_label,
+                            Some("cached"),
+                            None,
+                        )
+                    } else {
+                        batch_failure_line(
+                            palette,
+                            self.layout(max_label),
+                            &row.label,
+                            &row.version,
+                            max_label,
+                            Some("cancelled"),
+                        )
+                    };
+                    row.committed = true;
+                    lines.push(line);
+                }
+            }
+            self.preserve_finished(&mut rows);
+            drop(rows);
+            for line in lines {
+                self.message(&line);
+            }
+            return;
+        }
         let mut committed = Vec::new();
         for row in rows.fetch.values_mut().filter(|row| !row.committed) {
             let line = if row.downloads == 0 && row.cached > 0 {
@@ -929,6 +1024,7 @@ impl Progress {
         for (_, row) in rows.live.drain() {
             self.remove_live_bar(&row.bar);
         }
+        self.clear_dashboard_bars(&mut rows);
         for (_, row) in rows.fetch.drain() {
             if !row.committed {
                 row.bar.disable_steady_tick();
@@ -945,6 +1041,7 @@ impl Progress {
         rows.labels.clear();
         rows.max_label = 0;
         rows.fetch_ready = false;
+        rows.dashboard = packages::Dashboard::default();
         rows.active_package = None;
         rows.operands.clear();
         rows.reported.clear();

@@ -252,7 +252,7 @@ fn live_rows_taller_than_the_viewport_preserve_all_final_rows() {
         },
         true,
         false,
-        || 100,
+        || (40, 100),
     )
     .unwrap();
     let session = progress.session();
@@ -300,7 +300,7 @@ fn live_result_retains_a_transcript_write_failure() {
         },
         true,
         false,
-        || 100,
+        || (40, 100),
     )
     .unwrap();
     let session = progress.session();
@@ -379,7 +379,7 @@ fn update_progress_distinguishes_replacement_unchanged_and_blocked_work() {
         },
         true,
         false,
-        || 120,
+        || (40, 120),
     )
     .unwrap();
     progress.inner.output.lock().unwrap().writer = Some(Box::new(TerminalWriter(term.clone())));
@@ -433,7 +433,7 @@ fn output_blocks_preserve_long_lines() {
             },
             true,
             false,
-            move || terminal,
+            move || (40, terminal),
         )
         .unwrap();
         progress.inner.rows.lock().unwrap().max_label = label;
@@ -782,7 +782,7 @@ fn progress_with_size(height: u16, width: u16) -> (Progress, InMemoryTerm) {
         },
         true,
         false,
-        move || usize::from(width),
+        move || (usize::from(height), usize::from(width)),
     )
     .unwrap();
     progress.inner.output.lock().unwrap().writer = Some(Box::new(TerminalWriter(term.clone())));
@@ -1751,6 +1751,356 @@ fn active_fetch_rows_show_percentage_and_reserve_speed_columns() {
     }
 }
 
+/// Dashboard caps visible active rows to viewport height minus overhead and promotes hidden ones.
+#[test]
+fn dashboard_caps_visible_rows_by_terminal_height_and_promotes_hidden() {
+    let (progress, term) = progress_with_size(12, 100);
+    let session = progress.session();
+    let packages = progress.package_observer().unwrap();
+    let observe = progress.observer().unwrap();
+    let names: Vec<String> = (0..10).map(|i| format!("pkg-{i:02}")).collect();
+    for name in &names {
+        packages(InstallPackageEvent::Fetched {
+            name,
+            version: "1.0.0",
+            cached: 0,
+            downloads: 1,
+        });
+    }
+    for (index, name) in names.iter().enumerate() {
+        observe(DownloadEvent {
+            index,
+            filename: "pkg.zip",
+            package: Some(name),
+            state: DownloadState::Started,
+        });
+    }
+    let footer = {
+        let rows = rows(&progress);
+        assert_eq!(rows.dashboard.mode, packages::FetchMode::Dashboard);
+        assert!(
+            rows.dashboard.visible.len() <= 6,
+            "{:?}",
+            rows.dashboard.visible
+        );
+        assert_eq!(rows.dashboard.hidden.len(), 4);
+        rows.dashboard
+            .footer
+            .as_ref()
+            .unwrap()
+            .message()
+            .to_string()
+    };
+    assert!(footer.contains("0 of 10 done"), "{footer:?}");
+    assert!(footer.contains("10 active"), "{footer:?}");
+    assert!(footer.contains("+4 more active"), "{footer:?}");
+
+    let first_visible = rows(&progress).dashboard.visible[0].clone();
+    let first_index = names.iter().position(|n| n == &first_visible).unwrap();
+    observe(DownloadEvent {
+        index: first_index,
+        filename: "pkg.zip",
+        package: Some(&first_visible),
+        state: DownloadState::Complete,
+    });
+    let footer = {
+        let rows = rows(&progress);
+        assert_eq!(rows.dashboard.visible.len(), 6);
+        assert_eq!(rows.dashboard.hidden.len(), 3);
+        rows.dashboard
+            .footer
+            .as_ref()
+            .unwrap()
+            .message()
+            .to_string()
+    };
+    assert!(footer.contains("1 of 10 done"), "{footer:?}");
+    assert!(footer.contains("9 active"), "{footer:?}");
+    let _ = term.contents();
+    drop(session);
+}
+
+/// Multi-file dashboard packages show an aggregate bar and aligned per-file child rows.
+#[test]
+fn dashboard_renders_multi_file_children_aligned_with_parent() {
+    let (progress, _term) = progress_with_size(24, 100);
+    let session = progress.session();
+    let packages = progress.package_observer().unwrap();
+    let observe = progress.observer().unwrap();
+    packages(InstallPackageEvent::Fetched {
+        name: "vcredist2022",
+        version: "14.44.35211",
+        cached: 0,
+        downloads: 2,
+    });
+    packages(InstallPackageEvent::Fetched {
+        name: "bat",
+        version: "0.27.0",
+        cached: 0,
+        downloads: 1,
+    });
+    observe(DownloadEvent {
+        index: 0,
+        filename: "vc_redist.x64.exe",
+        package: Some("vcredist2022"),
+        state: DownloadState::Started,
+    });
+    observe(DownloadEvent {
+        index: 1,
+        filename: "vc_redist.x86.exe",
+        package: Some("vcredist2022"),
+        state: DownloadState::Started,
+    });
+    observe(DownloadEvent {
+        index: 0,
+        filename: "vc_redist.x64.exe",
+        package: Some("vcredist2022"),
+        state: DownloadState::ReceivingSegments {
+            segments: dokan_core::DownloadSegments::new(
+                &[4096, 4096, 0, 0].map(|bytes| dokan_core::DownloadSegment { bytes, total: 4096 }),
+            )
+            .unwrap(),
+        },
+    });
+    observe(DownloadEvent {
+        index: 1,
+        filename: "vc_redist.x86.exe",
+        package: Some("vcredist2022"),
+        state: DownloadState::Receiving {
+            bytes: 2048,
+            total: Some(8192),
+        },
+    });
+    let (message, max_label) = {
+        let rows = rows(&progress);
+        assert_eq!(rows.dashboard.mode, packages::FetchMode::Dashboard);
+        (rows.fetch["vcredist2022"].bar.message(), rows.max_label)
+    };
+    let cols = columns::Columns::compute(100, max_label);
+    let expected_gauge = cols.label + columns::LABEL_GAP;
+    let lines: Vec<&str> = message.lines().collect();
+    assert_eq!(lines.len(), 3, "{message}");
+    assert!(lines[1].contains("├─ vc_redist.x64.exe"), "{message}");
+    assert!(lines[2].contains("└─ vc_redist.x86.exe"), "{message}");
+    for (index, line) in lines.iter().enumerate() {
+        let offset = if index == 0 { 0 } else { 4 };
+        let pos = line.find(['━', '╸']).unwrap();
+        let col = console::measure_text_width(&line[offset..pos]);
+        assert_eq!(col, expected_gauge, "line {index}: {message}");
+        let gauge_chars: String = line[pos..]
+            .chars()
+            .take_while(|c| matches!(c, '━' | '╸'))
+            .collect();
+        assert_eq!(
+            gauge_chars.chars().count(),
+            cols.bar.unwrap(),
+            "no split mini-bars in dashboard mode: line {index}: {message}"
+        );
+    }
+    drop(session);
+}
+
+/// Dashboard keeps failure rows, collapses successes into one line, and skips summary if all fail.
+#[test]
+fn dashboard_preserves_failures_and_collapses_successes_at_install() {
+    let (progress, term) = progress_with_size(24, 100);
+    let session = progress.session();
+    let packages = progress.package_observer().unwrap();
+    let observe = progress.observer().unwrap();
+    let phase = progress.phase_observer().unwrap();
+    phase(InstallPhase::Fetching);
+    packages(InstallPackageEvent::Fetched {
+        name: "ok1",
+        version: "1.0.0",
+        cached: 0,
+        downloads: 1,
+    });
+    packages(InstallPackageEvent::Fetched {
+        name: "bad",
+        version: "2.0.0",
+        cached: 0,
+        downloads: 1,
+    });
+    packages(InstallPackageEvent::Fetched {
+        name: "cached",
+        version: "3.0.0",
+        cached: 1,
+        downloads: 0,
+    });
+    observe(DownloadEvent {
+        index: 0,
+        filename: "ok1.zip",
+        package: Some("ok1"),
+        state: DownloadState::Started,
+    });
+    observe(DownloadEvent {
+        index: 0,
+        filename: "ok1.zip",
+        package: Some("ok1"),
+        state: DownloadState::Receiving {
+            bytes: 4096,
+            total: Some(4096),
+        },
+    });
+    observe(DownloadEvent {
+        index: 0,
+        filename: "ok1.zip",
+        package: Some("ok1"),
+        state: DownloadState::Complete,
+    });
+    observe(DownloadEvent {
+        index: 1,
+        filename: "bad.zip",
+        package: Some("bad"),
+        state: DownloadState::Started,
+    });
+    observe(DownloadEvent {
+        index: 1,
+        filename: "bad.zip",
+        package: Some("bad"),
+        state: DownloadState::Failed {
+            reason: "network error",
+        },
+    });
+    phase(InstallPhase::Installing);
+    let text = term.contents();
+    let bad_pos = text.find("✘ bad").unwrap_or_else(|| panic!("{text}"));
+    let summary_marker = "✔ 2 packages · 4.00 KiB · 1 cached";
+    let summary_pos = text
+        .find(summary_marker)
+        .unwrap_or_else(|| panic!("{text}"));
+    let install_pos = text
+        .find(":: Installing packages…")
+        .unwrap_or_else(|| panic!("{text}"));
+    assert_eq!(text.matches("✘ bad").count(), 1, "{text}");
+    assert_eq!(text.matches(summary_marker).count(), 1, "{text}");
+    assert_eq!(text.matches(":: Installing packages…").count(), 1, "{text}");
+    assert!(bad_pos < summary_pos && summary_pos < install_pos, "{text}");
+    assert!(!text.contains("✔ ok1"), "{text}");
+    drop(session);
+
+    let (progress, term) = progress_with_size(24, 100);
+    let session = progress.session();
+    let packages = progress.package_observer().unwrap();
+    let observe = progress.observer().unwrap();
+    let phase = progress.phase_observer().unwrap();
+    phase(InstallPhase::Fetching);
+    for name in ["fail1", "fail2"] {
+        packages(InstallPackageEvent::Fetched {
+            name,
+            version: "1.0.0",
+            cached: 0,
+            downloads: 1,
+        });
+    }
+    for (index, name) in ["fail1", "fail2"].iter().enumerate() {
+        observe(DownloadEvent {
+            index,
+            filename: "f.zip",
+            package: Some(name),
+            state: DownloadState::Started,
+        });
+        observe(DownloadEvent {
+            index,
+            filename: "f.zip",
+            package: Some(name),
+            state: DownloadState::Failed { reason: "boom" },
+        });
+    }
+    phase(InstallPhase::Installing);
+    let text = term.contents();
+    assert!(text.contains("✘ fail1"), "{text}");
+    assert!(text.contains("✘ fail2"), "{text}");
+    assert!(!text.contains('✔'), "{text}");
+    drop(session);
+}
+
+/// Single-package runs stay in detailed mode with split bars and a committed success row.
+#[test]
+fn single_package_stays_detailed_with_split_bars_and_committed_row() {
+    let (progress, term) = progress_with_size(24, 120);
+    let session = progress.session();
+    let packages = progress.package_observer().unwrap();
+    let observe = progress.observer().unwrap();
+    packages(InstallPackageEvent::Fetched {
+        name: "codex",
+        version: "0.177.3",
+        cached: 0,
+        downloads: 1,
+    });
+    let mut ev = DownloadEvent {
+        index: 0,
+        filename: "codex.zip",
+        package: Some("codex"),
+        state: DownloadState::Started,
+    };
+    observe(ev);
+    observe(send(
+        &mut ev,
+        DownloadState::ReceivingSegments {
+            segments: dokan_core::DownloadSegments::new(
+                &[4096, 0, 4096, 0, 4096]
+                    .map(|bytes| dokan_core::DownloadSegment { bytes, total: 4096 }),
+            )
+            .unwrap(),
+        },
+    ));
+    let message = {
+        let rows = rows(&progress);
+        assert_eq!(rows.dashboard.mode, packages::FetchMode::Detailed);
+        rows.fetch["codex"].bar.message()
+    };
+    let gauge_start = message.find(['━', '╸']).unwrap();
+    let gauge_end = message.find(" 60%").unwrap() - columns::DETAIL_GAP;
+    assert_eq!(
+        message[gauge_start..gauge_end].split(' ').count(),
+        5,
+        "{message}"
+    );
+    observe(send(&mut ev, DownloadState::Complete));
+    assert!(term.contents().contains("✔ codex"), "{}", term.contents());
+    drop(session);
+}
+
+/// Cancelling a dashboard fetch emits per-package outcomes without a collapsed success line.
+#[test]
+fn dashboard_cancellation_commits_pending_rows_without_collapsed_summary() {
+    let (progress, term) = progress_with_size(24, 100);
+    let session = progress.session();
+    let packages = progress.package_observer().unwrap();
+    let observe = progress.observer().unwrap();
+    packages(InstallPackageEvent::Fetched {
+        name: "active",
+        version: "1.0.0",
+        cached: 0,
+        downloads: 1,
+    });
+    packages(InstallPackageEvent::Fetched {
+        name: "pending",
+        version: "1.0.0",
+        cached: 0,
+        downloads: 1,
+    });
+    packages(InstallPackageEvent::Fetched {
+        name: "cached",
+        version: "1.0.0",
+        cached: 1,
+        downloads: 0,
+    });
+    observe(DownloadEvent {
+        index: 0,
+        filename: "active.zip",
+        package: Some("active"),
+        state: DownloadState::Started,
+    });
+    session.finish_cancelled();
+    let text = term.contents();
+    assert_eq!(text.matches("✘ active").count(), 1, "{text}");
+    assert_eq!(text.matches("✘ pending").count(), 1, "{text}");
+    assert_eq!(text.matches("✔ cached").count(), 1, "{text}");
+    assert!(!text.contains("packages"), "{text}");
+}
+
 fn rows(progress: &Progress) -> std::sync::MutexGuard<'_, Rows> {
     progress.inner.rows.lock().unwrap()
 }
@@ -1919,6 +2269,7 @@ fn term_line<'a>(text: &'a str, marker: &'a str) -> &'a str {
 #[test]
 fn cached_packages_commit_early_and_install_rows_align() {
     let (progress, term) = progress();
+    progress.set_verbose(true);
     let session = progress.session();
     let packages = progress.package_observer().unwrap();
     let phase = progress.phase_observer().unwrap();
@@ -1968,7 +2319,7 @@ fn cached_packages_commit_early_and_install_rows_align() {
         console::measure_text_width(&cached_waiting[..cached_waiting.rfind("cached").unwrap()]);
     let other_detail =
         console::measure_text_width(&other_waiting[..other_waiting.find("0 B").unwrap()]);
-    let stats = columns::Columns::compute((progress.inner.width)(), max_label).stats;
+    let stats = columns::Columns::compute(progress.width(), max_label).stats;
     match stats {
         columns::Stats::Full | columns::Stats::NoEta | columns::Stats::Sizes => {
             assert_eq!(
@@ -2065,6 +2416,7 @@ fn install_failure_without_reason_never_commits_a_success_mark() {
 #[test]
 fn queued_cached_and_between_transfer_rows_do_not_animate() {
     let (progress, term) = progress();
+    progress.set_verbose(true);
     let session = progress.session();
     let packages = progress.package_observer().unwrap();
     for (name, downloads) in [("active", 2), ("waiting", 1), ("cached", 0)] {
@@ -2202,7 +2554,7 @@ fn colored_outcomes_wrap_lines_with_ansi_attributes() {
         },
         true,
         true,
-        || 80,
+        || (20, 80),
     )
     .unwrap();
     progress.inner.output.lock().unwrap().writer = Some(Box::new(TerminalWriter(term.clone())));

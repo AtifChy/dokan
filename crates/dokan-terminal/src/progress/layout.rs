@@ -203,4 +203,49 @@ impl RowLayout {
         }
         line
     }
+
+    /// Render an indented multi-artifact child row aligned with its parent gauge column.
+    pub fn batch_child_line(
+        self,
+        palette: Palette,
+        branch: &str,
+        filename: &str,
+        max_label: usize,
+        gauge: Option<(u64, u64)>,
+        detail: &str,
+    ) -> String {
+        let cols = self.columns(max_label);
+        let branch_width = console::measure_text_width(branch);
+        let name_budget = cols.label.saturating_sub(branch_width);
+        let short = truncate_middle(filename, name_budget);
+        let used_label = branch_width + console::measure_text_width(&short);
+        let mut line = palette.dim(branch);
+        line.push_str(&short);
+        line.push_str(&" ".repeat(cols.label.saturating_sub(used_label)));
+        if let Some(bar_width) = cols.bar {
+            line.push_str(&" ".repeat(LABEL_GAP));
+            match gauge {
+                Some((bytes, total)) => line.push_str(&bar_text(palette, bytes, total, bar_width)),
+                None => line.push_str(&" ".repeat(bar_width)),
+            }
+            line.push_str(&" ".repeat(DETAIL_GAP));
+        } else {
+            line.push_str(&" ".repeat(DETAIL_GAP));
+        }
+        let detail_columns = console::measure_text_width(detail);
+        let used = INDENT
+            + cols.label
+            + match cols.bar {
+                Some(bar_width) => LABEL_GAP + bar_width + DETAIL_GAP,
+                None => DETAIL_GAP,
+            };
+        let available = cols.width.saturating_sub(used);
+        if detail_columns <= available {
+            line.push_str(detail);
+        } else {
+            line.push_str("\n    ");
+            line.push_str(detail);
+        }
+        line
+    }
 }
