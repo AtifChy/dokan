@@ -2291,6 +2291,73 @@ async fn zip_archive_helper_detects_content_selects_subtrees_and_removes_only_on
 }
 
 #[tokio::test]
+async fn expand_7zip_archive_extracts_pe_sfx_with_selection_and_removal() {
+    for engine in engines() {
+        let root = TempDir::new().unwrap();
+        let payload = root.path().join("apps/fixture/generation");
+        fs::create_dir_all(&payload).unwrap();
+        let archive = seven_zip_fixture("wrapper/tool.txt", b"sfx payload");
+        let opt_size = 0xf0usize;
+        let nt = 64usize;
+        let opt = nt + 24;
+        let table = opt + opt_size;
+        let raw_offset = table + 40;
+        let mut sfx = vec![0u8; raw_offset + 64];
+        sfx[..2].copy_from_slice(b"MZ");
+        sfx[60..64].copy_from_slice(&(nt as u32).to_le_bytes());
+        sfx[nt..nt + 4].copy_from_slice(b"PE\0\0");
+        sfx[nt + 4..nt + 6].copy_from_slice(&0x8664u16.to_le_bytes());
+        sfx[nt + 6..nt + 8].copy_from_slice(&1u16.to_le_bytes());
+        sfx[nt + 20..nt + 22].copy_from_slice(&(opt_size as u16).to_le_bytes());
+        sfx[opt..opt + 2].copy_from_slice(&0x20bu16.to_le_bytes());
+        sfx[table..table + 5].copy_from_slice(b".text");
+        sfx[table + 16..table + 20].copy_from_slice(&64u32.to_le_bytes());
+        sfx[table + 20..table + 24].copy_from_slice(&(raw_offset as u32).to_le_bytes());
+        sfx.extend_from_slice(&archive);
+        fs::write(payload.join("setup.7z.exe"), sfx).unwrap();
+        let manifest = LoadedManifest::from_slice(
+            "fixture",
+            &serde_json::to_vec(&json!({
+                "version": "1",
+                "pre_install": "Expand-7zipArchive (Join-Path $dir 'setup.7z.exe') (Join-Path $dir 'out') -ExtractDir 'wrapper' -Removal"
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let mut session = PowerShellSession::start(
+            options(&engine, root.path()),
+            context(root.path(), Architecture::X64, false),
+            &manifest,
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        session.set_helper_handler(Some(dokan_core::lifecycle_helper_handler(
+            dokan_core::ProcessLimits::default(),
+            dokan_core::StagingLimits::default(),
+            vec![(payload.clone(), payload.clone())],
+            payload.clone(),
+        )));
+        session
+            .run(
+                HookPhase::PreInstall,
+                PhaseContext {
+                    dir: payload.clone(),
+                    environment: BTreeMap::new(),
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            fs::read(payload.join("out/tool.txt")).unwrap(),
+            b"sfx payload"
+        );
+        assert!(!payload.join("setup.7z.exe").exists());
+        session.shutdown().await.unwrap();
+    }
+}
+
+#[tokio::test]
 async fn expand_7zip_archive_uses_bounded_payload_scoped_staging() {
     for engine in engines() {
         let root = TempDir::new().unwrap();

@@ -1,17 +1,168 @@
 //! Upstream 7z decoding into an owned spool before common path admission and publication.
 use super::*;
 
-/// Reject special entries and spool every solid-stream member through its checksum boundary.
+const SEVEN_ZIP_SIGNATURE: &[u8; 6] = b"7z\xBC\xAF'\x1C";
+const START_HEADER_SIZE: u64 = 32;
+const MAX_SFX_SECTIONS: u64 = 96;
+const MAX_SFX_OVERLAY_PREFIX: u64 = 256 * 1024;
+const SFX_READ_BUFFER: usize = 64 * 1024;
+
+fn sfx_unsupported() -> StagingError {
+    StagingError::UnsupportedArchive {
+        filename: "unsupported or invalid 7z SFX executable".to_owned(),
+    }
+}
+
+/// Locate a single CRC-validated 7z archive inside a bounded PE SFX overlay.
+fn locate_sfx_archive(
+    file: &mut File,
+    budget: &mut Budget,
+    limits: &StagingLimits,
+    cancel: &CancellationToken,
+) -> Result<pe::Range, StagingError> {
+    check_cancel(cancel)?;
+    let image = pe::inspect(file, MAX_SFX_SECTIONS).map_err(|_| sfx_unsupported())?;
+    let payload_limit = if let Some(cert) = image.certificate {
+        if cert.offset < image.image_end
+            || cert.offset.checked_add(cert.size) != Some(image.file_size)
+        {
+            return Err(sfx_unsupported());
+        }
+        pe::validate_certificate(file, cert, image.file_size).map_err(|_| sfx_unsupported())?;
+        cert.offset
+    } else {
+        image.file_size
+    };
+    if payload_limit < image.image_end.saturating_add(START_HEADER_SIZE) {
+        return Err(sfx_unsupported());
+    }
+    let search_limit = payload_limit.min(
+        image
+            .image_end
+            .saturating_add(MAX_SFX_OVERLAY_PREFIX)
+            .saturating_add(START_HEADER_SIZE),
+    );
+    let window_len =
+        usize::try_from(search_limit - image.image_end).map_err(|_| sfx_unsupported())?;
+    let mut window = vec![0; window_len];
+    pe::read_at(file, image.image_end, &mut window).map_err(StagingError::Input)?;
+
+    let mut found = None;
+    for (index, candidate) in window.windows(SEVEN_ZIP_SIGNATURE.len()).enumerate() {
+        check_cancel(cancel)?;
+        if candidate != SEVEN_ZIP_SIGNATURE {
+            continue;
+        }
+        let rel = index as u64;
+        if rel > MAX_SFX_OVERLAY_PREFIX {
+            break;
+        }
+        if window.len() - index < START_HEADER_SIZE as usize {
+            break;
+        }
+        let header = &window[index..index + START_HEADER_SIZE as usize];
+        if header[6] != 0 {
+            continue;
+        }
+        let start_crc = u32::from_le_bytes(header[8..12].try_into().unwrap());
+        if crc32fast::hash(&header[12..32]) != start_crc {
+            continue;
+        }
+        let next_header_offset = u64::from_le_bytes(header[12..20].try_into().unwrap());
+        let next_header_size = u64::from_le_bytes(header[20..28].try_into().unwrap());
+        let next_header_crc = u32::from_le_bytes(header[28..32].try_into().unwrap());
+        let pos = image.image_end + rel;
+        let Some(next_header_pos) = pos
+            .checked_add(START_HEADER_SIZE)
+            .and_then(|value| value.checked_add(next_header_offset))
+        else {
+            continue;
+        };
+        let Some(archive_end) = next_header_pos.checked_add(next_header_size) else {
+            continue;
+        };
+        if let Some(cert) = image.certificate {
+            if archive_end > cert.offset
+                || !pe::zero_padding(file, archive_end, cert.offset).map_err(StagingError::Input)?
+            {
+                continue;
+            }
+        } else if archive_end != image.file_size {
+            continue;
+        }
+        if next_header_size > limits.max_metadata_bytes {
+            return Err(StagingError::Limit {
+                resource: "7z metadata bytes",
+            });
+        }
+        let next_header_len =
+            usize::try_from(next_header_size).map_err(|_| StagingError::Limit {
+                resource: "7z metadata bytes",
+            })?;
+        let mut next_header = vec![0; next_header_len];
+        pe::read_at(file, next_header_pos, &mut next_header).map_err(StagingError::Input)?;
+        if crc32fast::hash(&next_header) != next_header_crc {
+            continue;
+        }
+        if found.is_some() {
+            return Err(sfx_unsupported());
+        }
+        found = Some((
+            pe::Range {
+                offset: pos,
+                size: archive_end - pos,
+            },
+            next_header_size,
+        ));
+    }
+
+    let (range, next_header_size) = found.ok_or_else(sfx_unsupported)?;
+    add(
+        &mut budget.metadata,
+        next_header_size,
+        limits.max_metadata_bytes,
+        "7z metadata bytes",
+    )?;
+    Ok(range)
+}
+
+/// Detect PE 7z SFX overlays or open raw 7z input before common validation and spooling.
 pub(super) fn prepare(
-    file: File,
+    mut file: File,
     parent: &Path,
     budget: &mut Budget,
     limits: &StagingLimits,
     cancel: &CancellationToken,
 ) -> Result<native::Decoded, StagingError> {
     check_cancel(cancel)?;
-    let mut archive = sevenz_rust2::ArchiveReader::new(file, sevenz_rust2::Password::empty())
-        .map_err(StagingError::SevenZip)?;
+    let mut prefix = [0u8; 2];
+    file.seek(SeekFrom::Start(0)).map_err(StagingError::Input)?;
+    let read = file.read(&mut prefix).map_err(StagingError::Input)?;
+    file.seek(SeekFrom::Start(0)).map_err(StagingError::Input)?;
+    if read == 2 && &prefix == b"MZ" {
+        let range = locate_sfx_archive(&mut file, budget, limits, cancel)?;
+        let reader = io::BufReader::with_capacity(
+            SFX_READ_BUFFER,
+            pe::RangeReader::new(&file, range).map_err(StagingError::Input)?,
+        );
+        let archive = sevenz_rust2::ArchiveReader::new(reader, sevenz_rust2::Password::empty())
+            .map_err(StagingError::SevenZip)?;
+        decode_archive(archive, parent, budget, limits, cancel)
+    } else {
+        let archive = sevenz_rust2::ArchiveReader::new(file, sevenz_rust2::Password::empty())
+            .map_err(StagingError::SevenZip)?;
+        decode_archive(archive, parent, budget, limits, cancel)
+    }
+}
+
+/// Reject special entries and spool every solid-stream member through its checksum boundary.
+fn decode_archive<R: Read + Seek>(
+    mut archive: sevenz_rust2::ArchiveReader<R>,
+    parent: &Path,
+    budget: &mut Budget,
+    limits: &StagingLimits,
+    cancel: &CancellationToken,
+) -> Result<native::Decoded, StagingError> {
     archive.set_thread_count(1);
     budget.entries = budget
         .entries

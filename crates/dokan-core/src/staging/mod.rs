@@ -10,6 +10,7 @@ mod msi;
 mod native;
 mod output;
 mod path;
+mod pe;
 mod selection;
 mod seven_zip;
 

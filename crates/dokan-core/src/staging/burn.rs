@@ -5,7 +5,10 @@ use std::{
     io::{self, Read, Seek, SeekFrom},
 };
 
-use super::*;
+use super::{
+    pe::{self, Range, RangeReader, read_at, u32_at, validate_certificate, zero_padding},
+    *,
+};
 
 const BURN_MAGIC: u32 = 0x00f1_4300;
 const BURN_VERSION: u32 = 2;
@@ -13,18 +16,11 @@ const BURN_SECTION_SIZE: usize = 56;
 const BURN_NAMESPACE: &[u8] = b"http://schemas.microsoft.com/wix/2008/Burn";
 const MAX_SECTIONS: u64 = 16;
 const MAX_MANIFEST_DEPTH: usize = 64;
-const MAX_CERTIFICATE_RECORDS: usize = 64;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Envelope {
     pub ux: Range,
     pub attached: Option<Range>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct Range {
-    pub offset: u64,
-    pub size: u64,
 }
 
 fn invalid() -> io::Error {
@@ -34,149 +30,39 @@ fn invalid() -> io::Error {
     )
 }
 
-fn read_at(file: &mut File, offset: u64, bytes: &mut [u8]) -> io::Result<()> {
-    file.seek(SeekFrom::Start(offset))?;
-    file.read_exact(bytes)
-}
-
-fn u16_at(bytes: &[u8], offset: usize) -> u16 {
-    u16::from_le_bytes([bytes[offset], bytes[offset + 1]])
-}
-
-fn u32_at(bytes: &[u8], offset: usize) -> u32 {
-    u32::from_le_bytes([
-        bytes[offset],
-        bytes[offset + 1],
-        bytes[offset + 2],
-        bytes[offset + 3],
-    ])
-}
-
-/// Admit at most seven zero bytes before an aligned PE certificate boundary.
-fn zero_padding(file: &mut File, start: u64, end: u64) -> io::Result<bool> {
-    let Some(length @ 0..=7) = end.checked_sub(start) else {
-        return Ok(false);
-    };
-    let mut padding = [0; 7];
-    let bytes = &mut padding[..length as usize];
-    read_at(file, start, bytes)?;
-    Ok(bytes.iter().all(|byte| *byte == 0))
-}
-
-/// Validate aligned WIN_CERTIFICATE records without interpreting their contents.
-fn validate_certificate(file: &mut File, range: Range, file_size: u64) -> io::Result<()> {
-    let end = range.offset.checked_add(range.size).ok_or_else(invalid)?;
-    if range.size == 0
-        || !range.offset.is_multiple_of(8)
-        || !range.size.is_multiple_of(8)
-        || end > file_size
-    {
-        return Err(invalid());
-    }
-    let mut position = range.offset;
-    for _ in 0..MAX_CERTIFICATE_RECORDS {
-        let mut header = [0; 8];
-        read_at(file, position, &mut header)?;
-        let length = u64::from(u32_at(&header, 0));
-        if length < 8 || !matches!(u16_at(&header, 4), 0x0100 | 0x0200) || u16_at(&header, 6) != 2 {
-            return Err(invalid());
-        }
-        let padded = length.checked_add(7).ok_or_else(invalid)? & !7;
-        let record_end = position.checked_add(padded).ok_or_else(invalid)?;
-        if record_end > end {
-            return Err(invalid());
-        }
-        let payload_end = position.checked_add(length).ok_or_else(invalid)?;
-        if !zero_padding(file, payload_end, record_end)? {
-            return Err(invalid());
-        }
-        position = record_end;
-        if position == end {
-            return Ok(());
-        }
-    }
-    Err(invalid())
-}
-
 /// Read only the section table and fixed Burn record, validating every file range.
 pub(super) fn inspect(file: &mut File) -> io::Result<Envelope> {
-    let file_size = file.seek(SeekFrom::End(0))?;
-    let mut dos = [0; 64];
-    read_at(file, 0, &mut dos)?;
-    if &dos[..2] != b"MZ" {
+    let image = pe::inspect(file, MAX_SECTIONS).map_err(|_| invalid())?;
+    if !image.has_security_directory {
         return Err(invalid());
     }
-    let pe = u64::from(u32_at(&dos, 60));
-    let mut nt = [0; 24];
-    let nt_end = pe.checked_add(nt.len() as u64).ok_or_else(invalid)?;
-    if nt_end > file_size {
-        return Err(invalid());
-    }
-    read_at(file, pe, &mut nt)?;
-    if &nt[..4] != b"PE\0\0" {
-        return Err(invalid());
-    }
-    let sections = u64::from(u16_at(&nt, 6));
-    let optional_size = u64::from(u16_at(&nt, 20));
-    let table = nt_end.checked_add(optional_size).ok_or_else(invalid)?;
-    let table_size = sections.checked_mul(40).ok_or_else(invalid)?;
-    let section_table_end = table.checked_add(table_size).ok_or_else(invalid)?;
-    if sections == 0
-        || sections > MAX_SECTIONS
-        || optional_size > 4096
-        || section_table_end > file_size
-    {
-        return Err(invalid());
-    }
-    let mut optional = vec![0; usize::try_from(optional_size).map_err(|_| invalid())?];
-    if optional.len() < 2 {
-        return Err(invalid());
-    }
-    read_at(file, nt_end, &mut optional)?;
-    let security_directory = match u16_at(&optional, 0) {
-        0x10b => 128,
-        0x20b => 144,
-        _ => return Err(invalid()),
-    };
-    if optional.len() < security_directory + 8 {
-        return Err(invalid());
-    }
-    let outer_certificate = Range {
-        offset: u64::from(u32_at(&optional, security_directory)),
-        size: u64::from(u32_at(&optional, security_directory + 4)),
-    };
+    let outer_certificate = image.certificate.unwrap_or(Range { offset: 0, size: 0 });
 
     let mut wixburn = None;
-    for index in 0..sections {
-        let offset = table + index * 40;
-        let mut header = [0; 40];
-        read_at(file, offset, &mut header)?;
-        if &header[..8] == b".wixburn" {
+    for section in &image.sections {
+        if &section.name == b".wixburn" {
             if wixburn.is_some() {
                 return Err(invalid());
             }
-            wixburn = Some((
-                u64::from(u32_at(&header, 16)),
-                u64::from(u32_at(&header, 20)),
-            ));
+            wixburn = Some((section.raw_size, section.raw_offset));
         }
     }
     let (section_size, section_offset) = wixburn.ok_or_else(invalid)?;
     if section_size < BURN_SECTION_SIZE as u64
         || section_offset
             .checked_add(BURN_SECTION_SIZE as u64)
-            .is_none_or(|end| end > file_size)
+            .is_none_or(|end| end > image.file_size)
     {
         return Err(invalid());
     }
     let mut data = [0; BURN_SECTION_SIZE];
     read_at(file, section_offset, &mut data)?;
     let stub_size = u64::from(u32_at(&data, 24));
-    if section_offset < section_table_end
-        || section_table_end > stub_size
+    if section_offset < image.section_table_end
+        || image.section_table_end > stub_size
         || section_offset
             .checked_add(section_size)
-            .is_none_or(|end| end > stub_size || end > file_size)
+            .is_none_or(|end| end > stub_size || end > image.file_size)
     {
         return Err(invalid());
     }
@@ -218,7 +104,7 @@ pub(super) fn inspect(file: &mut File) -> io::Result<Envelope> {
         {
             return Err(invalid());
         }
-        validate_certificate(file, saved_certificate, file_size)?;
+        validate_certificate(file, saved_certificate, image.file_size)?;
         saved_end
     } else {
         ux_end
@@ -231,11 +117,12 @@ pub(super) fn inspect(file: &mut File) -> io::Result<Envelope> {
             .offset
             .checked_add(outer_certificate.size)
             .ok_or_else(invalid)?;
-        if outer_end != file_size || !zero_padding(file, data_end, outer_certificate.offset)? {
+        if outer_end != image.file_size || !zero_padding(file, data_end, outer_certificate.offset)?
+        {
             return Err(invalid());
         }
-        validate_certificate(file, outer_certificate, file_size)?;
-    } else if data_end != file_size {
+        validate_certificate(file, outer_certificate, image.file_size)?;
+    } else if data_end != image.file_size {
         return Err(invalid());
     }
     Ok(Envelope {
@@ -248,58 +135,6 @@ pub(super) fn inspect(file: &mut File) -> io::Result<Envelope> {
             size: attached_size,
         }),
     })
-}
-
-struct RangeReader {
-    file: File,
-    start: u64,
-    size: u64,
-    position: u64,
-}
-
-impl RangeReader {
-    fn new(file: &File, range: Range) -> io::Result<Self> {
-        Ok(Self {
-            file: file.try_clone()?,
-            start: range.offset,
-            size: range.size,
-            position: 0,
-        })
-    }
-}
-
-impl Read for RangeReader {
-    fn read(&mut self, output: &mut [u8]) -> io::Result<usize> {
-        let count = output
-            .len()
-            .min(usize::try_from(self.size.saturating_sub(self.position)).unwrap_or(usize::MAX));
-        if count == 0 {
-            return Ok(0);
-        }
-        self.file
-            .seek(SeekFrom::Start(self.start + self.position))?;
-        let read = self.file.read(&mut output[..count])?;
-        self.position += read as u64;
-        Ok(read)
-    }
-}
-
-impl Seek for RangeReader {
-    fn seek(&mut self, from: SeekFrom) -> io::Result<u64> {
-        let position = match from {
-            SeekFrom::Start(position) => i128::from(position),
-            SeekFrom::End(delta) => i128::from(self.size) + i128::from(delta),
-            SeekFrom::Current(delta) => i128::from(self.position) + i128::from(delta),
-        };
-        if !(0..=i128::from(self.size)).contains(&position) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "seek outside Burn container",
-            ));
-        }
-        self.position = position as u64;
-        Ok(self.position)
-    }
 }
 
 fn validate_cabinet_range(file: &mut File, range: Range) -> Result<(), StagingError> {

@@ -661,6 +661,284 @@ fn seven_zip_checks_skipped_paths_corruption_and_solid_decoded_work() {
     clean(parent.path());
 }
 
+struct SfxFixture {
+    bytes: Vec<u8>,
+    archive_offset: usize,
+    archive_end: usize,
+    cert_offset: Option<usize>,
+}
+
+/// Build a deterministic PE32 or PE32+ stub with an optional COFF table, overlay, and certificate.
+fn pe_seven_zip_sfx(
+    pe64: bool,
+    coff_symbols: bool,
+    overlay_prefix: &[u8],
+    archive: &[u8],
+    trailing_cert: bool,
+) -> SfxFixture {
+    let optional_size: usize = if pe64 { 0xf0 } else { 0xe0 };
+    let security_dir = if pe64 { 144 } else { 128 };
+    let nt_offset = 64usize;
+    let opt_offset = nt_offset + 24;
+    let table_offset = opt_offset + optional_size;
+    let section_raw_offset = table_offset + 40;
+    let section_raw_size = 64usize;
+    let mut bytes = vec![0u8; section_raw_offset + section_raw_size];
+    bytes[..2].copy_from_slice(b"MZ");
+    bytes[60..64].copy_from_slice(&(nt_offset as u32).to_le_bytes());
+    bytes[nt_offset..nt_offset + 4].copy_from_slice(b"PE\0\0");
+    let machine: u16 = if pe64 { 0x8664 } else { 0x014c };
+    bytes[nt_offset + 4..nt_offset + 6].copy_from_slice(&machine.to_le_bytes());
+    bytes[nt_offset + 6..nt_offset + 8].copy_from_slice(&1u16.to_le_bytes());
+    bytes[nt_offset + 20..nt_offset + 22].copy_from_slice(&(optional_size as u16).to_le_bytes());
+    let magic: u16 = if pe64 { 0x20b } else { 0x10b };
+    bytes[opt_offset..opt_offset + 2].copy_from_slice(&magic.to_le_bytes());
+    bytes[table_offset..table_offset + 5].copy_from_slice(b".text");
+    bytes[table_offset + 16..table_offset + 20]
+        .copy_from_slice(&(section_raw_size as u32).to_le_bytes());
+    bytes[table_offset + 20..table_offset + 24]
+        .copy_from_slice(&(section_raw_offset as u32).to_le_bytes());
+    if coff_symbols {
+        let sym_offset = bytes.len();
+        bytes[nt_offset + 12..nt_offset + 16].copy_from_slice(&(sym_offset as u32).to_le_bytes());
+        bytes[nt_offset + 16..nt_offset + 20].copy_from_slice(&1u32.to_le_bytes());
+        bytes.extend_from_slice(&[0u8; 18]);
+        bytes.extend_from_slice(&10u32.to_le_bytes());
+        bytes.extend_from_slice(b"sym\0\0\0");
+    }
+    bytes.extend_from_slice(overlay_prefix);
+    let archive_offset = bytes.len();
+    bytes.extend_from_slice(archive);
+    let archive_end = bytes.len();
+    let cert_offset = if trailing_cert {
+        let pad = (8 - (bytes.len() % 8)) % 8;
+        bytes.resize(bytes.len() + pad, 0);
+        let offset = bytes.len();
+        bytes.extend_from_slice(&9u32.to_le_bytes());
+        bytes.extend_from_slice(&0x0200u16.to_le_bytes());
+        bytes.extend_from_slice(&2u16.to_le_bytes());
+        bytes.extend_from_slice(&[0xaa, 0, 0, 0, 0, 0, 0, 0]);
+        bytes[opt_offset + security_dir..opt_offset + security_dir + 4]
+            .copy_from_slice(&(offset as u32).to_le_bytes());
+        bytes[opt_offset + security_dir + 4..opt_offset + security_dir + 8]
+            .copy_from_slice(&16u32.to_le_bytes());
+        Some(offset)
+    } else {
+        None
+    };
+    SfxFixture {
+        bytes,
+        archive_offset,
+        archive_end,
+        cert_offset,
+    }
+}
+
+#[test]
+fn seven_zip_sfx_extracts_pe32_pe64_config_coff_and_signed_overlays() {
+    let parent = tempfile::tempdir().unwrap();
+    let archive = seven_zip(&[("wrapper/tool.exe", b"payload")], false);
+    let sfx = pe_seven_zip_sfx(false, false, &[], &archive, false);
+    let stage = run(
+        document(&["dl.7z"]),
+        &[sfx.bytes],
+        parent.path(),
+        StagingLimits::default(),
+        &CancellationToken::new(),
+    )
+    .unwrap();
+    assert_eq!(
+        fs::read(stage.path().join("wrapper/tool.exe")).unwrap(),
+        b"payload"
+    );
+    assert_eq!(stage.report().archives, 1);
+    drop(stage);
+
+    let archive = seven_zip(
+        &[("wrapper/git.exe", b"git-bin"), ("outside.txt", b"ignored")],
+        true,
+    );
+    let mut config =
+        b"\xef\xbb\xbf;!@Install@!UTF-8!\r\nTitle=\"PortableGit\"\r\n;!@InstallEnd@!\r\n".to_vec();
+    if (config.len() + archive.len()).is_multiple_of(8) {
+        config.push(b'\n');
+    }
+    let sfx = pe_seven_zip_sfx(true, true, &config, &archive, true);
+    assert!(sfx.cert_offset.unwrap() > sfx.archive_end);
+    let mut doc = document(&["dl.7z"]);
+    doc["extract_dir"] = json!("wrapper");
+    doc["extract_to"] = json!("cmd");
+    let stage = run(
+        doc,
+        &[sfx.bytes],
+        parent.path(),
+        StagingLimits::default(),
+        &CancellationToken::new(),
+    )
+    .unwrap();
+    assert_eq!(
+        fs::read(stage.path().join("cmd/git.exe")).unwrap(),
+        b"git-bin"
+    );
+    assert!(!stage.path().join("outside.txt").exists());
+    assert_eq!(stage.report().archives, 1);
+}
+
+#[test]
+fn seven_zip_sfx_rejects_invalid_envelopes_limits_and_unsafe_paths() {
+    let parent = tempfile::tempdir().unwrap();
+    let archive = seven_zip(&[("tool.exe", b"payload")], false);
+
+    let plain_pe = pe_seven_zip_sfx(true, false, &[], &[], false);
+    assert!(matches!(
+        run(
+            document(&["dl.7z"]),
+            &[plain_pe.bytes],
+            parent.path(),
+            StagingLimits::default(),
+            &CancellationToken::new()
+        ),
+        Err(StagingError::UnsupportedArchive { .. })
+    ));
+    clean(parent.path());
+
+    let mut bad_start_crc = pe_seven_zip_sfx(true, false, &[], &archive, false);
+    bad_start_crc.bytes[bad_start_crc.archive_offset + 8] ^= 0xff;
+    assert!(matches!(
+        run(
+            document(&["dl.7z"]),
+            &[bad_start_crc.bytes],
+            parent.path(),
+            StagingLimits::default(),
+            &CancellationToken::new()
+        ),
+        Err(StagingError::UnsupportedArchive { .. })
+    ));
+    clean(parent.path());
+
+    let mut bad_next_crc = pe_seven_zip_sfx(true, false, &[], &archive, false);
+    bad_next_crc.bytes[bad_next_crc.archive_offset + 28] ^= 0xff;
+    assert!(matches!(
+        run(
+            document(&["dl.7z"]),
+            &[bad_next_crc.bytes],
+            parent.path(),
+            StagingLimits::default(),
+            &CancellationToken::new()
+        ),
+        Err(StagingError::UnsupportedArchive { .. })
+    ));
+    clean(parent.path());
+
+    let mut trailing_garbage = pe_seven_zip_sfx(true, false, &[], &archive, false);
+    trailing_garbage.bytes.extend_from_slice(b"junk");
+    assert!(matches!(
+        run(
+            document(&["dl.7z"]),
+            &[trailing_garbage.bytes],
+            parent.path(),
+            StagingLimits::default(),
+            &CancellationToken::new()
+        ),
+        Err(StagingError::UnsupportedArchive { .. })
+    ));
+    clean(parent.path());
+
+    let prefix = if archive.len().is_multiple_of(8) {
+        b"\0".as_slice()
+    } else {
+        b"".as_slice()
+    };
+    let mut bad_pad = pe_seven_zip_sfx(true, false, prefix, &archive, true);
+    let cert_offset = bad_pad.cert_offset.unwrap();
+    assert!(cert_offset > bad_pad.archive_end);
+    bad_pad.bytes[bad_pad.archive_end] = 1;
+    assert!(matches!(
+        run(
+            document(&["dl.7z"]),
+            &[bad_pad.bytes],
+            parent.path(),
+            StagingLimits::default(),
+            &CancellationToken::new()
+        ),
+        Err(StagingError::UnsupportedArchive { .. })
+    ));
+    clean(parent.path());
+
+    let mut bad_cert_rev = pe_seven_zip_sfx(true, false, &[], &archive, true);
+    bad_cert_rev.bytes[bad_cert_rev.cert_offset.unwrap() + 4] = 0x99;
+    assert!(matches!(
+        run(
+            document(&["dl.7z"]),
+            &[bad_cert_rev.bytes],
+            parent.path(),
+            StagingLimits::default(),
+            &CancellationToken::new()
+        ),
+        Err(StagingError::UnsupportedArchive { .. })
+    ));
+    clean(parent.path());
+
+    let mut cert_before_eof = pe_seven_zip_sfx(true, false, &[], &archive, true);
+    cert_before_eof.bytes.extend_from_slice(&[0u8; 8]);
+    assert!(matches!(
+        run(
+            document(&["dl.7z"]),
+            &[cert_before_eof.bytes],
+            parent.path(),
+            StagingLimits::default(),
+            &CancellationToken::new()
+        ),
+        Err(StagingError::UnsupportedArchive { .. })
+    ));
+    clean(parent.path());
+
+    let oversized_prefix = vec![0u8; 256 * 1024 + 1];
+    let far_sfx = pe_seven_zip_sfx(true, false, &oversized_prefix, &archive, false);
+    assert!(matches!(
+        run(
+            document(&["dl.7z"]),
+            &[far_sfx.bytes],
+            parent.path(),
+            StagingLimits::default(),
+            &CancellationToken::new()
+        ),
+        Err(StagingError::UnsupportedArchive { .. })
+    ));
+    clean(parent.path());
+
+    let valid_sfx = pe_seven_zip_sfx(true, false, &[], &archive, false);
+    let tight = StagingLimits {
+        max_metadata_bytes: 8,
+        ..StagingLimits::default()
+    };
+    assert!(matches!(
+        run(
+            document(&["dl.7z"]),
+            &[valid_sfx.bytes],
+            parent.path(),
+            tight,
+            &CancellationToken::new()
+        ),
+        Err(StagingError::Limit { .. })
+    ));
+    clean(parent.path());
+
+    let bad_archive = seven_zip(&[("../escape", b"bad")], false);
+    let unsafe_sfx = pe_seven_zip_sfx(true, false, &[], &bad_archive, false);
+    assert!(matches!(
+        run(
+            document(&["dl.7z"]),
+            &[unsafe_sfx.bytes],
+            parent.path(),
+            StagingLimits::default(),
+            &CancellationToken::new()
+        ),
+        Err(StagingError::UnsafePath { .. })
+    ));
+    clean(parent.path());
+}
+
 /// Build deterministic TAR data without invoking an archiver or using local files.
 fn tar_archive() -> Vec<u8> {
     let mut builder = tar::Builder::new(Vec::new());
