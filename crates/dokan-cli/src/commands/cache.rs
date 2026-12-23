@@ -186,33 +186,56 @@ fn show_unverified_entries(entries: &[UnverifiedCacheEntry]) -> Result<(), CliEr
     .map_err(CliError::from)
 }
 
-/// Group each distinct cached blob once per app/version and keep unowned blobs visible.
+/// Group distinct cached blobs once per app and list versions on one row.
 fn cache_rows(entries: &[CacheEntry]) -> Vec<[String; 3]> {
-    let mut sizes = BTreeMap::<(String, String), u64>::new();
+    let mut apps = BTreeMap::<String, (BTreeSet<String>, u64)>::new();
+    let mut unattributed = 0u64;
     for entry in entries {
         if entry.references.is_empty() {
-            let total = sizes
-                .entry(("(unattributed)".to_owned(), "—".to_owned()))
-                .or_default();
-            *total = total.saturating_add(entry.bytes);
+            unattributed = unattributed.saturating_add(entry.bytes);
             continue;
         }
-        let references: BTreeSet<_> = entry
-            .references
-            .iter()
-            .map(|reference| (reference.app.clone(), reference.version.clone()))
-            .collect();
-        for reference in references {
-            let total = sizes.entry(reference).or_default();
-            *total = total.saturating_add(entry.bytes);
+        let mut seen_apps = BTreeSet::new();
+        for reference in &entry.references {
+            let entry_row = apps.entry(reference.app.clone()).or_default();
+            entry_row.0.insert(reference.version.clone());
+            if seen_apps.insert(reference.app.as_str()) {
+                entry_row.1 = entry_row.1.saturating_add(entry.bytes);
+            }
         }
     }
-    sizes
-        .into_iter()
-        .map(|((name, version), bytes)| {
-            [name, version.escape_debug().to_string(), human_size(bytes)]
-        })
-        .collect()
+    let mut rows = Vec::with_capacity(apps.len() + usize::from(unattributed > 0));
+    if unattributed > 0 {
+        rows.push([
+            "(unattributed)".to_owned(),
+            "—".to_owned(),
+            human_size(unattributed),
+        ]);
+    }
+    for (name, (version_set, bytes)) in apps {
+        let mut comparable = Vec::new();
+        let mut opaque = Vec::new();
+        for version in version_set {
+            if dokan_core::compare_versions(&version, &version).is_ok() {
+                comparable.push(version);
+            } else {
+                opaque.push(version);
+            }
+        }
+        comparable.sort_by(|a, b| {
+            dokan_core::compare_versions(b, a)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| a.cmp(b))
+        });
+        let versions = comparable
+            .into_iter()
+            .chain(opaque)
+            .map(|version| version.escape_debug().to_string())
+            .collect::<Vec<_>>()
+            .join(", ");
+        rows.push([name, versions, human_size(bytes)]);
+    }
+    rows
 }
 
 /// Format byte counts using binary units, matching the progress display.
@@ -295,5 +318,46 @@ mod tests {
         );
         assert_eq!(human_size(0), "0 B");
         assert_eq!(human_size(1536), "1.50 KiB");
+    }
+
+    /// Multiple versions for the same app collapse into one row without double-counting shared blobs.
+    #[test]
+    fn rows_merge_multiple_versions_per_app_in_order() {
+        let entries = [
+            CacheEntry {
+                key: "sha256-shared".to_owned(),
+                bytes: 1024,
+                references: vec![
+                    CacheReference {
+                        app: "app".to_owned(),
+                        version: "1.2.1".to_owned(),
+                        filename: "app.zip".to_owned(),
+                    },
+                    CacheReference {
+                        app: "app".to_owned(),
+                        version: "1.2".to_owned(),
+                        filename: "app.zip".to_owned(),
+                    },
+                ],
+            },
+            CacheEntry {
+                key: "sha256-newer".to_owned(),
+                bytes: 512,
+                references: vec![CacheReference {
+                    app: "app".to_owned(),
+                    version: "1.10".to_owned(),
+                    filename: "app-1.10.zip".to_owned(),
+                }],
+            },
+        ];
+
+        assert_eq!(
+            cache_rows(&entries),
+            [[
+                "app".to_owned(),
+                "1.2, 1.2.1, 1.10".to_owned(),
+                "1.50 KiB".to_owned(),
+            ]]
+        );
     }
 }

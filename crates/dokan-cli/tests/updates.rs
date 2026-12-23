@@ -271,11 +271,11 @@ async fn active_cli_refreshes_then_updates_named_all_and_wildcard_with_truthful_
         &["cache".as_ref(), "show".as_ref(), "app".as_ref()],
     ));
     assert!(cached.contains("| Name") && cached.contains("| Version") && cached.contains("| Size"));
-    assert!(has_cache_row(&cached, "app", "1", "3 B"), "{cached}");
+    assert!(has_cache_row(&cached, "app", "1, 2", "3 B"), "{cached}");
     assert!(has_cache_row(
         &success(cli(&root, &["cache".as_ref()])),
         "app",
-        "1",
+        "1, 2",
         "3 B"
     ));
     assert!(cached.contains("Total: 1 cached file, 3 B"), "{cached}");
@@ -302,7 +302,7 @@ async fn active_cli_refreshes_then_updates_named_all_and_wildcard_with_truthful_
         &["cache".as_ref(), "show".as_ref(), "app".as_ref()],
     ));
     assert!(has_cache_row(&cached, "app", "2", "3 B"), "{cached}");
-    assert!(!has_cache_row(&cached, "app", "1", "3 B"), "{cached}");
+    assert!(!has_cache_row(&cached, "app", "1, 2", "3 B"), "{cached}");
     for args in [
         vec!["update", "--all", "app"],
         vec!["update", "*", "app"],
