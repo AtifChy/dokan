@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use dokan_core::DownloadSegments;
 
-use super::{layout::BatchGauge, *};
+use super::{columns::Stats, layout::BatchGauge, rate::Rate, *};
 
 pub(super) struct FetchRow {
     pub(super) bar: ProgressBar,
@@ -17,6 +17,7 @@ pub(super) struct FetchRow {
     segments: BTreeMap<usize, (String, DownloadSegments)>,
     pub(super) bytes: u64,
     pub(super) total: Option<u64>,
+    rate: Rate,
     pub(super) committed: bool,
 }
 impl FetchRow {
@@ -39,6 +40,7 @@ impl FetchRow {
             segments: BTreeMap::new(),
             bytes: 0,
             total: None,
+            rate: Rate::default(),
             committed: false,
         }
     }
@@ -69,18 +71,21 @@ impl FetchRow {
 
     /// Keep the aggregate counter and render one labelled gauge per split artifact.
     fn active_line(&self, palette: Palette, layout: RowLayout, max_label: usize) -> String {
+        let cols = layout.columns(max_label);
         if self.segments.len() == 1
             && self.artifacts.len() == 1
             && let Some((_, segments)) = self.segments.values().next()
         {
-            let total = self.total.unwrap_or(0);
+            let total = self.total.filter(|total| *total > 0);
+            let detail =
+                rate::transfer_stats(cols.stats, self.bytes, total, self.rate.per_second());
             return layout.batch_gauge_line(
                 palette,
                 &self.label,
                 &self.version,
                 max_label,
                 Some(BatchGauge::Split(*segments)),
-                &palette.dim(&ratio_text(self.bytes, total)),
+                &palette.dim(&detail),
             );
         }
         let mut line = batch_active_line(
@@ -89,11 +94,17 @@ impl FetchRow {
             &self.label,
             &self.version,
             max_label,
-            self.bytes,
-            self.total,
+            rate::Transfer {
+                bytes: self.bytes,
+                total: self.total,
+                rate: self.rate.per_second(),
+            },
         );
-        let cols = layout.columns(max_label);
         if cols.bar.is_some() {
+            let child_tier = match cols.stats {
+                Stats::Full | Stats::NoEta | Stats::Sizes => Stats::Sizes,
+                other => other,
+            };
             for (filename, segments) in self.segments.values() {
                 let filename = columns::truncate_middle(filename, cols.label);
                 let bytes = segments
@@ -106,6 +117,7 @@ impl FetchRow {
                     .iter()
                     .map(|segment| segment.total)
                     .sum();
+                let detail = rate::transfer_stats(child_tier, bytes, Some(total), None);
                 line.push_str("\n    ");
                 line.push_str(&layout.batch_gauge_line(
                     palette,
@@ -113,7 +125,7 @@ impl FetchRow {
                     "",
                     max_label,
                     Some(BatchGauge::Split(*segments)),
-                    &palette.dim(&ratio_text(bytes, total)),
+                    &palette.dim(&detail),
                 ));
             }
         }
@@ -152,8 +164,11 @@ impl Progress {
                     &row.label,
                     &row.version,
                     rows.max_label,
-                    0,
-                    None,
+                    rate::Transfer {
+                        bytes: 0,
+                        total: None,
+                        rate: None,
+                    },
                 )
             };
             let bar = ProgressBar::new_spinner();
@@ -239,6 +254,7 @@ impl Progress {
                     let (bytes, total) = row.aggregate();
                     row.bytes = bytes;
                     row.total = total;
+                    row.rate.sample(Instant::now(), row.bytes);
                     let line = row.active_line(palette, self.layout(max_label), max_label);
                     row.bar.set_message(line);
                 }

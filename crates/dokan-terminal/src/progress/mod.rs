@@ -4,6 +4,7 @@ mod layout;
 mod live;
 mod output;
 mod packages;
+mod rate;
 mod summary;
 #[cfg(test)]
 mod tests;
@@ -285,14 +286,12 @@ fn batch_active_line(
     name: &str,
     version: &str,
     max_label: usize,
-    bytes: u64,
-    total: Option<u64>,
+    transfer: rate::Transfer,
 ) -> String {
-    let gauge = total.filter(|total| *total > 0).map(|total| (bytes, total));
-    let detail = match total.filter(|total| *total > 0) {
-        Some(total) => ratio_text(bytes, total),
-        None => size_text(bytes),
-    };
+    let known = transfer.total.filter(|total| *total > 0);
+    let gauge = known.map(|total| (transfer.bytes, total));
+    let stats = layout.columns(max_label).stats;
+    let detail = rate::transfer_stats(stats, transfer.bytes, known, transfer.rate);
     layout.batch_line(
         palette,
         name,

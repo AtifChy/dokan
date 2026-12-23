@@ -899,7 +899,7 @@ fn split_download_draws_one_horizontal_bar_per_range_and_keeps_the_total() {
         if shows_gauges {
             let cols = columns::Columns::compute(usize::from(width), "archive.zip".len());
             let gauge_start = message.find(['━', '╸']).unwrap();
-            let gauge_end = message.find("  12.0/20.0 KiB").unwrap();
+            let gauge_end = message.find(" 60%").unwrap() - columns::DETAIL_GAP;
             let gauge = &message[gauge_start..gauge_end];
             let bars: Vec<_> = gauge.split(' ').collect();
             assert_eq!(bars.len(), 5, "{message}");
@@ -1695,6 +1695,62 @@ fn adaptive_batch_rows_align_gauges_and_wrap_long_labels() {
     }
 }
 
+/// Active fetch rows show percentage and amounts per tier without premature speed text.
+#[test]
+fn active_fetch_rows_show_percentage_and_reserve_speed_columns() {
+    let (name, version) = ("my-longish-pkg", "1.0.0");
+    for width in [160u16, 100, 60, 40] {
+        let (progress, term) = progress_with_size(20, width);
+        let session = progress.session();
+        progress.package_observer().unwrap()(InstallPackageEvent::Fetched {
+            name,
+            version,
+            cached: 0,
+            downloads: 1,
+        });
+        let observe = progress.observer().unwrap();
+        let mut event = DownloadEvent {
+            index: 0,
+            filename: "pkg.zip",
+            package: Some(name),
+            state: DownloadState::Started,
+        };
+        observe(event);
+        observe(send(
+            &mut event,
+            DownloadState::Receiving {
+                bytes: 5120,
+                total: Some(10240),
+            },
+        ));
+        let bar = rows(&progress).fetch[name].bar.clone();
+        bar.force_draw();
+        let message = bar.message().to_string();
+        let cols = columns::Columns::compute(usize::from(width), label_width(name, version));
+        assert!(message.contains("50%"), "width={width} {message:?}");
+        if cols.stats == columns::Stats::Received {
+            assert!(message.contains("5.0 KiB"), "width={width} {message:?}");
+            assert!(
+                !message.contains("5.0/10.0 KiB"),
+                "width={width} {message:?}"
+            );
+        } else {
+            assert!(
+                message.contains("5.0/10.0 KiB"),
+                "width={width} {message:?}"
+            );
+        }
+        assert!(!message.contains("/s"), "width={width} {message:?}");
+        for line in term.contents().lines() {
+            assert!(
+                console::measure_text_width(line) <= usize::from(width).min(columns::MAX_CONTENT),
+                "width={width} overflow: {line:?}"
+            );
+        }
+        drop(session);
+    }
+}
+
 fn rows(progress: &Progress) -> std::sync::MutexGuard<'_, Rows> {
     progress.inner.rows.lock().unwrap()
 }
@@ -1801,7 +1857,7 @@ fn completed_packages_commit_single_lines_with_sizes_and_times() {
     );
     assert!(download_line.contains("4.0/4.0 KiB"), "{download_line}");
     let detail_column =
-        console::measure_text_width(&download_line[..download_line.find("4.0/4.0 KiB").unwrap()]);
+        console::measure_text_width(&download_line[..download_line.find("100%").unwrap()]);
     assert_eq!(
         detail_column,
         cols.label + columns::LABEL_GAP + bar + columns::DETAIL_GAP,
@@ -1900,21 +1956,41 @@ fn cached_packages_commit_early_and_install_rows_align() {
         package: Some("downloaded"),
         state: DownloadState::Started,
     });
-    let (cached_waiting, other_waiting) = {
+    let (cached_waiting, other_waiting, max_label) = {
         let rows = rows(&progress);
         (
             rows.fetch["cached"].bar.message(),
             rows.fetch["downloaded"].bar.message(),
+            rows.max_label,
         )
     };
     let cached_detail =
         console::measure_text_width(&cached_waiting[..cached_waiting.rfind("cached").unwrap()]);
     let other_detail =
         console::measure_text_width(&other_waiting[..other_waiting.find("0 B").unwrap()]);
-    assert_eq!(
-        cached_detail, other_detail,
-        "waiting details share a column: {cached_waiting:?} vs {other_waiting:?}"
-    );
+    let stats = columns::Columns::compute((progress.inner.width)(), max_label).stats;
+    match stats {
+        columns::Stats::Full | columns::Stats::NoEta | columns::Stats::Sizes => {
+            assert_eq!(
+                other_detail + "0 B".len(),
+                cached_detail + 4 + 2 + 17,
+                "waiting details share a column: {cached_waiting:?} vs {other_waiting:?}"
+            );
+        }
+        columns::Stats::Received => {
+            assert_eq!(
+                other_detail + "0 B".len(),
+                cached_detail + 4 + 2 + 9,
+                "waiting details share a column: {cached_waiting:?} vs {other_waiting:?}"
+            );
+        }
+        columns::Stats::Percent => {
+            assert_eq!(
+                other_detail, cached_detail,
+                "waiting details share a column: {cached_waiting:?} vs {other_waiting:?}"
+            );
+        }
+    }
 
     phase(InstallPhase::Installing);
     packages(InstallPackageEvent::Installing { name: "cached" });
@@ -2084,7 +2160,7 @@ fn unknown_sizes_need_no_log_filter_and_session_drop_clears_interrupted_rows() {
     assert!(text.contains("unknown.zip"), "{text}");
     assert!(!text.contains("This must be filtered"), "{text}");
     assert!(
-        bar.message().contains("2.00 KiB"),
+        bar.message().contains("2.0 KiB"),
         "unknown totals show accepted bytes: {:?}",
         bar.message()
     );
