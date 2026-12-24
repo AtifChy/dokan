@@ -215,3 +215,41 @@ pub(super) fn prepare(
         entries,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Ensure the default metadata budget covers the entry limit for TAR streams.
+    #[test]
+    fn default_metadata_budget_admits_large_tar_archives() {
+        let limits = StagingLimits::default();
+        assert!(limits.max_entries as u64 * 512 <= limits.max_metadata_bytes);
+
+        let entries = 35_000usize;
+        let mut file = tempfile::tempfile().unwrap();
+        let mut header = [0_u8; 512];
+        header[0..6].copy_from_slice(b"f.txt\0");
+        header[100..108].copy_from_slice(b"0000644\0");
+        header[108..116].copy_from_slice(b"0000000\0");
+        header[116..124].copy_from_slice(b"0000000\0");
+        header[124..136].copy_from_slice(b"00000000000\0");
+        header[136..148].copy_from_slice(b"00000000000\0");
+        header[148..156].copy_from_slice(b"        ");
+        header[156] = b'0';
+        header[257..263].copy_from_slice(b"ustar\0");
+        header[263..265].copy_from_slice(b"00");
+        let checksum: u32 = header.iter().map(|&b| u32::from(b)).sum();
+        let checksum_text = format!("{checksum:06o}\0 ");
+        header[148..156].copy_from_slice(checksum_text.as_bytes());
+        for _ in 0..entries {
+            file.write_all(&header).unwrap();
+        }
+        file.write_all(&[0_u8; 1024]).unwrap();
+        file.seek(SeekFrom::Start(0)).unwrap();
+
+        let mut budget = Budget::default();
+        inspect_tar(&mut file, &mut budget, &limits, &CancellationToken::new()).unwrap();
+        assert_eq!(budget.entries, entries);
+    }
+}

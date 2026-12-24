@@ -57,21 +57,29 @@ pub struct StagingLimits {
     pub max_path_depth: usize,
 }
 
+pub(crate) const DEFAULT_MAX_ARTIFACTS: usize = 64;
+pub(crate) const DEFAULT_MAX_METADATA_BYTES: u64 = 64 * 1024 * 1024;
+pub(crate) const DEFAULT_MAX_ENTRIES: usize = 100_000;
+pub(crate) const DEFAULT_MAX_OUTPUT_NODES: usize = 200_000;
+pub(crate) const DEFAULT_MAX_PATH_BYTES: usize = 1024;
+pub(crate) const DEFAULT_MAX_TOTAL_PATH_BYTES: usize = 64 * 1024 * 1024;
+pub(crate) const DEFAULT_MAX_PATH_DEPTH: usize = 32;
+
 impl Default for StagingLimits {
     fn default() -> Self {
         Self {
-            max_artifacts: 64,
+            max_artifacts: DEFAULT_MAX_ARTIFACTS,
             max_decoder_memory_kib: 128 * 1024,
             max_input_bytes: 4 * 1024 * 1024 * 1024,
             max_total_input_bytes: 16 * 1024 * 1024 * 1024,
-            max_metadata_bytes: 16 * 1024 * 1024,
-            max_entries: 100_000,
-            max_output_nodes: 100_000,
+            max_metadata_bytes: DEFAULT_MAX_METADATA_BYTES,
+            max_entries: DEFAULT_MAX_ENTRIES,
+            max_output_nodes: DEFAULT_MAX_OUTPUT_NODES,
             max_file_bytes: 4 * 1024 * 1024 * 1024,
             max_total_bytes: 8 * 1024 * 1024 * 1024,
-            max_path_bytes: 1024,
-            max_total_path_bytes: 16 * 1024 * 1024,
-            max_path_depth: 32,
+            max_path_bytes: DEFAULT_MAX_PATH_BYTES,
+            max_total_path_bytes: DEFAULT_MAX_TOTAL_PATH_BYTES,
+            max_path_depth: DEFAULT_MAX_PATH_DEPTH,
         }
     }
 }

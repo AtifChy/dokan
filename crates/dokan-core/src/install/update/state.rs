@@ -1172,7 +1172,11 @@ fn copy_program(
             ));
         }
         count += 1;
-        if count > limits.max_output_nodes.saturating_add(256) {
+        if count
+            > limits
+                .max_output_nodes
+                .saturating_add(owned::TREE_OVERHEAD_NODES)
+        {
             return Err(owned::invalid(
                 destination,
                 "rollback copy node limit exceeded",

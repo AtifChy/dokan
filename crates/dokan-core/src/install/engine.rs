@@ -273,14 +273,14 @@ impl PortableInstaller {
     /// Construct inside a caller-owned Tokio runtime. no runtime is selected.
     pub fn new(options: InstallOptions) -> Result<Self, InstallError> {
         if options.max_packages == 0
-            || options.max_packages > 64
-            || options.staging.max_output_nodes > 20_000
-            || options.staging.max_path_depth > 32
-            || options.staging.max_path_bytes > 1024
-            || options.staging.max_artifacts > 64
+            || options.max_packages > crate::staging::DEFAULT_MAX_ARTIFACTS
+            || options.staging.max_output_nodes > crate::staging::DEFAULT_MAX_OUTPUT_NODES
+            || options.staging.max_path_depth > crate::staging::DEFAULT_MAX_PATH_DEPTH
+            || options.staging.max_path_bytes > crate::staging::DEFAULT_MAX_PATH_BYTES
+            || options.staging.max_artifacts > crate::staging::DEFAULT_MAX_ARTIFACTS
         {
             return Err(InstallError::Options {
-                reason: "portable v1 supports at most 64 packages/artifacts, 20,000 nodes and 32 path levels",
+                reason: "portable v1 supports at most 64 packages/artifacts, 200,000 nodes and 32 path levels",
             });
         }
         let mut downloader = Downloader::new(options.downloads.clone())?;
@@ -1423,4 +1423,26 @@ fn inherit_environment(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Keep default install staging within the limits PortableInstaller accepts.
+    #[tokio::test]
+    async fn default_install_options_satisfy_portable_limits() {
+        assert!(PortableInstaller::new(InstallOptions::new(crate::Architecture::X64)).is_ok());
+    }
+
+    /// Reject staging node budgets above the portable maximum.
+    #[tokio::test]
+    async fn portable_install_options_reject_excessive_output_nodes() {
+        let mut options = InstallOptions::new(crate::Architecture::X64);
+        options.staging.max_output_nodes = crate::staging::DEFAULT_MAX_OUTPUT_NODES + 1;
+        assert!(matches!(
+            PortableInstaller::new(options),
+            Err(InstallError::Options { .. })
+        ));
+    }
 }

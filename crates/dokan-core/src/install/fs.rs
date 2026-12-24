@@ -15,8 +15,11 @@ const METADATA_PREFIX: &str = "metadata-";
 const METADATA_SUFFIX: &str = ".tmp";
 const METADATA_RANDOM_LENGTH: usize = 16;
 const MAX_TEMP_ENTRIES: usize = 1024;
-// Allow 20,000 payload nodes plus metadata, 128 command pairs and script wrappers.
-const TREE_NODE_LIMIT: usize = 20_768;
+// Extra nodes above staged payload for metadata, 128 command pairs, wrappers and hooks.
+pub(super) const TREE_OVERHEAD_NODES: usize = 2_048;
+const TREE_NODE_LIMIT: usize = crate::staging::DEFAULT_MAX_OUTPUT_NODES + TREE_OVERHEAD_NODES;
+const REMOVE_NODE_LIMIT: usize = 1_100_000;
+const TREE_DEPTH_LIMIT: usize = 64;
 
 pub(super) fn error(operation: &'static str, path: &Path, source: io::Error) -> StateError {
     StateError::Io {
@@ -614,14 +617,24 @@ pub(super) fn tree_with_links(
     sync: bool,
     links: &[PathBuf],
 ) -> Result<u64, StateError> {
+    tree_with_links_limit(path, sync, links, TREE_NODE_LIMIT)
+}
+
+/// Traverse an owned tree under an explicit node limit, skipping write-sync on read-only files.
+fn tree_with_links_limit(
+    path: &Path,
+    sync: bool,
+    links: &[PathBuf],
+    node_limit: usize,
+) -> Result<u64, StateError> {
     directory(path)?;
     let mut pending = vec![PathBuf::new()];
     let mut count = 0;
     let mut bytes = 0u64;
     while let Some(relative) = pending.pop() {
         count += 1;
-        if count > TREE_NODE_LIMIT
-            || relative.components().count() > 40
+        if count > node_limit
+            || relative.components().count() > TREE_DEPTH_LIMIT
             || relative.as_os_str().len() > 2048
         {
             return Err(invalid(path, "installed tree exceeds traversal limits"));
@@ -637,7 +650,7 @@ pub(super) fn tree_with_links(
                 fs::read_dir(&target).map_err(|source| error("scan tree", &target, source))?
             {
                 let entry = entry.map_err(|source| error("scan tree", &target, source))?;
-                if pending.len() + count >= TREE_NODE_LIMIT {
+                if pending.len() + count >= node_limit {
                     return Err(invalid(path, "installed tree exceeds traversal limits"));
                 }
                 pending.push(
@@ -650,7 +663,7 @@ pub(super) fn tree_with_links(
             }
         } else if meta.is_file() {
             bytes = bytes.saturating_add(meta.len());
-            if sync {
+            if sync && !meta.permissions().readonly() {
                 File::options()
                     .read(true)
                     .write(true)
@@ -665,11 +678,11 @@ pub(super) fn tree_with_links(
     Ok(bytes)
 }
 pub(super) fn remove_tree(path: &Path) -> Result<(), StateError> {
-    tree(path, false)?;
+    tree_with_links_limit(path, false, &[], REMOVE_NODE_LIMIT)?;
     fs::remove_dir_all(path).map_err(|source| error("remove owned tree", path, source))
 }
 
-/// Bound retained payloads individually rather than adding their complete trees to one package budget.
+/// Bound retained payloads individually with the removal limit so uninstall can clear grown trees.
 pub(super) fn generation_trees(
     path: &Path,
     sync: bool,
@@ -691,7 +704,7 @@ pub(super) fn generation_trees(
         {
             return Err(invalid(&entry.path(), "unrecognized generation"));
         }
-        tree_with_links(&entry.path(), sync, links)?;
+        tree_with_links_limit(&entry.path(), sync, links, REMOVE_NODE_LIMIT)?;
     }
     Ok(())
 }
@@ -1002,5 +1015,33 @@ mod tests {
         fs::create_dir(&payload).unwrap();
 
         assert_eq!(archive_destination(&payload, &payload).unwrap(), payload);
+    }
+
+    #[test]
+    fn tree_sync_accepts_readonly_payload_files() {
+        let temp = tempfile::tempdir().unwrap();
+        let file = temp.path().join("readonly.txt");
+        fs::write(&file, b"immutable payload").unwrap();
+        let mut permissions = fs::metadata(&file).unwrap().permissions();
+        permissions.set_readonly(true);
+        fs::set_permissions(&file, permissions).unwrap();
+
+        let result = tree(temp.path(), true);
+
+        let mut writable = fs::metadata(&file).unwrap().permissions();
+        #[allow(clippy::permissions_set_readonly_false)]
+        writable.set_readonly(false);
+        fs::set_permissions(&file, writable).unwrap();
+        result.unwrap();
+    }
+
+    #[test]
+    fn tree_limits_stay_above_default_staging_budget() {
+        const {
+            assert!(
+                TREE_NODE_LIMIT >= crate::staging::DEFAULT_MAX_OUTPUT_NODES + TREE_OVERHEAD_NODES
+            );
+            assert!(REMOVE_NODE_LIMIT > TREE_NODE_LIMIT);
+        }
     }
 }

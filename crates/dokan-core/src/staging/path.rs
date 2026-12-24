@@ -79,7 +79,8 @@ pub(super) fn relative(parts: &[String]) -> PathBuf {
 pub(super) struct Paths {
     // Key is case-folded; original spelling catches directory aliases as well.
     nodes: BTreeMap<String, (String, bool)>,
-    has_unicode: bool,
+    // Bucket non-ASCII paths by UTF-16 length so ASCII inserts stay O(log N).
+    unicode_nodes: BTreeMap<usize, Vec<(String, bool)>>,
 }
 
 /// Compare Unicode aliases using Windows ordinal rules without normalizing the stored name.
@@ -118,11 +119,14 @@ impl Paths {
             let key = spelling.to_ascii_lowercase();
             let is_dir = index + 1 < parts.len() || directory;
             let existing = self.nodes.get(&key).or_else(|| {
-                (!spelling.is_ascii() || self.has_unicode)
+                (!spelling.is_ascii())
                     .then(|| {
-                        self.nodes
-                            .values()
-                            .find(|(previous, _)| same_name(previous, &spelling))
+                        let utf16_len = spelling.encode_utf16().count();
+                        self.unicode_nodes.get(&utf16_len).and_then(|bucket| {
+                            bucket
+                                .iter()
+                                .find(|(previous, _)| same_name(previous, &spelling))
+                        })
                     })
                     .flatten()
             });
@@ -139,7 +143,13 @@ impl Paths {
                         resource: "filesystem nodes",
                     });
                 }
-                self.has_unicode |= !spelling.is_ascii();
+                if !spelling.is_ascii() {
+                    let utf16_len = spelling.encode_utf16().count();
+                    self.unicode_nodes
+                        .entry(utf16_len)
+                        .or_default()
+                        .push((spelling.clone(), is_dir));
+                }
                 self.nodes.insert(key, (spelling.clone(), is_dir));
             }
         }
@@ -151,5 +161,58 @@ impl Paths {
             .values()
             .filter(|(_, directory)| *directory)
             .count()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Detect Unicode ordinal case collisions without scanning ASCII-only entries.
+    #[test]
+    fn unicode_case_collisions_are_detected_without_scanning_ascii_nodes() {
+        let limits = StagingLimits::default();
+        let mut paths = Paths::default();
+        assert!(
+            !paths
+                .insert(&["über".to_owned(), "file.txt".to_owned()], false, &limits)
+                .unwrap()
+        );
+        assert!(matches!(
+            paths.insert(&["ÜBER".to_owned(), "file.txt".to_owned()], false, &limits),
+            Err(StagingError::Collision { .. })
+        ));
+        assert!(matches!(
+            paths.insert(&["über".to_owned(), "FILE.TXT".to_owned()], false, &limits),
+            Err(StagingError::Collision { .. })
+        ));
+        #[cfg(windows)]
+        {
+            // Windows ordinal casing keeps non-ASCII Kelvin/long-s distinct from ASCII letters.
+            assert!(!paths.insert(&["k".to_owned()], false, &limits).unwrap());
+            assert!(!paths.insert(&["K".to_owned()], false, &limits).unwrap());
+            assert!(!paths.insert(&["s".to_owned()], false, &limits).unwrap());
+            assert!(!paths.insert(&["ſ".to_owned()], false, &limits).unwrap());
+        }
+    }
+
+    /// Keep large mixed ASCII and Unicode trees fast by isolating non-ASCII checks.
+    #[test]
+    fn large_mixed_ascii_and_unicode_tree_inserts_linearly() {
+        let limits = StagingLimits::default();
+        let mut paths = Paths::default();
+        paths
+            .insert(
+                &["日本語".to_owned(), "marker.txt".to_owned()],
+                false,
+                &limits,
+            )
+            .unwrap();
+        for index in 0..10_000 {
+            let dir = format!("dir{}", index / 100);
+            let file = format!("file{index}.txt");
+            paths.insert(&[dir, file], false, &limits).unwrap();
+        }
+        assert_eq!(paths.directory_count(), 101);
     }
 }

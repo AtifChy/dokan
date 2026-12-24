@@ -189,4 +189,43 @@ mod tests {
         let envelope = inspect(&mut file, &StagingLimits::default()).unwrap();
         assert_eq!(envelope.entries, entries);
     }
+
+    /// Ensure default budgets admit ZIP64 archives exceeding 65,535 central directory entries.
+    #[test]
+    fn default_entry_budget_admits_large_zip64_directories() {
+        let entries = 70_000usize;
+        let metadata = (entries * 46) as u64;
+        let central_start = 4u64;
+        let eocd64_offset = central_start + metadata;
+        let mut file = tempfile::tempfile().unwrap();
+        file.write_all(b"PK\x03\x04").unwrap();
+        for _ in 0..entries {
+            let mut header = [0; 46];
+            header[..4].copy_from_slice(b"PK\x01\x02");
+            file.write_all(&header).unwrap();
+        }
+        let mut eocd64 = [0; 56];
+        eocd64[..4].copy_from_slice(b"PK\x06\x06");
+        eocd64[4..12].copy_from_slice(&44u64.to_le_bytes());
+        eocd64[24..32].copy_from_slice(&(entries as u64).to_le_bytes());
+        eocd64[32..40].copy_from_slice(&(entries as u64).to_le_bytes());
+        eocd64[40..48].copy_from_slice(&metadata.to_le_bytes());
+        eocd64[48..56].copy_from_slice(&central_start.to_le_bytes());
+        file.write_all(&eocd64).unwrap();
+        let mut locator = [0; 20];
+        locator[..4].copy_from_slice(b"PK\x06\x07");
+        locator[8..16].copy_from_slice(&eocd64_offset.to_le_bytes());
+        locator[16..20].copy_from_slice(&1u32.to_le_bytes());
+        file.write_all(&locator).unwrap();
+        let mut end = [0; 22];
+        end[..4].copy_from_slice(b"PK\x05\x06");
+        end[8..10].copy_from_slice(&u16::MAX.to_le_bytes());
+        end[10..12].copy_from_slice(&u16::MAX.to_le_bytes());
+        end[12..16].copy_from_slice(&u32::MAX.to_le_bytes());
+        end[16..20].copy_from_slice(&u32::MAX.to_le_bytes());
+        file.write_all(&end).unwrap();
+
+        let envelope = inspect(&mut file, &StagingLimits::default()).unwrap();
+        assert_eq!(envelope.entries, entries);
+    }
 }
