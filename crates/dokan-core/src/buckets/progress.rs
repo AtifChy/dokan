@@ -39,6 +39,7 @@ pub type BucketObserver = Arc<dyn Fn(BucketEvent) + Send + Sync>;
 pub(super) struct BucketProgress {
     last: Option<(Instant, Discriminant<BucketEvent>)>,
     complete: bool,
+    zero_checkout: bool,
 }
 
 impl BucketProgress {
@@ -71,7 +72,11 @@ impl BucketProgress {
                     event,
                     BucketEvent::Checkout { .. } | BucketEvent::Validating { complete: true, .. }
                 ));
+        let total_discovered = !changed
+            && self.zero_checkout
+            && matches!(event, BucketEvent::Checkout { total, .. } if total > 0);
         if changed
+            || total_discovered
             || (!self.complete
                 && (complete
                     || self
@@ -80,6 +85,7 @@ impl BucketProgress {
         {
             self.last = Some((now, phase));
             self.complete = complete;
+            self.zero_checkout = matches!(event, BucketEvent::Checkout { total: 0, .. });
             return true;
         }
         false
@@ -148,5 +154,46 @@ mod tests {
         };
         assert!(progress.ready(start + UPDATE_INTERVAL, empty));
         assert!(!progress.ready(start + UPDATE_INTERVAL * 2, empty));
+    }
+
+    /// Checkout progress resumes when libgit2 emits known totals after pre-checkout diff scans.
+    #[test]
+    fn checkout_progress_resumes_after_zero_total_diff_callbacks() {
+        let start = Instant::now();
+        let mut progress = BucketProgress::default();
+        let zero = BucketEvent::Checkout {
+            completed: 0,
+            total: 0,
+        };
+        assert!(progress.ready(start, zero));
+        assert!(!progress.ready(start + Duration::from_millis(10), zero));
+        assert!(progress.ready(
+            start + Duration::from_millis(20),
+            BucketEvent::Checkout {
+                completed: 0,
+                total: 5,
+            }
+        ));
+        assert!(!progress.ready(
+            start + Duration::from_millis(99),
+            BucketEvent::Checkout {
+                completed: 1,
+                total: 5,
+            }
+        ));
+        assert!(progress.ready(
+            start + Duration::from_millis(100),
+            BucketEvent::Checkout {
+                completed: 5,
+                total: 5,
+            }
+        ));
+        assert!(!progress.ready(
+            start + UPDATE_INTERVAL * 2,
+            BucketEvent::Checkout {
+                completed: 5,
+                total: 5,
+            }
+        ));
     }
 }
