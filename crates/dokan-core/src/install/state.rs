@@ -53,6 +53,7 @@ pub struct InstalledRecord {
     pub shims: Vec<super::InstalledShim>,
     pub shim_launcher_sha256: Option<String>,
     pub persistence: Vec<super::PersistMapping>,
+    pub persist_permission: bool,
     pub environment_target: Option<super::EnvironmentTarget>,
     pub environment: Vec<super::EnvironmentChange>,
     pub integration_targets: super::IntegrationTargets,
@@ -83,6 +84,7 @@ impl Serialize for InstalledRecord {
         map.serialize_entry("shims", &self.shims)?;
         map.serialize_entry("shim_launcher_sha256", &self.shim_launcher_sha256)?;
         map.serialize_entry("persistence", &self.persistence)?;
+        map.serialize_entry("persist_permission", &self.persist_permission)?;
         map.serialize_entry("environment_target", &self.environment_target)?;
         map.serialize_entry("environment", &self.environment)?;
         map.serialize_entry("integration_targets", &self.integration_targets)?;
@@ -134,6 +136,7 @@ impl<'de> Deserialize<'de> for InstalledRecord {
                 let mut shims = None;
                 let mut shim_launcher_sha256 = None;
                 let mut persistence = None;
+                let mut persist_permission = None;
                 let mut environment_target = None;
                 let mut environment = None;
                 let mut integration_targets = None;
@@ -166,6 +169,9 @@ impl<'de> Deserialize<'de> for InstalledRecord {
                             set(&mut shim_launcher_sha256, "shim_launcher_sha256", &mut map)?;
                         }
                         "persistence" => set(&mut persistence, "persistence", &mut map)?,
+                        "persist_permission" => {
+                            set(&mut persist_permission, "persist_permission", &mut map)?;
+                        }
                         "environment_target" => {
                             set(&mut environment_target, "environment_target", &mut map)?;
                         }
@@ -203,6 +209,7 @@ impl<'de> Deserialize<'de> for InstalledRecord {
                     shim_launcher_sha256: shim_launcher_sha256.flatten(),
                     persistence: persistence
                         .ok_or_else(|| de::Error::missing_field("persistence"))?,
+                    persist_permission: persist_permission.unwrap_or_default(),
                     environment_target: environment_target.flatten(),
                     environment: environment
                         .ok_or_else(|| de::Error::missing_field("environment"))?,
@@ -216,6 +223,21 @@ impl<'de> Deserialize<'de> for InstalledRecord {
         }
         deserializer.deserialize_map(RecordVisitor)
     }
+}
+
+/// Grant Users modify access on a global package persist directory when persistence is configured.
+pub(super) fn apply_global_persist_permission(
+    record: &InstalledRecord,
+    persist_dir: &Path,
+) -> Result<(), StateError> {
+    if record.scope != super::InstallScope::Global || record.persistence.is_empty() {
+        return Ok(());
+    }
+    #[cfg(windows)]
+    super::acl::grant_users_write(persist_dir)?;
+    #[cfg(not(windows))]
+    let _ = persist_dir;
+    Ok(())
 }
 
 /// Reject overlapping variable ownership on the same explicit registry target.
@@ -509,6 +531,32 @@ impl InstallStore {
             .canonicalize()
             .map_err(|e| error("canonicalize root", path, e))?;
         Ok(Self { path })
+    }
+
+    /// Initialize a global installation root with a protected DACL before creating children.
+    pub fn initialize_global(path: &Path) -> Result<Self, StateError> {
+        #[cfg(not(windows))]
+        return Err(invalid(path, "global installation requires Windows"));
+        #[cfg(windows)]
+        {
+            if metadata(path)?.is_none() {
+                fs::create_dir(path).map_err(|e| error("create global root", path, e))?;
+                super::acl::secure_global_root(path)?;
+            }
+            super::acl::verify_global_root(path)?;
+            Self::initialize(path)
+        }
+    }
+
+    /// Open an existing global installation root after verifying its ownership and DACL.
+    pub fn open_global(path: &Path) -> Result<Self, StateError> {
+        #[cfg(not(windows))]
+        return Err(invalid(path, "global installation requires Windows"));
+        #[cfg(windows)]
+        {
+            super::acl::verify_global_root(path)?;
+            Self::open(path)
+        }
     }
 
     pub fn open(path: &Path) -> Result<Self, StateError> {
@@ -1225,11 +1273,13 @@ impl InstallStore {
                 }
                 super::integrations::publish(&package.record, &selected)?;
                 checkpoint(Boundary::InstallEnvironmentApplied)?;
+                let persist_dir = self.persist().join(&journal.name);
                 super::persist::apply(
                     &selected.join(PAYLOAD_DIR),
-                    &self.persist().join(&journal.name),
+                    &persist_dir,
                     &package.record.persistence,
                 )?;
+                apply_global_persist_permission(&package.record, &persist_dir)?;
                 checkpoint(Boundary::InstallPersistenceApplied)?;
             }
             Operation::Reset => {
@@ -1262,11 +1312,13 @@ impl InstallStore {
                     target.apply(&package.record.environment)?;
                 }
                 super::integrations::publish(&package.record, &selected)?;
+                let persist_dir = self.persist().join(&journal.name);
                 super::persist::apply(
                     &selected.join(PAYLOAD_DIR),
-                    &self.persist().join(&journal.name),
+                    &persist_dir,
                     &package.record.persistence,
                 )?;
+                apply_global_persist_permission(&package.record, &persist_dir)?;
             }
             Operation::SelectGeneration => {
                 if !a || t {
@@ -1975,6 +2027,8 @@ impl InstallStore {
         context: InstallContext<'_>,
     ) -> Result<(), StateError> {
         prepared.record.scope = context.scope;
+        prepared.record.persist_permission =
+            context.scope == super::InstallScope::Global && !prepared.record.persistence.is_empty();
         prepared.record.bucket = context.bucket.map(str::to_owned);
         prepared.record.dependencies = context.dependencies.iter().map(|d| d.id.clone()).collect();
         prepared.dependencies = context.dependencies.to_vec();
@@ -2036,6 +2090,7 @@ impl InstallStore {
             shims: Vec::new(),
             shim_launcher_sha256: None,
             persistence: Vec::new(),
+            persist_permission: false,
             environment_target: None,
             environment: Vec::new(),
             integration_targets: super::IntegrationTargets::default(),
@@ -2571,6 +2626,9 @@ impl InstallStore {
         }
         super::integrations::publish(record, base)?;
         super::persist::apply(&payload, &persist, &record.persistence)?;
+        apply_global_persist_permission(record, &persist)?;
+        record.persist_permission =
+            record.scope == super::InstallScope::Global && !record.persistence.is_empty();
         Ok(())
     }
     /// Save final validated hook metadata and commit native intent after successful script teardown.

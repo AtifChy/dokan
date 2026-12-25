@@ -259,11 +259,19 @@ pub(in crate::install) async fn replace(
                     target.apply(&transaction.record.environment)?;
                 }
                 super::super::integrations::publish(&transaction.record, &transaction.base)?;
+                let persist_dir = root.persist().join(&old.record.name);
                 super::super::persist::apply(
                     &payload,
-                    &root.persist().join(&old.record.name),
+                    &persist_dir,
                     &transaction.record.persistence,
                 )?;
+                super::super::state::apply_global_persist_permission(
+                    &transaction.record,
+                    &persist_dir,
+                )?;
+                transaction.record.persist_permission = transaction.record.scope
+                    == super::super::InstallScope::Global
+                    && !transaction.record.persistence.is_empty();
                 if lifecycle::has_phase(manifest, options.architecture, HookPhase::PostInstall) {
                     transaction.hook(HookPhase::PostInstall, true)?;
                     let snapshot = session
@@ -390,11 +398,16 @@ pub(in crate::install) async fn replace(
             target.apply(&transaction.record.environment)?;
         }
         super::super::integrations::publish(&transaction.record, &transaction.base)?;
+        let persist_dir = root.persist().join(&old.record.name);
         super::super::persist::apply(
             &transaction.base.join(super::super::state::PAYLOAD_DIR),
-            &root.persist().join(&old.record.name),
+            &persist_dir,
             &transaction.record.persistence,
         )?;
+        super::super::state::apply_global_persist_permission(&transaction.record, &persist_dir)?;
+        transaction.record.persist_permission = transaction.record.scope
+            == super::super::InstallScope::Global
+            && !transaction.record.persistence.is_empty();
         if cancel.is_cancelled() {
             return Err(InstallError::Cancelled);
         }

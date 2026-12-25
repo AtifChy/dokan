@@ -2702,6 +2702,7 @@ fn fixture_installed(name: &str, version: &str) -> dokan_core::InstalledPackage 
             shims: Vec::new(),
             shim_launcher_sha256: None,
             persistence: Vec::new(),
+            persist_permission: false,
             environment_target: None,
             environment: Vec::new(),
             integration_targets: dokan_core::IntegrationTargets::default(),

@@ -53,6 +53,8 @@ pub use install::{
     UninstallPackageResult, UpdateBatchReport, UpdateOptions, UpdatePackageOutcome,
     UpdatePackageResult, UpdateRequest, UpdateSkipReason,
 };
+#[cfg(windows)]
+pub use install::{process_is_elevated, secure_global_root, verify_global_root};
 pub use manifest::{
     Architecture, DownloadInfo, InstallationInfo, LoadedManifest, MAX_MANIFEST_BYTES, Manifest,
     ManifestInfo, RemoteManifestError, load_remote,

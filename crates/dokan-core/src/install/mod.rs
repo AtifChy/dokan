@@ -1,4 +1,6 @@
 //! Portable installation with explicit dependency graphs and owned native commands.
+#[cfg(windows)]
+mod acl;
 mod cookies;
 mod current;
 mod custom_shims;
@@ -162,6 +164,8 @@ pub(crate) enum HookArchiveError {
     Staging(#[from] crate::StagingError),
 }
 
+#[cfg(windows)]
+pub use acl::{process_is_elevated, secure_global_root, verify_global_root};
 pub use custom_shims::CustomShim;
 pub use engine::{
     InstallError, InstallOptions, InstallRecipe, PackageInstallResult, PortableInstaller,
