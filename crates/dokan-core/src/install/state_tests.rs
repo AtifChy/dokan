@@ -117,7 +117,7 @@ fn updated_at_is_recorded_only_at_activation_and_survives_recovery() {
 fn late_environment_values_are_recorded_before_apply_and_undone_from_candidate() {
     use winreg::{RegKey, enums::HKEY_CURRENT_USER};
 
-    use crate::UserEnvironment;
+    use crate::EnvironmentTarget;
 
     let directory = tempfile::tempdir().unwrap();
     let root = InstallStore::initialize(directory.path()).unwrap();
@@ -152,7 +152,7 @@ fn late_environment_values_are_recorded_before_apply_and_undone_from_candidate()
             .unwrap()
             .as_nanos()
     );
-    let target = UserEnvironment::at_key(key_path.clone()).unwrap();
+    let target = EnvironmentTarget::at_key(key_path.clone()).unwrap();
     let record_path = base.join(RECORD_FILE);
     owned::replace_bytes(
         &record_path,
@@ -1801,7 +1801,7 @@ fn lifecycle_script_boundaries_recover_after_abrupt_process_exit() {
                 shortcuts: Some(shortcuts),
                 modules: Some(modules),
             };
-            let target = super::super::UserEnvironment::at_key(format!(
+            let target = super::super::EnvironmentTarget::at_key(format!(
                 r"Software\dokan\Tests\{}-integrations",
                 root.path().file_name().unwrap().to_string_lossy()
             ))

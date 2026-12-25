@@ -882,8 +882,8 @@ async fn dependency_hooks_use_owned_commands_and_environment_and_cannot_change_e
         options.environment = std::env::vars_os()
             .filter(|(name, _)| !name.eq_ignore_ascii_case("DOKAN_DEPENDENCY_VALUE"))
             .collect();
-        options.user_environment =
-            Some(dokan_core::UserEnvironment::at_key(registry.0.clone()).unwrap());
+        options.environment_target =
+            Some(dokan_core::EnvironmentTarget::at_key(registry.0.clone()).unwrap());
         options.shim_launcher = Some(launcher);
         options.execution_policy = dokan_core::PowerShellExecutionPolicy::Bypass;
         options.downloads.proxy = ProxyPolicy::Disabled;

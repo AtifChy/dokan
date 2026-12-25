@@ -166,7 +166,7 @@ pub use custom_shims::CustomShim;
 pub use engine::{
     InstallError, InstallOptions, InstallRecipe, PackageInstallResult, PortableInstaller,
 };
-pub use environment::{EnvironmentChange, UserEnvironment};
+pub use environment::{EnvironmentChange, EnvironmentScope, EnvironmentTarget};
 pub use graph::{InstallBatchReport, InstallPackageOutcome, InstallPackageResult, InstallRequest};
 pub use integrations::{InstalledModule, InstalledShortcut, IntegrationTargets};
 pub use persist::{PersistKind, PersistMapping};

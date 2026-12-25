@@ -263,7 +263,7 @@ pub(super) async fn start_session(
     )
     .await
     .map_err(|e| InstallError::PowerShell(Box::new(e)))?;
-    session.allow_user_environment_writes(options.user_environment.is_some());
+    session.allow_user_environment_writes(options.environment_target.is_some());
     session.allow_start_menu_shortcuts(options.integrations.shortcuts.is_some());
     session.allow_shims(options.shim_launcher.is_some());
     if matches!(
@@ -317,9 +317,9 @@ pub(super) async fn start_session(
             dunce::simplified(&payload).to_owned(),
             Some(
                 options
-                    .user_environment
+                    .environment_target
                     .clone()
-                    .unwrap_or_else(crate::UserEnvironment::current_user),
+                    .unwrap_or_else(crate::EnvironmentTarget::current_user),
             ),
             Some(root.path().to_owned()),
         ),
@@ -507,9 +507,9 @@ pub(super) async fn install(
                     .and_then(|fields| fields.env_set.as_ref())
                     .or(manifest.manifest().installation.env_set.as_ref())
                     .is_some();
-                if has_environment && options.user_environment.is_none() {
+                if has_environment && options.environment_target.is_none() {
                     return Err(InstallError::Options {
-                        reason: "an explicit user environment target is required for env_set",
+                        reason: "an explicit environment target is required for env_set",
                     });
                 }
                 if let Some(observer) = observer {
@@ -531,7 +531,7 @@ pub(super) async fn install(
                     &base,
                     manifest,
                     crate::install::shims::Inputs::from(options),
-                    options.user_environment.clone(),
+                    options.environment_target.clone(),
                     environment,
                 )?;
                 if has_phase(manifest, options.architecture, HookPhase::PostInstall) {
@@ -592,7 +592,7 @@ pub(super) async fn install(
                 root.add_late_environment_values(
                     &mut record,
                     &base,
-                    options.user_environment.as_ref(),
+                    options.environment_target.as_ref(),
                     helper_environment,
                 )?;
             }
@@ -630,7 +630,7 @@ pub(super) async fn install(
             &base,
             original,
             crate::install::shims::Inputs::from(options),
-            options.user_environment.clone(),
+            options.environment_target.clone(),
             BTreeMap::new(),
         )
         .map_err(InstallError::from)

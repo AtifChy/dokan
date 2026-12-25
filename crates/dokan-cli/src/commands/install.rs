@@ -75,7 +75,7 @@ pub(super) fn lifecycle_options(
         options.powershell =
             super::powershell::select(powershell.as_deref(), std::env::var_os("PATH").as_deref())?;
         options.environment = std::env::vars_os().collect();
-        options.user_environment = Some(dokan_core::UserEnvironment::current_user());
+        options.environment_target = Some(dokan_core::EnvironmentTarget::current_user());
         options.integrations = super::integrations::user_targets();
         options.execution_policy = dokan_core::PowerShellExecutionPolicy::Bypass;
     }
@@ -120,7 +120,7 @@ pub(crate) fn install(
 
     let mut options = lifecycle_options(architecture, powershell)?;
     #[cfg(windows)]
-    let environment_target = options.user_environment.clone();
+    let environment_target = options.environment_target.clone();
     options.cache = if args.no_cache {
         CacheMode::Bypass
     } else {

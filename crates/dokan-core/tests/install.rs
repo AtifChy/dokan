@@ -222,7 +222,7 @@ async fn path_entries_have_individual_owners_and_preserve_foreign_edits() {
     let root = InstallStore::initialize(&fixture.path().join("root")).unwrap();
     let mut options = InstallOptions::new(Architecture::X64);
     options.downloads.proxy = ProxyPolicy::Disabled;
-    options.user_environment = Some(registry.target());
+    options.environment_target = Some(registry.target());
     let mut runner = PortableInstaller::new(options).unwrap();
     let sources = ["first", "second"].map(|name| manifest(fixture.path(), name, json!({"version":"1", "url":server.url("/app.zip"), "hash":hash(&archive), "extract_dir":"release", "env_add_path":".", "architecture":{"64bit":{"env_add_path":["."]}, "32bit":{"env_add_path":"missing"}}}))).to_vec();
     let installed = runner
@@ -276,7 +276,7 @@ async fn path_entries_can_point_into_a_new_persistent_directory() {
     );
     let mut options = InstallOptions::new(Architecture::X64);
     options.downloads.proxy = ProxyPolicy::Disabled;
-    options.user_environment = Some(registry.target());
+    options.environment_target = Some(registry.target());
     let mut runner = PortableInstaller::new(options).unwrap();
     let installed = runner
         .install(&root, vec![source], &CancellationToken::new())
@@ -347,7 +347,7 @@ async fn environment_path_commands_become_shims_without_scanning_nested_director
     let mut options = InstallOptions::new(Architecture::X64);
     options.downloads.proxy = ProxyPolicy::Disabled;
     options.environment = std::env::vars_os().collect();
-    options.user_environment = Some(registry.target());
+    options.environment_target = Some(registry.target());
     options.shim_launcher = Some(launcher.clone());
     let mut runner = PortableInstaller::new(options).unwrap();
     let recipe = manifest(
@@ -438,7 +438,7 @@ async fn environment_path_commands_become_shims_without_scanning_nested_director
     let mut options = InstallOptions::new(Architecture::X64);
     options.downloads.proxy = ProxyPolicy::Disabled;
     options.environment = std::env::vars_os().collect();
-    options.user_environment = Some(no_launcher_registry.target());
+    options.environment_target = Some(no_launcher_registry.target());
     let mut runner = PortableInstaller::new(options).unwrap();
     let recipe = manifest(
         no_launcher.path(),
@@ -596,7 +596,7 @@ async fn uninstall_preserves_replaced_shortcuts_and_modules() {
     );
     let mut options = InstallOptions::new(Architecture::X64);
     options.downloads.proxy = ProxyPolicy::Disabled;
-    options.user_environment = Some(registry.target());
+    options.environment_target = Some(registry.target());
     options.integrations = dokan_core::IntegrationTargets {
         shortcuts: Some(shortcuts.clone()),
         modules: Some(modules.clone()),
@@ -760,7 +760,7 @@ async fn common_integration_validation_and_conflicts_precede_downloads() {
     fs::write(shortcuts.join("Existing.lnk"), b"foreign").unwrap();
     let mut options = InstallOptions::new(Architecture::X64);
     options.downloads.proxy = ProxyPolicy::Disabled;
-    options.user_environment = Some(registry.target());
+    options.environment_target = Some(registry.target());
     options.integrations = dokan_core::IntegrationTargets {
         shortcuts: Some(shortcuts.clone()),
         modules: Some(modules),
@@ -1315,8 +1315,8 @@ impl RegistryFixture {
             .0
     }
     /// Supply the private key explicitly to the engine.
-    fn target(&self) -> dokan_core::UserEnvironment {
-        dokan_core::UserEnvironment::at_key(self.key.clone()).unwrap()
+    fn target(&self) -> dokan_core::EnvironmentTarget {
+        dokan_core::EnvironmentTarget::at_key(self.key.clone()).unwrap()
     }
 }
 #[cfg(windows)]
@@ -1334,7 +1334,7 @@ fn hook_options(engine: &Path, registry: &RegistryFixture) -> InstallOptions {
     let mut options = InstallOptions::new(Architecture::X64);
     options.powershell = Some(engine.to_owned());
     options.environment = std::env::vars_os().collect();
-    options.user_environment = Some(registry.target());
+    options.environment_target = Some(registry.target());
     options.execution_policy = dokan_core::PowerShellExecutionPolicy::Bypass;
     options.downloads.proxy = ProxyPolicy::Disabled;
     options.process_limits.timeout = std::time::Duration::from_secs(30);

@@ -52,7 +52,7 @@ pub struct InstalledRecord {
     pub shims: Vec<super::InstalledShim>,
     pub shim_launcher_sha256: Option<String>,
     pub persistence: Vec<super::PersistMapping>,
-    pub environment_target: Option<super::UserEnvironment>,
+    pub environment_target: Option<super::EnvironmentTarget>,
     pub environment: Vec<super::EnvironmentChange>,
     pub integration_targets: super::IntegrationTargets,
     pub shortcuts: Vec<super::InstalledShortcut>,
@@ -217,7 +217,7 @@ impl<'de> Deserialize<'de> for InstalledRecord {
 fn check_environment_owners(
     store: &InstallStore,
     record: &InstalledRecord,
-    target: &super::UserEnvironment,
+    target: &super::EnvironmentTarget,
     changes: &[super::EnvironmentChange],
 ) -> Result<(), StateError> {
     for (count, entry) in fs::read_dir(store.apps())
@@ -2253,7 +2253,7 @@ impl InstallStore {
         base: &Path,
         manifest: &LoadedManifest,
         launcher: impl Into<super::shims::Inputs<'a>>,
-        environment: Option<super::UserEnvironment>,
+        environment: Option<super::EnvironmentTarget>,
         values: BTreeMap<String, String>,
     ) -> Result<(), StateError> {
         let launcher = launcher.into();
@@ -2330,7 +2330,7 @@ impl InstallStore {
         &self,
         record: &mut InstalledRecord,
         base: &Path,
-        requested_target: Option<&super::UserEnvironment>,
+        requested_target: Option<&super::EnvironmentTarget>,
         values: BTreeMap<String, String>,
     ) -> Result<(), StateError> {
         if values.is_empty() {
@@ -2492,7 +2492,7 @@ impl InstallStore {
         base: &Path,
         manifest: &LoadedManifest,
         launcher: impl Into<super::shims::Inputs<'a>>,
-        environment: Option<super::UserEnvironment>,
+        environment: Option<super::EnvironmentTarget>,
         values: BTreeMap<String, String>,
     ) -> Result<(), StateError> {
         let launcher = launcher.into();
@@ -2635,7 +2635,7 @@ impl InstallStore {
         base: &Path,
         manifest: &LoadedManifest,
         launcher: impl Into<super::shims::Inputs<'a>>,
-        environment: Option<super::UserEnvironment>,
+        environment: Option<super::EnvironmentTarget>,
         values: BTreeMap<String, String>,
     ) -> Result<InstalledPackage, StateError> {
         let launcher = launcher.into();

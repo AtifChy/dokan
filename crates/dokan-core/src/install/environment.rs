@@ -1,4 +1,4 @@
-//! Explicit user registry environment with journaled ownership and conditional undo.
+//! Explicit registry environment targets with journaled ownership and conditional undo.
 use std::{collections::BTreeMap, path::Path};
 
 use serde::{Deserialize, Serialize};
@@ -9,14 +9,28 @@ use super::{
 };
 
 const VALUE_LIMIT: usize = 64 * 1024;
+const USER_ENVIRONMENT_KEY: &str = "Environment";
+const MACHINE_ENVIRONMENT_KEY: &str =
+    r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment";
 
-/// An explicit HKCU environment key. Tests use a private key, never HKCU/Environment.
+/// Registry hive holding an environment block. Machine writes require an elevated caller.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum EnvironmentScope {
+    #[default]
+    User,
+    Machine,
+}
+
+/// An explicit environment registry target. Tests use a private HKCU key.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct UserEnvironment {
+pub struct EnvironmentTarget {
+    #[serde(default)]
+    scope: EnvironmentScope,
     key: String,
 }
 
-impl UserEnvironment {
+impl EnvironmentTarget {
     /// Read a raw string environment value without expanding `%NAME%` references.
     pub(crate) fn read_raw_text(&self, name: &str) -> Result<Option<String>, StateError> {
         let value = self.read(name)?;
@@ -97,8 +111,20 @@ impl UserEnvironment {
     /// Select the Windows user environment used by future processes.
     pub fn current_user() -> Self {
         Self {
-            key: "Environment".to_owned(),
+            scope: EnvironmentScope::User,
+            key: USER_ENVIRONMENT_KEY.to_owned(),
         }
+    }
+    /// Select the Windows machine environment used by future processes.
+    pub fn machine() -> Self {
+        Self {
+            scope: EnvironmentScope::Machine,
+            key: MACHINE_ENVIRONMENT_KEY.to_owned(),
+        }
+    }
+    /// Return the registry hive scope targeted by this environment block.
+    pub fn scope(&self) -> EnvironmentScope {
+        self.scope
     }
     /// Select a dedicated HKCU key for an isolated caller or test.
     pub fn at_key(key: String) -> Result<Self, StateError> {
@@ -108,7 +134,10 @@ impl UserEnvironment {
                 "invalid environment registry key",
             ));
         }
-        Ok(Self { key })
+        Ok(Self {
+            scope: EnvironmentScope::User,
+            key,
+        })
     }
     /// Add entries to an explicit environment path list and notify Windows listeners.
     pub fn add_paths(&self, name: &str, paths: Vec<String>) -> Result<(), StateError> {
@@ -125,7 +154,7 @@ impl UserEnvironment {
     }
     /// Match Windows registry key identity independently of spelling case.
     pub(super) fn same_key(&self, other: &Self) -> bool {
-        self.key.eq_ignore_ascii_case(&other.key)
+        self.scope == other.scope && self.key.eq_ignore_ascii_case(&other.key)
     }
     /// Validate deserialized key metadata before allowing registry effects.
     pub(super) fn valid(&self) -> bool {
@@ -259,19 +288,27 @@ impl UserEnvironment {
         self.notify();
         Ok(())
     }
+    /// Select the Windows registry hive corresponding to this target scope.
+    #[cfg(windows)]
+    fn hive(&self) -> winreg::HKEY {
+        use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
+        match self.scope {
+            EnvironmentScope::User => HKEY_CURRENT_USER,
+            EnvironmentScope::Machine => HKEY_LOCAL_MACHINE,
+        }
+    }
     /// Read bounded registry values without expanding or converting their original type.
     #[cfg(windows)]
     fn read(&self, name: &str) -> Result<Option<RawValue>, StateError> {
         use winreg::{
             RegKey,
-            enums::{HKEY_CURRENT_USER, KEY_READ, REG_EXPAND_SZ, REG_SZ},
+            enums::{KEY_READ, REG_EXPAND_SZ, REG_SZ},
         };
-        let key =
-            match RegKey::predef(HKEY_CURRENT_USER).open_subkey_with_flags(&self.key, KEY_READ) {
-                Ok(key) => key,
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-                Err(e) => return Err(error("read user environment", Path::new(&self.key), e)),
-            };
+        let key = match RegKey::predef(self.hive()).open_subkey_with_flags(&self.key, KEY_READ) {
+            Ok(key) => key,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(error("read environment", Path::new(&self.key), e)),
+        };
         match key.get_raw_value(name) {
             Ok(value)
                 if value.bytes.len() <= VALUE_LIMIT
@@ -287,7 +324,7 @@ impl UserEnvironment {
                 "existing environment value has unsupported type or size",
             )),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(error("read user environment", Path::new(&self.key), e)),
+            Err(e) => Err(error("read environment", Path::new(&self.key), e)),
         }
     }
     /// Persist a string or its original raw predecessor to the explicitly selected key.
@@ -295,11 +332,12 @@ impl UserEnvironment {
     fn write(&self, name: &str, value: Option<&RawValue>) -> Result<(), StateError> {
         use winreg::{
             RegKey, RegValue,
-            enums::{HKEY_CURRENT_USER, REG_EXPAND_SZ, REG_SZ},
+            enums::{REG_EXPAND_SZ, REG_SZ},
         };
-        let (key, _) = RegKey::predef(HKEY_CURRENT_USER)
+        let key = RegKey::predef(self.hive())
             .create_subkey(&self.key)
-            .map_err(|e| error("open user environment", Path::new(&self.key), e))?;
+            .map_err(|e| self.write_error("open environment", e))?
+            .0;
         let result = match value {
             Some(value) => key.set_raw_value(
                 name,
@@ -317,8 +355,21 @@ impl UserEnvironment {
         match result {
             Ok(()) => Ok(()),
             Err(e) if value.is_none() && e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(e) => Err(error("write user environment", Path::new(&self.key), e)),
+            Err(e) => Err(self.write_error("write environment", e)),
         }
+    }
+    /// Explain machine environment permission denials in plain terms.
+    #[cfg(windows)]
+    fn write_error(&self, action: &'static str, source: std::io::Error) -> StateError {
+        if self.scope == EnvironmentScope::Machine
+            && source.kind() == std::io::ErrorKind::PermissionDenied
+        {
+            return invalid(
+                Path::new(&self.key),
+                "machine environment requires an elevated terminal",
+            );
+        }
+        error(action, Path::new(&self.key), source)
     }
     /// Reflect the explicit registry target after native removal for post-uninstall process context.
     #[cfg(windows)]
@@ -353,10 +404,18 @@ impl UserEnvironment {
             })
             .collect()
     }
-    /// Notify Windows listeners after changing the actual user environment.
+    /// Notify Windows listeners after changing the real user or machine environment.
     fn notify(&self) {
         #[cfg(windows)]
-        if self.key == "Environment" {
+        let real = matches!(
+            self.scope,
+            EnvironmentScope::User if self.key.eq_ignore_ascii_case(USER_ENVIRONMENT_KEY)
+        ) || matches!(
+            self.scope,
+            EnvironmentScope::Machine if self.key.eq_ignore_ascii_case(MACHINE_ENVIRONMENT_KEY)
+        );
+        #[cfg(windows)]
+        if real {
             use windows::{
                 Win32::{
                     Foundation::{LPARAM, WPARAM},
@@ -561,7 +620,7 @@ mod tests {
             r"Software\dokan\Tests\{}",
             fixture.path().file_name().unwrap().to_string_lossy()
         );
-        let target = UserEnvironment::at_key(path.clone()).unwrap();
+        let target = EnvironmentTarget::at_key(path.clone()).unwrap();
         let key = RegKey::predef(HKEY_CURRENT_USER)
             .create_subkey(&path)
             .unwrap()
@@ -641,7 +700,7 @@ mod tests {
             r"Software\dokan\Tests\{}",
             fixture.path().file_name().unwrap().to_string_lossy()
         );
-        let target = UserEnvironment::at_key(path.clone()).unwrap();
+        let target = EnvironmentTarget::at_key(path.clone()).unwrap();
         let (key, _) = RegKey::predef(HKEY_CURRENT_USER)
             .create_subkey(&path)
             .unwrap();
@@ -688,5 +747,27 @@ mod tests {
         RegKey::predef(HKEY_CURRENT_USER)
             .delete_subkey_all(&path)
             .unwrap();
+    }
+
+    /// Serialize machine targets with their scope and default legacy records to user scope.
+    #[test]
+    fn environment_target_scope_serializes_and_defaults_to_user() {
+        let machine = EnvironmentTarget::machine();
+        assert_eq!(machine.scope(), EnvironmentScope::Machine);
+        let json = serde_json::to_value(&machine).unwrap();
+        assert_eq!(json["scope"], "machine");
+        assert_eq!(
+            json["key"],
+            r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment"
+        );
+        let legacy: EnvironmentTarget =
+            serde_json::from_value(serde_json::json!({ "key": "Environment" })).unwrap();
+        assert_eq!(legacy.scope(), EnvironmentScope::User);
+        assert_eq!(legacy, EnvironmentTarget::current_user());
+        let same_key_other_scope = EnvironmentTarget {
+            scope: EnvironmentScope::Machine,
+            key: "Environment".to_owned(),
+        };
+        assert!(!legacy.same_key(&same_key_other_scope));
     }
 }

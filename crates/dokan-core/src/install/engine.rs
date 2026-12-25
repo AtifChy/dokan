@@ -22,7 +22,7 @@ pub struct InstallOptions {
     /// Also publishes top-level commands found in relative env_add_path directories.
     pub shim_launcher: Option<PathBuf>,
     pub powershell: Option<PathBuf>,
-    pub user_environment: Option<super::UserEnvironment>,
+    pub environment_target: Option<super::EnvironmentTarget>,
     pub integrations: super::IntegrationTargets,
     pub environment: Vec<(std::ffi::OsString, std::ffi::OsString)>,
     pub execution_policy: crate::PowerShellExecutionPolicy,
@@ -43,7 +43,7 @@ impl InstallOptions {
             max_packages: 64,
             shim_launcher: None,
             powershell: None,
-            user_environment: None,
+            environment_target: None,
             integrations: super::IntegrationTargets::default(),
             environment: Vec::new(),
             execution_policy: crate::PowerShellExecutionPolicy::Inherit,
@@ -664,9 +664,9 @@ impl PortableInstaller {
                             reason: "a PowerShell executable is required for hooks, env_set and notes",
                         });
                     }
-                    if has_env && options.user_environment.is_none() {
+                    if has_env && options.environment_target.is_none() {
                         return Err(InstallError::Options {
-                            reason: "an explicit user environment target is required for env_set and env_add_path",
+                            reason: "an explicit environment target is required for env_set and env_add_path",
                         });
                     }
 
@@ -695,7 +695,7 @@ impl PortableInstaller {
                         )?;
                         if old.record.environment_target.as_ref().is_some_and(|t| {
                             options
-                                .user_environment
+                                .environment_target
                                 .as_ref()
                                 .is_none_or(|v| !t.same_key(v))
                         }) {

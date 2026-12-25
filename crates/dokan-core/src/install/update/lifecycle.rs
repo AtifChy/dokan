@@ -246,7 +246,7 @@ pub(in crate::install) async fn replace(
                     &transaction.base,
                     manifest,
                     crate::install::shims::Inputs::from(options),
-                    options.user_environment.clone(),
+                    options.environment_target.clone(),
                     values,
                 )?;
                 if let Some(target) = &transaction.record.environment_target {
@@ -333,7 +333,7 @@ pub(in crate::install) async fn replace(
                 root.add_late_environment_values(
                     &mut transaction.record,
                     &transaction.base,
-                    options.user_environment.as_ref(),
+                    options.environment_target.as_ref(),
                     helper_environment,
                 )?;
             }
@@ -376,7 +376,7 @@ pub(in crate::install) async fn replace(
             &transaction.base,
             original,
             crate::install::shims::Inputs::from(options),
-            options.user_environment.clone(),
+            options.environment_target.clone(),
             BTreeMap::new(),
         )?;
         transaction.expose()?;

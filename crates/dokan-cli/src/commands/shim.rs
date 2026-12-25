@@ -7,7 +7,7 @@ use std::{
 };
 
 #[cfg(windows)]
-use dokan_core::UserEnvironment;
+use dokan_core::EnvironmentTarget;
 use dokan_core::{
     CustomShim, InstallStore, InstalledPackage, InstalledShim, SHIM_LAUNCHER_FILE, StateError,
 };
@@ -278,7 +278,8 @@ fn add(
         match store.shims().canonicalize() {
             Ok(path) => {
                 let path = dunce::simplified(&path).to_string_lossy().into_owned();
-                if let Err(error) = UserEnvironment::current_user().add_paths("PATH", vec![path]) {
+                if let Err(error) = EnvironmentTarget::current_user().add_paths("PATH", vec![path])
+                {
                     eprintln!("warning: could not add the dokan shims directory to PATH: {error}");
                 }
             }

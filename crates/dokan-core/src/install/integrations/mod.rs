@@ -447,10 +447,10 @@ pub(super) fn preflight(
                 "module already exists or ownership changed",
             ));
         }
-        if options.user_environment.is_none() {
+        if options.environment_target.is_none() {
             return Err(owned::invalid(
                 parent,
-                "an explicit user environment target is required for psmodule",
+                "an explicit environment target is required for psmodule",
             ));
         }
     }

@@ -1108,8 +1108,8 @@ async fn updated_dependency_commands_and_environment_precede_dependent_hooks() {
         options.downloads.proxy = ProxyPolicy::Disabled;
         options.execution_policy = dokan_core::PowerShellExecutionPolicy::Bypass;
         options.environment = std::env::vars_os().collect();
-        options.user_environment =
-            Some(dokan_core::UserEnvironment::at_key(registry.0.clone()).unwrap());
+        options.environment_target =
+            Some(dokan_core::EnvironmentTarget::at_key(registry.0.clone()).unwrap());
         options.shim_launcher = std::env::current_exe()
             .unwrap()
             .ancestors()
@@ -1240,8 +1240,8 @@ async fn removed_dependency_environment_is_patched_into_later_hook_sessions() {
         options.powershell = Some(engine.clone());
         options.downloads.proxy = ProxyPolicy::Disabled;
         options.execution_policy = dokan_core::PowerShellExecutionPolicy::Bypass;
-        options.user_environment =
-            Some(dokan_core::UserEnvironment::at_key(registry.0.clone()).unwrap());
+        options.environment_target =
+            Some(dokan_core::EnvironmentTarget::at_key(registry.0.clone()).unwrap());
         options.environment = std::env::vars_os()
             .filter(|(n, _)| !n.eq_ignore_ascii_case(variable))
             .collect();
@@ -1319,8 +1319,8 @@ async fn foreign_environment_edits_are_preserved_and_block_replacement() {
     let mut options = InstallOptions::new(Architecture::X64);
     options.powershell = Some(engine);
     options.execution_policy = dokan_core::PowerShellExecutionPolicy::Bypass;
-    options.user_environment =
-        Some(dokan_core::UserEnvironment::at_key(registry.0.clone()).unwrap());
+    options.environment_target =
+        Some(dokan_core::EnvironmentTarget::at_key(registry.0.clone()).unwrap());
     options.environment = std::env::vars_os().collect();
     options.downloads.proxy = ProxyPolicy::Disabled;
     let mut installer = PortableInstaller::new(options).unwrap();
@@ -1424,8 +1424,8 @@ async fn hook_order_rollback_persistence_and_original_environment_restoration() 
         options
             .environment
             .push(("DOKAN_UPDATE_VALUE".into(), "original".into()));
-        options.user_environment =
-            Some(dokan_core::UserEnvironment::at_key(registry.0.clone()).unwrap());
+        options.environment_target =
+            Some(dokan_core::EnvironmentTarget::at_key(registry.0.clone()).unwrap());
         let log = f.directory.path().join("phases.txt");
         let literal = log.display().to_string().replace(char::from(39), "''");
         f.write("main", "app", Value::Null);

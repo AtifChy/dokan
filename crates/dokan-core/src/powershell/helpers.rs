@@ -250,13 +250,13 @@ pub(crate) fn lifecycle_helper_handler_with_environment(
     staging_limits: crate::StagingLimits,
     roots: Vec<(PathBuf, PathBuf)>,
     payload_root: PathBuf,
-    user_environment: Option<crate::UserEnvironment>,
+    environment_target: Option<crate::EnvironmentTarget>,
     bucket_root: Option<PathBuf>,
 ) -> PowerShellHelperHandler {
     let process_handler = process_helper_handler(limits);
     Arc::new(move |call| match call.action {
         PowerShellHelperAction::ReadUserEnvironment { name } => {
-            let environment = user_environment.clone();
+            let environment = environment_target.clone();
             Box::pin(async move {
                 let environment = environment.ok_or_else(|| {
                     PowerShellHelperError::Rejected(
@@ -532,7 +532,7 @@ mod environment_tests {
             .0;
         other.set_value("RAW", &"wrong target").unwrap();
 
-        let target = crate::UserEnvironment::at_key(key_path.clone()).unwrap();
+        let target = crate::EnvironmentTarget::at_key(key_path.clone()).unwrap();
         let handler = lifecycle_helper_handler_with_environment(
             ProcessLimits::default(),
             crate::StagingLimits::default(),
