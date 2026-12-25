@@ -227,6 +227,19 @@ impl RowLayout {
             overflow
         };
 
+        self.append_batch_gauge_and_detail(&mut line, palette, cols, gauge, detail);
+        line
+    }
+
+    /// Append the gauge column (whole or split) and fit the detail text inside remaining cells.
+    fn append_batch_gauge_and_detail(
+        self,
+        line: &mut String,
+        palette: Palette,
+        cols: Columns,
+        gauge: Option<BatchGauge>,
+        detail: &str,
+    ) {
         if let Some(bar_width) = cols.bar {
             line.push_str(&" ".repeat(LABEL_GAP));
             match gauge {
@@ -272,7 +285,6 @@ impl RowLayout {
             line.push_str("\n    ");
             line.push_str(detail);
         }
-        line
     }
 
     /// Compute adaptive install columns for this terminal width and batch needs.
@@ -372,7 +384,7 @@ impl RowLayout {
         branch: &str,
         filename: &str,
         max_label: usize,
-        gauge: Option<(u64, u64)>,
+        gauge: Option<BatchGauge>,
         detail: &str,
     ) -> String {
         let cols = self.columns(max_label);
@@ -383,30 +395,7 @@ impl RowLayout {
         let mut line = palette.dim(branch);
         line.push_str(&short);
         line.push_str(&" ".repeat(cols.label.saturating_sub(used_label)));
-        if let Some(bar_width) = cols.bar {
-            line.push_str(&" ".repeat(LABEL_GAP));
-            match gauge {
-                Some((bytes, total)) => line.push_str(&bar_text(palette, bytes, total, bar_width)),
-                None => line.push_str(&" ".repeat(bar_width)),
-            }
-            line.push_str(&" ".repeat(DETAIL_GAP));
-        } else {
-            line.push_str(&" ".repeat(DETAIL_GAP));
-        }
-        let detail_columns = console::measure_text_width(detail);
-        let used = INDENT
-            + cols.label
-            + match cols.bar {
-                Some(bar_width) => LABEL_GAP + bar_width + DETAIL_GAP,
-                None => DETAIL_GAP,
-            };
-        let available = cols.width.saturating_sub(used);
-        if detail_columns <= available {
-            line.push_str(detail);
-        } else {
-            line.push_str("\n    ");
-            line.push_str(detail);
-        }
+        self.append_batch_gauge_and_detail(&mut line, palette, cols, gauge, detail);
         line
     }
 }

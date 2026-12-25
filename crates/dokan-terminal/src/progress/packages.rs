@@ -49,7 +49,7 @@ pub(super) struct FetchRow {
     pub(super) cached: usize,
     pub(super) started: Option<Instant>,
     pub(super) artifacts: BTreeMap<usize, ArtifactState>,
-    segments: BTreeMap<usize, (String, DownloadSegments)>,
+    segments: BTreeMap<usize, DownloadSegments>,
     pub(super) bytes: u64,
     pub(super) total: Option<u64>,
     rate: Rate,
@@ -124,16 +124,18 @@ impl FetchRow {
         (bytes, total)
     }
 
+    /// Report whether this package transfers more than one artifact.
+    fn has_multiple_artifacts(&self) -> bool {
+        (self.downloads > 1 && self.downloads != usize::MAX) || self.artifacts.len() > 1
+    }
+
     /// Count how many terminal lines this active row occupies, including children.
     fn line_count(&self, cols: Columns, dashboard: bool) -> usize {
         let own = label_width(&self.label, &self.version);
         let name_width = console::measure_text_width(&self.label);
         let overflows =
             own > cols.label && (self.version.is_empty() || name_width + 1 + 2 > cols.label);
-        let children = if dashboard
-            && cols.bar.is_some()
-            && (self.downloads > 1 || self.artifacts.len() > 1)
-        {
+        let children = if dashboard && cols.bar.is_some() && self.has_multiple_artifacts() {
             self.artifacts.len()
         } else {
             0
@@ -141,7 +143,7 @@ impl FetchRow {
         1 + usize::from(overflows) + children
     }
 
-    /// Keep the aggregate counter and render child gauges according to fetch mode.
+    /// Keep the aggregate counter and render child tree rows consistently across fetch modes.
     fn active_line(
         &self,
         palette: Palette,
@@ -150,53 +152,11 @@ impl FetchRow {
         dashboard: bool,
     ) -> String {
         let cols = layout.columns(max_label);
-        if dashboard {
-            let mut line = batch_active_line(
-                palette,
-                layout,
-                &self.label,
-                &self.version,
-                max_label,
-                rate::Transfer {
-                    bytes: self.bytes,
-                    total: self.total,
-                    rate: self.rate.per_second(),
-                },
-            );
-            if cols.bar.is_some()
-                && (self.downloads > 1 || self.artifacts.len() > 1)
-                && !self.artifacts.is_empty()
-            {
-                let child_tier = match cols.stats {
-                    Stats::Full | Stats::NoEta | Stats::Sizes => Stats::Sizes,
-                    other => other,
-                };
-                let count = self.artifacts.len();
-                for (index, artifact) in self.artifacts.values().enumerate() {
-                    let branch = if index + 1 == count {
-                        "└─ "
-                    } else {
-                        "├─ "
-                    };
-                    let known = artifact.total.filter(|total| *total > 0);
-                    let gauge = known.map(|total| (artifact.bytes, total));
-                    let detail = rate::transfer_stats(child_tier, artifact.bytes, known, None);
-                    line.push_str("\n    ");
-                    line.push_str(&layout.batch_child_line(
-                        palette,
-                        branch,
-                        &artifact.filename,
-                        max_label,
-                        gauge,
-                        &palette.dim(&detail),
-                    ));
-                }
-            }
-            return line;
-        }
-        if self.segments.len() == 1
+        if !dashboard
+            && !self.has_multiple_artifacts()
+            && self.segments.len() == 1
             && self.artifacts.len() == 1
-            && let Some((_, segments)) = self.segments.values().next()
+            && let Some(segments) = self.segments.values().next()
         {
             let total = self.total.filter(|total| *total > 0);
             let detail =
@@ -222,31 +182,33 @@ impl FetchRow {
                 rate: self.rate.per_second(),
             },
         );
-        if cols.bar.is_some() {
+        if cols.bar.is_some() && self.has_multiple_artifacts() && !self.artifacts.is_empty() {
             let child_tier = match cols.stats {
                 Stats::Full | Stats::NoEta | Stats::Sizes => Stats::Sizes,
                 other => other,
             };
-            for (filename, segments) in self.segments.values() {
-                let filename = columns::truncate_middle(filename, cols.label);
-                let bytes = segments
-                    .as_slice()
-                    .iter()
-                    .map(|segment| segment.bytes)
-                    .sum();
-                let total = segments
-                    .as_slice()
-                    .iter()
-                    .map(|segment| segment.total)
-                    .sum();
-                let detail = rate::transfer_stats(child_tier, bytes, Some(total), None);
+            let count = self.artifacts.len();
+            for (position, (artifact_index, artifact)) in self.artifacts.iter().enumerate() {
+                let branch = if position + 1 == count {
+                    "└─ "
+                } else {
+                    "├─ "
+                };
+                let known = artifact.total.filter(|total| *total > 0);
+                let gauge = if !dashboard && let Some(segments) = self.segments.get(artifact_index)
+                {
+                    Some(BatchGauge::Split(*segments))
+                } else {
+                    known.map(|total| BatchGauge::Whole(artifact.bytes, total))
+                };
+                let detail = rate::transfer_stats(child_tier, artifact.bytes, known, None);
                 line.push_str("\n    ");
-                line.push_str(&layout.batch_gauge_line(
+                line.push_str(&layout.batch_child_line(
                     palette,
-                    &filename,
-                    "",
+                    branch,
+                    &artifact.filename,
                     max_label,
-                    Some(BatchGauge::Split(*segments)),
+                    gauge,
                     &palette.dim(&detail),
                 ));
             }
@@ -627,14 +589,18 @@ impl Progress {
                             row.bar.set_style(self.inner.active_style.clone());
                             row.bar.enable_steady_tick(TICK_INTERVAL);
                         }
-                        row.artifacts
-                            .entry(event.index)
-                            .or_insert_with(|| ArtifactState {
-                                filename: sanitize(event.filename),
-                                bytes: 0,
-                                total: None,
-                                done: false,
-                            });
+                        let entry =
+                            row.artifacts
+                                .entry(event.index)
+                                .or_insert_with(|| ArtifactState {
+                                    filename: sanitize(event.filename),
+                                    bytes: 0,
+                                    total: None,
+                                    done: false,
+                                });
+                        if entry.filename.is_empty() {
+                            entry.filename = sanitize(event.filename);
+                        }
                         let line =
                             row.active_line(palette, self.layout(max_label), max_label, false);
                         row.bar.set_message(line);
@@ -657,10 +623,7 @@ impl Progress {
                             (bytes, total)
                         }
                         DownloadState::ReceivingSegments { segments } => {
-                            row.segments
-                                .entry(event.index)
-                                .and_modify(|(_, previous)| *previous = segments)
-                                .or_insert_with(|| (sanitize(event.filename), segments));
+                            row.segments.insert(event.index, segments);
                             (
                                 segments
                                     .as_slice()

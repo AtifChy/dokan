@@ -2155,6 +2155,168 @@ fn dashboard_preserves_failures_and_collapses_successes_at_install() {
     drop(session);
 }
 
+/// Single-package multi-file fetches render aligned tree rows matching dashboard mode.
+#[test]
+fn single_package_multi_file_renders_aligned_tree_children() {
+    let (progress, term) = progress_with_size(24, 100);
+    let session = progress.session();
+    let packages = progress.package_observer().unwrap();
+    let observe = progress.observer().unwrap();
+    packages(InstallPackageEvent::Fetched {
+        name: "bun",
+        version: "1.5.0",
+        cached: 0,
+        downloads: 2,
+    });
+    observe(DownloadEvent {
+        index: 0,
+        filename: "bun-windows-x64.zip",
+        package: Some("bun"),
+        state: DownloadState::Started,
+    });
+    observe(DownloadEvent {
+        index: 0,
+        filename: "bun-windows-x64.zip",
+        package: Some("bun"),
+        state: DownloadState::ReceivingSegments {
+            segments: dokan_core::DownloadSegments::new(
+                &[4096, 4096, 0, 0].map(|bytes| dokan_core::DownloadSegment { bytes, total: 4096 }),
+            )
+            .unwrap(),
+        },
+    });
+    {
+        let rows = rows(&progress);
+        assert_eq!(rows.dashboard.mode, packages::FetchMode::Detailed);
+        let message = rows.fetch["bun"].bar.message();
+        let lines: Vec<&str> = message.lines().collect();
+        assert_eq!(lines.len(), 2, "{message}");
+        assert!(lines[1].contains("└─ bun-windows-x64.zip"), "{message}");
+    }
+    observe(DownloadEvent {
+        index: 1,
+        filename: "bun-windows-x64-baseline.zip",
+        package: Some("bun"),
+        state: DownloadState::Started,
+    });
+    observe(DownloadEvent {
+        index: 1,
+        filename: "bun-windows-x64-baseline.zip",
+        package: Some("bun"),
+        state: DownloadState::Receiving {
+            bytes: 2048,
+            total: Some(8192),
+        },
+    });
+    let (message, max_label) = {
+        let rows = rows(&progress);
+        assert_eq!(rows.dashboard.mode, packages::FetchMode::Detailed);
+        (rows.fetch["bun"].bar.message(), rows.max_label)
+    };
+    let cols = columns::Columns::compute(100, max_label);
+    let expected_gauge = cols.label + columns::LABEL_GAP;
+    let lines: Vec<&str> = message.lines().collect();
+    assert_eq!(lines.len(), 3, "{message}");
+    assert!(lines[0].contains("bun 1.5.0"), "{message}");
+    assert!(lines[1].contains("├─ bun-windows-x64.zip"), "{message}");
+    assert!(lines[2].contains("└─ bun-window…seline.zip"), "{message}");
+    for (index, line) in lines.iter().enumerate() {
+        let offset = if index == 0 { 0 } else { 4 };
+        let pos = line.find(['━', '╸']).unwrap();
+        let col = console::measure_text_width(&line[offset..pos]);
+        assert_eq!(col, expected_gauge, "line {index}: {message}");
+        let end = line[pos..].find("  ").map_or(line.len(), |rel| pos + rel);
+        let gauge = &line[pos..end];
+        if index == 1 {
+            assert_eq!(
+                gauge.split(' ').count(),
+                4,
+                "expected 4 split mini-bars on segmented child: {message}"
+            );
+            assert_eq!(
+                console::measure_text_width(gauge),
+                cols.bar.unwrap(),
+                "split child gauge width: {message}"
+            );
+        } else {
+            assert_eq!(
+                gauge.split(' ').count(),
+                1,
+                "expected continuous bar on line {index}: {message}"
+            );
+            assert_eq!(
+                console::measure_text_width(gauge),
+                cols.bar.unwrap(),
+                "continuous gauge width on line {index}: {message}"
+            );
+        }
+    }
+    observe(DownloadEvent {
+        index: 0,
+        filename: "bun-windows-x64.zip",
+        package: Some("bun"),
+        state: DownloadState::Complete,
+    });
+    {
+        let message = rows(&progress).fetch["bun"].bar.message();
+        let lines: Vec<&str> = message.lines().collect();
+        assert_eq!(lines.len(), 3, "{message}");
+        assert!(lines[1].contains("├─ bun-windows-x64.zip"), "{message}");
+        assert!(lines[2].contains("└─ bun-window…seline.zip"), "{message}");
+        let pos = lines[1].find(['━', '╸']).unwrap();
+        let end = lines[1][pos..]
+            .find("  ")
+            .map_or(lines[1].len(), |rel| pos + rel);
+        assert_eq!(lines[1][pos..end].split(' ').count(), 1, "{message}");
+    }
+    observe(DownloadEvent {
+        index: 1,
+        filename: "bun-windows-x64-baseline.zip",
+        package: Some("bun"),
+        state: DownloadState::Complete,
+    });
+    let committed = term.contents();
+    let bun_line = term_line(&committed, "✔ bun 1.5.0");
+    assert!(
+        !bun_line.contains("├─") && !bun_line.contains("└─"),
+        "{committed}"
+    );
+    drop(session);
+
+    let (narrow, _term) = progress_with_size(24, 40);
+    let session = narrow.session();
+    narrow.package_observer().unwrap()(InstallPackageEvent::Fetched {
+        name: "bun",
+        version: "1.5.0",
+        cached: 0,
+        downloads: 2,
+    });
+    let observe = narrow.observer().unwrap();
+    for (index, filename) in ["bun-windows-x64.zip", "bun-windows-x64-baseline.zip"]
+        .into_iter()
+        .enumerate()
+    {
+        observe(DownloadEvent {
+            index,
+            filename,
+            package: Some("bun"),
+            state: DownloadState::Started,
+        });
+    }
+    let message = rows(&narrow).fetch["bun"].bar.message();
+    assert!(
+        !message.contains("├─") && !message.contains("└─"),
+        "{message}"
+    );
+    for line in message.lines() {
+        assert!(
+            console::measure_text_width(line) + 4 <= 40,
+            "narrow overflow: {line:?}"
+        );
+    }
+    drop(session);
+}
+
 /// Single-package runs stay in detailed mode with split bars and a committed success row.
 #[test]
 fn single_package_stays_detailed_with_split_bars_and_committed_row() {
