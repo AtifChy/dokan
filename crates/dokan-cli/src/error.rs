@@ -64,6 +64,12 @@ pub(crate) enum CliError {
     #[error("could not determine a root. Supply --root or DOKAN_ROOT")]
     MissingRoot,
 
+    #[error("cannot determine the global root. Set DOKAN_GLOBAL_ROOT")]
+    MissingGlobalRoot,
+
+    #[error("you need admin rights to {action} global apps")]
+    AdminRequired { action: &'static str },
+
     #[error("remote manifest URLs are not supported.")]
     RemoteManifest,
 

@@ -14,6 +14,7 @@ mod error;
 mod info;
 mod logging;
 mod root;
+mod scope;
 mod table;
 pub(crate) use dokan_terminal as progress;
 

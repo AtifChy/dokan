@@ -31,7 +31,7 @@ fn text(value: &OsStr) -> Result<&str, CliError> {
 
 // The namespace parent is explicit/private and must not redirect filesystem
 // effects through an existing junction. Initialization creates only a leaf.
-pub(super) fn ordinary_root(path: &Path, create: bool) -> Result<(), CliError> {
+pub(crate) fn ordinary_root(path: &Path, create: bool) -> Result<(), CliError> {
     if create {
         match fs::create_dir(path) {
             Ok(()) => (),
@@ -62,7 +62,7 @@ pub(super) fn ordinary_root(path: &Path, create: bool) -> Result<(), CliError> {
 }
 
 /// Select the CLI engine and process snapshot without moving global policy into the core.
-pub(super) fn lifecycle_options(
+pub(crate) fn lifecycle_options(
     architecture: dokan_core::Architecture,
     powershell: Option<PathBuf>,
 ) -> Result<InstallOptions, CliError> {
@@ -94,15 +94,21 @@ pub(crate) fn install(
     progress: &crate::progress::Progress,
 ) -> Result<(), CliError> {
     if args.global {
-        return Err(CliError::UnsupportedOption("--global"));
+        crate::scope::require_elevated("install")?;
     }
     if args.independent {
         return Err(CliError::UnsupportedOption("--independent"));
     }
 
-    let path = crate::root::path(path)?;
+    let bucket_root = crate::root::path(path)?;
+    let global = args.global;
+    let install_root = if global {
+        crate::root::global_path()?
+    } else {
+        bucket_root.clone()
+    };
     #[cfg(windows)]
-    let shims_directory = path.join("shims");
+    let shims_directory = install_root.join("shims");
     // Default is this binary's target, not a claim of host/emulation detection.
     let architecture = match args.arch {
         Some(architecture) => architecture.into(),
@@ -118,7 +124,16 @@ pub(crate) fn install(
         },
     };
 
-    let mut options = lifecycle_options(architecture, powershell)?;
+    let mut options = if global {
+        crate::scope::global_lifecycle_options(
+            architecture,
+            powershell,
+            &bucket_root,
+            &install_root,
+        )?
+    } else {
+        lifecycle_options(architecture, powershell)?
+    };
     #[cfg(windows)]
     let environment_target = options.environment_target.clone();
     options.cache = if args.no_cache {
@@ -144,7 +159,7 @@ pub(crate) fn install(
     let session = progress.session();
 
     for app in args.apps {
-        match super::discover::recipe(Some(path.clone()), &app) {
+        match super::discover::recipe(Some(bucket_root.clone()), &app) {
             Ok(recipe) => {
                 progress.register_operand(&recipe.path, &app.display().to_string());
                 if let Ok(canonical) = recipe.path.canonicalize() {
@@ -194,7 +209,7 @@ pub(crate) fn install(
         });
     }
 
-    let repository = crate::root::store(Some(path.clone()))?.repository()?;
+    let repository = crate::root::store(Some(bucket_root))?.repository()?;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
@@ -216,8 +231,12 @@ pub(crate) fn install(
 
         let outcome = async {
             let root = tokio::task::spawn_blocking(move || {
-                ordinary_root(&path, true)?;
-                InstallStore::initialize(&path).map_err(CliError::from)
+                ordinary_root(&install_root, true)?;
+                if global {
+                    InstallStore::initialize_global(&install_root).map_err(CliError::from)
+                } else {
+                    InstallStore::initialize(&install_root).map_err(CliError::from)
+                }
             })
             .await??;
 
@@ -444,12 +463,23 @@ pub(crate) fn uninstall(
     powershell: Option<PathBuf>,
     progress: &crate::progress::Progress,
 ) -> Result<(), CliError> {
-    if args.global {
-        return Err(CliError::UnsupportedOption("--global"));
-    }
-
-    let mut options = lifecycle_options(dokan_core::Architecture::X64, powershell)?;
-    let root = root(path)?;
+    let global = args.global;
+    let (root, mut options) = if global {
+        crate::scope::require_elevated("uninstall")?;
+        let bucket_root = crate::root::path(path)?;
+        let root = crate::scope::global_store(false)?;
+        let options = crate::scope::global_lifecycle_options(
+            dokan_core::Architecture::X64,
+            powershell,
+            &bucket_root,
+            root.path(),
+        )?;
+        (root, options)
+    } else {
+        let options = lifecycle_options(dokan_core::Architecture::X64, powershell)?;
+        let root = root(path)?;
+        (root, options)
+    };
     options.show_hook_status = !progress.enabled();
     let session = progress.session();
     let names: Vec<_> = args
@@ -528,6 +558,17 @@ pub(crate) fn uninstall(
     let report = (|| -> io::Result<()> {
         for (app, recovered, result) in outcomes {
             if progress.enabled() {
+                let global_hint = (!global)
+                    .then(|| match &result {
+                        Err(CliError::Install(error)) => match error.as_ref() {
+                            dokan_core::InstallError::State(StateError::NotInstalled { name }) => {
+                                crate::scope::global_hint(name)
+                            }
+                            _ => None,
+                        },
+                        _ => None,
+                    })
+                    .flatten();
                 if (!progress.was_reported(Path::new(&app))
                     || matches!(
                         &result,
@@ -541,6 +582,9 @@ pub(crate) fn uninstall(
                     && !matches!(&error, CliError::Install(error) if error.is_cancelled())
                 {
                     progress.error(&format!("error: {}: {error}", app.display()));
+                }
+                if let Some(hint) = global_hint {
+                    progress.error(&hint);
                 }
                 continue;
             }
@@ -560,7 +604,17 @@ pub(crate) fn uninstall(
                     }
                 }
                 Err(CliError::Install(error)) if error.is_cancelled() => (),
-                Err(error) => writeln!(stderr, "{}: {error}", app.display())?,
+                Err(error) => {
+                    writeln!(stderr, "{}: {error}", app.display())?;
+                    if !global
+                        && let CliError::Install(install_error) = &error
+                        && let dokan_core::InstallError::State(StateError::NotInstalled { name }) =
+                            install_error.as_ref()
+                        && let Some(hint) = crate::scope::global_hint(name)
+                    {
+                        writeln!(stderr, "{hint}")?;
+                    }
+                }
             }
         }
         super::report_cancelled(progress, cancelled)?;

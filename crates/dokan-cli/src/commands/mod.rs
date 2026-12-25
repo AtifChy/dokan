@@ -24,7 +24,11 @@ pub(crate) use create::create;
 pub(crate) use discover::{cat, depends, home, info, search};
 use dokan_core::{BucketStore, CatalogLimits};
 pub(crate) use download::download;
-pub(crate) use install::{hold, install, list, prefix, uninstall};
+pub(crate) use install::{
+    hold, install, lifecycle_options, list, ordinary_root, prefix, uninstall,
+};
+#[cfg(windows)]
+pub(crate) use integrations::global_targets;
 pub(crate) use reset::reset;
 pub(crate) use scoopfile::{export, import};
 pub(crate) use shim::{shim, which};

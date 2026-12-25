@@ -929,17 +929,15 @@ fn missing_roots_unsupported_options_and_help_do_not_initialize_state() {
     let output = cli(&["install".as_ref(), "unused.json".as_ref()]);
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("--root"));
-    for flag in ["--global", "--independent"] {
-        let output = cli(&[
-            "--root".as_ref(),
-            root.as_os_str(),
-            "install".as_ref(),
-            "unused.json".as_ref(),
-            flag.as_ref(),
-        ]);
-        assert!(!output.status.success());
-        assert!(!root.exists());
-    }
+    let output = cli(&[
+        "--root".as_ref(),
+        root.as_os_str(),
+        "install".as_ref(),
+        "unused.json".as_ref(),
+        "--independent".as_ref(),
+    ]);
+    assert!(!output.status.success());
+    assert!(!root.exists());
     success(cli(&[
         "--root".as_ref(),
         root.as_os_str(),
@@ -951,7 +949,8 @@ fn missing_roots_unsupported_options_and_help_do_not_initialize_state() {
     assert!(help.contains("native and script shims"), "{help}");
     assert!(help.contains("installer and uninstaller files"), "{help}");
     assert!(help.contains("--powershell"), "{help}");
-    assert!(help.contains("Install globally (pending)"), "{help}");
+    assert!(help.contains("Install globally"), "{help}");
+    assert!(!help.contains("Install globally (pending)"), "{help}");
     assert!(
         help.contains("Skip automatic dependency installation (pending)"),
         "{help}"
@@ -1117,5 +1116,109 @@ async fn cli_connects_bucket_pre_install_persistence_and_purge() {
     ]));
     assert!(!root.join("persist/scripted").exists());
     assert!(!root.join(".dokan-root").exists());
+    server.abort();
+}
+
+/// Non-elevated global install and uninstall fail before creating the global root.
+#[cfg(windows)]
+#[test]
+fn global_install_and_uninstall_require_elevation_and_leave_root_absent() {
+    if dokan_core::process_is_elevated().unwrap_or(false) {
+        return;
+    }
+    let fixture = tempfile::tempdir().unwrap();
+    let user_root = fixture.path().join("user");
+    let global_root = fixture.path().join("global");
+    for command in ["install", "uninstall"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_dokan"))
+            .args([
+                "--root",
+                user_root.to_str().unwrap(),
+                command,
+                "-g",
+                "sample",
+            ])
+            .env("DOKAN_GLOBAL_ROOT", &global_root)
+            .env_remove("DOKAN_ROOT")
+            .env_remove("RUST_LOG")
+            .output()
+            .unwrap();
+        assert!(!output.status.success(), "{command}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("you need admin rights"),
+            "{command}: {stderr}"
+        );
+        assert!(!global_root.exists(), "{command}");
+        assert!(!user_root.exists(), "{command}");
+    }
+}
+
+/// Uninstalling a global-only package without --global hints to retry with --global.
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn uninstall_without_global_suggests_global_flag_for_global_only_app() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/tool.txt", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        let router = axum::Router::new().fallback(|| async { b"payload".to_vec() });
+        axum::serve(listener, router).await.unwrap();
+    });
+    let fixture = tempfile::tempdir().unwrap();
+    let user_root = fixture.path().join("user");
+    let global_root = fixture.path().join("global");
+    dokan_core::InstallStore::initialize(&user_root).unwrap();
+    let store = dokan_core::InstallStore::initialize(&global_root).unwrap();
+    let recipe_path = fixture.path().join("global-only.json");
+    let digest = hex::encode(sha2::Sha256::digest(b"payload"));
+    fs::write(
+        &recipe_path,
+        serde_json::to_vec(&json!({
+            "version": "1.0",
+            "url": url,
+            "hash": digest
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let key = format!(
+        r"Software\dokan\Tests\CliGlobalHint\{}",
+        fixture.path().file_name().unwrap().to_string_lossy()
+    );
+    let mut options = dokan_core::InstallOptions::new(dokan_core::Architecture::X64);
+    options.scope = dokan_core::InstallScope::Global;
+    options.environment_target = Some(dokan_core::EnvironmentTarget::at_key(key.clone()).unwrap());
+    dokan_core::PortableInstaller::new(options)
+        .unwrap()
+        .install(
+            &store,
+            vec![recipe_path],
+            &dokan_core::CancellationToken::new(),
+        )
+        .await
+        .unwrap()
+        .pop()
+        .unwrap()
+        .result
+        .unwrap();
+
+    let output = Command::new(env!("CARGO_BIN_EXE_dokan"))
+        .args([
+            "--root",
+            user_root.to_str().unwrap(),
+            "uninstall",
+            "global-only",
+        ])
+        .env("DOKAN_GLOBAL_ROOT", &global_root)
+        .env_remove("DOKAN_ROOT")
+        .env_remove("RUST_LOG")
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("'global-only' is installed globally. Try again with --global"),
+        "{stderr}"
+    );
     server.abort();
 }

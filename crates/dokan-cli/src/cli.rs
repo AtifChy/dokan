@@ -318,7 +318,7 @@ pub(crate) struct InfoArgs {
 pub(crate) struct InstallArgs {
     #[arg(required = true, value_name = "APP")]
     pub apps: Vec<OsString>,
-    /// Install globally (pending).
+    /// Install globally.
     #[arg(short, long)]
     pub global: bool,
     /// Skip automatic dependency installation (pending).
@@ -392,7 +392,7 @@ pub(crate) struct StatusArgs {
 pub(crate) struct UninstallArgs {
     #[arg(required = true, value_name = "APP")]
     pub apps: Vec<OsString>,
-    /// Uninstall globally (pending).
+    /// Uninstall globally.
     #[arg(short, long)]
     pub global: bool,
     /// Also remove persistent application data.

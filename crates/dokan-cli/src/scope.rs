@@ -1,0 +1,78 @@
+//! CLI scope selection, elevation checks, and global-root helpers.
+
+use std::path::{Path, PathBuf};
+
+use dokan_core::{InstallOptions, InstallScope, InstallStore};
+
+use crate::{commands::ordinary_root, error::CliError};
+
+/// Reject global mutations when the current process is not already elevated.
+pub(crate) fn require_elevated(action: &'static str) -> Result<(), CliError> {
+    #[cfg(windows)]
+    {
+        if dokan_core::process_is_elevated()? {
+            Ok(())
+        } else {
+            Err(CliError::AdminRequired { action })
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = action;
+        Err(CliError::UnsupportedOption(
+            "global installation requires Windows",
+        ))
+    }
+}
+
+/// Open or initialize the global installation store after verifying root permissions.
+pub(crate) fn global_store(create: bool) -> Result<InstallStore, CliError> {
+    let selected = crate::root::global_path()?;
+    ordinary_root(&selected, create)?;
+    if create {
+        Ok(InstallStore::initialize_global(&selected)?)
+    } else {
+        Ok(InstallStore::open_global(&selected)?)
+    }
+}
+
+/// Build global lifecycle options pointing buckets at the user root and targets at the machine.
+pub(crate) fn global_lifecycle_options(
+    architecture: dokan_core::Architecture,
+    powershell: Option<PathBuf>,
+    bucket_root: &Path,
+    global_root: &Path,
+) -> Result<InstallOptions, CliError> {
+    let mut options = crate::commands::lifecycle_options(architecture, powershell)?;
+    options.scope = InstallScope::Global;
+    options.bucket_root = Some(bucket_root.to_owned());
+    #[cfg(windows)]
+    {
+        options.environment_target = Some(dokan_core::EnvironmentTarget::machine());
+        options.integrations = crate::commands::global_targets(global_root);
+    }
+    #[cfg(not(windows))]
+    let _ = global_root;
+    Ok(options)
+}
+
+/// Report whether a package is installed in the global root without requiring elevation.
+pub(crate) fn installed_globally(name: &str) -> bool {
+    let Ok(path) = crate::root::global_path() else {
+        return false;
+    };
+    if !path.is_dir() {
+        return false;
+    }
+    InstallStore::list_readonly(&path).is_ok_and(|packages| {
+        packages
+            .iter()
+            .any(|package| package.record.name.eq_ignore_ascii_case(name))
+    })
+}
+
+/// Format a hint when a user-scoped command cannot find a package that exists globally.
+pub(crate) fn global_hint(name: &str) -> Option<String> {
+    installed_globally(name)
+        .then(|| format!("'{name}' is installed globally. Try again with --global"))
+}
