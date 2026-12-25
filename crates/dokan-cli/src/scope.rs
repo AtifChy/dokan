@@ -71,6 +71,17 @@ pub(crate) fn installed_globally(name: &str) -> bool {
     })
 }
 
+/// Report whether the global root exists and has at least one installed package.
+pub(crate) fn global_root_has_packages() -> bool {
+    let Ok(path) = crate::root::global_path() else {
+        return false;
+    };
+    if !path.join("apps").is_dir() || !path.join("state/install").is_dir() {
+        return false;
+    }
+    InstallStore::list_readonly(&path).is_ok_and(|packages| !packages.is_empty())
+}
+
 /// Format a hint when a user-scoped command cannot find a package that exists globally.
 pub(crate) fn global_hint(name: &str) -> Option<String> {
     installed_globally(name)

@@ -25,9 +25,7 @@ pub(crate) fn update(
     powershell: Option<PathBuf>,
     progress: &Progress,
 ) -> Result<(), CliError> {
-    if args.global {
-        return Err(CliError::UnsupportedOption("--global"));
-    }
+    let global = args.global;
     if args.independent {
         return Err(CliError::UnsupportedOption("--independent"));
     }
@@ -40,6 +38,9 @@ pub(crate) fn update(
     }
     let quiet = Progress::quiet()?;
     let progress = if args.quiet { &quiet } else { progress };
+    if global {
+        crate::scope::require_elevated("update")?;
+    }
     if args.apps.is_empty() && !args.all {
         if args.force || args.no_cache || args.skip_hash_check {
             return Err(dokan_core::InstallError::Options {
@@ -49,7 +50,8 @@ pub(crate) fn update(
         }
         return check_available(path, progress);
     }
-    let requests = if args.all || wildcard {
+    let update_all = args.all || wildcard;
+    let requests = if update_all {
         vec![UpdateRequest::All]
     } else {
         args.apps
@@ -65,10 +67,25 @@ pub(crate) fn update(
             })
             .collect::<Result<Vec<_>, _>>()?
     };
-    let mut options = super::install::lifecycle_options(Architecture::X64, powershell)?;
-    let path = crate::root::path(path)?;
-    let root = InstallStore::open(&path)?;
-    let store = crate::root::store(Some(path))?;
+    let bucket_root = crate::root::path(path)?;
+    let (root, mut options) = if global {
+        let root = crate::scope::global_store(false)?;
+        let options = crate::scope::global_lifecycle_options(
+            Architecture::X64,
+            powershell.clone(),
+            &bucket_root,
+            root.path(),
+        )?;
+        (root, options)
+    } else {
+        let options = super::install::lifecycle_options(Architecture::X64, powershell.clone())?;
+        let root = InstallStore::open(&bucket_root)?;
+        (root, options)
+    };
+    let store = crate::root::store(Some(bucket_root.clone()))?;
+    let global_repo_store = (!global && update_all)
+        .then(|| crate::root::store(Some(bucket_root.clone())))
+        .transpose()?;
     options.cache = if args.no_cache {
         CacheMode::Bypass
     } else {
@@ -108,41 +125,86 @@ pub(crate) fn update(
             let refresh_cancelled = refreshed.cancelled;
             // Cancellation stops before update discovery or package work starts.
             if refresh_cancelled || cancel.is_cancelled() {
-                return Ok::<_, CliError>((None, refreshes, refresh_cancelled));
+                return Ok::<_, CliError>((None, refreshes, refresh_cancelled, false));
             }
-            let mut installer = PortableInstaller::new(options)?;
-            installer.set_download_observer(progress.observer());
-            installer.set_phase_observer(progress.phase_observer());
-            installer.set_package_observer(progress.package_observer());
-            progress.transient_phase("Checking for updates");
-            let report = match installer
-                .update_requests(
-                    &root,
-                    repository,
-                    requests,
-                    UpdateOptions {
-                        force: args.force,
-                        ..Default::default()
-                    },
-                    &cancel,
-                )
-                .await
+            let mut report = match update_scope(
+                &root,
+                options.clone(),
+                repository,
+                requests,
+                args.force,
+                progress,
+                &cancel,
+            )
+            .await
             {
                 Ok(report) => report,
                 // Cancellation during discovery still summarizes the buckets it finished.
-                Err(dokan_core::InstallError::Cancelled) => {
-                    return Ok::<_, CliError>((None, refreshes, true));
+                Err(CliError::Install(error))
+                    if matches!(error.as_ref(), dokan_core::InstallError::Cancelled) =>
+                {
+                    return Ok::<_, CliError>((None, refreshes, true, false));
                 }
-                Err(error) => return Err(error.into()),
+                Err(error) => return Err(error),
             };
-            Ok((Some(report), refreshes, refresh_cancelled))
+            let mut skipped_global = false;
+            if !global
+                && update_all
+                && !cancel.is_cancelled()
+                && crate::scope::global_root_has_packages()
+            {
+                if crate::scope::require_elevated("update").is_ok() {
+                    if progress.enabled() {
+                        progress.heading("Updating global packages");
+                    }
+                    let global_root = crate::scope::global_store(false)?;
+                    let mut global_options = crate::scope::global_lifecycle_options(
+                        Architecture::X64,
+                        powershell,
+                        &bucket_root,
+                        global_root.path(),
+                    )?;
+                    global_options.cache = options.cache;
+                    global_options.verification = options.verification;
+                    global_options.show_hook_status = options.show_hook_status;
+                    let global_repo = global_repo_store
+                        .as_ref()
+                        .ok_or(CliError::MissingRoot)?
+                        .repository()?;
+                    match update_scope(
+                        &global_root,
+                        global_options,
+                        global_repo,
+                        vec![UpdateRequest::All],
+                        args.force,
+                        progress,
+                        &cancel,
+                    )
+                    .await
+                    {
+                        Ok(global_report) => {
+                            report.requests.extend(global_report.requests);
+                            report.packages.extend(global_report.packages);
+                        }
+                        Err(CliError::Install(error))
+                            if matches!(error.as_ref(), dokan_core::InstallError::Cancelled) =>
+                        {
+                            return Ok::<_, CliError>((Some(report), refreshes, true, false));
+                        }
+                        Err(error) => return Err(error),
+                    }
+                } else {
+                    skipped_global = true;
+                }
+            }
+            Ok((Some(report), refreshes, refresh_cancelled, skipped_global))
         }
         .await;
         signal.abort();
         let _ = signal.await;
         outcome
     });
-    let (report, refreshes, refresh_cancelled) = match result {
+    let (report, refreshes, refresh_cancelled, skipped_global) = match result {
         Ok(value) => value,
         Err(error) => {
             session.finish_with(Outcome::Failed(BatchAction::UpdatePackages));
@@ -170,6 +232,14 @@ pub(crate) fn update(
                 && !error.is_cancelled()
             {
                 writeln!(stderr, "error: {error}")?;
+                if !global
+                    && let dokan_core::InstallError::State(dokan_core::StateError::NotInstalled {
+                        name,
+                    }) = &error
+                    && let Some(hint) = crate::scope::global_hint(name)
+                {
+                    writeln!(stderr, "{hint}")?;
+                }
             }
         }
         for package in report.packages {
@@ -257,6 +327,14 @@ pub(crate) fn update(
                 }
             }
         }
+        if skipped_global {
+            let message = "warning: Skipping global apps. You need admin rights to update them.";
+            if progress.enabled() {
+                progress.error(message);
+            } else {
+                writeln!(stderr, "{message}")?;
+            }
+        }
         if !progress.enabled() && !cancelled {
             writeln!(stdout, "{}", counts.wording())?;
         }
@@ -277,6 +355,36 @@ pub(crate) fn update(
         output.map_err(CliError::from),
         (failures > 0 || cancelled).then_some(CliError::Partial { count: failures }),
     )
+}
+
+/// Execute package updates for one explicit installation scope.
+async fn update_scope(
+    root: &InstallStore,
+    options: dokan_core::InstallOptions,
+    repository: LocalRepository,
+    requests: Vec<UpdateRequest>,
+    force: bool,
+    progress: &Progress,
+    cancel: &CancellationToken,
+) -> Result<UpdateBatchReport, CliError> {
+    let mut installer = PortableInstaller::new(options)?;
+    installer.set_download_observer(progress.observer());
+    installer.set_phase_observer(progress.phase_observer());
+    installer.set_package_observer(progress.package_observer());
+    progress.transient_phase("Checking for updates");
+    installer
+        .update_requests(
+            root,
+            repository,
+            requests,
+            UpdateOptions {
+                force,
+                ..Default::default()
+            },
+            cancel,
+        )
+        .await
+        .map_err(CliError::from)
 }
 
 /// Refresh sources, then compare installed versions without invoking package execution.
@@ -330,7 +438,11 @@ fn check_available(path: Option<PathBuf>, progress: &Progress) -> Result<(), Cli
         write_refresh_diagnostics(&refreshed.results, &mut stderr)?;
     }
 
-    let (outcome, failed) = if !root.join("apps").is_dir() {
+    let has_user_apps = root.join("apps").is_dir();
+    let global_root = crate::root::global_path()
+        .ok()
+        .filter(|path| path.join("apps").is_dir() && path.join("state/install").is_dir());
+    let (outcome, failed) = if !has_user_apps && global_root.is_none() {
         if !progress.enabled() {
             writeln!(io::stdout().lock(), "No apps installed")?;
         }
@@ -347,12 +459,39 @@ fn check_available(path: Option<PathBuf>, progress: &Progress) -> Result<(), Cli
         )
     } else {
         progress.transient_phase("Checking for updates");
-        let checked = installed_updates(&root, &refreshed.repository, progress, &mut stderr)
-            .and_then(|checked| {
-                let failed = checked.failed;
-                write_available_report(checked, bucket_failures, 0, progress)
-                    .map(|outcome| (outcome, failed))
-            });
+        let checked = (|| -> Result<AvailableUpdateRows, CliError> {
+            let mut combined = if has_user_apps {
+                installed_updates(&root, &refreshed.repository, progress, &mut stderr)?
+            } else {
+                AvailableUpdateRows::default()
+            };
+            if let Some(global_path) = global_root {
+                match installed_updates_scoped(
+                    &global_path,
+                    &refreshed.repository,
+                    true,
+                    progress,
+                    &mut stderr,
+                ) {
+                    Ok(global_rows) => {
+                        combined.rows.extend(global_rows.rows);
+                        combined.held.extend(global_rows.held);
+                        combined.unknown.extend(global_rows.unknown);
+                        combined.failed += global_rows.failed;
+                        combined.skipped += global_rows.skipped;
+                    }
+                    Err(error) => {
+                        write_check_error(progress, &mut stderr, "global", &error.to_string())?;
+                    }
+                }
+            }
+            Ok(combined)
+        })()
+        .and_then(|checked| {
+            let failed = checked.failed;
+            write_available_report(checked, bucket_failures, 0, progress)
+                .map(|outcome| (outcome, failed))
+        });
         match checked {
             Ok(outcome) => outcome,
             Err(error) => {
@@ -462,10 +601,26 @@ pub(super) fn installed_updates(
     progress: &Progress,
     stderr: &mut impl Write,
 ) -> Result<AvailableUpdateRows, CliError> {
+    installed_updates_scoped(root, repository, false, progress, stderr)
+}
+
+/// Compare installed packages for one scope, labeling global rows when displaying both.
+pub(super) fn installed_updates_scoped(
+    root: &Path,
+    repository: &LocalRepository,
+    global: bool,
+    progress: &Progress,
+    stderr: &mut impl Write,
+) -> Result<AvailableUpdateRows, CliError> {
     let mut checked = AvailableUpdateRows::default();
 
     for package in InstallStore::list_readonly(root)? {
         let name = package.record.name;
+        let display_name = if global {
+            format!("{name} (global)")
+        } else {
+            name.clone()
+        };
         let held = package.record.held;
         let source = package
             .record
@@ -490,7 +645,7 @@ pub(super) fn installed_updates(
                     .is_ok_and(|candidate| candidate == CandidateVersion::Newer)
             });
             checked.held.push([
-                name,
+                display_name,
                 current.clone(),
                 if available {
                     candidate.unwrap_or_default()
@@ -529,7 +684,7 @@ pub(super) fn installed_updates(
         };
         match check_candidate_version(current, &candidate) {
             Ok(CandidateVersion::Newer) => checked.rows.push([
-                name,
+                display_name,
                 current.clone(),
                 candidate,
                 source,
@@ -537,7 +692,7 @@ pub(super) fn installed_updates(
             ]),
             Ok(CandidateVersion::Current) => {}
             Ok(CandidateVersion::Unknown) => checked.unknown.push([
-                name,
+                display_name,
                 current.clone(),
                 candidate,
                 source,

@@ -680,13 +680,13 @@ pub(crate) fn hold(
     args: crate::cli::HoldArgs,
     held: bool,
 ) -> Result<(), CliError> {
-    if args.global {
-        return Err(CliError::UnsupportedOption(
-            "global package holds are not supported",
-        ));
-    }
-
-    let store = root(path)?;
+    let global = args.global;
+    let store = if global {
+        crate::scope::require_elevated(if held { "hold" } else { "unhold" })?;
+        crate::scope::global_store(false)?
+    } else {
+        root(path)?
+    };
     let mut failures = 0;
     let mut stdout = io::stdout().lock();
     let mut stderr = io::stderr().lock();
@@ -722,6 +722,12 @@ pub(crate) fn hold(
             Err(error) => {
                 failures += 1;
                 writeln!(stderr, "error: {name}: {error}")?;
+                if !global
+                    && let StateError::NotInstalled { name } = &error
+                    && let Some(hint) = crate::scope::global_hint(name)
+                {
+                    writeln!(stderr, "{hint}")?;
+                }
             }
         }
     }

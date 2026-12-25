@@ -30,30 +30,50 @@ struct ShimInfo {
 
 /// Implement read-only inspection without creating the selected root or recovering state.
 pub(crate) fn shim(root: Option<PathBuf>, args: ShimArgs) -> Result<(), CliError> {
-    if args.global {
-        return Err(CliError::UnsupportedOption(
-            "global shim management is not supported",
-        ));
-    }
-
+    let global = args.global;
+    let target_root = if global {
+        Some(crate::root::global_path()?)
+    } else {
+        root
+    };
     match args.action {
-        ShimAction::List { patterns } => list(root, &patterns),
-        ShimAction::Info { name } => info(root, &name),
+        ShimAction::List { patterns } => list(target_root, global, &patterns),
+        ShimAction::Info { name } => info(target_root, global, &name),
         ShimAction::Add {
             name,
             command_path,
             args,
-        } => add(root, &name, &command_path, &args),
-        ShimAction::Rm { names } => remove(root, &names),
-        ShimAction::Alter { name, provider } => alter(root, &name, &provider),
+        } => {
+            if global {
+                crate::scope::require_elevated("add shims for")?;
+            }
+            add(target_root, global, &name, &command_path, &args)
+        }
+        ShimAction::Rm { names } => {
+            if global {
+                crate::scope::require_elevated("remove shims for")?;
+            }
+            remove(target_root, global, &names)
+        }
+        ShimAction::Alter { name, provider } => {
+            if global {
+                crate::scope::require_elevated("modify shims for")?;
+            }
+            alter(target_root, global, &name, &provider)
+        }
     }
 }
 
 /// Switch a command alias to one of its installed package providers.
-fn alter(root: Option<PathBuf>, name: &str, provider: &str) -> Result<(), CliError> {
-    let root_path = crate::root::path(root)?;
-    super::install::ordinary_root(&root_path, false)?;
-    InstallStore::open(&root_path)?.set_shim_provider(name, provider)?;
+fn alter(root: Option<PathBuf>, global: bool, name: &str, provider: &str) -> Result<(), CliError> {
+    let store = if global {
+        crate::scope::global_store(false)?
+    } else {
+        let root_path = crate::root::path(root)?;
+        super::install::ordinary_root(&root_path, false)?;
+        InstallStore::open(&root_path)?
+    };
+    store.set_shim_provider(name, provider)?;
     writeln!(
         io::stdout().lock(),
         "Selected '{provider}' for shim '{name}'"
@@ -83,7 +103,7 @@ pub(crate) fn which(root: Option<PathBuf>, command: &OsStr) -> Result<(), CliErr
     Ok(())
 }
 
-fn list(root: Option<PathBuf>, patterns: &[String]) -> Result<(), CliError> {
+fn list(root: Option<PathBuf>, global: bool, patterns: &[String]) -> Result<(), CliError> {
     let patterns = patterns
         .iter()
         .filter(|pattern| pattern.as_str() != "*")
@@ -119,7 +139,7 @@ fn list(root: Option<PathBuf>, patterns: &[String]) -> Result<(), CliError> {
                 shim.name,
                 shim.source,
                 shim.kind.to_owned(),
-                "false".to_owned(),
+                global.to_string(),
                 shim.hidden.to_string(),
             ]
         }),
@@ -128,7 +148,7 @@ fn list(root: Option<PathBuf>, patterns: &[String]) -> Result<(), CliError> {
     Ok(())
 }
 
-fn info(root: Option<PathBuf>, name: &str) -> Result<(), CliError> {
+fn info(root: Option<PathBuf>, global: bool, name: &str) -> Result<(), CliError> {
     let packages = packages(root.clone(), true)?.unwrap_or_default();
     let customs = custom_shims(root.clone(), true)?.unwrap_or_default();
     let shim_directory = crate::root::path(root.clone())?.join("shims");
@@ -173,7 +193,7 @@ fn info(root: Option<PathBuf>, name: &str) -> Result<(), CliError> {
                 .collect::<Vec<_>>()
                 .join(", "),
         ),
-        ("IsGlobal", "false".to_owned()),
+        ("IsGlobal", global.to_string()),
         ("IsHidden", shim.hidden.to_string()),
     ];
     let terminal = io::stdout().is_terminal();
@@ -250,12 +270,18 @@ fn custom_shims(
 
 fn add(
     root: Option<PathBuf>,
+    global: bool,
     name: &str,
     command: &OsStr,
     arguments: &[OsString],
 ) -> Result<(), CliError> {
-    let root_path = crate::root::path(root)?;
-    let store = InstallStore::initialize(&root_path)?;
+    let store = if global {
+        crate::scope::global_store(true)?
+    } else {
+        let root_path = crate::root::path(root)?;
+        InstallStore::initialize(&root_path)?
+    };
+    let root_path = store.path().to_owned();
     let target = resolve_target(Some(&store), command)?;
     let arguments = fixed_arguments(arguments)?;
     let launcher = std::env::current_exe()?
@@ -278,8 +304,12 @@ fn add(
         match store.shims().canonicalize() {
             Ok(path) => {
                 let path = dunce::simplified(&path).to_string_lossy().into_owned();
-                if let Err(error) = EnvironmentTarget::current_user().add_paths("PATH", vec![path])
-                {
+                let env_target = if global {
+                    EnvironmentTarget::machine()
+                } else {
+                    EnvironmentTarget::current_user()
+                };
+                if let Err(error) = env_target.add_paths("PATH", vec![path]) {
                     eprintln!("warning: could not add the dokan shims directory to PATH: {error}");
                 }
             }
@@ -292,10 +322,14 @@ fn add(
     Ok(())
 }
 
-fn remove(root: Option<PathBuf>, names: &[String]) -> Result<(), CliError> {
-    let root_path = crate::root::path(root)?;
-    super::install::ordinary_root(&root_path, false)?;
-    let store = InstallStore::open(&root_path)?;
+fn remove(root: Option<PathBuf>, global: bool, names: &[String]) -> Result<(), CliError> {
+    let store = if global {
+        crate::scope::global_store(false)?
+    } else {
+        let root_path = crate::root::path(root)?;
+        super::install::ordinary_root(&root_path, false)?;
+        InstallStore::open(&root_path)?
+    };
     let mut failures = 0;
     for name in names {
         match store.remove_custom_shim(name) {

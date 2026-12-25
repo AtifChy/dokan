@@ -17,9 +17,7 @@ pub(crate) fn cleanup(
     args: CleanupArgs,
     progress: &Progress,
 ) -> Result<(), CliError> {
-    if args.global {
-        return Err(CliError::UnsupportedOption("--global"));
-    }
+    let global = args.global;
     let selected_all = args.all;
     let names = package_names(&args.apps)?;
     let selected = if selected_all {
@@ -27,15 +25,36 @@ pub(crate) fn cleanup(
     } else {
         Some(names.as_slice())
     };
-    let root_path = crate::root::path(path)?;
-    let store = InstallStore::open(&root_path)?;
+    let store = if global {
+        crate::scope::require_elevated("clean up")?;
+        crate::scope::global_store(false)?
+    } else {
+        let root_path = crate::root::path(path)?;
+        InstallStore::open(&root_path)?
+    };
 
     if progress.enabled() {
         let session = progress.session();
-        let (report, cache_result) = if args.cache {
-            store.cleanup_with_cache(selected)?
+        let (report, cache_result) = match if args.cache {
+            store.cleanup_with_cache(selected)
         } else {
-            (store.cleanup(selected)?, Ok(CacheRemoval::default()))
+            store
+                .cleanup(selected)
+                .map(|report| (report, Ok(CacheRemoval::default())))
+        } {
+            Ok(result) => result,
+            Err(error) => {
+                if !global
+                    && let dokan_core::StateError::NotInstalled { name } = &error
+                    && let Some(hint) = crate::scope::global_hint(name)
+                {
+                    progress.error(&hint);
+                }
+                progress.error(&format!("error: {error}"));
+                session.finish_with(Outcome::Failed(BatchAction::Clean));
+                let _ = progress.take_output_error();
+                return Err(error.into());
+            }
         };
         let mut owned: Vec<(String, String, Option<u64>)> = Vec::new();
         let mut cleaned_packages = 0usize;
@@ -129,10 +148,27 @@ pub(crate) fn cleanup(
         return Ok(());
     }
 
-    let (report, cache_result) = if args.cache {
-        store.cleanup_with_cache(selected)?
+    let (report, cache_result) = match if args.cache {
+        store.cleanup_with_cache(selected)
     } else {
-        (store.cleanup(selected)?, Ok(CacheRemoval::default()))
+        store
+            .cleanup(selected)
+            .map(|report| (report, Ok(CacheRemoval::default())))
+    } {
+        Ok(result) => result,
+        Err(error) => {
+            if !global
+                && let dokan_core::StateError::NotInstalled { name } = &error
+                && let Some(hint) = crate::scope::global_hint(name)
+            {
+                if progress.enabled() {
+                    progress.error(&hint);
+                } else {
+                    eprintln!("{hint}");
+                }
+            }
+            return Err(error.into());
+        }
     };
     let mut cleaned_packages = 0usize;
     let mut total_bytes = 0u64;

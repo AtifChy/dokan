@@ -71,7 +71,7 @@ pub(crate) enum Command {
     /// Remove inactive package versions.
     #[command(
         override_usage = "dokan cleanup <APP>... [OPTIONS] | --all",
-        after_help = "Use --all to clean every installed app. --cache also removes cached downloads for outdated versions. --global is not supported."
+        after_help = "Use --all to clean every installed app. --cache also removes cached downloads for outdated versions. Use --global for global installs (requires an elevated terminal)."
     )]
     Cleanup(CleanupArgs),
     /// Show an app's manifest.
@@ -100,7 +100,9 @@ pub(crate) enum Command {
     #[command(after_help = "Writes JSON to stdout. Configuration is not exported.")]
     Export(ExportArgs),
     /// Hold installed packages to disable updates.
-    #[command(after_help = "Use --global to select global installs (not supported).")]
+    #[command(
+        after_help = "Use --global to select global installs (requires an elevated terminal)."
+    )]
     Hold(HoldArgs),
     /// Open a package's homepage.
     Home(AppArgs),
@@ -133,7 +135,7 @@ pub(crate) enum Command {
     },
     /// Manage command shims.
     #[command(
-        after_help = "List and inspect installed aliases. Add/remove custom EXE, COM, BAT, CMD and PowerShell aliases with owned files. Provider switching and global scope are not supported yet."
+        after_help = "List and inspect installed aliases. Add/remove custom EXE, COM, BAT, CMD and PowerShell aliases with owned files. Use --global to inspect or manage global shims."
     )]
     Shim(ShimArgs),
     /// Show installed app and bucket status.
@@ -142,7 +144,9 @@ pub(crate) enum Command {
     )]
     Status(StatusArgs),
     /// Remove installed package update holds.
-    #[command(after_help = "Use --global to select global installs (not supported).")]
+    #[command(
+        after_help = "Use --global to select global installs (requires an elevated terminal)."
+    )]
     Unhold(HoldArgs),
     /// Uninstall apps.
     Uninstall(UninstallArgs),

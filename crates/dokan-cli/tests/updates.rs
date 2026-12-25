@@ -734,3 +734,170 @@ fn bucket_refresh_batches_share_plain_quiet_and_selected_behavior() {
         b"keep local edits"
     );
 }
+
+/// Non-elevated global management mutations fail with admin guidance without creating the global root.
+#[cfg(windows)]
+#[test]
+fn global_management_commands_require_elevation_and_leave_root_absent() {
+    if dokan_core::process_is_elevated().unwrap_or(false) {
+        return;
+    }
+    let fixture = tempfile::tempdir().unwrap();
+    let user_root = fixture.path().join("user");
+    let global_root = fixture.path().join("global");
+    InstallStore::initialize(&user_root).unwrap();
+    for args in [
+        vec!["update", "-g", "app"],
+        vec!["cleanup", "-g", "app"],
+        vec!["hold", "-g", "app"],
+        vec!["unhold", "-g", "app"],
+        vec![
+            "shim",
+            "-g",
+            "add",
+            "myalias",
+            "C:\\Windows\\System32\\cmd.exe",
+        ],
+        vec!["shim", "-g", "rm", "myalias"],
+        vec!["shim", "-g", "alter", "myalias", "--provider", "app"],
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_dokan"))
+            .args(["--root", user_root.to_str().unwrap()])
+            .args(&args)
+            .env("DOKAN_GLOBAL_ROOT", &global_root)
+            .env_remove("DOKAN_ROOT")
+            .env_remove("RUST_LOG")
+            .output()
+            .unwrap();
+        assert!(!output.status.success(), "{args:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("you need admin rights"),
+            "{args:?}: {stderr}"
+        );
+        assert!(!global_root.exists(), "{args:?}");
+    }
+
+    let list_output = Command::new(env!("CARGO_BIN_EXE_dokan"))
+        .args(["--root", user_root.to_str().unwrap(), "shim", "-g", "list"])
+        .env("DOKAN_GLOBAL_ROOT", &global_root)
+        .env_remove("DOKAN_ROOT")
+        .env_remove("RUST_LOG")
+        .output()
+        .unwrap();
+    assert!(
+        list_output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&list_output.stderr)
+    );
+    assert!(!global_root.exists());
+}
+
+/// Non-elevated update --all warns and skips global apps while hints guide global-only commands.
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn update_all_skips_global_apps_and_hints_guide_global_only_commands() {
+    if dokan_core::process_is_elevated().unwrap_or(false) {
+        return;
+    }
+    let fixture = tempfile::tempdir().unwrap();
+    let user_root = fixture.path().join("user");
+    let global_root = fixture.path().join("global");
+    let bucket_dir = fixture.path().join("bucket");
+    fs::create_dir_all(&bucket_dir).unwrap();
+    let payload = b"payload";
+    let digest = hex::encode(sha2::Sha256::digest(payload));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/tool.txt", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        let router = axum::Router::new().fallback(|| async { b"payload".to_vec() });
+        axum::serve(listener, router).await.unwrap();
+    });
+    let recipe_path = bucket_dir.join("gapp.json");
+    fs::write(
+        &recipe_path,
+        serde_json::to_vec(&serde_json::json!({
+            "version": "1.0",
+            "url": url,
+            "hash": digest
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    InstallStore::initialize(&user_root).unwrap();
+    let global_store = InstallStore::initialize(&global_root).unwrap();
+    let key = format!(
+        r"Software\dokan\Tests\CliGlobalMgmt\{}",
+        fixture.path().file_name().unwrap().to_string_lossy()
+    );
+    let mut options = dokan_core::InstallOptions::new(dokan_core::Architecture::X64);
+    options.scope = dokan_core::InstallScope::Global;
+    options.environment_target = Some(dokan_core::EnvironmentTarget::at_key(key).unwrap());
+    dokan_core::PortableInstaller::new(options)
+        .unwrap()
+        .install(
+            &global_store,
+            vec![recipe_path],
+            &dokan_core::CancellationToken::new(),
+        )
+        .await
+        .unwrap()
+        .pop()
+        .unwrap()
+        .result
+        .unwrap();
+
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_dokan"))
+            .args(["--root", user_root.to_str().unwrap()])
+            .args(args)
+            .env("DOKAN_GLOBAL_ROOT", &global_root)
+            .env_remove("DOKAN_ROOT")
+            .env_remove("RUST_LOG")
+            .output()
+            .unwrap()
+    };
+
+    let update_out = run(&["update", "--all"]);
+    assert!(
+        update_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&update_out.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&update_out.stderr)
+            .contains("Skipping global apps. You need admin rights to update them."),
+        "{}",
+        String::from_utf8_lossy(&update_out.stderr)
+    );
+
+    for args in [
+        vec!["cleanup", "gapp"],
+        vec!["hold", "gapp"],
+        vec!["unhold", "gapp"],
+    ] {
+        let out = run(&args);
+        assert!(!out.status.success(), "{args:?}");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("'gapp' is installed globally. Try again with --global"),
+            "{args:?}: {stderr}"
+        );
+    }
+
+    let reset_out = run(&["reset", "gapp"]);
+    assert!(!reset_out.status.success());
+    assert!(
+        String::from_utf8_lossy(&reset_out.stderr).contains("you need admin rights to reset"),
+        "{}",
+        String::from_utf8_lossy(&reset_out.stderr)
+    );
+
+    let bare_update = run(&["update"]);
+    assert!(
+        bare_update.status.success(),
+        "{}",
+        String::from_utf8_lossy(&bare_update.stderr)
+    );
+    server.abort();
+}
