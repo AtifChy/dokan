@@ -722,7 +722,69 @@ fn bucket_success_prints_action_outcome() {
 
 /// Send complete tracing lines to the same virtual terminal used by indicatif.
 #[derive(Clone)]
-struct TerminalWriter(InMemoryTerm);
+struct TerminalWriter<T>(T);
+
+/// Snapshot committed frames on flush so live ticks cannot expose half-cleared rows.
+#[derive(Clone, Debug)]
+struct TestTerm {
+    inner: InMemoryTerm,
+    committed: std::sync::Arc<std::sync::Mutex<String>>,
+}
+
+impl TestTerm {
+    /// Construct a virtual terminal with an empty initial committed snapshot.
+    fn new(height: u16, width: u16) -> Self {
+        Self {
+            inner: InMemoryTerm::new(height, width),
+            committed: std::sync::Arc::new(std::sync::Mutex::new(String::new())),
+        }
+    }
+
+    /// Return the latest complete flushed terminal snapshot.
+    fn contents(&self) -> String {
+        self.committed.lock().unwrap().clone()
+    }
+
+    /// Publish the current backing buffer as a committed frame.
+    fn commit(&self) {
+        *self.committed.lock().unwrap() = self.inner.contents();
+    }
+}
+
+impl TermLike for TestTerm {
+    fn width(&self) -> u16 {
+        self.inner.width()
+    }
+    fn height(&self) -> u16 {
+        self.inner.height()
+    }
+    fn move_cursor_up(&self, n: usize) -> io::Result<()> {
+        self.inner.move_cursor_up(n)
+    }
+    fn move_cursor_down(&self, n: usize) -> io::Result<()> {
+        self.inner.move_cursor_down(n)
+    }
+    fn move_cursor_right(&self, n: usize) -> io::Result<()> {
+        self.inner.move_cursor_right(n)
+    }
+    fn move_cursor_left(&self, n: usize) -> io::Result<()> {
+        self.inner.move_cursor_left(n)
+    }
+    fn write_line(&self, text: &str) -> io::Result<()> {
+        self.inner.write_line(text)
+    }
+    fn write_str(&self, text: &str) -> io::Result<()> {
+        self.inner.write_str(text)
+    }
+    fn clear_line(&self) -> io::Result<()> {
+        self.inner.clear_line()
+    }
+    fn flush(&self) -> io::Result<()> {
+        self.inner.flush()?;
+        self.commit();
+        Ok(())
+    }
+}
 
 /// Limit indicatif's live viewport while retaining a larger virtual history for assertions.
 #[derive(Debug)]
@@ -772,11 +834,12 @@ impl TermLike for TestViewport {
         self.0.flush()
     }
 }
-impl Write for TerminalWriter {
+impl<T: TermLike> Write for TerminalWriter<T> {
     /// Match the newline translation provided by an interactive terminal.
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
         let text = std::str::from_utf8(bytes).map_err(io::Error::other)?;
         self.0.write_str(&text.replace('\n', "\r\n"))?;
+        self.0.flush()?;
         Ok(bytes.len())
     }
     /// Commit pending virtual terminal writes.
@@ -786,13 +849,13 @@ impl Write for TerminalWriter {
 }
 
 /// Keep row assertions independent of ticker timing and actual terminal settings.
-fn progress() -> (Progress, InMemoryTerm) {
+fn progress() -> (Progress, TestTerm) {
     progress_with_size(20, 80)
 }
 
 /// Give command-flow checks enough terminal history without depending on a real console.
-fn progress_with_size(height: u16, width: u16) -> (Progress, InMemoryTerm) {
-    let term = InMemoryTerm::new(height, width);
+fn progress_with_size(height: u16, width: u16) -> (Progress, TestTerm) {
+    let term = TestTerm::new(height, width);
     let progress = Progress::with_flags(
         {
             let term = term.clone();

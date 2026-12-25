@@ -281,6 +281,7 @@ impl Progress {
             bar.set_style(self.inner.waiting_style.clone());
             row.bar = self.inner.multi.add(bar);
             row.bar.set_message(message);
+            row.bar.force_draw();
         }
     }
 
@@ -682,12 +683,16 @@ impl Progress {
                             Some(row.bytes)
                         } else {
                             if is_visible {
-                                if row.artifacts.values().all(|artifact| artifact.done) {
+                                let paused = row.artifacts.values().all(|artifact| artifact.done);
+                                if paused {
                                     row.bar.disable_steady_tick();
                                     row.bar.set_style(self.inner.waiting_style.clone());
                                 }
                                 row.bar
                                     .set_message(row.active_line(palette, layout, max_label, true));
+                                if paused {
+                                    row.bar.force_draw();
+                                }
                             }
                             None
                         }
@@ -717,7 +722,8 @@ impl Progress {
                         );
                         self.commit_fetch(&mut rows, &key, line);
                     } else {
-                        if row.artifacts.values().all(|artifact| artifact.done) {
+                        let paused = row.artifacts.values().all(|artifact| artifact.done);
+                        if paused {
                             row.bar.disable_steady_tick();
                             row.bar.set_style(self.inner.waiting_style.clone());
                         }
@@ -727,6 +733,9 @@ impl Progress {
                             max_label,
                             false,
                         ));
+                        if paused {
+                            row.bar.force_draw();
+                        }
                     }
                 }
             }
