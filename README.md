@@ -64,8 +64,14 @@ Windows GUI programs launch without opening a console window.
 After upgrading Dokan, use `dokan update APP --force` to regenerate an installed
 package's shims. For an existing custom shim, remove it and add it again.
 
-Some Scoop recipes still require features Dokan doesn't support. Global installs,
-installing historical package versions, and Dokan self-update are unavailable.
+To install packages machine-wide, run `dokan install -g APP` from an elevated
+terminal. Global packages live in `%ProgramData%\dokan` (override with
+`DOKAN_GLOBAL_ROOT`), use the machine `PATH` and environment, and keep their own
+download cache. Read-only commands such as `dokan list`, `dokan prefix`, and
+`dokan status` include global packages without requiring elevation.
+
+Some Scoop recipes still require features Dokan doesn't support. Installing
+historical package versions and Dokan self-update are unavailable.
 See the [implementation checklist](TODO.md) for command and recipe support, the
 [PowerShell guide](docs/powershell.md) for hook behavior, and the
 [integration guide](docs/common-recipe-integrations.md) for shortcuts and modules.

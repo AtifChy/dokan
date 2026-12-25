@@ -100,6 +100,20 @@ hooks and publishing the replacement. Inactive generations can be removed with
 `cleanup`. Historical downloads can be read from bounded registered Git history,
 but installing a remote historical version is not supported.
 
+### Global scope
+
+Global installations use a second self-contained `InstallStore` at
+`%ProgramData%\dokan` (overridable with `DOKAN_GLOBAL_ROOT`) while still
+resolving recipes from the user root's bucket registry. The CLI requires an
+already-elevated terminal for global mutations and does not relaunch via UAC.
+The core protects newly created global roots with a DACL granting SYSTEM and
+Administrators full control and Users read/execute, refuses existing roots owned
+by untrusted principals or writable by non-admins, and applies an inheritable
+Users modify ACE on global `persist/<app>` directories. Global lifecycle options
+target `HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment`,
+the all-users Start Menu, and `<global root>\modules`. Read-only commands merge
+global packages without requiring elevation.
+
 ## PowerShell and command execution
 
 The core supervises explicitly selected Windows PowerShell or PowerShell 7

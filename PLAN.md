@@ -42,9 +42,10 @@ handlers, source/config edge cases, architecture policy, remote info behavior,
 and Scoopfile compatibility. Implement each operation through the core boundary
 with CLI integration tests. Do not expand command syntax alone and call it done.
 
-Resolve unsupported global-install behavior and define its ownership/elevation
-boundary before adding global state changes. Keep historical package download
-distinct from historical installation.
+Global installation uses a separate self-contained root at
+`%ProgramData%\dokan` (or `DOKAN_GLOBAL_ROOT`) with an already-elevated caller
+and protected DACL. Keep historical package download distinct from historical
+installation.
 
 **Done when:** each newly supported behavior has core-level validation and a
 CLI regression; unsupported cases fail before mutation.
@@ -91,7 +92,7 @@ as evidence:
 | Decision | Evidence needed |
 | --- | --- |
 | Strict schema checks versus tolerant recipe reading | Pinned schema, real recipes, extension-preservation policy |
-| Global root and elevation policy | Windows ownership and recovery requirements |
+| Global root and elevation policy | Resolved: `%ProgramData%\dokan` (`DOKAN_GLOBAL_ROOT`), already-elevated caller, protected root DACL, own cache, user buckets |
 | Architecture detection and fallback | Supported Windows targets and explicit request semantics |
 | Additional source and filename forms | Scoop behavior, filesystem safety, and collision tests |
 | Cache quota and freshness policy | Real usage, bounded storage, and provenance requirements |

@@ -83,9 +83,10 @@ command execution, messages, and path queries such as `appdir`, `versiondir`,
 and `persistdir`. Scoop's `ensure` helper creates a directory only under the
 package payload or persist directory and returns its resolved path. The
 read-only `is_admin` and `friendly_path` helpers are also available. The
-`Get-EnvVar` helper reads raw user environment values; `-Global` is rejected.
+`Get-EnvVar` helper reads raw environment values when its requested scope
+matches the active operation scope. Mismatched scopes are rejected explicitly.
 Lifecycle sessions route reads through Rust and use the caller's explicit
-`UserEnvironment` target, defaulting to `HKCU\Environment` when none was supplied.
+`EnvironmentTarget` (defaulting to `HKCU\Environment` for user operations).
 Standalone PowerShell sessions retain the direct current-user registry fallback.
 Lifecycle reads support `REG_SZ` and `REG_EXPAND_SZ` values up to 64 KiB and
 return their text without expanding `%NAME%` references; other registry types
@@ -100,12 +101,13 @@ are outside `bucket/`. It does not fetch, repair, or execute bucket assets.
 Standalone helper sessions reject the request because they have no explicit
 bucket registry. A package needing assets after a refresh or bucket removal
 requires retained snapshots, which are not implemented yet.
-`Set-EnvVar` queues nonempty raw user values during `post_install` when a user
-environment target is configured. `Get-EnvVar` in the same session sees the
-queued value immediately. Dokan publishes it through its environment ownership
-journal after the hook session succeeds. The last write to a name wins
-regardless of case. Global writes, deletion, path-list variables, and names
-already managed by another integration are rejected.
+`Set-EnvVar` queues nonempty raw values during `post_install` when an explicit
+environment target is configured and the requested scope matches the active
+operation. `Get-EnvVar` in the same session sees the queued value immediately.
+Dokan publishes it through its environment ownership journal after the hook
+session succeeds. The last write to a name wins regardless of case. Mismatched
+scopes, deletion, path-list variables, and names already managed by another
+integration are rejected.
 
 `rm_shim NAME SHIMDIR [APP]` is an uninstall/update-hook acknowledgment for a
 shim already owned by the installed package. Rust checks the explicit Dokan
@@ -137,12 +139,11 @@ the native `.shim` configuration or unwrap the command to its package executable
 It does not load Scoop configuration, probe a Scoop installation, or follow
 Scoop's Sysnative shim fallback.
 `installed` consults only the validated installed-version snapshot supplied to
-the hook session. An omitted scope or `$false` checks Dokan's portable
-installations; `$true`/`-Global` returns false because global installs are not
-supported. Bucket-qualified names are reduced to their package name, matching
-Scoop. The snapshot is taken before the hook, so a new package is not reported
-installed during its provisional generation, while an update sees its currently
-installed version. `currentdir` returns the selected scope's Dokan
+the hook session and answers only when the requested scope matches the active
+operation scope. Bucket-qualified names are reduced to their package name,
+matching Scoop. The snapshot is taken before the hook, so a new package is not
+reported installed during its provisional generation, while an update sees its
+currently installed version. `currentdir` returns the selected scope's Dokan
 `apps/<name>/current` path without checking whether it exists; it does not
 resolve to the provisional generation or infer installation from directories.
 Its optional scope accepts Scoop's positional boolean form or `-Global:$true`.
@@ -238,16 +239,18 @@ the resulting mappings and prepares/applies their links at the native lifecycle
 boundary; PowerShell does not create links. The mapping becomes visible after
 `pre_install`/installer completes, so a hook must not assume it is linked
 immediately after requesting it.
-`persist_permission -Manifest $manifest -Global:$false` is accepted as a
-lifecycle no-op during `pre_install`, installer, and `post_install` hooks, matching
-Scoop's user-scope behavior. Global permission changes are rejected explicitly;
-Dokan does not perform ACL operations.
+`persist_permission -Manifest $manifest -Global:$isGlobal` validates that its
+requested scope matches the active operation during `pre_install`, installer,
+and `post_install` hooks. User-scope calls are no-ops matching Scoop. For global
+installations with persistence mappings, native code applies an idempotent
+inheritable Users modify ACE on the package's `persist/<app>` directory.
 `shim $path $global $name $arg` queues a native command alias during
-`post_install`. It requires the Dokan launcher and a literal EXE or COM target
-inside the candidate payload. The name defaults to the filename stem. Dokan
-publishes the alias after the hook succeeds and tracks it for update and
-uninstall. Global shims, external targets, existing aliases, and script
-wrappers are outside this helper's supported subset.
+`post_install` when its requested scope matches the active operation. It
+requires the Dokan launcher and a literal EXE or COM target inside the candidate
+payload. The name defaults to the filename stem. Dokan publishes the alias after
+the hook succeeds and tracks it for update and uninstall. Mismatched scopes,
+external targets, existing aliases, and script wrappers are outside this
+helper's supported subset.
 
 `ConvertToPrettyJson` is available for recipes that serialize edited manifests.
 It accepts pipeline input, applies Scoop's `normalize_values` rules to writable
@@ -265,11 +268,11 @@ It emits four-space indentation and CRLF line endings on both PowerShell 5.1 and
 and escaped string contents (kept JSON-safe); it does not reproduce Scoop's
 PowerShell 7-specific JSON serializer behavior.
 
-`Add-Path` helper supports user `PATH` entries and records
-them in the effective recipe for native journaled publication and uninstall;
-`Remove-Path` removes those entries from the current hook process while native
-uninstall removes the owned user entry. Global and non-`PATH` helper targets are
-rejected until Dokan supports global environment ownership. The exact tested subset is in
+`Add-Path` helper supports `PATH` entries for the active operation scope and
+records them in the effective recipe for native journaled publication and
+uninstall. `Remove-Path` removes those entries from the current hook process
+while native uninstall removes the owned entry. Mismatched scopes and non-`PATH`
+helper targets are rejected. The exact tested subset is in
 [`compat.ps1`](../crates/dokan-core/src/powershell/compat.ps1) and the pinned
 fixture documentation.
 

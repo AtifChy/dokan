@@ -16,7 +16,7 @@ retain authored blank lines and expand in the retained Scoop scope, including
 `env_add_path` takes a scalar or list of paths relative to the package payload.
 Each directory must exist after pre-install. `.` selects the stable current
 prefix. Traversal, absolute paths, reserved Windows names and path-list separators
-are rejected. Supply `user_environment` for persistent user PATH changes.
+are rejected. Supply `environment_target` for persistent PATH changes.
 No PowerShell process is needed for an otherwise native-only PATH recipe.
 
 When `InstallOptions::shim_launcher` is supplied, top-level `.com`, `.exe`, `.bat`,
@@ -51,8 +51,8 @@ literal text with `$dir`, `$original_dir` and `$persist_dir` substitution. Windo
 Shell COM creates the `.lnk` files without launching their targets.
 The Scoop `shortcut_folder` helper returns only the explicit destination recorded
 for the current install/update/removal lifecycle. It never creates that directory
-and rejects global or unavailable destinations. `startmenu_shortcut` is accepted
-only during `post_install` for user scope. Requests are queued in PowerShell and
+and rejects mismatched or unavailable destinations. `startmenu_shortcut` is accepted
+only during `post_install` when its requested scope matches the active operation. Requests are queued in PowerShell and
 staged/published natively after the hook; targets and optional icons must resolve
 within the candidate payload. `$dir` and `$original_dir` in its path/argument
 inputs both resolve to the candidate's physical generation payload, even when
@@ -69,7 +69,7 @@ evaluate, or shell-escape it. Its only textual substitutions are `$dir` and
 `<module_directory>/<package>/<module-name>`, pointing at that package generation.
 The package search directory is prepended to user PSModulePath. This per-package
 directory gives each path entry its own removal owner. Post-install hooks can
-import the module. Supply `user_environment` even for a module-only recipe.
+import the module. Supply `environment_target` even for a module-only recipe.
 Other module search directories supplied in the child environment remain available.
 
 Cookies accept string-valued maps with HTTP token names and unquoted ASCII
@@ -111,7 +111,10 @@ already occupied integration name silently.
 
 The shim-directory PATH hint remains manual. Recipe PATH additions and module
 search paths are persisted for future processes. Open a new shell to pick them up.
-Global installation remains unsupported. Core tests use private HKCU keys, and
+Global installation uses `%ProgramData%\dokan` (or `DOKAN_GLOBAL_ROOT`), requires
+an already-elevated terminal for mutations, targets the machine environment block
+and all-users Start Menu under `%ProgramData%`, and stores modules under
+`<global root>\modules`. Core tests use private HKCU keys, and
 binary shortcut tests redirect profile paths into owned temporary directories.
 
 Use the global `--powershell PATH` option to select an executable for install,

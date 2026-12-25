@@ -103,11 +103,11 @@ work. it is not implied by the parsing checkboxes above.
 | `depends`, `suggest` | Install/update closure execution, installed source/architecture reuse and removal protection. Suggestions aggregate after successful installation | Hold reconciliation, implicit helpers |
 | `bin` | Owned native, batch and PowerShell aliases, fixed arguments and external references | Broader compatibility coverage |
 | `persist` | File hard links, directory junctions, saved-data precedence, updates and uninstall/purge, Scoop-shaped `persist_data` effective-recipe requests, and owned `unlink_persist_data` uninstall acknowledgments | Reset; broader upstream compatibility |
-| `env_add_path`, `env_set` | User env_set expansion, individually owned PATH entries and conditional registry undo | Global environment integration |
+| `env_add_path`, `env_set` | User and machine env_set expansion, individually owned PATH entries and conditional registry undo | None beyond broader compatibility fixtures |
 | `extract_dir`, `extract_to`, `innosetup` | Native ZIP/ZIP64, tar/streams, 7z, CAB, MSI and Inno staging with archive-indexed slots | Unsupported native variants and external fallback remain explicit boundaries |
 | `installer`, `uninstaller` | File-before-script execution, substitutions, keep, native supervision and retained PowerShell scope | Broader compatibility fixtures |
 | `pre_install`, `post_install`, `pre_uninstall`, `post_uninstall` | Ordered execution with native integrations, stored context and interruption recovery | Native helper dispatch and broader compatibility coverage |
-| `shortcuts`, `psmodule` | CLI user destinations, owned shell-link files and module junctions, per-package PSModulePath entries | Global integration policy |
+| `shortcuts`, `psmodule` | CLI user and global destinations, owned shell-link files and module junctions, per-package PSModulePath entries | None beyond broader compatibility fixtures |
 | `notes` | Ordered literal text and installation-time PowerShell expansion through captured output | Broader compatibility fixtures |
 | `checkver`, `autoupdate` | Typed rules/templates | Release discovery, extraction, evaluation, recipe generation |
 
@@ -300,8 +300,8 @@ work. it is not implied by the parsing checkboxes above.
 - [x] Add journaled `reset APP` to restore owned integrations from the active generation without replaying recipe hooks.
 - [x] Implement exact selection of a retained local generation through `reset APP@VERSION`, restoring owned integrations without replaying hooks.
 - [ ] Implement downloading and installing versions that are not locally retained.
-- [x] Persist installed-package holds, exclude held packages from named/all/forced updates, retain held dependencies, and preserve Scoopfile markers. Global and self-update holds remain unsupported.
-- [ ] Define global installation/elevation boundaries without silently changing user roots.
+- [x] Persist installed-package holds, exclude held packages from named/all/forced updates, retain held dependencies, and preserve Scoopfile markers. Global holds require an elevated terminal. Self-update holds remain unsupported.
+- [x] Define global installation/elevation boundaries without silently changing user roots. Global installs use `%ProgramData%\dokan` (overridable via `DOKAN_GLOBAL_ROOT`), require an already-elevated process, keep their own cache, and verify a protected root DACL.
 - [x] Retain unknown installed-record fields and reject unsupported schema versions.
 - [x] Persist validated direct dependency identities with default-empty compatibility for old dependency-free records. Protect both uninstall paths before scripts, deletion and purge.
 - [x] Reject hook dependency mutations and retain dependency ownership through abrupt-exit activation recovery.
@@ -348,13 +348,13 @@ work. it is not implied by the parsing checkboxes above.
 - [x] Add journaled `shim alter NAME --provider APP`, expose package alternatives in shim details and restore an alternative when the selected provider is removed.
 - [x] Preserve provider selection through package updates and alias changes, and recover interrupted provider transitions.
 - [x] Implement persistent file/directory mappings, saved-data precedence, backups and uninstall/purge.
-- [x] Support lifecycle `persist_permission` as a user-scope no-op and explicitly reject global permission requests without ACL operations.
+- [x] Support lifecycle `persist_permission` as a scope-matched hook validation, leaving user-scope permissions unchanged and adding an idempotent inheritable Users modify ACE on global `persist/<app>` directories.
 - [x] Expand user env_set in PowerShell scope and apply/remove registry values with conditional ownership undo.
 - [x] Apply/remove user recipe PATH entries with individual ownership, preserving preexisting paths, other packages and later edits.
 - [x] Publish owned shims for top-level commands in relative env_add_path directories when a shim launcher is supplied.
 - [x] Provide an opt-in PowerShell `Refresh-DokanEnvironment` helper for importing persisted environment changes into the calling shell while retaining session-only variables and process-only PATH entries.
 - [x] Add the selected root's shims directory to user PATH after successful interactive installs, preserving existing values and broadcasting the Windows environment-change notification. Keep the root entry after package uninstall so other commands remain available; noninteractive installs leave the registry unchanged.
-- [ ] Add global environment integration.
+- [x] Add global environment integration targeting `HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment` via explicit `EnvironmentTarget` scope.
 - [x] Create/remove owned shortcut files in an explicit Start Menu directory and module junctions in an explicit module directory, with per-package PSModulePath ownership.
 - [x] Capture expanded notes after post-install in the retained PowerShell scope for both installation and update.
 - [x] Test common integrations through replacement, late-hook rollback, field removal, foreign edits, pre-download conflicts and abrupt-exit install recovery.
@@ -362,7 +362,7 @@ work. it is not implied by the parsing checkboxes above.
 - [x] Implement and test the documented Scoop variable, scope and basic helper subset against pinned upstream functions, including dependency-version lookup and deferred PATH directories.
 - [x] Implement bounded Scoop `ensure` directory creation within payload and persist roots.
 - [x] Add Scoop's read-only `is_admin`, `friendly_path`, `installed`, and `currentdir` helpers. Installed checks use the validated hook snapshot; currentdir returns the explicit Dokan current path without probing directory existence.
-- [x] Add read-only user-scope `Get-EnvVar`; reject unsupported global scope. Lifecycle reads use the explicit Rust `UserEnvironment` target (or `HKCU\Environment` by default), preserve raw `REG_SZ`/`REG_EXPAND_SZ` text, and return missing values as null; standalone sessions retain PowerShell's current-user fallback.
+- [x] Add read-only `Get-EnvVar` matched to the active operation scope. Lifecycle reads use the explicit Rust `EnvironmentTarget` (defaulting to `HKCU\Environment` for user operations), preserve raw `REG_SZ`/`REG_EXPAND_SZ` text, and return missing values as null. Standalone sessions retain PowerShell's current-user fallback.
 - [x] Queue user-scope `Set-EnvVar` post-install writes for journaled publication and removal.
 - [x] Add Scoop's `Get-AbsolutePath` helper and `fullpath` compatibility alias.
 - [x] Add Scoop's `Get-RelativePath` and `is_in_dir` path helpers.
@@ -370,8 +370,8 @@ work. it is not implied by the parsing checkboxes above.
 - [x] Add read-only `Get-AppFilePath` for literal existing files beneath installed current payloads, with snapshot-only lookup and path/reparse containment.
 - [x] Add lifecycle-only read-only `Find-BucketDirectory` for locally available registered checkouts. Default resolves modern manifest directories/legacy roots; `-Root` returns the canonical checkout root. Unknown/unavailable names return null; assets are not retained across refresh/removal.
 - [x] Add read-only `Get-HelperPath` for installed helper snapshots, upstream fallbacks, PATH-only Git fallback, and per-request pipeline processing.
-- [x] Add read-only `shortcut_folder` lookup and queued user-scope `startmenu_shortcut` for post-install hooks, with candidate-scoped targets/icons and journaled ownership; reject global or unavailable destinations without creating directories.
-- [x] Add queued user-scope `shim` for post-install EXE and COM targets in the candidate payload, with journaled alias ownership.
+- [x] Add read-only `shortcut_folder` lookup and queued `startmenu_shortcut` for post-install hooks, matching the active user or global scope with candidate-scoped targets/icons and journaled ownership. Reject mismatched or unavailable destinations without creating directories.
+- [x] Add queued `shim` for post-install EXE and COM targets in the candidate payload, matching the active user or global scope with journaled alias ownership.
 - [x] Validate lifecycle `rm_shim` requests against the installed owner, recorded alias, explicit Dokan shim root, and Rust-supplied uninstall/update hook phase; leave removal and provider promotion to the journaled native boundary.
 - [x] Validate lifecycle `unlink_persist_data` requests against the recorded package mappings, old physical payload, and Rust-supplied uninstall/update hook phase; leave unlinking to the existing journaled native boundary.
 - [x] Add bounded payload-scoped `Expand-7zipArchive`, `Expand-ZipArchive`, `Expand-MsiArchive`, and `Expand-InnoArchive` for install and installer hooks, with content-detected ZIP-family/native CAB and suffix-classified TAR support in `Expand-7zipArchive`, plus embedded MSI/Inno payloads. Inno selectors follow Scoop's `{app}` default, relative-under-`{app}`, and literal constant behavior. Leading `{code:Identifier}` member roots map to literal `{code_Identifier}` paths without evaluation. Unsupported switches, MSI external media, and unsupported Inno slices/members are explicitly rejected.
@@ -398,10 +398,10 @@ work. it is not implied by the parsing checkboxes above.
 - [x] Use typed architecture values and a separate core architecture type.
 - [x] Keep operation planning internal. do not add a plan command.
 - [ ] Check in a pinned Scoop command/flag contract and test parser parity.
-- [x] Register and implement `cleanup` named/all forms, optional stale-cache eviction, and explicit unsupported global cleanup.
+- [x] Register and implement `cleanup` named/all forms, optional stale-cache eviction, and elevated `--global` cleanup.
 - [x] Wire registered/local recipe info/cat with accurate help and a read-only,
   Scoop-style aligned info summary.
-- [x] Describe native extraction, installer/uninstaller files, script/native shims, external references and existing user integrations accurately in CLI help. Keep unsupported global/dependency flags explicit.
+- [x] Describe native extraction, installer/uninstaller files, script/native shims, external references, global scope and user integrations accurately in CLI help. Keep unsupported dependency flags explicit.
 - [x] Apply explicit `--powershell PATH` selection to install, update and uninstall without engine fallback. Test native and PowerShell installer files, script pipelines, batch/external wrappers and native Inno extraction through the CLI.
 - [ ] Extend info/cat compatibility to remote-source behavior.
 - [ ] Audit config read/set syntax. the current required ConfigAction blocks ordinary forms.
@@ -430,7 +430,7 @@ Every unchecked runtime row needs implementation and command-level tests.
 | `depends` | Defined | Resolve registered/local manifest dependencies transitively in install order. Current dependency fields are architecture-independent |
 | `download` | Defined | Local, bucket, bounded HTTP(S), and bounded registered-Git-history sources; checked and separately retained unverified downloads. Historical installation is unsupported |
 | `export` | Defined | Scoop-compatible JSON for registered buckets and installed apps, including held-package markers. `--config` is accepted but configuration is omitted |
-| `hold` | Defined | Persist an installed-package update hold. Global and self-update holds are unsupported |
+| `hold` | Defined | Persist an installed-package update hold. `--global` requires an elevated terminal. Self-update holds are unsupported |
 | `home` | Defined | Open the selected manifest's validated HTTP(S) homepage on Windows |
 | `import` | Defined | Scoop-compatible local Scoopfile import. Ignores configuration, registers buckets first, and imports supported apps in bounded batches |
 | `info` | Defined | Aligned text/JSON summaries for registered/local manifests, matching installed state, and verbose details |
@@ -439,9 +439,9 @@ Every unchecked runtime row needs implementation and command-level tests.
 | `prefix` | Defined | Verified current link to the stable package payload |
 | `reset` | Defined | Reapply active integrations or select an exact locally retained generation without running hooks |
 | `search` | Defined | Cached metadata search with text/JSON output |
-| `shim` | Defined | List/info, custom EXE/COM/BAT/CMD/PowerShell add/rm and journaled package-provider selection; global scope pending |
+| `shim` | Defined | List/info, custom EXE/COM/BAT/CMD/PowerShell add/rm, journaled package-provider selection, and `--global` scope (reads need no elevation) |
 | `status` | Defined | Installed app versions, held-package status, and managed bucket upstream status; `--local` skips remote checks |
-| `unhold` | Defined | Remove an installed-package update hold. Global and self-update holds are unsupported |
+| `unhold` | Defined | Remove an installed-package update hold. `--global` requires an elevated terminal. Self-update holds are unsupported |
 | `uninstall` | Defined | Ordered removal hooks, journaled native cleanup and optional purge |
 | `update` | Defined | Named/all/wildcard portable updates refresh managed buckets first and skip held packages. Bare invocation refreshes buckets. Self-update pending |
 | `virustotal` | Defined | Pending |
