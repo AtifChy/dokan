@@ -1050,6 +1050,9 @@ impl PowerShellSession {
                         .open(self.workspace.path().join(name))
                         .await?;
                     file.write_all(bytes).await?;
+                    file.flush().await?;
+                    // Close the handle synchronously before PowerShell opens the file on Windows.
+                    drop(file.into_std().await);
                 }
                 let code = output.status.and_then(|status| status.code()).ok_or(
                     SessionFailure::Protocol("helper process has no exit status"),
