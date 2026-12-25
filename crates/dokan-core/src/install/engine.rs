@@ -1113,8 +1113,18 @@ impl PortableInstaller {
                         .loaded
                         .plan_with_policy(options.architecture, options.verification)
                         .map_err(|error| InstallError::Manifest(Box::new(error)))?;
+                    if !plan.downloads.is_empty() {
+                        notify(crate::InstallPackageEvent::Extracting {
+                            name: item.loaded.name(),
+                        });
+                    }
                     let stage = crate::staging::stage_owned(&plan, files, work.path(), options.staging, &cancel)
                         .map_err(|error| InstallError::Stage(Box::new(error)))?;
+                    if !plan.downloads.is_empty() {
+                        notify(crate::InstallPackageEvent::Activating {
+                            name: item.loaded.name(),
+                        });
+                    }
                     // Empty hook arrays still need Scoop's runtime truthiness fallback.
                     let needs_lifecycle = item.loaded.manifest().persist.is_some()
                         || plan.required_capabilities.iter().any(|c| {
@@ -1182,6 +1192,9 @@ impl PortableInstaller {
                         if cancel.is_cancelled() {
                             return Err(InstallError::Cancelled);
                         }
+                        notify(crate::InstallPackageEvent::Linking {
+                            name: item.loaded.name(),
+                        });
                         root.activate(prepared)?
                     };
                     #[cfg(windows)]

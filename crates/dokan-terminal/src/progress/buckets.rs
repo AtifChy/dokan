@@ -101,7 +101,7 @@ impl Progress {
                         },
                     );
                     let width = console::measure_text_width(name);
-                    let line = success_line(
+                    let line = batch_success_line(
                         self.inner.palette,
                         self.layout(width),
                         name,
@@ -151,17 +151,17 @@ impl Progress {
                 }
                 let width = console::measure_text_width(name);
                 let gauge = (total > 0).then_some((worked as u64, total as u64));
-                let line = self.layout(width).line(
+                let line = self.layout(width).bucket_live_line(
                     self.inner.palette,
                     name,
-                    "",
+                    width,
                     gauge,
                     &self.inner.palette.dim(&text),
-                    None,
                 );
                 // A new checkout row attaches below its heading before this
                 // callback returns, even if no further callback arrives.
                 if !existing.attached && heading.is_none() {
+                    self.clear_transient_locked(&mut rows);
                     self.attach_bucket_bar(existing);
                 }
                 existing.bar.set_message(line);

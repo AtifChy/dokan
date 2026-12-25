@@ -114,7 +114,7 @@ pub(crate) fn update(
             installer.set_download_observer(progress.observer());
             installer.set_phase_observer(progress.phase_observer());
             installer.set_package_observer(progress.package_observer());
-            progress.heading("Checking for updates");
+            progress.transient_phase("Checking for updates");
             let report = match installer
                 .update_requests(
                     &root,
@@ -346,7 +346,7 @@ fn check_available(path: Option<PathBuf>, progress: &Progress) -> Result<(), Cli
             0,
         )
     } else {
-        progress.heading("Checking for updates");
+        progress.transient_phase("Checking for updates");
         let checked = installed_updates(&root, &refreshed.repository, progress, &mut stderr)
             .and_then(|checked| {
                 let failed = checked.failed;

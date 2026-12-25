@@ -1,10 +1,9 @@
 //! Transient rows and append-only results for observed work.
 
 use super::{
-    Progress, ProgressBar, Rows, Style, batch_failure_line, batch_success_line, failure_line,
-    label_width,
+    Progress, ProgressBar, Rows, Style, batch_failure_line, batch_success_line, label_width,
     layout::{InstallColumns, InstallRow},
-    output, sanitize, success_line,
+    output, sanitize,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -23,6 +22,16 @@ impl PackageAction {
             Self::Updated => "updated",
             Self::Reinstalled => "reinstalled",
             Self::Removed => "removed",
+        }
+    }
+
+    /// Label used in the action column while a package operation is active.
+    pub(super) fn in_progress(self) -> &'static str {
+        match self {
+            Self::Installed => "installing",
+            Self::Updated => "updating",
+            Self::Reinstalled => "reinstalling",
+            Self::Removed => "removing",
         }
     }
 }
@@ -91,6 +100,7 @@ impl Progress {
         if !rows.live.contains_key(&id) && rows.live.is_empty() {
             self.preserve_finished(rows);
         }
+        self.clear_transient_locked(rows);
         let label = sanitize(label);
         let max_label = match format {
             LiveFormat::BucketBatch => {
@@ -250,12 +260,8 @@ impl Progress {
         let line = format!(
             "  {} {}",
             self.inner.palette.dim("−"),
-            layout.batch_line(
-                self.inner.palette,
-                &row.label,
-                "",
-                rows.bucket_max_label,
-                None,
+            layout.committed_line(
+                &self.inner.palette.bold(&row.label),
                 &self.inner.palette.dim("cancelled"),
             )
         );
@@ -312,24 +318,16 @@ impl Progress {
             LiveFormat::PackageBatch | LiveFormat::Standard => rows.max_label,
         };
         let layout = self.layout(max_label);
-        let mut line = if format == LiveFormat::Standard {
-            match result {
-                Ok(()) => success_line(palette, layout, &label, &version, None, elapsed),
-                Err(_) => failure_line(palette, layout, &label, &version, None),
-            }
-        } else {
-            match result {
-                Ok(()) => batch_success_line(
-                    palette,
-                    layout,
-                    &label,
-                    &version,
-                    max_label,
-                    completion_detail.as_deref(),
-                    elapsed,
-                ),
-                Err(_) => batch_failure_line(palette, layout, &label, &version, max_label, None),
-            }
+        let mut line = match result {
+            Ok(()) => batch_success_line(
+                palette,
+                layout,
+                &label,
+                &version,
+                completion_detail.as_deref(),
+                elapsed,
+            ),
+            Err(_) => batch_failure_line(palette, layout, &label, &version, None),
         };
         if let Err(Some(detail)) = result
             && !detail.is_empty()
@@ -342,7 +340,7 @@ impl Progress {
                     prefix: output::PrefixStyle::Failure,
                     dim_text: false,
                 },
-                self.block_columns(max_label),
+                self.block_columns(),
             ));
         }
         line
@@ -373,17 +371,13 @@ impl Progress {
             )
         } else {
             let detail = palette.wrap(Style::new().dim(), &sanitize(status));
-            if row.format == LiveFormat::Standard {
-                layout.line(palette, &row.label, "", counts, &detail, None)
+            if matches!(row.format, LiveFormat::BucketBatch | LiveFormat::Standard) {
+                layout.bucket_live_line(palette, &row.label, max_label, counts, &detail)
             } else {
                 layout.batch_line(
                     palette,
                     &row.label,
-                    if row.format == LiveFormat::BucketBatch {
-                        ""
-                    } else {
-                        &row.version
-                    },
+                    &row.version,
                     max_label,
                     counts,
                     &detail,

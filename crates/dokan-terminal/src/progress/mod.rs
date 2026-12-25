@@ -42,17 +42,7 @@ const TICK_CHARS: &str = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏ ";
 const SPINNER_TEMPLATE: &str = "  {spinner:.cyan} {msg}";
 const WAITING_TEMPLATE: &str = "    {msg}";
 const COMMIT_TEMPLATE: &str = "{msg}";
-/// Baseline gauge width before active rows reuse the elapsed-time columns.
-const BAR_WIDTH: usize = 20;
-const LABEL_WIDTH: usize = 24;
-/// Right-aligned columns shared by all committed rows of a command.
-/// Sized for paired transfer ranges like `115.6/318.4 MiB`.
-const SIZE_WIDTH: usize = 16;
-const TIME_WIDTH: usize = 6;
-/// Columns between the label and size fields: gap, gauge, then another gap.
-/// Active gauges may extend into unused elapsed-time columns. Committed rows
-/// retain this base slot so their size and time fields keep their positions.
-const GAUGE_SLOT: usize = BAR_WIDTH + 2;
+/// Template constants for live and committed progress rows.
 
 #[derive(Clone)]
 pub struct Progress {
@@ -103,6 +93,8 @@ struct Rows {
     reported: HashSet<PathBuf>,
     bucket: HashMap<String, BucketRow>,
     finished: Vec<ProgressBar>,
+    transient: Option<ProgressBar>,
+    has_section: bool,
 }
 
 impl Rows {
@@ -303,22 +295,6 @@ fn bar_text(palette: Palette, bytes: u64, total: u64, width: usize) -> String {
         .collect()
 }
 
-/// Bold name and dim version padded to the batch-wide label column.
-fn label_with(palette: Palette, name: &str, version: &str, max_label: usize) -> String {
-    let mut label = palette.bold(name);
-    if !version.is_empty() {
-        label += &palette.dim(&format!(" {version}"));
-    }
-    label.push_str(
-        &" ".repeat(
-            max_label
-                .max(LABEL_WIDTH)
-                .saturating_sub(label_width(name, version)),
-        ),
-    );
-    label
-}
-
 /// Format a batch label and pad it to the batch's registered width.
 fn batch_label(palette: Palette, name: &str, version: &str, max_label: usize) -> String {
     let mut label = palette.bold(name);
@@ -334,24 +310,6 @@ fn label_width(name: &str, version: &str) -> usize {
     console::measure_text_width(name)
         + console::measure_text_width(version)
         + usize::from(!version.is_empty())
-}
-
-/// Active transfer row: labels, the reserved gauge column and aligned bytes.
-#[cfg(test)]
-fn active_line(
-    palette: Palette,
-    layout: RowLayout,
-    name: &str,
-    version: &str,
-    bytes: u64,
-    total: Option<u64>,
-) -> String {
-    let gauge = total.filter(|total| *total > 0).map(|total| (bytes, total));
-    let size = match total.filter(|total| *total > 0) {
-        Some(total) => ratio_text(bytes, total),
-        None => size_text(bytes),
-    };
-    layout.line(palette, name, version, gauge, &palette.dim(&size), None)
 }
 
 /// Render package downloads on the shared batch label, bar and detail columns.
@@ -377,108 +335,59 @@ fn batch_active_line(
     )
 }
 
-/// Place a package's size and elapsed time in the shared batch detail column.
+/// Align a committed success row onto the shared right rail with size and elapsed time.
 fn batch_success_line(
     palette: Palette,
     layout: RowLayout,
     name: &str,
     version: &str,
-    max_label: usize,
     detail: Option<&str>,
     elapsed: Option<Duration>,
 ) -> String {
-    let mut detail = detail.unwrap_or_default().to_owned();
-    if let Some(elapsed) = elapsed {
-        if !detail.is_empty() {
-            detail.push_str(" · ");
-        }
-        detail.push_str(&format!("{:.1}s", elapsed.as_secs_f64()));
+    let mut left = palette.bold(name);
+    if !version.is_empty() {
+        left.push_str(&palette.dim(&format!(" {version}")));
     }
+    let mut right_text = detail.unwrap_or_default().to_owned();
+    if let Some(elapsed) = elapsed {
+        if !right_text.is_empty() {
+            right_text.push_str(" · ");
+        }
+        right_text.push_str(&summary::elapsed_text(elapsed));
+    }
+    let right = if right_text.is_empty() {
+        String::new()
+    } else {
+        palette.dim(&right_text)
+    };
     format!(
         "  {} {}",
         palette.wrap(Style::new().green(), "✔"),
-        layout.batch_line(
-            palette,
-            name,
-            version,
-            max_label,
-            None,
-            &palette.dim(&detail),
-        )
+        layout.committed_line(&left, &right)
     )
 }
 
-/// Place a package failure reason in the shared batch detail column.
+/// Align a committed failure row onto the shared right rail with an optional reason.
 fn batch_failure_line(
     palette: Palette,
     layout: RowLayout,
     name: &str,
     version: &str,
-    max_label: usize,
     reason: Option<&str>,
 ) -> String {
+    let mut left = palette.bold(name);
+    if !version.is_empty() {
+        left.push_str(&palette.dim(&format!(" {version}")));
+    }
+    let right = match reason {
+        Some(text) if !text.is_empty() => palette.wrap(Style::new().red(), text),
+        _ => String::new(),
+    };
     format!(
         "  {} {}",
         palette.wrap(Style::new().red(), "✘"),
-        layout.batch_line(
-            palette,
-            name,
-            version,
-            max_label,
-            None,
-            &palette.wrap(Style::new().red(), reason.unwrap_or("")),
-        )
+        layout.committed_line(&left, &right)
     )
-}
-
-/// Committed success row: check, labels, reserved gauge and ordered columns.
-fn success_line(
-    palette: Palette,
-    layout: RowLayout,
-    name: &str,
-    version: &str,
-    size: Option<&str>,
-    elapsed: Option<Duration>,
-) -> String {
-    format!(
-        "  {} {}",
-        palette.wrap(Style::new().green(), "✔"),
-        layout.line(
-            palette,
-            name,
-            version,
-            None,
-            &palette.dim(size.unwrap_or("")),
-            elapsed
-        )
-    )
-}
-
-/// Keep short failures in the detail column and preserve longer reasons below the label.
-fn failure_line(
-    palette: Palette,
-    layout: RowLayout,
-    name: &str,
-    version: &str,
-    reason: Option<&str>,
-) -> String {
-    format!(
-        "  {} {}",
-        palette.wrap(Style::new().red(), "✘"),
-        layout.line(
-            palette,
-            name,
-            version,
-            None,
-            &palette.wrap(Style::new().red(), reason.unwrap_or("")),
-            None
-        )
-    )
-}
-
-/// Elapsed seconds with one decimal, right-aligned in the shared time column.
-fn time_text(elapsed: Duration) -> String {
-    format!("{:>TIME_WIDTH$}", format!("{:.1}s", elapsed.as_secs_f64()))
 }
 
 impl Progress {
@@ -535,6 +444,14 @@ impl Progress {
     /// Write one green-checked summary line inside an interactive command section.
     pub fn summary_item(&self, text: &str) {
         if self.inner.enabled {
+            {
+                let mut rows = self
+                    .inner
+                    .rows
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner());
+                self.clear_transient_locked(&mut rows);
+            }
             let line = format!(
                 "  {} {}",
                 self.inner.palette.wrap(Style::new().green(), "✔"),
@@ -549,8 +466,16 @@ impl Progress {
         if !self.inner.enabled || rows.is_empty() {
             return;
         }
+        {
+            let mut state = self
+                .inner
+                .rows
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            self.clear_transient_locked(&mut state);
+        }
         let palette = self.inner.palette;
-        let width = self.width().min(columns::MAX_CONTENT);
+        let width = self.width().min(columns::COMMITTED_WIDTH);
         let prepared: Vec<(String, String, Option<u64>)> = rows
             .iter()
             .map(|row| (sanitize(row.name), sanitize(row.detail), row.size))
@@ -566,19 +491,14 @@ impl Progress {
             .max()
             .unwrap_or(0);
         let has_size = prepared.iter().any(|(_, _, size)| size.is_some());
-        let min_name = if width >= columns::WIDE { 24 } else { 12 };
-        let name_col = name_need
-            .max(min_name)
-            .min(columns::MAX_LABEL.max(min_name));
+        let max_name = if width >= 70 { 28 } else { 20 };
+        let name_col = name_need.clamp(6, max_name);
         let show_size =
             has_size && width >= 50 && columns::INDENT + name_col + 2 + RESULT_SIZE_WIDTH <= width;
         let size_reserve = if show_size { 2 + RESULT_SIZE_WIDTH } else { 0 };
         let avail_detail = width.saturating_sub(columns::INDENT + name_col + 2 + size_reserve);
-        let detail_col = if detail_need == 0 || width < 50 || avail_detail < 8 {
-            None
-        } else {
-            Some(detail_need.clamp(16, 36).min(avail_detail))
-        };
+        let detail_col =
+            (detail_need > 0 && width >= 50 && avail_detail >= 8).then_some(avail_detail);
         let check = palette.wrap(Style::new().green(), "✔");
         for (name, detail, size) in prepared {
             let name_width = console::measure_text_width(&name);
@@ -617,8 +537,17 @@ impl Progress {
             }
             if show_size && let Some(bytes) = size {
                 let formatted = format!("{:>RESULT_SIZE_WIDTH$}", size_text(bytes));
-                line.push_str("  ");
-                line.push_str(&palette.dim(&formatted));
+                let current = line
+                    .rsplit('\n')
+                    .next()
+                    .map_or(0, console::measure_text_width);
+                if current + 2 + RESULT_SIZE_WIDTH <= width {
+                    line.push_str(&" ".repeat(width - current - RESULT_SIZE_WIDTH));
+                    line.push_str(&palette.dim(&formatted));
+                } else {
+                    line.push_str("  ");
+                    line.push_str(&palette.dim(&formatted));
+                }
             } else if size.is_none() {
                 while line.ends_with(' ') {
                     line.pop();
@@ -662,6 +591,7 @@ impl Progress {
                 .lock()
                 .unwrap_or_else(|error| error.into_inner());
             self.preserve_finished(&mut rows);
+            self.clear_transient_locked(&mut rows);
         }
         let style = output::BlockStyle {
             colors: self.inner.palette.colors,
@@ -679,11 +609,11 @@ impl Progress {
             .raw(&self.inner.multi, text.as_bytes(), true, style);
     }
 
-    /// Keep output text within the completed row's content columns.
-    fn block_columns(&self, max_label: usize) -> usize {
-        let columns = max_label.max(LABEL_WIDTH) + GAUGE_SLOT + SIZE_WIDTH;
-        columns
-            .min(self.width().saturating_sub(output::PREFIX_COLUMNS))
+    /// Keep wrapped detail text within the committed right rail.
+    fn block_columns(&self) -> usize {
+        self.width()
+            .min(columns::COMMITTED_WIDTH)
+            .saturating_sub(output::PREFIX_COLUMNS)
             .max(1)
     }
 
@@ -832,7 +762,9 @@ impl Progress {
                     .push((package.record.name.clone(), note.clone()));
             }
         }
-        if let Some(output) = &package.script_output {
+        if self.verbose()
+            && let Some(output) = &package.script_output
+        {
             self.process_output(output, true);
         }
         for (index, reason) in &package.record.unverified_artifacts {
@@ -918,16 +850,13 @@ impl Progress {
     pub fn phase_observer(&self) -> Option<InstallPhaseObserver> {
         self.inner.enabled.then(|| {
             let progress = self.clone();
-            Arc::new(move |phase| {
-                let label = match phase {
-                    InstallPhase::Preparing => "Preparing packages",
-                    InstallPhase::Fetching => "Fetching packages",
-                    InstallPhase::Installing => {
-                        progress.finish_fetch();
-                        "Installing packages"
-                    }
-                };
-                progress.heading(label);
+            Arc::new(move |phase| match phase {
+                InstallPhase::Preparing => progress.transient_phase("Preparing packages"),
+                InstallPhase::Fetching => progress.heading("Fetching packages"),
+                InstallPhase::Installing => {
+                    progress.finish_fetch();
+                    progress.heading("Installing packages");
+                }
             }) as InstallPhaseObserver
         })
     }
@@ -973,7 +902,7 @@ impl Progress {
             size_text(row.bytes)
         };
         let line = if ok {
-            success_line(
+            batch_success_line(
                 self.inner.palette,
                 self.layout(width),
                 name,
@@ -982,7 +911,7 @@ impl Progress {
                 Some(row.started.elapsed()),
             )
         } else {
-            failure_line(self.inner.palette, self.layout(width), name, "", None)
+            batch_failure_line(self.inner.palette, self.layout(width), name, "", None)
         };
         row.bar.disable_steady_tick();
         row.bar.set_style(self.inner.committed_style.clone());
@@ -993,10 +922,49 @@ impl Progress {
         self.preserve_finished(&mut rows);
     }
 
-    /// Append an in-progress phase heading without promising which later phases will run.
+    /// Show a live phase spinner that clears automatically when real output starts.
+    pub fn transient_phase(&self, label: &str) {
+        if !self.inner.enabled {
+            return;
+        }
+        let mut rows = self
+            .inner
+            .rows
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        self.preserve_finished(&mut rows);
+        self.clear_transient_locked(&mut rows);
+        let bar = self.new_bar();
+        bar.set_message(self.inner.palette.dim(&format!("{label}…")));
+        rows.transient = Some(bar);
+    }
+
+    /// Clear any active transient spinner without leaving a permanent heading line.
+    fn clear_transient_locked(&self, rows: &mut Rows) {
+        if let Some(bar) = rows.transient.take() {
+            bar.disable_steady_tick();
+            bar.finish_and_clear();
+            self.inner.multi.remove(&bar);
+        }
+    }
+
+    /// Append an in-progress phase heading separated from prior sections by one blank line.
     pub fn heading(&self, label: &str) {
         if self.inner.enabled {
-            self.write_heading(&format!(
+            let need_gap = {
+                let mut rows = self
+                    .inner
+                    .rows
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner());
+                self.preserve_finished(&mut rows);
+                self.clear_transient_locked(&mut rows);
+                std::mem::replace(&mut rows.has_section, true)
+            };
+            if need_gap {
+                self.message("");
+            }
+            self.message(&format!(
                 "{} {}",
                 self.inner.palette.wrap(Style::new().cyan(), "::"),
                 self.inner.palette.bold(&format!("{label}…"))
@@ -1054,7 +1022,6 @@ impl Progress {
                             self.layout(max_label),
                             &row.label,
                             &row.version,
-                            max_label,
                             Some("cached"),
                             None,
                         )
@@ -1064,7 +1031,6 @@ impl Progress {
                             self.layout(max_label),
                             &row.label,
                             &row.version,
-                            max_label,
                             Some("cancelled"),
                         )
                     };
@@ -1080,7 +1046,6 @@ impl Progress {
                             self.layout(max_label),
                             &row.label,
                             &row.version,
-                            max_label,
                             Some("cached"),
                             None,
                         )
@@ -1090,7 +1055,6 @@ impl Progress {
                             self.layout(max_label),
                             &row.label,
                             &row.version,
-                            max_label,
                             Some("cancelled"),
                         )
                     };
@@ -1113,7 +1077,6 @@ impl Progress {
                     self.layout(max_label),
                     &row.label,
                     &row.version,
-                    max_label,
                     (row.cached > 0).then_some("cached"),
                     None,
                 )
@@ -1123,7 +1086,6 @@ impl Progress {
                     self.layout(max_label),
                     &row.label,
                     &row.version,
-                    max_label,
                     Some("cancelled"),
                 )
             };
@@ -1137,7 +1099,7 @@ impl Progress {
         self.preserve_finished(&mut rows);
     }
 
-    /// Commit completed rows before the next heading enters terminal history.
+    /// Commit completed rows and clear transient spinners before a heading enters history.
     fn write_heading(&self, heading: &str) {
         {
             let mut rows = self
@@ -1146,6 +1108,7 @@ impl Progress {
                 .lock()
                 .unwrap_or_else(|error| error.into_inner());
             self.preserve_finished(&mut rows);
+            self.clear_transient_locked(&mut rows);
         }
         self.message(heading);
     }
@@ -1210,7 +1173,9 @@ impl Progress {
             row.bar.finish_and_clear();
             self.inner.multi.remove(&row.bar);
         }
+        self.clear_transient_locked(&mut rows);
         self.preserve_finished(&mut rows);
+        rows.has_section = false;
         rows.labels.clear();
         rows.max_label = 0;
         rows.name_max = 0;
@@ -1297,12 +1262,11 @@ impl Session {
                     self.progress.message(&line);
                 }
             }
-            let show_summary =
-                has_notes_or_suggestions || !failed_names.is_empty() || !warned_names.is_empty();
-            if show_summary {
+            let has_summary_items = !failed_names.is_empty() || !warned_names.is_empty();
+            if has_summary_items {
                 self.progress.message("");
                 self.progress.section_heading("Summary");
-                let max_width = self.progress.width().min(columns::MAX_CONTENT);
+                let max_width = self.progress.width().min(columns::COMMITTED_WIDTH);
                 let indent = " ".repeat(SUMMARY_PREFIX);
                 if !failed_names.is_empty() {
                     let glyph = palette.wrap(Style::new().red(), "✘");
@@ -1334,6 +1298,8 @@ impl Session {
                         self.progress.message(&line);
                     }
                 }
+            } else if has_notes_or_suggestions {
+                self.progress.message("");
             }
             let line = outcome.line(palette, self.started.elapsed());
             self.progress.message(&line);

@@ -2321,6 +2321,9 @@ async fn all_hook_phases_observe_scoop_order_and_share_operation_sessions() {
                     Event::Reused { .. } => panic!("fixture does not reuse dependencies"),
                     Event::Fetched { .. } => "fetched".to_owned(),
                     Event::Installing { .. } => "installing".to_owned(),
+                    Event::Extracting { .. } => "extracting".to_owned(),
+                    Event::Activating { .. } => "activating".to_owned(),
+                    Event::Linking { .. } => "linking".to_owned(),
                     Event::Hook { phase, running, .. } => format!("hook:{phase:?}:{running}"),
                     Event::HookOutput { phase, text, .. } => {
                         format!("hook-output:{phase:?}:{text}")
@@ -2423,10 +2426,13 @@ async fn all_hook_phases_observe_scoop_order_and_share_operation_sessions() {
             [
                 "fetched",
                 "installing",
+                "extracting",
+                "activating",
                 "hook:PreInstall:true",
                 "hook:PreInstall:false",
                 "hook:Installer:true",
                 "hook:Installer:false",
+                "linking",
                 "hook:PostInstall:true",
                 "hook:PostInstall:false",
                 "report",

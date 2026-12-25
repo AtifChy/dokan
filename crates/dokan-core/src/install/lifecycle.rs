@@ -446,8 +446,6 @@ pub(super) async fn install(
         observer,
         dependencies,
     } = settings;
-    #[cfg(not(windows))]
-    let _ = observer;
     let (_lease, mut record, base) = root.begin_lifecycle_context(
         stage,
         original,
@@ -513,6 +511,9 @@ pub(super) async fn install(
                     return Err(InstallError::Options {
                         reason: "an explicit user environment target is required for env_set",
                     });
+                }
+                if let Some(observer) = observer {
+                    observer(crate::InstallPackageEvent::Linking { name: &record.name });
                 }
                 root.lifecycle_commands(
                     &mut record,
@@ -620,6 +621,9 @@ pub(super) async fn install(
         }
         if cancel.is_cancelled() {
             return Err(InstallError::Cancelled);
+        }
+        if let Some(observer) = observer {
+            observer(crate::InstallPackageEvent::Linking { name: &record.name });
         }
         root.commit_lifecycle(
             record,

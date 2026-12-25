@@ -47,6 +47,12 @@ pub enum InstallPackageEvent<'a> {
     },
     /// Sequential work marker before staging and installation side effects.
     Installing { name: &'a str },
+    /// Archive extraction and staging started for this package.
+    Extracting { name: &'a str },
+    /// Archive staging finished and native/hook activation is running.
+    Activating { name: &'a str },
+    /// Native shims, persistence, environment, shortcuts and current links are being published.
+    Linking { name: &'a str },
     /// A script selected by PowerShell actually began or finished executing.
     Hook {
         name: &'a str,

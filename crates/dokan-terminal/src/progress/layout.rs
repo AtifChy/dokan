@@ -3,14 +3,16 @@ use std::time::Duration;
 use dokan_core::DownloadSegments;
 
 use super::{
-    BAR_WIDTH, GAUGE_SLOT, LABEL_WIDTH, Palette, SIZE_WIDTH, TIME_WIDTH, bar_text,
+    Palette, bar_text,
     columns::{self, Columns, DETAIL_GAP, INDENT, LABEL_GAP, truncate_middle},
-    label_width, rate, time_text,
+    label_width,
 };
 
 pub(super) const ACTION_WIDTH: usize = 12;
 pub(super) const INSTALL_TIME_WIDTH: usize = 6;
-const MAX_VERSION: usize = 24;
+const MIN_INSTALL_NAME: usize = 6;
+const MAX_INSTALL_NAME: usize = 28;
+const MIN_INSTALL_VERSION: usize = 8;
 
 /// Shared column widths for install, update and removal rows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -23,28 +25,22 @@ pub(super) struct InstallColumns {
 }
 
 impl InstallColumns {
-    /// Compute aligned name, version, action and elapsed columns for this terminal width.
+    /// Compute aligned name, version, action and elapsed columns anchored to the committed rail.
     pub fn compute(terminal: usize, name_need: usize, version_need: usize) -> Self {
-        let width = terminal.min(columns::MAX_CONTENT);
-        let min_name = if width >= columns::WIDE { 24 } else { 12 };
-        let name = name_need
-            .max(min_name)
-            .min(columns::MAX_LABEL.max(min_name));
-        let version_target = if version_need == 0 {
-            0
-        } else {
-            version_need
-                .max(if width >= 90 { 20 } else { 14 })
-                .min(MAX_VERSION)
-        };
+        let width = terminal.min(columns::COMMITTED_WIDTH);
+        let max_name = if width >= 70 { MAX_INSTALL_NAME } else { 20 };
+        let name = name_need.clamp(MIN_INSTALL_NAME, max_name);
         let show_time = width >= 50 && INDENT + name + 2 + INSTALL_TIME_WIDTH <= width;
         let time_reserve = if show_time { 2 + INSTALL_TIME_WIDTH } else { 0 };
         let show_action = width >= 50 && INDENT + name + 2 + ACTION_WIDTH + time_reserve <= width;
-        let version = (version_target > 0
+        let action_reserve = if show_action { 2 + ACTION_WIDTH } else { 0 };
+        let right_reserve = action_reserve + time_reserve;
+        let avail_version = width.saturating_sub(INDENT + name + 2 + right_reserve);
+        let version = (version_need > 0
             && width >= 70
             && show_action
-            && INDENT + name + 2 + version_target + 2 + ACTION_WIDTH + time_reserve <= width)
-            .then_some(version_target);
+            && avail_version >= MIN_INSTALL_VERSION)
+            .then_some(avail_version);
         Self {
             name,
             version,
@@ -56,17 +52,7 @@ impl InstallColumns {
 
     /// Return the visible column where the right-aligned elapsed time ends.
     pub fn time_end(self) -> Option<usize> {
-        if !self.show_time {
-            return None;
-        }
-        let mut col = INDENT + self.name;
-        if let Some(version) = self.version {
-            col += 2 + version;
-        }
-        if self.show_action {
-            col += 2 + ACTION_WIDTH;
-        }
-        Some(col + 2 + INSTALL_TIME_WIDTH)
+        self.show_time.then_some(self.width)
     }
 }
 
@@ -79,10 +65,9 @@ pub(super) struct InstallRow<'a> {
     pub elapsed: Option<Duration>,
 }
 
-/// Share a batch's label width while dropping optional columns on small terminals.
+/// Share the terminal width budget while dropping optional columns on small terminals.
 #[derive(Clone, Copy)]
 pub(super) struct RowLayout {
-    label: usize,
     terminal: usize,
 }
 
@@ -93,84 +78,92 @@ pub(super) enum BatchGauge {
 }
 
 impl RowLayout {
-    /// Receive terminal width explicitly so virtual-terminal tests use the same layout.
-    pub fn new(label: usize, terminal: usize) -> Self {
-        Self { label, terminal }
+    /// Return the shared right rail column for committed scrollback rows.
+    pub fn committed_width(self) -> usize {
+        self.terminal.min(columns::COMMITTED_WIDTH)
     }
 
-    /// Preserve full identities and details when the fixed grid cannot fit.
-    pub fn line(
+    /// Align committed left text and right metadata onto the shared right rail.
+    pub fn committed_line(self, left: &str, right: &str) -> String {
+        if right.is_empty() {
+            return left.to_owned();
+        }
+        let rail = self.committed_width();
+        let left_w = console::measure_text_width(left);
+        let right_w = console::measure_text_width(right);
+        if INDENT + left_w + 2 + right_w <= rail {
+            let pad = rail - INDENT - left_w - right_w;
+            format!("{left}{}{right}", " ".repeat(pad))
+        } else if INDENT + left_w + 2 + right_w <= self.terminal.min(columns::MAX_CONTENT) {
+            format!("{left}  {right}")
+        } else {
+            format!("{left}\n    {right}")
+        }
+    }
+
+    /// Render a live bucket or single-row status anchored to the shared status column.
+    pub fn bucket_live_line(
         self,
         palette: Palette,
         name: &str,
-        version: &str,
+        max_label: usize,
         gauge: Option<(u64, u64)>,
         detail: &str,
-        elapsed: Option<Duration>,
     ) -> String {
-        let visible_label = label_width(name, version);
-        let label_columns = self.label.max(visible_label);
-        let grid_label = label_columns.max(LABEL_WIDTH);
-        let detail_columns = console::measure_text_width(detail);
-        let grid_prefix = 4 + grid_label + GAUGE_SLOT;
-        let grid = grid_prefix + SIZE_WIDTH <= self.terminal;
-        let mut label = if grid {
-            super::label_with(palette, name, version, grid_label)
-        } else {
-            let mut label = palette.bold(name);
-            if !version.is_empty() {
-                label.push_str(&palette.dim(&format!(" {version}")));
-            }
-            label
-        };
-        if grid {
-            let detail_field = SIZE_WIDTH.max(detail_columns);
-            let expansion = if gauge.is_some()
-                && elapsed.is_none()
-                && grid_prefix + SIZE_WIDTH + 2 + TIME_WIDTH <= self.terminal
-            {
-                (2 + TIME_WIDTH).saturating_sub(detail_field - SIZE_WIDTH)
-            } else {
-                0
-            };
-            label.push(' ');
-            if let Some((worked, total)) = gauge {
-                label.push_str(&bar_text(palette, worked, total, BAR_WIDTH + expansion));
-            } else {
-                label.push_str(&" ".repeat(BAR_WIDTH));
-            }
-            label.push(' ');
-            let grid_width = grid_prefix + expansion + detail_field;
-            if grid_width <= self.terminal {
-                label.push_str(&" ".repeat(detail_field - detail_columns));
-                label.push_str(detail);
-                if let Some(elapsed) = elapsed
-                    && grid_width + 2 + TIME_WIDTH <= self.terminal
+        let rail = self.committed_width();
+        let detail_w = console::measure_text_width(detail);
+        let status_col = rail.saturating_sub(columns::STATUS_WIDTH);
+        let label_col = max_label.clamp(12, 24);
+        if let Some((worked, total)) = gauge {
+            let gauge_start = INDENT + label_col + 2;
+            let base_bar = status_col.saturating_sub(gauge_start + 2);
+            if base_bar >= columns::MIN_BAR {
+                let shrink = if status_col + detail_w > rail {
+                    (status_col + detail_w - rail).min(base_bar - columns::MIN_BAR)
+                } else {
+                    0
+                };
+                let bar_width = base_bar - shrink;
+                let name_width = console::measure_text_width(name);
+                let mut line = if name_width <= label_col {
+                    let mut text = palette.bold(name);
+                    text.push_str(&" ".repeat(label_col - name_width));
+                    text
+                } else {
+                    format!("{}\n    {}", palette.bold(name), " ".repeat(label_col))
+                };
+                line.push_str("  ");
+                line.push_str(&bar_text(palette, worked, total, bar_width));
+                line.push_str("  ");
+                if gauge_start + bar_width + 2 + detail_w <= self.terminal.min(columns::MAX_CONTENT)
                 {
-                    let time = time_text(elapsed);
-                    if grid_width + 2 + console::measure_text_width(&time) <= self.terminal {
-                        label.push_str("  ");
-                        label.push_str(&palette.dim(&time));
+                    line.push_str(detail);
+                } else {
+                    while line.ends_with(' ') {
+                        line.pop();
                     }
+                    line.push_str("\n    ");
+                    line.push_str(detail);
                 }
-            } else {
-                label.push_str("\n    ");
-                label.push_str(detail);
-            }
-        } else if !detail.is_empty() {
-            let available = self.terminal.saturating_sub(4 + label_columns + 2);
-            if detail_columns <= available {
-                label.push_str(&" ".repeat(label_columns - visible_label + 2));
-                label.push_str(
-                    &" ".repeat(available.min(SIZE_WIDTH).saturating_sub(detail_columns)),
-                );
-                label.push_str(detail);
-            } else {
-                label.push_str("\n    ");
-                label.push_str(detail);
+                return line;
             }
         }
-        label
+        let left = palette.bold(name);
+        let left_w = console::measure_text_width(&left);
+        if !detail.is_empty()
+            && rail >= 50
+            && INDENT + left_w + 2 <= status_col
+            && status_col + detail_w <= self.terminal.min(columns::MAX_CONTENT)
+        {
+            format!("{left}{}{detail}", " ".repeat(status_col - INDENT - left_w))
+        } else {
+            self.committed_line(&left, detail)
+        }
+    }
+
+    /// Receive terminal width explicitly so virtual-terminal tests use the same layout.
+    pub fn new(_label: usize, terminal: usize) -> Self {
+        Self { terminal }
     }
 
     /// Keep package and bucket batch rows on the same fixed label/bar/detail grid.
@@ -292,7 +285,7 @@ impl RowLayout {
         InstallColumns::compute(self.terminal, name_need, version_need)
     }
 
-    /// Render an install, update or removal row with separate name, version and action columns.
+    /// Render an install, update or removal row anchored to the shared committed right rail.
     pub fn install_line(
         self,
         palette: Palette,
@@ -319,24 +312,41 @@ impl RowLayout {
             line.push_str(&" ".repeat(version_width.saturating_sub(short_width)));
         }
 
+        let time_reserve = if cols.show_time {
+            2 + INSTALL_TIME_WIDTH
+        } else {
+            0
+        };
         let styled_status = if row.status_red {
             palette.wrap(console::Style::new().red(), row.status)
         } else {
             palette.dim(row.status)
         };
+        let status_width = console::measure_text_width(row.status);
         if cols.show_action {
-            line.push_str("  ");
-            line.push_str(&styled_status);
-            if cols.show_time && row.elapsed.is_some() {
-                let status_width = console::measure_text_width(row.status);
-                line.push_str(&" ".repeat(ACTION_WIDTH.saturating_sub(status_width)));
+            let action_col = cols.width - ACTION_WIDTH - time_reserve;
+            if cols.version.is_some() {
+                line.push_str("  ");
+            } else {
+                line.push_str(&" ".repeat(action_col.saturating_sub(INDENT + cols.name).max(2)));
+            }
+            if action_col + status_width <= self.terminal.min(columns::MAX_CONTENT) {
+                line.push_str(&styled_status);
+                if cols.show_time && row.elapsed.is_some() {
+                    line.push_str(&" ".repeat(ACTION_WIDTH.saturating_sub(status_width)));
+                }
+            } else {
+                while line.ends_with(' ') {
+                    line.pop();
+                }
+                line.push_str("\n    ");
+                line.push_str(&styled_status);
             }
         } else if row.status_red && !row.status.is_empty() {
             let current = line
                 .rsplit('\n')
                 .next()
                 .map_or(0, |tail| INDENT + console::measure_text_width(tail));
-            let status_width = console::measure_text_width(row.status);
             if current + 2 + status_width <= cols.width {
                 line.push_str("  ");
                 line.push_str(&styled_status);
@@ -349,11 +359,7 @@ impl RowLayout {
         if cols.show_time
             && let Some(elapsed) = row.elapsed
         {
-            let text = if elapsed.as_secs() < 60 {
-                format!("{:.1}s", elapsed.as_secs_f64())
-            } else {
-                rate::duration_text(elapsed)
-            };
+            let text = super::summary::elapsed_text(elapsed);
             let padded = format!("{text:>INSTALL_TIME_WIDTH$}");
             let current = line.rsplit('\n').next().map_or(0, |tail| {
                 if line.contains('\n') {
@@ -364,7 +370,8 @@ impl RowLayout {
             });
             let time_width = console::measure_text_width(&padded);
             if current + 2 + time_width <= cols.width {
-                line.push_str("  ");
+                let pad = cols.width - current - time_width;
+                line.push_str(&" ".repeat(pad));
                 line.push_str(&palette.dim(&padded));
             }
         }

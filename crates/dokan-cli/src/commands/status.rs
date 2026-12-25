@@ -27,7 +27,7 @@ pub(crate) fn status(
     let remote = if args.local || !has_managed_buckets {
         Vec::new()
     } else {
-        progress.heading("Checking buckets");
+        progress.transient_phase("Checking buckets");
         match check_remote_status(root.clone(), progress) {
             Ok(results) => results,
             Err(CliError::Bucket(error)) if matches!(error.as_ref(), BucketError::Cancelled) => {
@@ -82,7 +82,7 @@ pub(crate) fn status(
     }
 
     let repository = store.repository()?;
-    progress.heading("Checking for updates");
+    progress.transient_phase("Checking for updates");
     let has_apps = root.join("apps").is_dir();
     let checked = if has_apps {
         match super::update::installed_updates(&root, &repository, progress, &mut stderr) {

@@ -64,7 +64,7 @@ fn live_results_append_while_other_rows_keep_updating() {
     }
 }
 
-/// Package and bucket batch rows share fixed label, gauge and detail columns.
+/// Bucket batch rows align gauges and status edges onto the shared committed rail.
 #[test]
 fn batch_live_rows_use_a_fixed_gauge_and_status_column() {
     for (width, has_gauge) in [(35, false), (120, true)] {
@@ -79,7 +79,6 @@ fn batch_live_rows_use_a_fixed_gauge_and_status_column() {
         let rows = rows(&progress);
         assert_eq!(rows.max_label, 0);
         assert_eq!(rows.bucket_max_label, 10);
-        let cols = columns::Columns::compute(usize::from(width), rows.bucket_max_label);
         let messages = [0, 1, 2].map(|id| {
             rows.live[&live::LiveId::Batch(id)]
                 .bar
@@ -93,44 +92,59 @@ fn batch_live_rows_use_a_fixed_gauge_and_status_column() {
                 .count()
         });
         if has_gauge {
-            let bar = cols.bar.unwrap();
-            assert_eq!(track_lengths, [bar, 0, bar], "{messages:?}");
+            let status_col_in_msg =
+                columns::COMMITTED_WIDTH - columns::STATUS_WIDTH - columns::INDENT;
+            let expected_bar = status_col_in_msg - (12 + 2 + 2);
+            assert_eq!(
+                track_lengths,
+                [expected_bar, 0, expected_bar],
+                "{messages:?}"
+            );
             let track_columns = [messages[0].as_str(), messages[2].as_str()].map(|message| {
                 let track = message.find('━').unwrap();
                 console::measure_text_width(&message[..track])
             });
-            let expected_track = cols.label + columns::LABEL_GAP;
-            assert_eq!(
-                track_columns,
-                [expected_track, expected_track],
-                "{messages:?}"
-            );
-            let status_columns = messages.each_ref().map(|message| {
-                let status = ["receiving 940/940", "connecting", "receiving 1509/1509"]
-                    .into_iter()
-                    .find(|status| message.contains(status))
-                    .unwrap();
-                console::measure_text_width(&message[..message.find(status).unwrap()])
-            });
-            assert_eq!(status_columns[0], status_columns[1], "{messages:?}");
-            assert_eq!(status_columns[1], status_columns[2], "{messages:?}");
-
-            let completed = RowLayout::new(rows.bucket_max_label, usize::from(width)).batch_line(
+            assert_eq!(track_columns, [14, 14], "{messages:?}");
+            for (message, status) in
+                messages
+                    .iter()
+                    .zip(["receiving 940/940", "connecting", "receiving 1509/1509"])
+            {
+                assert_eq!(
+                    console::measure_text_width(&message[..message.find(status).unwrap()]),
+                    status_col_in_msg,
+                    "{message:?}"
+                );
+                assert!(
+                    columns::INDENT + console::measure_text_width(message)
+                        <= columns::COMMITTED_WIDTH,
+                    "{message:?}"
+                );
+            }
+            let completed = batch_success_line(
                 Palette { colors: false },
+                RowLayout::new(rows.bucket_max_label, usize::from(width)),
                 "main",
                 "",
-                rows.bucket_max_label,
                 None,
-                "1.2s",
+                Some(Duration::from_millis(1200)),
             );
-            let completed_time =
-                console::measure_text_width(&completed[..completed.find("1.2s").unwrap()]);
-            assert_eq!(status_columns[0], completed_time, "{completed:?}");
+            assert_eq!(
+                console::measure_text_width(&completed),
+                columns::COMMITTED_WIDTH,
+                "{completed:?}"
+            );
         } else {
             assert_eq!(track_lengths, [0, 0, 0], "{messages:?}");
             assert!(messages[0].contains("receiving 940/940"));
             assert!(messages[1].contains("connecting"));
             assert!(messages[2].contains("receiving 1509/1509"));
+            for message in &messages {
+                assert!(
+                    columns::INDENT + console::measure_text_width(message) <= usize::from(width),
+                    "{message:?}"
+                );
+            }
         }
     }
 }
@@ -452,7 +466,10 @@ fn output_blocks_preserve_long_lines() {
         let text = term.contents();
         let lines: Vec<_> = text.lines().collect();
         assert_eq!(
-            lines.iter().filter(|line| line.starts_with("  │ ")).count(),
+            lines
+                .iter()
+                .filter(|line| line.starts_with("    │ "))
+                .count(),
             4,
             "{text}"
         );
@@ -794,6 +811,7 @@ fn progress_with_size(height: u16, width: u16) -> (Progress, InMemoryTerm) {
 #[test]
 fn per_package_output_stays_ordered_and_is_not_replayed() {
     let (progress, term) = progress();
+    progress.set_verbose(true);
     let session = progress.session();
     let observe = progress.package_observer().unwrap();
     for name in ["first", "second"] {
@@ -860,8 +878,8 @@ fn per_package_output_stays_ordered_and_is_not_replayed() {
         assert_eq!(text.matches(marker).count(), 1, "{text}");
     }
     assert!(!text.contains("script output:"), "{text}");
-    assert!(text.contains("  │ first stdout"), "{text}");
-    assert!(text.contains("  │ second stderr"), "{text}");
+    assert!(text.contains("    │ first stdout"), "{text}");
+    assert!(text.contains("    │ second stderr"), "{text}");
     assert!(!text.contains("— script output"), "{text}");
     assert_eq!(
         text.matches("warning: script output was truncated").count(),
@@ -1008,26 +1026,19 @@ fn large_bucket_counts_keep_the_bar_in_its_original_column() {
     progress.finish_bucket("extras", true);
 }
 
-/// Width thresholds remove elapsed time before dropping the bar and its reserved slot.
+/// Width thresholds drop gauges before falling back to compact inline or wrapped status.
 #[test]
 fn row_layout_preserves_columns_at_terminal_width_boundaries() {
     let palette = Palette { colors: false };
-    for (width, gauge_visible, time_visible) in [
-        (80, true, true),
-        (74, true, true),
-        (73, true, false),
-        (66, true, false),
-        (65, false, false),
-        (40, false, false),
-    ] {
+    for (width, gauge_visible) in [(80, true), (66, true), (60, true), (50, true), (40, false)] {
         let layout = RowLayout::new(11, width);
-        let active = active_line(palette, layout, "alpha", "1.2.0", 4096, Some(8192));
-        let completed = layout.line(
+        let active = layout.bucket_live_line(palette, "alpha", 11, Some((4, 8)), "receiving 4/8");
+        let completed = batch_success_line(
             palette,
+            layout,
             "alpha",
-            "1.2.0",
-            None,
-            "cached",
+            "",
+            Some("cached"),
             Some(Duration::from_secs(2)),
         );
         assert_eq!(
@@ -1035,48 +1046,37 @@ fn row_layout_preserves_columns_at_terminal_width_boundaries() {
             gauge_visible,
             "width {width}: {active}"
         );
-        assert_eq!(
-            completed.contains("2.0s"),
-            time_visible,
+        assert!(
+            console::measure_text_width(&completed) <= width,
             "width {width}: {completed}"
         );
-        for line in [&active, &completed] {
-            assert!(
-                console::measure_text_width(line) + 4 <= width,
-                "width {width}: {line}"
-            );
-        }
+        assert!(
+            console::measure_text_width(&active) + 4 <= width,
+            "width {width}: {active}"
+        );
         if gauge_visible {
-            // Active counters end at the time column when that column fits.
-            let active_end =
-                console::measure_text_width(&active[..active.find("KiB").unwrap() + 3]);
-            let completed_end = if time_visible {
-                console::measure_text_width(completed.trim_end())
-            } else {
-                console::measure_text_width(&completed[..completed.find("cached").unwrap() + 6])
-            };
-            assert_eq!(active_end, completed_end, "width {width}");
-            let gauge_width = active
-                .chars()
-                .filter(|character| matches!(character, '━' | '╸'))
-                .count();
+            let gauge_start = console::measure_text_width(&active[..active.find('━').unwrap()]);
+            assert_eq!(gauge_start, 14, "width {width}: {active}");
+            let status_pos =
+                console::measure_text_width(&active[..active.find("receiving").unwrap()]);
             assert_eq!(
-                gauge_width,
-                if time_visible { 28 } else { 20 },
-                "width {width}"
+                columns::INDENT + status_pos,
+                width.saturating_sub(columns::STATUS_WIDTH),
+                "width {width}: {active}"
             );
-            let unknown = active_line(palette, layout, "alpha", "1.2.0", 4096, None);
+            let unknown = layout.bucket_live_line(palette, "alpha", 11, None, "connecting");
             assert!(!unknown.contains('━'), "{unknown}");
             assert_eq!(
-                console::measure_text_width(&unknown),
-                console::measure_text_width(&completed[..completed.find("cached").unwrap() + 6]),
-                "width {width}"
+                columns::INDENT
+                    + console::measure_text_width(&unknown[..unknown.find("connecting").unwrap()]),
+                width.saturating_sub(columns::STATUS_WIDTH),
+                "width {width}: {unknown}"
             );
         }
     }
 }
 
-/// Checkout counters trade spare time columns for gauge width without moving either edge.
+/// Checkout counters keep a fixed gauge start and shrink cleanly for long counts inside the rail.
 #[test]
 fn active_checkout_reuses_elapsed_space_with_fixed_gauge_start() {
     let (progress, _term) = progress();
@@ -1086,8 +1086,7 @@ fn active_checkout_reuses_elapsed_space_with_fixed_gauge_start() {
         total: 1,
         bytes: 4096,
     });
-    let mut gauge_column = None;
-    let completed = success_line(
+    let completed = batch_success_line(
         Palette { colors: false },
         RowLayout::new(6, 80),
         "extras",
@@ -1095,7 +1094,9 @@ fn active_checkout_reuses_elapsed_space_with_fixed_gauge_start() {
         Some("2.55 MiB"),
         Some(Duration::ZERO),
     );
-    for (count, expected_width) in [(0, 28), (539, 27), (2643, 26)] {
+    assert_eq!(console::measure_text_width(&completed), 80);
+    let mut gauge_column = None;
+    for count in [0, 539, 2643] {
         observe(BucketEvent::Checkout {
             completed: count,
             total: 2643,
@@ -1103,17 +1104,9 @@ fn active_checkout_reuses_elapsed_space_with_fixed_gauge_start() {
         let message = rows(&progress).bucket["extras"].bar.message();
         let column = console::measure_text_width(&message[..message.find(['━', '╸']).unwrap()]);
         assert_eq!(*gauge_column.get_or_insert(column), column, "{message}");
-        assert_eq!(
-            message
-                .chars()
-                .filter(|character| matches!(character, '━' | '╸'))
-                .count(),
-            expected_width,
-            "{message}"
-        );
-        assert_eq!(
-            console::measure_text_width(&message) + 4,
-            console::measure_text_width(&completed),
+        assert_eq!(column, 14, "{message}");
+        assert!(
+            columns::INDENT + console::measure_text_width(&message) <= 80,
             "{message}"
         );
         assert!(
@@ -1129,14 +1122,6 @@ fn active_checkout_reuses_elapsed_space_with_fixed_gauge_start() {
         total: usize::MAX,
     });
     let message = rows(&progress).bucket["extras"].bar.message();
-    assert_eq!(
-        message
-            .chars()
-            .filter(|character| matches!(character, '━' | '╸'))
-            .count(),
-        20,
-        "{message}"
-    );
     assert!(
         message.contains(&format!("checkout {}/{}", usize::MAX / 2, usize::MAX)),
         "{message}"
@@ -1151,7 +1136,7 @@ fn compact_rows_preserve_unicode_and_move_long_details_below_the_label() {
     let name = "工具-alpha";
     let version = "构建版2026";
     let reason = "connection refused by remote host";
-    let message = failure_line(
+    let message = batch_failure_line(
         palette,
         RowLayout::new(label_width(name, version), 40),
         name,
@@ -1204,7 +1189,7 @@ fn borrowed_failure_report_uses_operand_and_commits_once() {
     session.finish_with(Outcome::Failed(BatchAction::Install));
     let text = term.contents();
     assert_eq!(text.matches("fixture blocker").count(), 1, "{text}");
-    assert!(text.contains("  │ error: main/app:"), "{text}");
+    assert!(text.contains("    │ error: main/app:"), "{text}");
     assert!(!text.contains("private/bucket"), "{text}");
     assert!(
         text.find("✘ app").unwrap() < text.find("fixture blocker").unwrap(),
@@ -1258,16 +1243,19 @@ fn hook_rows_align_details_with_package_rows() {
     let session = progress.session();
     {
         let mut rows = progress.inner.rows.lock().unwrap();
-        rows.name_max = LABEL_WIDTH;
+        rows.name_max = 24;
         rows.version_max = 10;
     }
-    progress.hook_report(vec![HookRow {
-        phase: dokan_core::HookPhase::PreInstall,
-        started: Instant::now(),
-        elapsed: Some(Duration::from_millis(46)),
-        succeeded: true,
-        output: Vec::new(),
-    }]);
+    progress.hook_report(
+        vec![HookRow {
+            phase: dokan_core::HookPhase::PreInstall,
+            started: Instant::now(),
+            elapsed: Some(Duration::from_millis(46)),
+            succeeded: true,
+            output: Vec::new(),
+        }],
+        true,
+    );
     session.finish_with(Outcome::Sources);
 
     let text = term.contents();
@@ -1276,8 +1264,8 @@ fn hook_rows_align_details_with_package_rows() {
         .find(|line| line.contains("pre-install"))
         .unwrap();
     assert!(hook.contains("✔"), "{hook}");
-    let layout = RowLayout::new(LABEL_WIDTH, 80);
-    let cols = layout.install_columns(LABEL_WIDTH, 10);
+    let layout = RowLayout::new(24, 80);
+    let cols = layout.install_columns(24, 10);
     let package_line = format!(
         "  ✔ {}",
         layout.install_line(
@@ -1353,7 +1341,7 @@ fn installation_errors_keep_source_context_without_repeating_bare_names() {
         });
         session.finish_with(Outcome::Failed(BatchAction::Install));
         let text = term.contents();
-        assert!(text.contains(&format!("  │ {expected}")), "{text}");
+        assert!(text.contains(&format!("    │ {expected}")), "{text}");
         assert_eq!(text.matches("already installed").count(), 1, "{text}");
         assert!(!text.contains("private/bucket"), "{text}");
     }
@@ -1408,13 +1396,11 @@ fn install_footer_orders_notes_and_suggestions_after_summary() {
     let text = term.contents();
     let notes = text.find(":: Notes").unwrap();
     let suggestions = text.find(":: Suggestions").unwrap();
-    let summary_heading = text.find(":: Summary").unwrap();
     let outcome = text.find("Installed 4 packages").unwrap();
-    assert!(
-        notes < suggestions && suggestions < summary_heading && summary_heading < outcome,
-        "{text}"
-    );
-    assert!(text.contains("\n\n:: Summary"), "{text}");
+    assert!(notes < suggestions && suggestions < outcome, "{text}");
+    assert!(!text.contains(":: Summary"), "{text}");
+    assert!(text.contains("  │ Add ~/.luarocks/bin to PATH"), "{text}");
+    assert!(text.contains("\n\nInstalled 4 packages"), "{text}");
     assert!(
         text.contains("neovim  text editor (luarocks, lua-lsp)"),
         "{text}"
@@ -1479,7 +1465,165 @@ fn summary_block_lists_sorted_failed_and_warned_names_after_notes() {
     );
 }
 
-/// A clean run without notes, suggestions, failures or warnings omits the Summary heading.
+/// Committed rows across phases share an 80-column right rail and 4-space gutters.
+#[test]
+fn committed_phases_share_right_rail_and_unified_gutters() {
+    let (progress, term) = progress_with_size(40, 120);
+    let session = progress.session();
+    progress.register_bucket_labels(["main", "nerd-fonts"]);
+    progress.heading("Syncing buckets");
+    progress.live_start(0, "main", "updating");
+    rows(&progress).live[&live::LiveId::Batch(0)]
+        .bar
+        .set_elapsed(Duration::from_millis(700));
+    progress.live_finish(0, "main", Ok(()));
+    progress.live_start(1, "nerd-fonts", "updating");
+    rows(&progress).live[&live::LiveId::Batch(1)]
+        .bar
+        .set_elapsed(Duration::from_millis(1100));
+    progress.live_finish(1, "nerd-fonts", Ok(()));
+
+    let packages = progress.package_observer().unwrap();
+    let observe = progress.observer().unwrap();
+    let phase = progress.phase_observer().unwrap();
+    phase(InstallPhase::Fetching);
+    for name in ["bun", "clink"] {
+        packages(InstallPackageEvent::Fetched {
+            name,
+            version: if name == "bun" { "1.5.0" } else { "1.9.38" },
+            cached: 0,
+            downloads: 1,
+        });
+    }
+    for (index, name) in ["bun", "clink"].into_iter().enumerate() {
+        observe(DownloadEvent {
+            index,
+            filename: "pkg.zip",
+            package: Some(name),
+            state: DownloadState::Started,
+        });
+        observe(DownloadEvent {
+            index,
+            filename: "pkg.zip",
+            package: Some(name),
+            state: DownloadState::Receiving {
+                bytes: 1024 * 1024,
+                total: Some(1024 * 1024),
+            },
+        });
+        observe(DownloadEvent {
+            index,
+            filename: "pkg.zip",
+            package: Some(name),
+            state: DownloadState::Complete,
+        });
+    }
+
+    phase(InstallPhase::Installing);
+    packages(InstallPackageEvent::Updating {
+        name: "bun",
+        previous: "1.5.0",
+        version: "1.5.0",
+    });
+    packages(InstallPackageEvent::Hook {
+        name: "bun",
+        phase: dokan_core::HookPhase::PostInstall,
+        running: true,
+    });
+    packages(InstallPackageEvent::HookOutput {
+        name: "bun",
+        phase: dokan_core::HookPhase::PostInstall,
+        text: "hook detail",
+        truncated: false,
+    });
+    packages(InstallPackageEvent::Hook {
+        name: "bun",
+        phase: dokan_core::HookPhase::PostInstall,
+        running: false,
+    });
+    let mut bun_pkg = fixture_installed("bun", "1.5.0");
+    bun_pkg
+        .notes
+        .push("Use versions/bun1.3 for Zig.".to_owned());
+    let bun_res: Result<_, dokan_core::InstallError> = Ok(bun_pkg);
+    packages(InstallPackageEvent::Report {
+        manifest: Path::new("bun.json"),
+        result: &bun_res,
+    });
+    packages(InstallPackageEvent::Updating {
+        name: "clink",
+        previous: "1.9.38",
+        version: "1.9.38",
+    });
+    packages(InstallPackageEvent::Installed { name: "clink" });
+    session.finish_with(Outcome::Update {
+        updated: 2,
+        installed: 0,
+        failed: 0,
+        buckets_failed: 0,
+    });
+
+    let text = term.contents();
+    for marker in [
+        "✔ main",
+        "✔ nerd-fonts",
+        "✔ 2 packages · 2.00 MiB",
+        "✔ bun",
+        "✔ clink",
+    ] {
+        let line = term_line(&text, marker);
+        assert_eq!(
+            console::measure_text_width(line),
+            columns::COMMITTED_WIDTH,
+            "rail mismatch for {marker}: {line:?}"
+        );
+    }
+    assert!(!text.contains("hook detail"), "{text}");
+    assert!(text.contains("  │ Use versions/bun1.3 for Zig."), "{text}");
+    assert!(!text.contains(":: Summary"), "{text}");
+    assert!(text.contains("\n\nUpdated 2 packages in "), "{text}");
+
+    let (single, single_term) = progress_with_size(24, 120);
+    let session = single.session();
+    single.package_observer().unwrap()(InstallPackageEvent::Fetched {
+        name: "bun",
+        version: "1.5.0",
+        cached: 0,
+        downloads: 1,
+    });
+    let observe = single.observer().unwrap();
+    observe(DownloadEvent {
+        index: 0,
+        filename: "bun.zip",
+        package: Some("bun"),
+        state: DownloadState::Started,
+    });
+    observe(DownloadEvent {
+        index: 0,
+        filename: "bun.zip",
+        package: Some("bun"),
+        state: DownloadState::Receiving {
+            bytes: 2048,
+            total: Some(2048),
+        },
+    });
+    observe(DownloadEvent {
+        index: 0,
+        filename: "bun.zip",
+        package: Some("bun"),
+        state: DownloadState::Complete,
+    });
+    drop(session);
+    let single_text = single_term.contents();
+    let bun_fetch = term_line(&single_text, "✔ bun 1.5.0");
+    assert_eq!(
+        console::measure_text_width(bun_fetch),
+        columns::COMMITTED_WIDTH,
+        "single fetch rail mismatch: {bun_fetch:?}"
+    );
+}
+
+/// Clean run without notes, suggestions, failures or warnings omits the Summary heading.
 #[test]
 fn clean_run_without_notes_omits_summary_heading() {
     let (progress, term) = progress_with_size(24, 100);
@@ -1562,6 +1706,7 @@ fn output_failure_is_retained_until_mutations_finish() {
         }
     }
     let (progress, term) = progress();
+    progress.set_verbose(true);
     progress.inner.output.lock().unwrap().writer = Some(Box::new(BrokenOutput));
     let session = progress.session();
     let observe = progress.package_observer().unwrap();
@@ -1648,7 +1793,7 @@ fn failed_script_output_is_written_once_after_the_cross() {
         let text = term.contents();
         assert_eq!(text.matches("last recipe output").count(), 1, "{text}");
         assert_eq!(text.matches("✘ broken").count(), 1, "{text}");
-        assert!(text.contains("  │ last recipe output"), "{text}");
+        assert!(text.contains("    │ last recipe output"), "{text}");
         assert!(!text.contains("script output:"), "{text}");
         assert!(
             text.find("✘ broken").unwrap() < text.find("last recipe output").unwrap(),
@@ -1658,45 +1803,33 @@ fn failed_script_output_is_written_once_after_the_cross() {
     }
 }
 
-/// Both command families reserve identical label and gauge columns, including wide text.
+/// Both live bucket rows and committed rows handle wide Unicode identities safely.
 #[test]
 fn bucket_and_package_columns_share_minimum_and_unicode_width_rules() {
     let palette = Palette { colors: false };
-    let short = label_with(palette, "main", "", 0);
-    let package = label_with(palette, "bat", "0.26.1", 0);
-    assert_eq!(console::measure_text_width(&short), LABEL_WIDTH);
-    assert_eq!(console::measure_text_width(&package), LABEL_WIDTH);
     let name = "a-very-long-package-name";
     let version = "构建版2026";
     let width = label_width(name, version);
-    let label = label_with(palette, name, version, width);
-    assert!(width > LABEL_WIDTH);
+    let label = batch_label(palette, name, version, width);
     assert_eq!(console::measure_text_width(&label), width);
     let layout = RowLayout::new(width, 120);
-    let bucket = active_line(palette, layout, "main", "", 1, Some(2));
-    let package = active_line(palette, layout, name, version, 1, Some(2));
+    let bucket = layout.bucket_live_line(palette, "main", 12, Some((1, 2)), "receiving 1/2");
+    let package = layout.batch_line(palette, name, version, width, Some((1, 2)), "50%");
     let gauge_column = |line: &str| console::measure_text_width(&line[..line.find('━').unwrap()]);
-    assert_eq!(gauge_column(&bucket), gauge_column(&package));
-    assert_eq!(gauge_column(&package), width + 1);
+    assert_eq!(gauge_column(&bucket), 14);
+    assert_eq!(gauge_column(&package), width + columns::LABEL_GAP);
 }
 
 /// Package batch details keep the same fixed column across fetch and install rows.
 #[test]
 fn package_batch_detail_column_stays_aligned() {
     let palette = Palette { colors: false };
-    let layout = RowLayout::new(LABEL_WIDTH, 160);
-    let fetched = layout.batch_line(palette, "bat", "0.26.1", LABEL_WIDTH, None, "3.45 MiB");
-    let installing = layout.batch_line(
-        palette,
-        "bat",
-        "0.26.1 -> 0.26.1",
-        LABEL_WIDTH,
-        None,
-        "1.2s",
-    );
+    let layout = RowLayout::new(24, 120);
+    let fetched = layout.batch_line(palette, "bat", "0.26.1", 24, None, "3.45 MiB");
+    let installing = layout.batch_line(palette, "bat", "0.26.1 -> 0.26.1", 24, None, "1.2s");
     let detail_column =
         |line: &str, detail: &str| console::measure_text_width(&line[..line.find(detail).unwrap()]);
-    let cols = columns::Columns::compute(160, LABEL_WIDTH);
+    let cols = columns::Columns::compute(120, 24);
     let expected = cols.label + columns::LABEL_GAP + cols.bar.unwrap() + columns::DETAIL_GAP;
     assert_eq!(detail_column(&fetched, "3.45 MiB"), expected, "{fetched:?}");
     assert_eq!(
@@ -2628,8 +2761,9 @@ fn successful_hook_timings_hide_by_default_and_show_when_verbose() {
             result: &pkg,
         });
         let text = term.contents();
-        assert!(
+        assert_eq!(
             text.contains("│ hello from hook"),
+            verbose,
             "verbose={verbose}: {text}"
         );
         assert_eq!(
@@ -2639,6 +2773,131 @@ fn successful_hook_timings_hide_by_default_and_show_when_verbose() {
         );
         drop(session);
     }
+}
+
+/// Extracting and activating events show real staging status and keep the package action verb.
+#[test]
+fn extracting_and_activating_events_preserve_package_action_verb() {
+    let (progress, term) = progress_with_size(24, 120);
+    let session = progress.session();
+    let packages = progress.package_observer().unwrap();
+    packages(InstallPackageEvent::Updating {
+        name: "clink",
+        previous: "1.9.38",
+        version: "1.9.38",
+    });
+    let message = |p: &Progress| {
+        rows(p).live[&live::LiveId::Named("clink".to_owned())]
+            .bar
+            .message()
+    };
+    assert!(message(&progress).contains("reinstalling"));
+    packages(InstallPackageEvent::Extracting { name: "clink" });
+    assert!(message(&progress).contains("extracting"));
+    packages(InstallPackageEvent::Activating { name: "clink" });
+    assert!(message(&progress).contains("reinstalling"));
+    packages(InstallPackageEvent::Hook {
+        name: "clink",
+        phase: dokan_core::HookPhase::PreInstall,
+        running: true,
+    });
+    assert!(message(&progress).contains("pre-install"));
+    packages(InstallPackageEvent::Hook {
+        name: "clink",
+        phase: dokan_core::HookPhase::PreInstall,
+        running: false,
+    });
+    assert!(message(&progress).contains("reinstalling"));
+    packages(InstallPackageEvent::Linking { name: "clink" });
+    assert!(message(&progress).contains("linking"));
+    packages(InstallPackageEvent::Installed { name: "clink" });
+    assert!(term.contents().contains("reinstalled"));
+    drop(session);
+}
+
+/// Transient phase spinners disappear cleanly and permanent headings separate with blank lines.
+#[test]
+fn transient_phase_clears_without_leaving_empty_headings_and_sections_have_spacing() {
+    let (progress, term) = progress_with_size(24, 120);
+    let session = progress.session();
+    progress.transient_phase("Checking for updates");
+    progress.transient_phase("Preparing packages");
+    progress.heading("Fetching packages");
+    progress.heading("Installing packages");
+    drop(session);
+    let text = term.contents();
+    assert!(!text.contains("Checking for updates"), "{text}");
+    assert!(!text.contains("Preparing packages"), "{text}");
+    assert!(
+        text.contains(":: Fetching packages…\n\n:: Installing packages…"),
+        "{text}"
+    );
+}
+
+/// Search index and bucket sync rows anchor live statuses onto the same column 60.
+#[test]
+fn search_index_and_bucket_sync_share_status_column_60() {
+    let (progress, _term) = progress_with_size(24, 120);
+    let session = progress.session();
+    progress.live_start(0, "main", "connecting");
+    progress.live_start_named("search-index", "main", "", "indexing");
+    let rows = rows(&progress);
+    let sync = rows.live[&live::LiveId::Batch(0)].bar.message();
+    let index = rows.live[&live::LiveId::Named("search-index".to_owned())]
+        .bar
+        .message();
+    assert_eq!(
+        columns::INDENT + console::measure_text_width(&sync[..sync.find("connecting").unwrap()]),
+        60,
+        "{sync:?}"
+    );
+    assert_eq!(
+        columns::INDENT + console::measure_text_width(&index[..index.find("indexing").unwrap()]),
+        60,
+        "{index:?}"
+    );
+    drop(rows);
+    drop(session);
+}
+
+/// Clean success hides script and hook output while failures and warnings always stay visible.
+#[test]
+fn quiet_success_hides_script_output_while_keeping_warnings_and_failure_output() {
+    let (progress, term) = progress_with_size(24, 100);
+    let session = progress.session();
+    let packages = progress.package_observer().unwrap();
+    packages(InstallPackageEvent::Installing { name: "bun" });
+    packages(InstallPackageEvent::Hook {
+        name: "bun",
+        phase: dokan_core::HookPhase::PostInstall,
+        running: true,
+    });
+    packages(InstallPackageEvent::HookOutput {
+        name: "bun",
+        phase: dokan_core::HookPhase::PostInstall,
+        text: "routine hook output",
+        truncated: false,
+    });
+    packages(InstallPackageEvent::Hook {
+        name: "bun",
+        phase: dokan_core::HookPhase::PostInstall,
+        running: false,
+    });
+    let mut pkg = fixture_installed("bun", "1.5.0");
+    let mut proc_out = dokan_core::ProcessOutput::default();
+    proc_out.stdout.tail = b"routine script stdout\n".to_vec();
+    pkg.script_output = Some(proc_out);
+    pkg.notices.push("Heads up notice".to_owned());
+    let ok = Ok(pkg);
+    packages(InstallPackageEvent::Report {
+        manifest: Path::new("bun.json"),
+        result: &ok,
+    });
+    let text = term.contents();
+    assert!(!text.contains("routine hook output"), "{text}");
+    assert!(!text.contains("routine script stdout"), "{text}");
+    assert!(text.contains("Heads up notice"), "{text}");
+    drop(session);
 }
 
 /// Long package names stay unbroken on line 1 while version, action and time wrap aligned.

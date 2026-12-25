@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, VecDeque};
 use dokan_core::DownloadSegments;
 
 use super::{
-    columns::{Columns, DETAIL_GAP, INDENT, LABEL_GAP, Stats},
+    columns::{Columns, DETAIL_GAP, LABEL_GAP, Stats},
     layout::{BatchGauge, INSTALL_TIME_WIDTH, InstallRow},
     live::PackageAction,
     rate::Rate,
@@ -223,6 +223,7 @@ impl Progress {
         if rows.fetch_ready {
             return;
         }
+        self.clear_transient_locked(rows);
         rows.fetch_ready = true;
         if !self.verbose() && rows.labels.len() > 1 {
             rows.dashboard.mode = FetchMode::Dashboard;
@@ -711,7 +712,6 @@ impl Progress {
                             self.layout(max_label),
                             &row.label,
                             &row.version,
-                            max_label,
                             Some(&size),
                             row.started.map(|started| started.elapsed()),
                         );
@@ -745,7 +745,6 @@ impl Progress {
                             self.layout(max_label),
                             &row.label,
                             &row.version,
-                            max_label,
                             reason.as_deref(),
                         ))
                     } else {
@@ -766,7 +765,6 @@ impl Progress {
                         self.layout(max_label),
                         &row.label,
                         &row.version,
-                        max_label,
                         reason.as_deref(),
                     );
                     self.commit_fetch(&mut rows, &key, line);
@@ -811,31 +809,16 @@ impl Progress {
                     parts.push(format!("{} cached", rows.dashboard.cached));
                 }
                 let summary = parts.join(" · ");
-                let elapsed = rows.dashboard.started.map(|started| {
-                    let duration = started.elapsed();
-                    if duration.as_secs() < 60 {
-                        format!("{:.1}s", duration.as_secs_f64())
-                    } else {
-                        rate::duration_text(duration)
-                    }
-                });
-                let cols = self.layout(max_label).columns(max_label);
-                let target_width = cols.bar.map_or(cols.width, |bar| {
-                    (INDENT + cols.label + LABEL_GAP + bar + DETAIL_GAP + cols.stats.cells())
-                        .min(cols.width)
-                });
-                let mut line = format!("  {} {}", palette.wrap(Style::new().green(), "✔"), summary);
-                if let Some(elapsed) = elapsed {
-                    let left_width = console::measure_text_width(&line);
-                    let right_width = console::measure_text_width(&elapsed);
-                    if left_width + 2 + right_width <= target_width {
-                        line.push_str(&" ".repeat(target_width - left_width - right_width));
-                        line.push_str(&palette.dim(&elapsed));
-                    } else if left_width + 2 + right_width <= cols.width {
-                        line.push_str("  ");
-                        line.push_str(&palette.dim(&elapsed));
-                    }
-                }
+                let elapsed = rows
+                    .dashboard
+                    .started
+                    .map(|started| palette.dim(&summary::elapsed_text(started.elapsed())))
+                    .unwrap_or_default();
+                let line = format!(
+                    "  {} {}",
+                    palette.wrap(Style::new().green(), "✔"),
+                    self.layout(max_label).committed_line(&summary, &elapsed)
+                );
                 Some(line)
             } else {
                 None
@@ -858,7 +841,6 @@ impl Progress {
                 self.layout(max_label),
                 &row.label,
                 &row.version,
-                max_label,
                 (row.cached > 0).then_some("cached"),
                 None,
             );
@@ -997,6 +979,23 @@ impl Progress {
                 }
                 rows.active_package = Some(key);
             }
+            InstallPackageEvent::Extracting { name } => {
+                let id = super::live::LiveId::Named(sanitize(name));
+                self.live_update_locked(&rows, &id, "extracting", None);
+            }
+            InstallPackageEvent::Activating { name } => {
+                let id = super::live::LiveId::Named(sanitize(name));
+                let status = rows
+                    .live
+                    .get(&id)
+                    .and_then(|row| row.action)
+                    .map_or("installing", PackageAction::in_progress);
+                self.live_update_locked(&rows, &id, status, None);
+            }
+            InstallPackageEvent::Linking { name } => {
+                let id = super::live::LiveId::Named(sanitize(name));
+                self.live_update_locked(&rows, &id, "linking", None);
+            }
             InstallPackageEvent::Hook {
                 name,
                 phase,
@@ -1027,19 +1026,26 @@ impl Progress {
                         hook.succeeded = true;
                     }
                 }
+                let id = super::live::LiveId::Named(key);
                 let status = if running {
                     hook_label(phase)
-                } else if matches!(
-                    phase,
-                    dokan_core::HookPhase::PreUninstall
-                        | dokan_core::HookPhase::Uninstaller
-                        | dokan_core::HookPhase::PostUninstall
-                ) {
-                    "removing"
                 } else {
-                    "installing"
+                    let fallback = if matches!(
+                        phase,
+                        dokan_core::HookPhase::PreUninstall
+                            | dokan_core::HookPhase::Uninstaller
+                            | dokan_core::HookPhase::PostUninstall
+                    ) {
+                        "removing"
+                    } else {
+                        "installing"
+                    };
+                    rows.live
+                        .get(&id)
+                        .and_then(|row| row.action)
+                        .map_or(fallback, PackageAction::in_progress)
                 };
-                self.live_update_locked(&rows, &super::live::LiveId::Named(key), status, None);
+                self.live_update_locked(&rows, &id, status, None);
             }
             InstallPackageEvent::HookOutput {
                 name,
@@ -1108,7 +1114,7 @@ impl Progress {
                 let hooks = hook_key.and_then(|key| rows.hooks.remove(&key));
                 drop(rows);
                 if let Some(hooks) = hooks {
-                    self.hook_report(hooks);
+                    self.hook_report(hooks, result.is_ok());
                 }
                 match result {
                     Ok(package) => self.package_report(package),
@@ -1148,8 +1154,8 @@ impl Progress {
                 self.preserve_finished(&mut rows);
                 drop(rows);
                 match result {
-                    Ok(Some(output)) => self.process_output(output, true),
-                    Ok(None) => (),
+                    Ok(Some(output)) if self.verbose() => self.process_output(output, true),
+                    Ok(_) => (),
                     Err(error) => self.operation_error(None, error),
                 }
             }
@@ -1167,8 +1173,8 @@ impl Progress {
         }
     }
 
-    /// Print failed hook rows, verbose hook timings and all hook output lines.
-    pub(super) fn hook_report(&self, hooks: Vec<HookRow>) {
+    /// Print failed hooks, verbose timings and hook output on failure or verbose runs.
+    pub(super) fn hook_report(&self, hooks: Vec<HookRow>, package_succeeded: bool) {
         let (name_max, version_max) = {
             let rows = self
                 .inner
@@ -1205,19 +1211,21 @@ impl Progress {
                 }
                 self.message(&line);
             }
-            for (text, truncated) in hook.output {
-                for line in text.split('\n') {
-                    let marker = self.inner.palette.dim("│");
-                    let text = self
-                        .inner
-                        .palette
-                        .dim(&sanitize(line.trim_end_matches('\r')));
-                    self.message(&format!("    {marker} {text}"));
-                }
-                if truncated {
-                    let marker = self.inner.palette.dim("│");
-                    let warning = self.inner.palette.dim("warning: hook output was truncated");
-                    self.message(&format!("    {marker} {warning}"));
+            if !package_succeeded || !hook.succeeded || verbose {
+                for (text, truncated) in hook.output {
+                    for line in text.split('\n') {
+                        let marker = self.inner.palette.dim("│");
+                        let text = self
+                            .inner
+                            .palette
+                            .dim(&sanitize(line.trim_end_matches('\r')));
+                        self.message(&format!("    {marker} {text}"));
+                    }
+                    if truncated {
+                        let marker = self.inner.palette.dim("│");
+                        let warning = self.inner.palette.dim("warning: hook output was truncated");
+                        self.message(&format!("    {marker} {warning}"));
+                    }
                 }
             }
         }

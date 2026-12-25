@@ -159,7 +159,6 @@ pub(in crate::install) async fn replace(
         }
         #[cfg(not(windows))]
         {
-            let _ = observer;
             if removal_hooks {
                 return Err(InstallError::Unsupported {
                     reason: "PowerShell integration requires Windows",
@@ -225,6 +224,11 @@ pub(in crate::install) async fn replace(
                     return Err(InstallError::Cancelled);
                 }
                 let manifest = effective.as_ref().unwrap_or(original);
+                if let Some(observer) = observer {
+                    observer(crate::InstallPackageEvent::Linking {
+                        name: &transaction.record.name,
+                    });
+                }
                 root.lifecycle_commands(
                     &mut transaction.record,
                     &transaction.base,
@@ -354,6 +358,11 @@ pub(in crate::install) async fn replace(
             installed.script_output = captured.take();
             installed.notes = notes.filter(|note| !note.is_empty()).into_iter().collect();
             return Ok(installed);
+        }
+        if let Some(observer) = observer {
+            observer(crate::InstallPackageEvent::Linking {
+                name: &transaction.record.name,
+            });
         }
         root.lifecycle_commands(
             &mut transaction.record,

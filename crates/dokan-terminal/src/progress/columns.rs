@@ -1,11 +1,15 @@
 use std::borrow::Cow;
 
-pub(super) const MAX_CONTENT: usize = 160;
+pub(super) const MAX_CONTENT: usize = 120;
+/// Shared right rail width for committed scrollback rows across all phases.
+pub(super) const COMMITTED_WIDTH: usize = 80;
+/// Fixed width reserved for the status/action and elapsed columns on the rail.
+pub(super) const STATUS_WIDTH: usize = 20;
 pub(super) const INDENT: usize = 4;
-pub(super) const LABEL_GAP: usize = 3;
+pub(super) const LABEL_GAP: usize = 2;
 pub(super) const DETAIL_GAP: usize = 2;
 pub(super) const MIN_BAR: usize = 8;
-pub(super) const MAX_BAR: usize = 50;
+pub(super) const MAX_BAR: usize = 40;
 pub(super) const MAX_LABEL: usize = 40;
 pub(super) const WIDE: usize = 100;
 
@@ -133,29 +137,29 @@ mod tests {
     fn compute_matches_width_tiers() {
         let cases = [
             (30, 8, 12, None, Stats::Percent, 30),
-            (50, 8, 12, Some(14), Stats::Received, 50),
-            (60, 8, 12, Some(16), Stats::Sizes, 60),
-            (80, 8, 12, Some(23), Stats::NoEta, 80),
-            (100, 8, 24, Some(31), Stats::NoEta, 100),
-            (120, 8, 24, Some(42), Stats::Full, 120),
-            (140, 8, 24, Some(50), Stats::Full, 140),
-            (200, 8, 24, Some(50), Stats::Full, 160),
+            (50, 8, 12, Some(15), Stats::Received, 50),
+            (60, 8, 12, Some(17), Stats::Sizes, 60),
+            (80, 8, 12, Some(24), Stats::NoEta, 80),
+            (100, 8, 24, Some(32), Stats::NoEta, 100),
+            (120, 8, 24, Some(40), Stats::Full, 120),
+            (140, 8, 24, Some(40), Stats::Full, 120),
+            (200, 8, 24, Some(40), Stats::Full, 120),
             (30, 24, 24, None, Stats::Percent, 30),
             (50, 24, 24, None, Stats::Percent, 50),
-            (60, 24, 24, Some(12), Stats::Received, 60),
-            (80, 24, 24, Some(24), Stats::Sizes, 80),
-            (100, 24, 24, Some(31), Stats::NoEta, 100),
-            (120, 24, 24, Some(42), Stats::Full, 120),
-            (140, 24, 24, Some(50), Stats::Full, 140),
-            (200, 24, 24, Some(50), Stats::Full, 160),
+            (60, 24, 24, Some(13), Stats::Received, 60),
+            (80, 24, 24, Some(25), Stats::Sizes, 80),
+            (100, 24, 24, Some(32), Stats::NoEta, 100),
+            (120, 24, 24, Some(40), Stats::Full, 120),
+            (140, 24, 24, Some(40), Stats::Full, 120),
+            (200, 24, 24, Some(40), Stats::Full, 120),
             (30, 45, 40, None, Stats::Percent, 30),
             (50, 45, 40, None, Stats::Percent, 50),
             (60, 45, 40, None, Stats::Percent, 60),
-            (80, 45, 40, Some(16), Stats::Received, 80),
-            (100, 45, 40, Some(28), Stats::Sizes, 100),
-            (120, 45, 40, Some(26), Stats::Full, 120),
-            (140, 45, 40, Some(46), Stats::Full, 140),
-            (200, 45, 40, Some(50), Stats::Full, 160),
+            (80, 45, 40, Some(17), Stats::Received, 80),
+            (100, 45, 40, Some(16), Stats::NoEta, 100),
+            (120, 45, 40, Some(27), Stats::Full, 120),
+            (140, 45, 40, Some(27), Stats::Full, 120),
+            (200, 45, 40, Some(27), Stats::Full, 120),
         ];
         for (terminal, need, label, bar, stats, width) in cases {
             let expected = Columns {

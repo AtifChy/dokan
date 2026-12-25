@@ -5,7 +5,7 @@ use std::{
 
 use indicatif::MultiProgress;
 
-pub(super) const PREFIX_COLUMNS: usize = 4;
+pub(super) const PREFIX_COLUMNS: usize = 6;
 
 /// Color the block prefix independently from any styling embedded in its text.
 #[derive(Clone, Copy)]
@@ -197,7 +197,7 @@ fn write_block(output: &mut impl Write, bytes: &[u8], style: BlockStyle) -> io::
         return Ok(());
     }
     for line in bytes.split_inclusive(|byte| *byte == b'\n') {
-        output.write_all(b"  ")?;
+        output.write_all(b"    ")?;
         if style.colors {
             output.write_all(match style.prefix {
                 PrefixStyle::Success => b"\x1b[2m",
@@ -284,24 +284,24 @@ mod tests {
     #[test]
     fn raw_output_preserves_lines_and_repeats_outcome_styles() {
         for (colors, prefix, dim_text, expected) in [
-            (false, PrefixStyle::Success, true, "  │ alpha beta\n"),
+            (false, PrefixStyle::Success, true, "    │ alpha beta\n"),
             (
                 true,
                 PrefixStyle::Success,
                 true,
-                "  \x1b[2m│\x1b[0m \x1b[2malpha beta\x1b[0m\n",
+                "    \x1b[2m│\x1b[0m \x1b[2malpha beta\x1b[0m\n",
             ),
             (
                 true,
                 PrefixStyle::Failure,
                 false,
-                "  \x1b[2;31m│\x1b[0m alpha beta\x1b[0m\n",
+                "    \x1b[2;31m│\x1b[0m alpha beta\x1b[0m\n",
             ),
             (
                 true,
                 PrefixStyle::Failure,
                 true,
-                "  \x1b[2;31m│\x1b[0m \x1b[2malpha beta\x1b[0m\n",
+                "    \x1b[2;31m│\x1b[0m \x1b[2malpha beta\x1b[0m\n",
             ),
         ] {
             let bytes = std::sync::Arc::default();
@@ -345,7 +345,7 @@ mod tests {
         );
         assert_eq!(
             *capture.0.lock().unwrap(),
-            b"  \xe2\x94\x82 note: run:\n  \xe2\x94\x82 reg import\n  \xe2\x94\x82 \"C:\\Users\\Atif\\AppData\\Local\\dokan\\apps\\neovide\\current\\install-context.reg\"\n"
+            b"    \xe2\x94\x82 note: run:\n    \xe2\x94\x82 reg import\n    \xe2\x94\x82 \"C:\\Users\\Atif\\AppData\\Local\\dokan\\apps\\neovide\\current\\install-context.reg\"\n"
         );
     }
 
@@ -355,13 +355,13 @@ mod tests {
         for (input, expected) in [
             (
                 &b"one\r\n\r\ntwo\r\n"[..],
-                &b"  \xe2\x94\x82 one\r\n  \xe2\x94\x82 \r\n  \xe2\x94\x82 two\r\n"[..],
+                &b"    \xe2\x94\x82 one\r\n    \xe2\x94\x82 \r\n    \xe2\x94\x82 two\r\n"[..],
             ),
             (
                 &b"one\npartial"[..],
-                &b"  \xe2\x94\x82 one\n  \xe2\x94\x82 partial\n"[..],
+                &b"    \xe2\x94\x82 one\n    \xe2\x94\x82 partial\n"[..],
             ),
-            (&b"\xff\n"[..], &b"  \xe2\x94\x82 \xff\n"[..]),
+            (&b"\xff\n"[..], &b"    \xe2\x94\x82 \xff\n"[..]),
         ] {
             let mut output = Vec::new();
             write_block(
@@ -387,7 +387,7 @@ mod tests {
             },
         )
         .unwrap();
-        assert_eq!(dimmed, b"  \x1b[2m\xe2\x94\x82\x1b[0m \x1b[2mone\r\n\x1b[0m  \x1b[2m\xe2\x94\x82\x1b[0m \x1b[2m\xff\x1b[0m\n");
+        assert_eq!(dimmed, b"    \x1b[2m\xe2\x94\x82\x1b[0m \x1b[2mone\r\n\x1b[0m    \x1b[2m\xe2\x94\x82\x1b[0m \x1b[2m\xff\x1b[0m\n");
         let mut failure = Vec::new();
         write_block(
             &mut failure,
@@ -399,7 +399,10 @@ mod tests {
             },
         )
         .unwrap();
-        assert_eq!(failure, b"  \x1b[2;31m\xe2\x94\x82\x1b[0m denied\n\x1b[0m");
+        assert_eq!(
+            failure,
+            b"    \x1b[2;31m\xe2\x94\x82\x1b[0m denied\n\x1b[0m"
+        );
         let mut error = Vec::new();
         write_block(
             &mut error,
@@ -413,7 +416,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             error,
-            b"  \x1b[2;31m\xe2\x94\x82\x1b[0m \x1b[2merror: not installed\x1b[0m\n"
+            b"    \x1b[2;31m\xe2\x94\x82\x1b[0m \x1b[2merror: not installed\x1b[0m\n"
         );
     }
 }
