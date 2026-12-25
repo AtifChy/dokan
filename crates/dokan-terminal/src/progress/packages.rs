@@ -129,7 +129,7 @@ impl FetchRow {
         let own = label_width(&self.label, &self.version);
         let name_width = console::measure_text_width(&self.label);
         let overflows =
-            own > cols.label && !(!self.version.is_empty() && name_width + 1 + 2 <= cols.label);
+            own > cols.label && (self.version.is_empty() || name_width + 1 + 2 > cols.label);
         let children = if dashboard
             && cols.bar.is_some()
             && (self.downloads > 1 || self.artifacts.len() > 1)
