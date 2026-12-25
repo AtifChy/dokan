@@ -356,35 +356,51 @@ fn resolve_target(store: Option<&InstallStore>, command: &OsStr) -> Result<PathB
 
     let name = path.file_stem().and_then(OsStr::to_str).unwrap_or_default();
 
-    if let Some(store) = store {
-        if let Some(record) = InstallStore::custom_shims_readonly(store.path())?
-            .into_iter()
-            .find(|record| record.name.eq_ignore_ascii_case(name))
-        {
-            return regular_target(&record.target);
-        }
+    if let Some(store) = store
+        && let Some(target) = resolve_in_root(store.path(), name)?
+    {
+        return Ok(target);
+    }
 
-        let selected = store.selected_shim_provider(name)?;
-        if let Some(package) = store
-            .list()?
-            .into_iter()
-            .find(|package| Some(package.record.name.as_str()) == selected.as_deref())
-            && let Some(record) = package
-                .record
-                .shims
-                .iter()
-                .find(|shim| shim.name.eq_ignore_ascii_case(name))
-        {
-            let target = if record.external {
-                record.target.clone()
-            } else {
-                package.prefix.join(&record.target)
-            };
-            return regular_target(&target);
-        }
+    if let Ok(global_path) = crate::root::global_path()
+        && global_path.join("state/install").is_dir()
+        && let Some(target) = resolve_in_root(&global_path, name)?
+    {
+        return Ok(target);
     }
 
     find_on_path(command)
+}
+
+/// Resolve a custom or package-owned shim target inside one root without creating storage.
+fn resolve_in_root(root: &Path, name: &str) -> Result<Option<PathBuf>, CliError> {
+    if let Some(record) = InstallStore::custom_shims_readonly(root)?
+        .into_iter()
+        .find(|record| record.name.eq_ignore_ascii_case(name))
+    {
+        return regular_target(&record.target).map(Some);
+    }
+    if !root.join("apps").is_dir() {
+        return Ok(None);
+    }
+    let selected = InstallStore::selected_shim_provider_readonly(root, name)?;
+    if let Some(package) = InstallStore::list_readonly(root)?
+        .into_iter()
+        .find(|package| Some(package.record.name.as_str()) == selected.as_deref())
+        && let Some(record) = package
+            .record
+            .shims
+            .iter()
+            .find(|shim| shim.name.eq_ignore_ascii_case(name))
+    {
+        let target = if record.external {
+            record.target.clone()
+        } else {
+            package.prefix.join(&record.target)
+        };
+        return regular_target(&target).map(Some);
+    }
+    Ok(None)
 }
 
 fn regular_target(path: &Path) -> Result<PathBuf, CliError> {

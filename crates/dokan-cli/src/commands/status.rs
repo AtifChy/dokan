@@ -83,9 +83,35 @@ pub(crate) fn status(
 
     let repository = store.repository()?;
     progress.transient_phase("Checking for updates");
-    let has_apps = root.join("apps").is_dir();
+    let has_user_apps = root.join("apps").is_dir();
+    let global_root = crate::root::global_path()
+        .ok()
+        .filter(|path| path.join("apps").is_dir() && path.join("state/install").is_dir());
+    let has_apps = has_user_apps || global_root.is_some();
     let checked = if has_apps {
-        match super::update::installed_updates(&root, &repository, progress, &mut stderr) {
+        let result = (|| -> Result<super::update::AvailableUpdateRows, CliError> {
+            let mut combined = if has_user_apps {
+                super::update::installed_updates(&root, &repository, progress, &mut stderr)?
+            } else {
+                super::update::AvailableUpdateRows::default()
+            };
+            if let Some(global_path) = global_root {
+                match super::update::installed_updates_scoped(
+                    &global_path,
+                    &repository,
+                    true,
+                    progress,
+                    &mut stderr,
+                ) {
+                    Ok(global_rows) => combined.extend(global_rows),
+                    Err(error) => {
+                        write_check_error(progress, &mut stderr, "global", &error.to_string())?;
+                    }
+                }
+            }
+            Ok(combined)
+        })();
+        match result {
             Ok(checked) => checked,
             Err(error) => {
                 session.finish_with(Outcome::Failed(BatchAction::UpdatePackages));

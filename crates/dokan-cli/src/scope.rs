@@ -82,6 +82,21 @@ pub(crate) fn global_root_has_packages() -> bool {
     InstallStore::list_readonly(&path).is_ok_and(|packages| !packages.is_empty())
 }
 
+/// Return global root packages when readable, warning once on read errors and staying silent when absent.
+pub(crate) fn global_packages_readonly() -> Option<(PathBuf, Vec<dokan_core::InstalledPackage>)> {
+    let path = crate::root::global_path().ok()?;
+    if !path.join("apps").is_dir() || !path.join("state/install").is_dir() {
+        return None;
+    }
+    match InstallStore::list_readonly(&path) {
+        Ok(packages) => Some((path, packages)),
+        Err(error) => {
+            eprintln!("warning: could not read global apps: {error}");
+            None
+        }
+    }
+}
+
 /// Format a hint when a user-scoped command cannot find a package that exists globally.
 pub(crate) fn global_hint(name: &str) -> Option<String> {
     installed_globally(name)

@@ -102,10 +102,15 @@ pub(crate) fn render_info(
     }
 
     if let Some(package) = details.installed {
+        let scope = if package.record.scope == dokan_core::InstallScope::Global {
+            " (global)"
+        } else {
+            ""
+        };
         rows.push(Row {
             label: "Installed",
             value: format!(
-                "{} ({})",
+                "{} ({}){scope}",
                 package.record.version,
                 package.record.architecture.as_str()
             ),

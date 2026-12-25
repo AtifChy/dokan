@@ -270,13 +270,20 @@ pub(crate) fn info(root: Option<PathBuf>, args: InfoArgs) -> Result<(), CliError
         writeln!(out)?;
     } else {
         let selected_root = crate::root::path(root).ok();
-        let installed = selected_root
+        let user_installed = selected_root
             .as_deref()
             .map(|root| installed_package(root, &recipe))
             .transpose()?
             .flatten();
+        let (installed, installed_root) = if let Some(package) = user_installed {
+            (Some(package), selected_root.clone())
+        } else if let Some((global_root, _)) = crate::scope::global_packages_readonly() {
+            (installed_package(&global_root, &recipe)?, Some(global_root))
+        } else {
+            (None, selected_root.clone())
+        };
         let cached_bytes = if args.verbose {
-            selected_root
+            installed_root
                 .as_deref()
                 .map(|root| cached_bytes(root, &info.name, &info.version))
                 .transpose()?
@@ -307,7 +314,7 @@ pub(crate) fn info(root: Option<PathBuf>, args: InfoArgs) -> Result<(), CliError
                 manifest_path: &manifest_path,
                 verbose: args.verbose,
                 installed: installed.as_ref(),
-                root: selected_root.as_deref(),
+                root: installed_root.as_deref(),
                 cached_bytes,
                 modified,
             },

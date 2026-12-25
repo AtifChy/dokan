@@ -637,9 +637,30 @@ pub(crate) fn uninstall(
     )
 }
 
-/// Render installed packages as a table for terminal and redirected output.
+/// Render installed packages from user and global scopes as a table.
 pub(crate) fn list(path: Option<PathBuf>, query: Option<String>) -> Result<(), CliError> {
-    let installed = root(path)?.list()?;
+    let global_entries = crate::scope::global_packages_readonly().map(|(_, packages)| packages);
+    let mut entries: Vec<(dokan_core::InstalledPackage, bool)> = match root(path) {
+        Ok(store) => store
+            .list()?
+            .into_iter()
+            .map(|package| (package, false))
+            .collect(),
+        Err(error) if global_entries.is_some() => {
+            let _ = error;
+            Vec::new()
+        }
+        Err(error) => return Err(error),
+    };
+    if let Some(global_packages) = global_entries {
+        entries.extend(global_packages.into_iter().map(|package| (package, true)));
+    }
+    entries.sort_by(|(left, left_global), (right, right_global)| {
+        left.record
+            .name
+            .cmp(&right.record.name)
+            .then_with(|| left_global.cmp(right_global))
+    });
     let query = query
         .map(|query| query.to_ascii_lowercase())
         .unwrap_or_default();
@@ -647,10 +668,17 @@ pub(crate) fn list(path: Option<PathBuf>, query: Option<String>) -> Result<(), C
     let mut stdout = io::stdout().lock();
 
     let headers = ["Name", "Version", "Source", "Updated", "Info"];
-    let rows = installed
+    let rows = entries
         .into_iter()
-        .filter(|package| package.record.name.contains(&query))
-        .map(|package| {
+        .filter(|(package, _)| package.record.name.contains(&query))
+        .map(|(package, is_global)| {
+            let mut info = Vec::new();
+            if is_global || package.record.scope == dokan_core::InstallScope::Global {
+                info.push("Global install");
+            }
+            if package.record.held {
+                info.push("Held package");
+            }
             [
                 package.record.name,
                 package.record.version,
@@ -661,11 +689,7 @@ pub(crate) fn list(path: Option<PathBuf>, query: Option<String>) -> Result<(), C
                     .unwrap_or("local")
                     .to_owned(),
                 updated_stamp(package.record.updated_at),
-                if package.record.held {
-                    "Held package".to_owned()
-                } else {
-                    String::new()
-                },
+                info.join(", "),
             ]
         });
 
@@ -738,14 +762,39 @@ pub(crate) fn hold(
     }
 }
 
-/// Print the installed current path without unnecessary Windows namespace syntax.
+/// Print the installed current path from user scope first, then global scope.
 pub(crate) fn prefix(path: Option<PathBuf>, args: AppArgs) -> Result<(), CliError> {
     let name = text(&args.app)?;
-    let package = root(path)?
-        .find(name)?
-        .ok_or_else(|| StateError::NotInstalled {
-            name: name.to_owned(),
-        })?;
+    let user_package = match root(path) {
+        Ok(store) => store.find(name)?,
+        Err(error) => {
+            if let Some((_, packages)) = crate::scope::global_packages_readonly()
+                && let Some(package) = packages
+                    .into_iter()
+                    .find(|package| package.record.name.eq_ignore_ascii_case(name))
+            {
+                writeln!(
+                    io::stdout().lock(),
+                    "{}",
+                    dunce::simplified(&package.prefix).display()
+                )?;
+                return Ok(());
+            }
+            return Err(error);
+        }
+    };
+    let package = match user_package {
+        Some(package) => package,
+        None => crate::scope::global_packages_readonly()
+            .and_then(|(_, packages)| {
+                packages
+                    .into_iter()
+                    .find(|package| package.record.name.eq_ignore_ascii_case(name))
+            })
+            .ok_or_else(|| StateError::NotInstalled {
+                name: name.to_owned(),
+            })?,
+    };
     writeln!(
         io::stdout().lock(),
         "{}",

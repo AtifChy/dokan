@@ -546,6 +546,17 @@ pub(super) struct AvailableUpdateRows {
     skipped: usize,
 }
 
+impl AvailableUpdateRows {
+    /// Merge update check rows and counters from another installation scope.
+    pub(super) fn extend(&mut self, other: Self) {
+        self.rows.extend(other.rows);
+        self.held.extend(other.held);
+        self.unknown.extend(other.unknown);
+        self.failed += other.failed;
+        self.skipped += other.skipped;
+    }
+}
+
 /// Render update rows shared by status checks and bare update.
 pub(super) fn write_available_report(
     checked: AvailableUpdateRows,

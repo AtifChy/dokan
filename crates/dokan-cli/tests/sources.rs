@@ -800,3 +800,147 @@ fn bucket_mutation_cleans_abandoned_work_and_failed_clones_leave_no_staging() {
         br#"{"version":"1"}"#
     );
 }
+
+/// Read-only commands include global packages and Scoopfile import keeps user entries working without elevation.
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn read_only_commands_and_scoopfile_handle_global_packages() {
+    let fixture = TempDir::new().unwrap();
+    let user_root = fixture.path().join("user");
+    let global_root = fixture.path().join("global");
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/tool.txt", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        let router = axum::Router::new().fallback(|| async { b"payload".to_vec() });
+        axum::serve(listener, router).await.unwrap();
+    });
+    use sha2::Digest;
+    let payload = b"payload";
+    let digest = hex::encode(sha2::Sha256::digest(payload));
+    let global_manifest = fixture.path().join("gtool.json");
+    let user_manifest = fixture.path().join("utool.json");
+    fs::write(
+        &global_manifest,
+        serde_json::to_vec(&serde_json::json!({
+            "version": "1.0",
+            "url": url,
+            "hash": digest
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        &user_manifest,
+        serde_json::to_vec(&serde_json::json!({
+            "version": "2.0",
+            "url": url,
+            "hash": digest
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    dokan_core::InstallStore::initialize(&user_root).unwrap();
+    let global_store = dokan_core::InstallStore::initialize(&global_root).unwrap();
+    let key = format!(
+        r"Software\dokan\Tests\CliGlobalRead\{}",
+        fixture.path().file_name().unwrap().to_string_lossy()
+    );
+    let mut options = dokan_core::InstallOptions::new(dokan_core::Architecture::X64);
+    options.scope = dokan_core::InstallScope::Global;
+    options.environment_target = Some(dokan_core::EnvironmentTarget::at_key(key).unwrap());
+    dokan_core::PortableInstaller::new(options)
+        .unwrap()
+        .install(
+            &global_store,
+            vec![global_manifest.clone()],
+            &dokan_core::CancellationToken::new(),
+        )
+        .await
+        .unwrap()
+        .pop()
+        .unwrap()
+        .result
+        .unwrap();
+    global_store.set_held("gtool", true).unwrap();
+
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_dokan"))
+            .args(["--root", user_root.to_str().unwrap()])
+            .args(args)
+            .env("DOKAN_GLOBAL_ROOT", &global_root)
+            .env_remove("DOKAN_ROOT")
+            .env_remove("RUST_LOG")
+            .output()
+            .unwrap()
+    };
+
+    let list_out = run(&["list"]);
+    assert!(list_out.status.success());
+    let list_text = String::from_utf8(list_out.stdout).unwrap();
+    assert!(list_text.contains("gtool"), "{list_text}");
+    assert!(
+        list_text.contains("Global install, Held package"),
+        "{list_text}"
+    );
+
+    let prefix_out = run(&["prefix", "gtool"]);
+    assert!(prefix_out.status.success());
+    let prefix_text = String::from_utf8(prefix_out.stdout).unwrap();
+    assert!(prefix_text.contains(r"apps\gtool\current"), "{prefix_text}");
+
+    let info_out = run(&["info", global_manifest.to_str().unwrap()]);
+    assert!(info_out.status.success());
+    let info_text = String::from_utf8(info_out.stdout).unwrap();
+    assert!(
+        info_text.contains("1.0") && info_text.contains("(global)"),
+        "{info_text}"
+    );
+
+    let export_out = run(&["export"]);
+    assert!(export_out.status.success());
+    let exported: serde_json::Value = serde_json::from_slice(&export_out.stdout).unwrap();
+    let app = exported["apps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["Name"] == "gtool")
+        .unwrap();
+    assert!(
+        app["Info"].as_str().unwrap().contains("Global install"),
+        "{app}"
+    );
+
+    if !dokan_core::process_is_elevated().unwrap_or(false) {
+        let scoopfile = fixture.path().join("scoopfile.json");
+        fs::write(
+            &scoopfile,
+            serde_json::to_vec(&serde_json::json!({
+                "buckets": [],
+                "apps": [
+                    {
+                        "Name": "gnew",
+                        "Version": "1.0",
+                        "Source": global_manifest.to_str().unwrap(),
+                        "Info": "Global install"
+                    },
+                    {
+                        "Name": "utool",
+                        "Version": "2.0",
+                        "Source": user_manifest.to_str().unwrap(),
+                        "Info": ""
+                    }
+                ]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let import_out = run(&["import", scoopfile.to_str().unwrap()]);
+        assert!(!import_out.status.success());
+        let stderr = String::from_utf8_lossy(&import_out.stderr);
+        assert!(stderr.contains("you need admin rights"), "{stderr}");
+        let list_after = String::from_utf8(run(&["list"]).stdout).unwrap();
+        assert!(list_after.contains("utool"), "{list_after}");
+    }
+    server.abort();
+}

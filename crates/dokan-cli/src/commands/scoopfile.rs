@@ -94,6 +94,7 @@ struct PendingInstall {
     architecture: Option<crate::cli::Architecture>,
     name: String,
     source: AppSource,
+    global: bool,
     held: bool,
 }
 
@@ -106,7 +107,19 @@ pub(crate) fn export(root: Option<PathBuf>, _args: ExportArgs) -> Result<(), Cli
         .manifest_counts(dokan_core::CatalogLimits::default())?
         .into_iter()
         .collect();
-    let apps = installed_readonly(&root)?;
+    let mut apps: Vec<(InstalledPackage, bool)> = installed_readonly(&root)?
+        .into_iter()
+        .map(|package| (package, false))
+        .collect();
+    if let Some((_, global_apps)) = crate::scope::global_packages_readonly() {
+        apps.extend(global_apps.into_iter().map(|package| (package, true)));
+    }
+    apps.sort_by(|(left, left_global), (right, right_global)| {
+        left.record
+            .name
+            .cmp(&right.record.name)
+            .then_with(|| left_global.cmp(right_global))
+    });
     let default_architecture = default_architecture();
     let file = Scoopfile {
         buckets: buckets
@@ -115,7 +128,7 @@ pub(crate) fn export(root: Option<PathBuf>, _args: ExportArgs) -> Result<(), Cli
             .collect(),
         apps: apps
             .into_iter()
-            .map(|package| export_app(package, default_architecture))
+            .map(|(package, is_global)| export_app(package, is_global, default_architecture))
             .collect(),
     };
     let mut stdout = io::stdout().lock();
@@ -144,9 +157,16 @@ fn export_bucket(bucket: BucketRecord, counts: &HashMap<String, usize>) -> Expor
 }
 
 /// Convert installed state to Scoop's app record, including a non-default architecture marker.
-fn export_app(package: InstalledPackage, default_architecture: Option<Architecture>) -> ExportApp {
+fn export_app(
+    package: InstalledPackage,
+    is_global: bool,
+    default_architecture: Option<Architecture>,
+) -> ExportApp {
     let record = package.record;
     let mut markers = Vec::new();
+    if is_global || record.scope == dokan_core::InstallScope::Global {
+        markers.push("Global install");
+    }
     if Some(record.architecture) != default_architecture {
         markers.push(architecture_name(record.architecture));
     }
@@ -242,8 +262,11 @@ pub(crate) fn import(
         }
     }
 
-    let installed = installed_readonly(&root)?;
-    let mut seen_apps = HashMap::<String, String>::new();
+    let installed_user = installed_readonly(&root)?;
+    let installed_global = crate::scope::global_packages_readonly()
+        .map(|(_, packages)| packages)
+        .unwrap_or_default();
+    let mut seen_apps = HashMap::<(bool, String), String>::new();
     let mut pending = Vec::new();
     for app in input.apps {
         if app.name.trim().is_empty() || app.source.trim().is_empty() {
@@ -251,7 +274,8 @@ pub(crate) fn import(
             diagnostic(progress, "error: Scoopfile app is missing Name or Source")?;
             continue;
         }
-        let key = app.name.to_ascii_lowercase();
+        let is_global = has_info(&app.info, "global install");
+        let key = (is_global, app.name.to_ascii_lowercase());
         let source = match app_source(&app, &buckets, &unavailable_buckets) {
             Ok(source) => source,
             Err(reason) => {
@@ -273,7 +297,7 @@ pub(crate) fn import(
             }
             continue;
         }
-        seen_apps.insert(key.clone(), identity);
+        seen_apps.insert(key, identity);
 
         let architecture = match app_architecture(&app.info) {
             Ok(architecture) => architecture,
@@ -283,15 +307,9 @@ pub(crate) fn import(
                 continue;
             }
         };
-        if has_info(&app.info, "global install") {
+        if is_global && let Err(error) = crate::scope::require_elevated("install") {
             failures += 1;
-            diagnostic(
-                progress,
-                &format!(
-                    "error: {}: global installations are not supported",
-                    app.name
-                ),
-            )?;
+            diagnostic(progress, &format!("error: {}: {error}", app.name))?;
             continue;
         }
         if has_info(&app.info, "held package") {
@@ -321,6 +339,11 @@ pub(crate) fn import(
             continue;
         }
 
+        let installed = if is_global {
+            &installed_global
+        } else {
+            &installed_user
+        };
         if let Some(installed_package) = installed
             .iter()
             .find(|item| item.record.name.eq_ignore_ascii_case(&app.name))
@@ -330,16 +353,22 @@ pub(crate) fn import(
                 && requested_architecture
                     .is_none_or(|value| installed_package.record.architecture == value)
             {
-                if has_info(&app.info, "held package")
-                    && let Err(error) =
-                        InstallStore::open(&root).and_then(|store| store.set_held(&app.name, true))
-                {
-                    failures += 1;
-                    diagnostic(
-                        progress,
-                        &format!("error: {}: could not restore hold: {error}", app.name),
-                    )?;
-                    continue;
+                if has_info(&app.info, "held package") {
+                    let opened = if is_global {
+                        crate::scope::global_store(false)
+                    } else {
+                        InstallStore::open(&root).map_err(CliError::from)
+                    };
+                    if let Err(error) = opened
+                        .and_then(|store| store.set_held(&app.name, true).map_err(CliError::from))
+                    {
+                        failures += 1;
+                        diagnostic(
+                            progress,
+                            &format!("error: {}: could not restore hold: {error}", app.name),
+                        )?;
+                        continue;
+                    }
                 }
                 progress.warning(&format!(
                     "Skipping already installed package {} {}",
@@ -367,17 +396,18 @@ pub(crate) fn import(
             architecture,
             name: app.name,
             source,
+            global: is_global,
             held: has_info(&app.info, "held package"),
         });
     }
 
     let batches = install_batches(pending);
-    for (architecture, batch) in batches {
+    for (is_global, architecture, batch) in batches {
         let held: Vec<_> = batch.iter().filter(|item| item.held).cloned().collect();
         let count = batch.len();
         let args = InstallArgs {
             apps: batch.into_iter().map(|item| item.operand).collect(),
-            global: false,
+            global: is_global,
             independent: false,
             no_cache: false,
             skip_hash_check: false,
@@ -393,7 +423,11 @@ pub(crate) fn import(
                 diagnostic(progress, &format!("error: import batch failed: {error}"))?;
             }
         }
-        let store = match InstallStore::open(&root) {
+        let store = match if is_global {
+            crate::scope::global_store(false)
+        } else {
+            InstallStore::open(&root).map_err(CliError::from)
+        } {
             Ok(store) => store,
             Err(error) => {
                 for item in held {
@@ -585,21 +619,24 @@ fn same_path(left: &Path, right: &Path) -> bool {
         || left == right
 }
 
-/// Turn repeated architecture groups into deterministic batches within the install request cap.
+/// Turn repeated scope and architecture groups into deterministic batches within the request cap.
 fn install_batches(
     pending: Vec<PendingInstall>,
-) -> Vec<(Option<crate::cli::Architecture>, Vec<PendingInstall>)> {
-    let mut batches: Vec<(Option<crate::cli::Architecture>, Vec<PendingInstall>)> = Vec::new();
+) -> Vec<(bool, Option<crate::cli::Architecture>, Vec<PendingInstall>)> {
+    let mut batches: Vec<(bool, Option<crate::cli::Architecture>, Vec<PendingInstall>)> =
+        Vec::new();
     for package in pending {
-        if batches.last().is_none_or(|(architecture, batch)| {
-            *architecture != package.architecture || batch.len() >= MAX_IMPORT_BATCH
+        if batches.last().is_none_or(|(global, architecture, batch)| {
+            *global != package.global
+                || *architecture != package.architecture
+                || batch.len() >= MAX_IMPORT_BATCH
         }) {
-            batches.push((package.architecture, Vec::new()));
+            batches.push((package.global, package.architecture, Vec::new()));
         }
         batches
             .last_mut()
             .expect("a batch was just created")
-            .1
+            .2
             .push(package);
     }
     batches
@@ -703,6 +740,7 @@ mod tests {
                 architecture: Some(crate::cli::Architecture::X64),
                 name: format!("app-{index}"),
                 source: AppSource::Bucket("main".to_owned()),
+                global: false,
                 held: false,
             })
             .collect();
@@ -710,7 +748,7 @@ mod tests {
         assert_eq!(
             batches
                 .iter()
-                .map(|(_, batch)| batch.len())
+                .map(|(_, _, batch)| batch.len())
                 .collect::<Vec<_>>(),
             [64, 64, 2]
         );
