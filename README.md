@@ -95,9 +95,7 @@ script after upgrading Dokan.
 Build on Windows with Rust 1.93 or newer:
 
 ```powershell
-cargo build -p dokan-cli --release --locked
-cargo build -p dokan-shim --profile shim-release --locked
-Copy-Item target/shim-release/dokan-shim.exe target/release/dokan-shim.exe
+cargo build -p dokan-cli -p dokan-shim --release --locked
 ```
 
 Run `.\target\release\dokan.exe --help` to try the build. See

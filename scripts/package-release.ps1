@@ -38,10 +38,10 @@ try {
     New-Item -ItemType Directory -Path $content -Force | Out-Null
 
     $files = @{
-        'target/release/dokan.exe'           = 'dokan.exe'
-        'target/shim-release/dokan-shim.exe' = 'dokan-shim.exe'
-        'LICENSE'                            = 'LICENSE'
-        'README.md'                          = 'README.md'
+        'target/release/dokan.exe'      = 'dokan.exe'
+        'target/release/dokan-shim.exe' = 'dokan-shim.exe'
+        'LICENSE'                       = 'LICENSE'
+        'README.md'                     = 'README.md'
     }
     foreach ($source in $files.Keys) {
         $path = Join-Path $repo $source
