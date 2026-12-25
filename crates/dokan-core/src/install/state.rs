@@ -1191,7 +1191,7 @@ impl InstallStore {
                 }
                 self.check_record_dependencies(&package.record)?;
                 if t {
-                    owned::tree(&transaction, false)?;
+                    owned::tree(&transaction)?;
                     owned::ensure_directory(&active)?;
                     owned::ensure_directory(&active.join(GENERATIONS_DIR))?;
                     fs::rename(&transaction, &selected).map_err(|source| {
@@ -2063,8 +2063,8 @@ impl InstallStore {
         owned::write_new(&directory.path().join(RECORD_FILE), &record_bytes)?;
         fs::rename(payload.path(), directory.path().join(PAYLOAD_DIR))
             .map_err(|source| error("prepare payload", directory.path(), source))?;
-        // Payload files and metadata are synced outside the activation lock.
-        owned::tree(directory.path(), true)?;
+        // Payload files and metadata are validated outside the activation lock.
+        owned::tree(directory.path())?;
         Ok(Prepared {
             directory,
             record,
@@ -2193,7 +2193,7 @@ impl InstallStore {
             ));
         }
         let payload = base.join(PAYLOAD_DIR);
-        owned::tree(&payload, true)?;
+        owned::tree(&payload)?;
         let current = self.apps().join(&record.name).join(CURRENT_DIR);
         (record.shims, record.shim_launcher_sha256) = super::shims::prepare(
             base, &payload, &current, &payload, manifest, record, launcher,
@@ -2258,7 +2258,7 @@ impl InstallStore {
     ) -> Result<(), StateError> {
         let launcher = launcher.into();
         let payload = base.join(PAYLOAD_DIR);
-        owned::tree(&payload, true)?;
+        owned::tree(&payload)?;
         let current = self.apps().join(&record.name).join(CURRENT_DIR);
         let persist = self.persist().join(&record.name);
         if manifest.manifest().persist.is_some() {
@@ -2577,7 +2577,7 @@ impl InstallStore {
             &self.persist().join(&record.name),
             &record.persistence,
         )?;
-        owned::tree_with_links(base, true, &links)?;
+        owned::tree_with_links(base, &links)?;
         let bytes = serde_json::to_vec(manifest.document()).map_err(|source| StateError::Json {
             path: base.to_owned(),
             source,
@@ -2906,7 +2906,7 @@ impl InstallStore {
             &self.persist().join(&package),
             &installed.record.persistence,
         )?;
-        owned::generation_trees(&active.join(GENERATIONS_DIR), false, &links)?;
+        owned::generation_trees(&active.join(GENERATIONS_DIR), &links)?;
         let journal = Journal {
             schema_version: STATE_SCHEMA,
             operation: Operation::UninstallScriptsStarted,
@@ -3025,7 +3025,7 @@ impl InstallStore {
             &self.persist().join(&package),
             &installed.record.persistence,
         )?;
-        owned::generation_trees(&active.join(GENERATIONS_DIR), false, &links)?;
+        owned::generation_trees(&active.join(GENERATIONS_DIR), &links)?;
         let journal = Journal {
             schema_version: STATE_SCHEMA,
             operation: Operation::Uninstall,

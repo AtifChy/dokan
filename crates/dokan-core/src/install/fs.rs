@@ -34,20 +34,25 @@ pub(super) fn invalid(path: &Path, reason: &'static str) -> StateError {
         reason,
     }
 }
+/// Report whether metadata identifies a symlink or Windows reparse point.
+fn is_link(meta: &Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        meta.file_attributes() & 0x400 != 0
+    }
+    #[cfg(not(windows))]
+    {
+        meta.file_type().is_symlink()
+    }
+}
 pub(super) fn metadata(path: &Path) -> Result<Option<Metadata>, StateError> {
     let meta = match fs::symlink_metadata(path) {
         Ok(meta) => meta,
         Err(source) if source.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(source) => return Err(error("inspect", path, source)),
     };
-    #[cfg(windows)]
-    let link = {
-        use std::os::windows::fs::MetadataExt;
-        meta.file_attributes() & 0x400 != 0
-    };
-    #[cfg(not(windows))]
-    let link = meta.file_type().is_symlink();
-    if link {
+    if is_link(&meta) {
         return Err(invalid(path, "links/reparse points are not allowed"));
     }
     Ok(Some(meta))
@@ -600,94 +605,74 @@ pub(super) fn digest(bytes: &[u8]) -> String {
     hex::encode(Sha256::digest(bytes))
 }
 
-/// Bound traversal before sync/removal. Never follow links and never delete root
+/// Bound traversal before activation or removal. Never follow links and never delete root
 /// itself. Only transaction/package paths derived from validated names call this.
-pub(super) fn tree(path: &Path, sync: bool) -> Result<(), StateError> {
-    tree_with_links(path, sync, &[]).map(|_| ())
+pub(super) fn tree(path: &Path) -> Result<(), StateError> {
+    tree_with_links(path, &[]).map(|_| ())
 }
 
-/// Validate an owned tree without syncing and return its total file bytes.
+/// Validate an owned tree and return its total file bytes.
 pub(super) fn tree_bytes(path: &Path) -> Result<u64, StateError> {
-    tree_with_links(path, false, &[])
+    tree_with_links(path, &[])
 }
 
 /// Traverse owned files while skipping intentional links already verified by the caller.
-pub(super) fn tree_with_links(
-    path: &Path,
-    sync: bool,
-    links: &[PathBuf],
-) -> Result<u64, StateError> {
-    tree_with_links_limit(path, sync, links, TREE_NODE_LIMIT)
+pub(super) fn tree_with_links(path: &Path, links: &[PathBuf]) -> Result<u64, StateError> {
+    tree_with_links_limit(path, links, TREE_NODE_LIMIT)
 }
 
-/// Traverse an owned tree under an explicit node limit, skipping write-sync on read-only files.
+/// Traverse an owned tree under an explicit node limit using directory-entry metadata.
 fn tree_with_links_limit(
     path: &Path,
-    sync: bool,
     links: &[PathBuf],
     node_limit: usize,
 ) -> Result<u64, StateError> {
     directory(path)?;
-    let mut pending = vec![PathBuf::new()];
-    let mut count = 0;
+    let mut pending = vec![(path.to_owned(), 0usize, 0usize)];
+    let mut count = 1usize;
     let mut bytes = 0u64;
-    while let Some(relative) = pending.pop() {
-        count += 1;
-        if count > node_limit
-            || relative.components().count() > TREE_DEPTH_LIMIT
-            || relative.as_os_str().len() > 2048
-        {
-            return Err(invalid(path, "installed tree exceeds traversal limits"));
-        }
-        let target = path.join(relative);
-        if links.contains(&target) {
-            continue;
-        }
-        let meta =
-            metadata(&target)?.ok_or_else(|| invalid(&target, "tree changed during traversal"))?;
-        if meta.is_dir() {
-            for entry in
-                fs::read_dir(&target).map_err(|source| error("scan tree", &target, source))?
-            {
-                let entry = entry.map_err(|source| error("scan tree", &target, source))?;
-                if pending.len() + count >= node_limit {
-                    return Err(invalid(path, "installed tree exceeds traversal limits"));
+    while let Some((dir, depth, rel_len)) = pending.pop() {
+        for entry in fs::read_dir(&dir).map_err(|source| error("scan tree", &dir, source))? {
+            let entry = entry.map_err(|source| error("scan tree", &dir, source))?;
+            count += 1;
+            let name = entry.file_name();
+            let child_depth = depth + 1;
+            let child_rel_len = rel_len + usize::from(rel_len > 0) + name.len();
+            if count > node_limit || child_depth > TREE_DEPTH_LIMIT || child_rel_len > 2048 {
+                return Err(invalid(path, "installed tree exceeds traversal limits"));
+            }
+            let target = entry.path();
+            if !links.is_empty() && links.contains(&target) {
+                continue;
+            }
+            let meta = match entry.metadata() {
+                Ok(meta) => meta,
+                Err(source) if source.kind() == io::ErrorKind::NotFound => {
+                    return Err(invalid(&target, "tree changed during traversal"));
                 }
-                pending.push(
-                    entry
-                        .path()
-                        .strip_prefix(path)
-                        .map_err(|_| invalid(path, "tree escaped its root"))?
-                        .to_owned(),
-                );
+                Err(source) => return Err(error("inspect", &target, source)),
+            };
+            if is_link(&meta) {
+                return Err(invalid(&target, "links/reparse points are not allowed"));
             }
-        } else if meta.is_file() {
-            bytes = bytes.saturating_add(meta.len());
-            if sync && !meta.permissions().readonly() {
-                File::options()
-                    .read(true)
-                    .write(true)
-                    .open(&target)
-                    .and_then(|file| file.sync_all())
-                    .map_err(|source| error("sync payload", &target, source))?;
+            if meta.is_dir() {
+                pending.push((target, child_depth, child_rel_len));
+            } else if meta.is_file() {
+                bytes = bytes.saturating_add(meta.len());
+            } else {
+                return Err(invalid(&target, "special file in owned tree"));
             }
-        } else {
-            return Err(invalid(&target, "special file in owned tree"));
         }
     }
     Ok(bytes)
 }
 pub(super) fn remove_tree(path: &Path) -> Result<(), StateError> {
-    tree_with_links_limit(path, false, &[], REMOVE_NODE_LIMIT)?;
+    tree_with_links_limit(path, &[], REMOVE_NODE_LIMIT)?;
     fs::remove_dir_all(path).map_err(|source| error("remove owned tree", path, source))
 }
 
 /// Bound retained payloads individually with the removal limit so uninstall can clear grown trees.
-pub(super) fn generation_trees(
-    path: &Path,
-    sync: bool,
-    links: &[PathBuf],
-) -> Result<(), StateError> {
+pub(super) fn generation_trees(path: &Path, links: &[PathBuf]) -> Result<(), StateError> {
     directory(path)?;
     for (count, entry) in fs::read_dir(path)
         .map_err(|e| error("inspect generations", path, e))?
@@ -704,7 +689,7 @@ pub(super) fn generation_trees(
         {
             return Err(invalid(&entry.path(), "unrecognized generation"));
         }
-        tree_with_links_limit(&entry.path(), sync, links, REMOVE_NODE_LIMIT)?;
+        tree_with_links_limit(&entry.path(), links, REMOVE_NODE_LIMIT)?;
     }
     Ok(())
 }
@@ -717,7 +702,7 @@ pub(super) fn remove_package(path: &Path, name: &str) -> Result<(), StateError> 
         if entry.file_name() != super::state::GENERATIONS_DIR {
             return Err(invalid(&entry.path(), "unrecognized removed package entry"));
         }
-        generation_trees(&entry.path(), false, &[])?;
+        generation_trees(&entry.path(), &[])?;
     }
     fs::remove_dir_all(path).map_err(|source| StateError::UninstallCleanup {
         name: name.to_owned(),
@@ -1026,7 +1011,7 @@ mod tests {
         permissions.set_readonly(true);
         fs::set_permissions(&file, permissions).unwrap();
 
-        let result = tree(temp.path(), true);
+        let result = tree(temp.path());
 
         let mut writable = fs::metadata(&file).unwrap().permissions();
         #[allow(clippy::permissions_set_readonly_false)]

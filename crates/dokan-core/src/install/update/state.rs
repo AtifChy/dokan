@@ -709,7 +709,7 @@ impl Transaction {
             &self.root.persist().join(&self.record.name),
             &self.record.persistence,
         )?;
-        owned::tree_with_links(&self.base, true, &links)?;
+        owned::tree_with_links(&self.base, &links)?;
         let bytes = serde_json::to_vec(manifest.document()).map_err(|source| StateError::Json {
             path: self.base.clone(),
             source,
@@ -905,7 +905,7 @@ fn validate_remaining(base: &Path, name: &str, generation: &str) -> Result<(), S
             ));
         }
     }
-    owned::tree(base, false)
+    owned::tree(base)
 }
 
 /// Capture the fixed set to retire only after both retained generations are validated.
@@ -933,7 +933,7 @@ fn prepare_retirement(root: &InstallStore, j: &Journal) -> Result<(), StateError
         }
         if generation != j.generation && generation != j.old.generation {
             root.read_generation(&entry.path(), &j.old.name)?;
-            owned::tree(&entry.path(), false)?;
+            owned::tree(&entry.path())?;
             remove.push(generation);
         }
     }
@@ -962,14 +962,14 @@ fn restore_program(root: &InstallStore, j: &Journal) -> Result<(), StateError> {
         {
             return Err(owned::invalid(&backup, "rollback copy ownership mismatch"));
         }
-        owned::tree(&backup, false)?;
+        owned::tree(&backup)?;
         if owned::metadata(&old)?.is_some() {
             persist::rollback(
                 &old.join(PAYLOAD_DIR),
                 &root.persist().join(&j.old.name),
                 &j.old.persistence,
             )?;
-            owned::tree(&old, false)?;
+            owned::tree(&old)?;
             if owned::metadata(&displaced)?.is_some() {
                 return Err(owned::invalid(&displaced, "rollback displacement conflict"));
             }
@@ -1158,7 +1158,7 @@ fn copy_program(
     limits: StagingLimits,
     cancel: &CancellationToken,
 ) -> Result<(), StateError> {
-    owned::tree_with_links(source, false, links)?;
+    owned::tree_with_links(source, links)?;
     owned::ensure_directory(destination)?;
     let mut stack = vec![PathBuf::new()];
     let mut count = 0;
@@ -1230,12 +1230,9 @@ fn copy_program(
                     .write_all(&buffer[..read])
                     .map_err(|e| owned::error("write rollback copy", &to, e))?;
             }
-            output
-                .sync_all()
-                .map_err(|e| owned::error("sync rollback copy", &to, e))?;
         }
     }
-    owned::tree(destination, true)
+    owned::tree(destination)
 }
 
 #[cfg(test)]

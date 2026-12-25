@@ -20,7 +20,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use output::{copy_entry, create_directories, files_equal};
+use output::{copy_entry, create_directories, files_equal, read_entry_bounded};
 pub(crate) use path::windows_component_error;
 use tempfile::TempDir;
 use tokio_util::sync::CancellationToken;
@@ -37,6 +37,10 @@ use crate::{
 };
 
 const STAGING_PREFIX: &str = ".dokan-stage-";
+const PARALLEL_MIN_FILES: usize = 32;
+const SMALL_FILE_THRESHOLD: u64 = 1024 * 1024;
+const MAX_WRITE_WORKERS: usize = 8;
+const WRITE_QUEUE_CAPACITY: usize = 32;
 
 #[derive(Debug, Clone, Copy)]
 pub struct StagingLimits {
@@ -177,7 +181,7 @@ struct Entry {
 
 enum Content {
     File(File),
-    Zip(ZipArchive<File>),
+    Zip(ZipArchive<io::BufReader<File>>),
     Indexed { file: File, offsets: Vec<u64> },
 }
 
@@ -664,6 +668,7 @@ fn stage_inner(
                 &limits,
                 cancel,
             )?;
+            tracing::debug!(selected = entries.len(), "ZIP layout admitted");
             archive_index += 1;
             prepared.push(Prepared {
                 index,
@@ -787,6 +792,201 @@ struct MaterializeOptions {
     log_completion: bool,
 }
 
+/// Materialize one entry directly into its destination file or compare a duplicate entry.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "shares entry metadata, staging report, limits, and scratch buffer"
+)]
+fn write_entry_sync(
+    content: &mut Content,
+    artifact: usize,
+    entry: &Entry,
+    destination: &Path,
+    stage_root: &Path,
+    report: &mut StagingReport,
+    limits: &StagingLimits,
+    cancel: &CancellationToken,
+    copy_buffer: &mut [u8],
+) -> Result<(), StagingError> {
+    if entry.duplicate {
+        let mut duplicate = tempfile::tempfile_in(stage_root).map_err(StagingError::Input)?;
+        let mut duplicate_report = StagingReport {
+            archives: 0,
+            files: 0,
+            directories: 0,
+            bytes: 0,
+            unverified_artifacts: Vec::new(),
+            required_capabilities: Vec::new(),
+        };
+        read_into_file(
+            content,
+            artifact,
+            entry,
+            destination,
+            &mut duplicate,
+            &mut duplicate_report,
+            limits,
+            cancel,
+            copy_buffer,
+        )?;
+        duplicate
+            .seek(SeekFrom::Start(0))
+            .map_err(StagingError::Input)?;
+        let mut existing = File::open(destination)
+            .map_err(|source| output_error("open duplicate file", destination, source))?;
+        if !files_equal(&mut duplicate, &mut existing, cancel)? {
+            return Err(StagingError::Collision {
+                name: entry.relative.display().to_string(),
+            });
+        }
+        return Ok(());
+    }
+    let mut output = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(destination)
+        .map_err(|source| output_error("create file", destination, source))?;
+    read_into_file(
+        content,
+        artifact,
+        entry,
+        destination,
+        &mut output,
+        report,
+        limits,
+        cancel,
+        copy_buffer,
+    )?;
+    report.files += 1;
+    Ok(())
+}
+
+/// Stream one prepared entry from its backing reader into the supplied output file.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "shares entry metadata, staging report, limits, and scratch buffer"
+)]
+fn read_into_file(
+    content: &mut Content,
+    artifact: usize,
+    entry: &Entry,
+    destination: &Path,
+    output: &mut File,
+    report: &mut StagingReport,
+    limits: &StagingLimits,
+    cancel: &CancellationToken,
+    copy_buffer: &mut [u8],
+) -> Result<(), StagingError> {
+    match content {
+        Content::File(file) => {
+            file.seek(SeekFrom::Start(0)).map_err(StagingError::Input)?;
+            copy_entry(
+                file,
+                output,
+                entry,
+                artifact,
+                destination,
+                report,
+                limits,
+                cancel,
+                copy_buffer,
+            )
+        }
+        Content::Indexed { file, offsets } => {
+            file.seek(SeekFrom::Start(offsets[entry.index]))
+                .map_err(StagingError::Input)?;
+            copy_entry(
+                &mut file.take(entry.size),
+                output,
+                entry,
+                artifact,
+                destination,
+                report,
+                limits,
+                cancel,
+                copy_buffer,
+            )
+        }
+        Content::Zip(archive) => {
+            let mut input = archive
+                .by_index(entry.index)
+                .map_err(|source| StagingError::Zip { artifact, source })?;
+            copy_entry(
+                &mut input,
+                output,
+                entry,
+                artifact,
+                destination,
+                report,
+                limits,
+                cancel,
+                copy_buffer,
+            )
+        }
+    }
+}
+
+/// Read one prepared small entry into memory for dispatch to bounded write workers.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "shares entry metadata, staging report, limits, and scratch buffer"
+)]
+fn read_prepared_bounded(
+    content: &mut Content,
+    artifact: usize,
+    entry: &Entry,
+    destination: &Path,
+    report: &mut StagingReport,
+    limits: &StagingLimits,
+    cancel: &CancellationToken,
+    copy_buffer: &mut [u8],
+) -> Result<Vec<u8>, StagingError> {
+    match content {
+        Content::File(file) => {
+            file.seek(SeekFrom::Start(0)).map_err(StagingError::Input)?;
+            read_entry_bounded(
+                file,
+                entry,
+                artifact,
+                destination,
+                report,
+                limits,
+                cancel,
+                copy_buffer,
+            )
+        }
+        Content::Indexed { file, offsets } => {
+            file.seek(SeekFrom::Start(offsets[entry.index]))
+                .map_err(StagingError::Input)?;
+            read_entry_bounded(
+                &mut file.take(entry.size),
+                entry,
+                artifact,
+                destination,
+                report,
+                limits,
+                cancel,
+                copy_buffer,
+            )
+        }
+        Content::Zip(archive) => {
+            let mut input = archive
+                .by_index(entry.index)
+                .map_err(|source| StagingError::Zip { artifact, source })?;
+            read_entry_bounded(
+                &mut input,
+                entry,
+                artifact,
+                destination,
+                report,
+                limits,
+                cancel,
+                copy_buffer,
+            )
+        }
+    }
+}
+
 /// Materialize all admitted entries through one create-new output path.
 fn materialize_prepared(
     prepared: Vec<Prepared>,
@@ -795,6 +995,15 @@ fn materialize_prepared(
     cancel: &CancellationToken,
     options: MaterializeOptions,
 ) -> Result<StagedPackage, StagingError> {
+    use std::{
+        collections::HashSet,
+        sync::{
+            Mutex,
+            atomic::{AtomicBool, Ordering},
+            mpsc,
+        },
+    };
+
     check_cancel(cancel)?;
     directory(parent)?;
     let parent = parent.canonicalize().map_err(StagingError::Input)?;
@@ -810,146 +1019,184 @@ fn materialize_prepared(
         unverified_artifacts: options.unverified_artifacts,
         required_capabilities: options.required_capabilities,
     };
-    for mut prepared in prepared {
-        for entry in prepared.entries {
-            check_cancel(cancel)?;
-            let destination = stage.path().join(&entry.relative);
-            create_directories(
-                stage.path(),
-                if entry.directory {
-                    &entry.relative
-                } else {
-                    entry.relative.parent().unwrap_or(Path::new(""))
-                },
-            )?;
+    let mut created_dirs = HashSet::new();
+    let mut copy_buffer = vec![0u8; 64 * 1024];
+    let mut total_files = 0usize;
+    let mut duplicate_paths = HashSet::new();
+    for item in &prepared {
+        for entry in &item.entries {
             if entry.directory {
                 continue;
             }
             if entry.duplicate {
-                let mut duplicate =
-                    tempfile::tempfile_in(stage.path()).map_err(StagingError::Input)?;
-                let mut duplicate_report = StagingReport {
-                    archives: 0,
-                    files: 0,
-                    directories: 0,
-                    bytes: 0,
-                    unverified_artifacts: Vec::new(),
-                    required_capabilities: Vec::new(),
-                };
-                match &mut prepared.content {
-                    Content::File(file) => {
-                        file.seek(SeekFrom::Start(0)).map_err(StagingError::Input)?;
-                        copy_entry(
-                            file,
-                            &mut duplicate,
-                            &entry,
-                            prepared.index,
-                            &destination,
-                            &mut duplicate_report,
-                            &limits,
-                            cancel,
-                        )?;
-                    }
-                    Content::Indexed { file, offsets } => {
-                        file.seek(SeekFrom::Start(offsets[entry.index]))
-                            .map_err(StagingError::Input)?;
-                        copy_entry(
-                            &mut file.take(entry.size),
-                            &mut duplicate,
-                            &entry,
-                            prepared.index,
-                            &destination,
-                            &mut duplicate_report,
-                            &limits,
-                            cancel,
-                        )?;
-                    }
-                    Content::Zip(archive) => {
-                        let mut input =
-                            archive
-                                .by_index(entry.index)
-                                .map_err(|source| StagingError::Zip {
-                                    artifact: prepared.index,
-                                    source,
-                                })?;
-                        copy_entry(
-                            &mut input,
-                            &mut duplicate,
-                            &entry,
-                            prepared.index,
-                            &destination,
-                            &mut duplicate_report,
-                            &limits,
-                            cancel,
-                        )?;
-                    }
-                }
-                duplicate
-                    .seek(SeekFrom::Start(0))
-                    .map_err(StagingError::Input)?;
-                let mut existing = File::open(&destination)
-                    .map_err(|source| output_error("open duplicate file", &destination, source))?;
-                if !files_equal(&mut duplicate, &mut existing, cancel)? {
-                    return Err(StagingError::Collision {
-                        name: entry.relative.display().to_string(),
-                    });
-                }
-                continue;
+                duplicate_paths.insert(entry.relative.clone());
+            } else {
+                total_files += 1;
             }
-            let mut output = OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&destination)
-                .map_err(|source| output_error("create file", &destination, source))?;
-            match &mut prepared.content {
-                Content::File(file) => {
-                    file.seek(SeekFrom::Start(0)).map_err(StagingError::Input)?;
-                    copy_entry(
-                        file,
-                        &mut output,
-                        &entry,
-                        prepared.index,
-                        &destination,
-                        &mut report,
-                        &limits,
-                        cancel,
-                    )?
-                }
-                Content::Indexed { file, offsets } => {
-                    file.seek(SeekFrom::Start(offsets[entry.index]))
-                        .map_err(StagingError::Input)?;
-                    copy_entry(
-                        &mut file.take(entry.size),
-                        &mut output,
-                        &entry,
-                        prepared.index,
-                        &destination,
-                        &mut report,
-                        &limits,
-                        cancel,
-                    )?;
-                }
-                Content::Zip(archive) => {
-                    let mut input =
-                        archive
-                            .by_index(entry.index)
-                            .map_err(|source| StagingError::Zip {
-                                artifact: prepared.index,
-                                source,
-                            })?;
-                    copy_entry(
-                        &mut input,
-                        &mut output,
-                        &entry,
-                        prepared.index,
-                        &destination,
-                        &mut report,
-                        &limits,
-                        cancel,
-                    )?;
+        }
+    }
+
+    if total_files >= PARALLEL_MIN_FILES {
+        let workers =
+            std::thread::available_parallelism().map_or(4, |n| n.get().clamp(2, MAX_WRITE_WORKERS));
+        tracing::debug!(files = total_files, workers, "Materializing staged files");
+        let (tx, rx) = mpsc::sync_channel::<(PathBuf, Vec<u8>)>(WRITE_QUEUE_CAPACITY);
+        let receiver = Mutex::new(Some(rx));
+        let first_error = Mutex::new(None::<StagingError>);
+        let stop = AtomicBool::new(false);
+
+        let record_stop = |err: Option<StagingError>| {
+            if let Some(err) = err {
+                let mut slot = first_error.lock().unwrap_or_else(|e| e.into_inner());
+                if slot.is_none() {
+                    *slot = Some(err);
                 }
             }
-            report.files += 1;
+            stop.store(true, Ordering::Release);
+            let mut guard = receiver.lock().unwrap_or_else(|e| e.into_inner());
+            let _ = guard.take();
+        };
+
+        let producer_result = std::thread::scope(|scope| {
+            for _ in 0..workers {
+                scope.spawn(|| {
+                    loop {
+                        if cancel.is_cancelled() || stop.load(Ordering::Acquire) {
+                            record_stop(None);
+                            break;
+                        }
+                        let item = {
+                            let guard = receiver.lock().unwrap_or_else(|e| e.into_inner());
+                            let Some(rx) = guard.as_ref() else {
+                                break;
+                            };
+                            match rx.recv() {
+                                Ok(item) => item,
+                                Err(_) => break,
+                            }
+                        };
+                        if cancel.is_cancelled() || stop.load(Ordering::Acquire) {
+                            record_stop(None);
+                            break;
+                        }
+                        let (destination, data) = item;
+                        let result = OpenOptions::new()
+                            .write(true)
+                            .create_new(true)
+                            .open(&destination)
+                            .map_err(|source| output_error("create file", &destination, source))
+                            .and_then(|mut output| {
+                                output.write_all(&data).map_err(|source| {
+                                    output_error("write file", &destination, source)
+                                })
+                            });
+                        if let Err(err) = result {
+                            record_stop(Some(err));
+                            break;
+                        }
+                    }
+                });
+            }
+
+            let run = (|| -> Result<(), StagingError> {
+                for mut item in prepared {
+                    for entry in item.entries {
+                        check_cancel(cancel)?;
+                        if stop.load(Ordering::Acquire) {
+                            break;
+                        }
+                        let destination = stage.path().join(&entry.relative);
+                        create_directories(
+                            stage.path(),
+                            if entry.directory {
+                                &entry.relative
+                            } else {
+                                entry.relative.parent().unwrap_or(Path::new(""))
+                            },
+                            &mut created_dirs,
+                        )?;
+                        if entry.directory {
+                            continue;
+                        }
+                        if !entry.duplicate
+                            && !duplicate_paths.contains(&entry.relative)
+                            && entry.size <= SMALL_FILE_THRESHOLD
+                        {
+                            let data = read_prepared_bounded(
+                                &mut item.content,
+                                item.index,
+                                &entry,
+                                &destination,
+                                &mut report,
+                                &limits,
+                                cancel,
+                                &mut copy_buffer,
+                            )?;
+                            if tx.send((destination, data)).is_err() {
+                                break;
+                            }
+                            report.files += 1;
+                        } else {
+                            write_entry_sync(
+                                &mut item.content,
+                                item.index,
+                                &entry,
+                                &destination,
+                                stage.path(),
+                                &mut report,
+                                &limits,
+                                cancel,
+                                &mut copy_buffer,
+                            )?;
+                        }
+                    }
+                    if stop.load(Ordering::Acquire) {
+                        break;
+                    }
+                }
+                Ok(())
+            })();
+            tracing::debug!(files = report.files, "Staged file decompression finished");
+            drop(tx);
+            if run.is_err() {
+                record_stop(None);
+            }
+            run
+        });
+
+        producer_result?;
+        if let Some(err) = first_error.into_inner().unwrap_or_else(|e| e.into_inner()) {
+            return Err(err);
+        }
+    } else {
+        for mut item in prepared {
+            for entry in item.entries {
+                check_cancel(cancel)?;
+                let destination = stage.path().join(&entry.relative);
+                create_directories(
+                    stage.path(),
+                    if entry.directory {
+                        &entry.relative
+                    } else {
+                        entry.relative.parent().unwrap_or(Path::new(""))
+                    },
+                    &mut created_dirs,
+                )?;
+                if entry.directory {
+                    continue;
+                }
+                write_entry_sync(
+                    &mut item.content,
+                    item.index,
+                    &entry,
+                    &destination,
+                    stage.path(),
+                    &mut report,
+                    &limits,
+                    cancel,
+                    &mut copy_buffer,
+                )?;
+            }
         }
     }
     check_cancel(cancel)?;
@@ -973,8 +1220,9 @@ fn open_zip(
     artifact: usize,
     budget: &mut Budget,
     limits: &StagingLimits,
-) -> Result<ZipArchive<File>, StagingError> {
+) -> Result<ZipArchive<io::BufReader<File>>, StagingError> {
     let envelope = envelope::inspect(&mut file, limits)?;
+    tracing::debug!(entries = envelope.entries, "ZIP envelope inspected");
     add(
         &mut budget.metadata,
         envelope.metadata_bytes,
@@ -992,9 +1240,10 @@ fn open_zip(
         Config {
             archive_offset: ArchiveOffset::Known(0),
         },
-        file,
+        io::BufReader::with_capacity(64 * 1024, file),
     )
     .map_err(|source| StagingError::Zip { artifact, source })?;
+    tracing::debug!(entries = archive.len(), "ZIP central directory indexed");
     if archive.len() != envelope.entries
         || archive.central_directory_start() != envelope.central_start
     {
@@ -1005,12 +1254,13 @@ fn open_zip(
     archive
         .validate_header_consistency()
         .map_err(|source| StagingError::Zip { artifact, source })?;
+    tracing::debug!(entries = archive.len(), "ZIP local headers validated");
     Ok(archive)
 }
 
 /// Validate ZIP-specific entry kinds before handing names to common layout admission.
 fn prepare_zip(
-    archive: &ZipArchive<File>,
+    archive: &ZipArchive<io::BufReader<File>>,
     artifact: usize,
     extraction: ArchiveExtraction<'_>,
     paths: &mut Paths,
@@ -1089,6 +1339,7 @@ mod tests {
             unverified_artifacts: vec![],
             required_capabilities: vec![],
         };
+        let mut buffer = [0; 64 * 1024];
         let result = copy_entry(
             &mut input,
             &mut output,
@@ -1098,9 +1349,127 @@ mod tests {
             &mut report,
             &StagingLimits::default(),
             &cancel,
+            &mut buffer,
         );
         assert!(matches!(result, Err(StagingError::Cancelled)));
         assert!(output.metadata().unwrap().len() <= 64 * 1024);
+    }
+
+    #[test]
+    fn parallel_zip_staging_handles_nested_dirs_duplicates_and_large_files() {
+        use sha2::{Digest, Sha256};
+
+        let mut buffer = io::Cursor::new(Vec::new());
+        let mut expected = std::collections::BTreeMap::new();
+        {
+            let mut writer = zip::ZipWriter::new(&mut buffer);
+            let options = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Deflated);
+            for index in 0..70 {
+                let name = format!("pkg/sub{}/file-{index}.txt", index % 5);
+                let body = format!("payload-{index}-{}", "x".repeat(index));
+                writer.start_file(&name, options).unwrap();
+                writer.write_all(body.as_bytes()).unwrap();
+                expected.insert(name, body.into_bytes());
+            }
+            let large_name = "pkg/large.bin";
+            let large_body = vec![b'z'; usize::try_from(SMALL_FILE_THRESHOLD).unwrap() + 128];
+            writer.start_file(large_name, options).unwrap();
+            writer.write_all(&large_body).unwrap();
+            expected.insert(large_name.to_owned(), large_body);
+            writer.finish().unwrap();
+        }
+        let mut dup_buffer = io::Cursor::new(Vec::new());
+        {
+            let mut writer = zip::ZipWriter::new(&mut dup_buffer);
+            let options = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Deflated);
+            let dup_name = "pkg/sub0/file-0.txt";
+            writer.start_file(dup_name, options).unwrap();
+            writer.write_all(expected.get(dup_name).unwrap()).unwrap();
+            writer.finish().unwrap();
+        }
+        let zip_bytes = buffer.into_inner();
+        let dup_bytes = dup_buffer.into_inner();
+        let hash = hex::encode(Sha256::digest(&zip_bytes));
+        let dup_hash = hex::encode(Sha256::digest(&dup_bytes));
+        let manifest_json = serde_json::json!({
+            "version": "1.0.0",
+            "url": [
+                "https://example.test/parallel.zip",
+                "https://example.test/dup.zip"
+            ],
+            "hash": [hash, dup_hash],
+            "extract_dir": ["pkg", "pkg"],
+        });
+        let loaded = crate::LoadedManifest::from_slice(
+            "parallel",
+            &serde_json::to_vec(&manifest_json).unwrap(),
+        )
+        .unwrap();
+        let plan = loaded
+            .plan_with_policy(crate::Architecture::X64, crate::VerificationPolicy::Check)
+            .unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let mut input = tempfile::tempfile_in(work.path()).unwrap();
+        input.write_all(&zip_bytes).unwrap();
+        let mut dup_input = tempfile::tempfile_in(work.path()).unwrap();
+        dup_input.write_all(&dup_bytes).unwrap();
+        let staged = stage_package(
+            &plan,
+            vec![input, dup_input],
+            work.path(),
+            StagingLimits::default(),
+            &CancellationToken::new(),
+        )
+        .unwrap();
+        assert_eq!(staged.report().files, 71);
+        for (zip_path, bytes) in expected {
+            let relative = zip_path.strip_prefix("pkg/").unwrap();
+            assert_eq!(fs::read(staged.path().join(relative)).unwrap(), bytes);
+        }
+    }
+
+    #[test]
+    fn parallel_zip_staging_stops_when_cancelled() {
+        let mut buffer = io::Cursor::new(Vec::new());
+        {
+            let mut writer = zip::ZipWriter::new(&mut buffer);
+            let options = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Stored);
+            for index in 0..64 {
+                writer
+                    .start_file(format!("dir/file-{index}.txt"), options)
+                    .unwrap();
+                writer.write_all(b"data").unwrap();
+            }
+            writer.finish().unwrap();
+        }
+        let manifest_json = serde_json::json!({
+            "version": "1.0.0",
+            "url": "https://example.test/cancel.zip",
+        });
+        let loaded = crate::LoadedManifest::from_slice(
+            "cancel",
+            &serde_json::to_vec(&manifest_json).unwrap(),
+        )
+        .unwrap();
+        let plan = loaded
+            .plan_with_policy(crate::Architecture::X64, crate::VerificationPolicy::Skip)
+            .unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let mut input = tempfile::tempfile_in(work.path()).unwrap();
+        input.write_all(&buffer.into_inner()).unwrap();
+        let cancel = CancellationToken::new();
+        cancel.cancel();
+        let result = stage_package(
+            &plan,
+            vec![input],
+            work.path(),
+            StagingLimits::default(),
+            &cancel,
+        );
+        assert!(matches!(result, Err(StagingError::Cancelled)));
     }
 
     #[test]

@@ -125,23 +125,29 @@ pub(super) fn inspect(file: &mut File, limits: &StagingLimits) -> Result<Envelop
     file.seek(SeekFrom::Start(central_start))
         .map_err(StagingError::Input)?;
     let mut position = central_start;
-    for _ in 0..entries {
-        if end_position.saturating_sub(position) < 46 {
-            return Err(invalid());
+    {
+        let mut reader = std::io::BufReader::with_capacity(64 * 1024, &mut *file);
+        for _ in 0..entries {
+            if end_position.saturating_sub(position) < 46 {
+                return Err(invalid());
+            }
+            let mut header = [0; 46];
+            reader
+                .read_exact(&mut header)
+                .map_err(StagingError::Input)?;
+            let u16_at = |offset| u16::from_le_bytes([header[offset], header[offset + 1]]);
+            if &header[..4] != b"PK\x01\x02" || u16_at(34) != 0 || u16_at(6) > 45 {
+                return Err(invalid());
+            }
+            let variable = u64::from(u16_at(28)) + u64::from(u16_at(30)) + u64::from(u16_at(32));
+            position = position
+                .checked_add(46 + variable)
+                .filter(|&p| p <= end_position)
+                .ok_or_else(invalid)?;
+            reader
+                .seek_relative(i64::try_from(variable).map_err(|_| invalid())?)
+                .map_err(StagingError::Input)?;
         }
-        let mut header = [0; 46];
-        file.read_exact(&mut header).map_err(StagingError::Input)?;
-        let u16_at = |offset| u16::from_le_bytes([header[offset], header[offset + 1]]);
-        if &header[..4] != b"PK\x01\x02" || u16_at(34) != 0 || u16_at(6) > 45 {
-            return Err(invalid());
-        }
-        let variable = u64::from(u16_at(28)) + u64::from(u16_at(30)) + u64::from(u16_at(32));
-        position = position
-            .checked_add(46 + variable)
-            .filter(|&p| p <= end_position)
-            .ok_or_else(invalid)?;
-        file.seek(SeekFrom::Start(position))
-            .map_err(StagingError::Input)?;
     }
     if position != end_position {
         return Err(invalid());
