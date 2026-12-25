@@ -1,7 +1,7 @@
 use std::io;
 
 use super::*;
-use crate::{CancellationToken, StagingLimits, stage_package};
+use crate::{CancellationToken, InstallScope, StagingLimits, stage_package};
 
 /// Stage an integration-free payload with an opaque upstream version.
 fn prepared(root: &InstallStore, name: &str) -> Prepared {
@@ -288,6 +288,7 @@ fn prepared_dependent(root: &InstallStore, dependency: &InstalledPackage) -> Pre
     root.contextualize(
         &mut prepared,
         InstallContext {
+            scope: InstallScope::User,
             bucket: Some("main"),
             dependencies: &[DependencySnapshot {
                 id: PackageId {
@@ -312,6 +313,7 @@ fn dependency_generation_replacement_blocks_prepared_activation() {
     root.contextualize(
         &mut first,
         InstallContext {
+            scope: InstallScope::User,
             bucket: Some("main"),
             dependencies: &[],
         },
@@ -324,6 +326,7 @@ fn dependency_generation_replacement_blocks_prepared_activation() {
     root.contextualize(
         &mut second,
         InstallContext {
+            scope: InstallScope::User,
             bucket: Some("main"),
             dependencies: &[],
         },
@@ -373,6 +376,7 @@ fn dependency_ownership_recovers_after_abrupt_activation_exit() {
         root.contextualize(
             &mut dependency,
             InstallContext {
+                scope: InstallScope::User,
                 bucket: Some("main"),
                 dependencies: &[],
             },
@@ -1818,7 +1822,7 @@ fn lifecycle_script_boundaries_recover_after_abrupt_process_exit() {
             std::process::exit(86);
         }
         root.activate(prepared(&root, "hook")).unwrap();
-        let (_lease, installed, _) = root.begin_uninstall("hook").unwrap();
+        let (_lease, installed, _) = root.begin_uninstall("hook", InstallScope::User).unwrap();
         if phase == "native-removal" {
             let journal = Journal {
                 schema_version: STATE_SCHEMA,

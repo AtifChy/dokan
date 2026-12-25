@@ -3912,3 +3912,47 @@ async fn hook_context_exposes_bucketsdir_under_scoop_dir() {
         assert_eq!(Path::new(recorded), expected);
     }
 }
+
+/// Global-scope sessions accept -Global helper requests and reject user-scope equivalents.
+#[tokio::test]
+async fn global_scope_session_enforces_matching_helper_scope() {
+    for engine in engines() {
+        let root = TempDir::new().unwrap();
+        let source = json!({
+            "version": "1",
+            "pre_install": [
+                "$manifest | Add-Member -NotePropertyName installed_global -NotePropertyValue (installed 'lua' $true) -Force",
+                "$manifest | Add-Member -NotePropertyName installed_user -NotePropertyValue (installed 'lua' $false) -Force",
+                "Add-Path -Path 'bin' -Global",
+                "Remove-Path -Path 'bin' -Global",
+                "$userAddPathRejected = $false; try { Add-Path -Path 'bin' } catch { $userAddPathRejected = $true }",
+                "$manifest | Add-Member -NotePropertyName user_add_path_rejected -NotePropertyValue $userAddPathRejected -Force",
+                "$userRemovePathRejected = $false; try { Remove-Path -Path 'bin' } catch { $userRemovePathRejected = $true }",
+                "$manifest | Add-Member -NotePropertyName user_remove_path_rejected -NotePropertyValue $userRemovePathRejected -Force",
+                "$userShortcutRejected = $false; try { shortcut_folder $false | Out-Null } catch { $userShortcutRejected = $true }",
+                "$manifest | Add-Member -NotePropertyName user_shortcut_rejected -NotePropertyValue $userShortcutRejected -Force"
+            ]
+        });
+        let manifest =
+            LoadedManifest::from_slice("fixture", &serde_json::to_vec(&source).unwrap()).unwrap();
+        let mut session = PowerShellSession::start(
+            options(&engine, root.path()),
+            context(root.path(), Architecture::X64, true),
+            &manifest,
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        let pre = session
+            .run(HookPhase::PreInstall, phase(root.path()))
+            .await
+            .unwrap();
+        let doc = pre.manifest.document();
+        assert_eq!(doc["installed_global"], true);
+        assert_eq!(doc["installed_user"], false);
+        assert_eq!(doc["user_add_path_rejected"], true);
+        assert_eq!(doc["user_remove_path_rejected"], true);
+        assert_eq!(doc["user_shortcut_rejected"], true);
+        session.shutdown().await.unwrap();
+    }
+}

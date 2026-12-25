@@ -234,6 +234,7 @@ pub struct PowerShellSession {
     event_stats: PowerShellEventStats,
     max_event_bytes: u64,
     hook_output_bytes: u64,
+    is_global: bool,
     user_environment_writes: std::collections::BTreeMap<String, String>,
     allow_user_environment_writes: bool,
     start_menu_shortcuts: Vec<QueuedShortcut>,
@@ -350,6 +351,7 @@ impl PowerShellSession {
             event_stats: PowerShellEventStats::default(),
             max_event_bytes: options.max_event_bytes,
             hook_output_bytes: 0,
+            is_global: context.global,
             user_environment_writes: std::collections::BTreeMap::new(),
             allow_user_environment_writes: false,
             start_menu_shortcuts: Vec::new(),
@@ -833,8 +835,12 @@ impl PowerShellSession {
                             .map_err(|error| {
                                 super::PowerShellHelperError::Rejected(error.to_owned())
                             }),
-                        super::PowerShellHelperAction::ReadUserEnvironment { name } => {
-                            if let Some(value) = self
+                        super::PowerShellHelperAction::ReadUserEnvironment { name, global } => {
+                            if let Err(reason) =
+                                scope_mismatch(self.is_global, global, "Get-EnvVar")
+                            {
+                                Err(super::PowerShellHelperError::Rejected(reason.to_owned()))
+                            } else if let Some(value) = self
                                 .user_environment_writes
                                 .get(&name.to_ascii_uppercase())
                                 .cloned()
@@ -843,7 +849,10 @@ impl PowerShellSession {
                             } else {
                                 self.dispatch_helper(
                                     phase,
-                                    super::PowerShellHelperAction::ReadUserEnvironment { name },
+                                    super::PowerShellHelperAction::ReadUserEnvironment {
+                                        name,
+                                        global,
+                                    },
                                     deadline,
                                 )
                                 .await?
@@ -1092,38 +1101,38 @@ impl PowerShellSession {
         name: String,
         value: String,
         global: bool,
-    ) -> Result<(), &'static str> {
+    ) -> Result<(), String> {
         if !self.allow_user_environment_writes {
-            return Err("user environment writes require an explicitly enabled lifecycle target");
+            return Err(
+                "user environment writes require an explicitly enabled lifecycle target".to_owned(),
+            );
         }
         if phase != HookPhase::PostInstall {
-            return Err("Set-EnvVar is only supported during post_install");
+            return Err("Set-EnvVar is only supported during post_install".to_owned());
         }
-        if global {
-            return Err("Set-EnvVar -Global is not supported");
-        }
+        scope_mismatch(self.is_global, global, "Set-EnvVar")?;
         if name.is_empty()
             || name.len() > 255
             || !name
                 .chars()
                 .all(|character| character.is_ascii_alphanumeric() || "_-".contains(character))
         {
-            return Err("invalid environment variable name");
+            return Err("invalid environment variable name".to_owned());
         }
         if ["PATH", "PATHEXT", "PSModulePath"]
             .iter()
             .any(|reserved| name.eq_ignore_ascii_case(reserved))
         {
-            return Err("Set-EnvVar cannot change PATH, PATHEXT, or PSModulePath");
+            return Err("Set-EnvVar cannot change PATH, PATHEXT, or PSModulePath".to_owned());
         }
         if value.is_empty() || value.len() > 32 * 1024 || value.contains('\0') {
-            return Err("environment value must be non-empty and at most 32768 bytes");
+            return Err("environment value must be non-empty and at most 32768 bytes".to_owned());
         }
         let name = name.to_ascii_uppercase();
         if self.user_environment_writes.len() >= 64
             && !self.user_environment_writes.contains_key(&name)
         {
-            return Err("too many environment variables");
+            return Err("too many environment variables".to_owned());
         }
         self.user_environment_writes.insert(name, value);
         Ok(())
@@ -1138,9 +1147,10 @@ impl PowerShellSession {
         arguments: Option<String>,
         icon: Option<String>,
         global: bool,
-    ) -> Result<(), &'static str> {
+    ) -> Result<(), String> {
         queue_start_menu_shortcut(
             self.allow_start_menu_shortcuts,
+            self.is_global,
             &mut self.start_menu_shortcuts,
             phase,
             QueuedShortcut {
@@ -1160,9 +1170,10 @@ impl PowerShellSession {
         name: Option<String>,
         arguments: Option<String>,
         global: bool,
-    ) -> Result<(), &'static str> {
+    ) -> Result<(), String> {
         queue_shim(
             self.allow_shims,
+            self.is_global,
             &mut self.shims,
             phase,
             path,
@@ -1245,27 +1256,46 @@ impl PowerShellSession {
     }
 }
 
+/// Reject helper requests whose requested scope differs from the active operation.
+fn scope_mismatch(
+    operation_global: bool,
+    requested_global: bool,
+    helper: &str,
+) -> Result<(), String> {
+    if requested_global == operation_global {
+        return Ok(());
+    }
+    if requested_global {
+        Err(format!(
+            "{helper} -Global is not supported during a user installation"
+        ))
+    } else {
+        Err(format!(
+            "user-scope {helper} is not supported during a global installation"
+        ))
+    }
+}
+
 fn queue_start_menu_shortcut(
     enabled: bool,
+    operation_global: bool,
     queued: &mut Vec<QueuedShortcut>,
     phase: HookPhase,
     request: QueuedShortcut,
     global: bool,
-) -> Result<(), &'static str> {
+) -> Result<(), String> {
     if !enabled {
-        return Err("shortcuts require an explicitly enabled lifecycle target");
+        return Err("shortcuts require an explicitly enabled lifecycle target".to_owned());
     }
     if phase != HookPhase::PostInstall {
-        return Err("startmenu_shortcut is only supported during post_install");
+        return Err("startmenu_shortcut is only supported during post_install".to_owned());
     }
-    if global {
-        return Err("startmenu_shortcut -Global is not supported");
-    }
+    scope_mismatch(operation_global, global, "startmenu_shortcut")?;
     if request.target.is_empty() || request.name.is_empty() {
-        return Err("shortcut target and name must be non-empty");
+        return Err("shortcut target and name must be non-empty".to_owned());
     }
     if request.target.len() > 2048 || request.name.len() > 1024 {
-        return Err("shortcut target or name is too long");
+        return Err("shortcut target or name is too long".to_owned());
     }
     if request
         .arguments
@@ -1276,33 +1306,33 @@ fn queue_start_menu_shortcut(
             .as_ref()
             .is_some_and(|value| value.len() > 2048)
     {
-        return Err("shortcut arguments or icon path is too long");
+        return Err("shortcut arguments or icon path is too long".to_owned());
     }
     if queued.len() >= 64 {
-        return Err("too many shortcuts");
+        return Err("too many shortcuts".to_owned());
     }
     queued.push(request);
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn queue_shim(
     enabled: bool,
+    operation_global: bool,
     queued: &mut Vec<(PathBuf, String, Option<String>)>,
     phase: HookPhase,
     path: PathBuf,
     name: Option<String>,
     arguments: Option<String>,
     global: bool,
-) -> Result<(), &'static str> {
+) -> Result<(), String> {
     if !enabled {
-        return Err("shims require an explicitly enabled lifecycle target");
+        return Err("shims require an explicitly enabled lifecycle target".to_owned());
     }
     if phase != HookPhase::PostInstall {
-        return Err("shim is only supported during post_install");
+        return Err("shim is only supported during post_install".to_owned());
     }
-    if global {
-        return Err("shim -Global is not supported");
-    }
+    scope_mismatch(operation_global, global, "shim")?;
     let alias = name.unwrap_or_else(|| {
         path.file_stem()
             .and_then(|stem| stem.to_str())
@@ -1310,19 +1340,19 @@ fn queue_shim(
             .to_owned()
     });
     if path.as_os_str().is_empty() || alias.trim().is_empty() {
-        return Err("shim path and name must be non-empty");
+        return Err("shim path and name must be non-empty".to_owned());
     }
     if path.as_os_str().len() > 2048 || alias.len() > 1024 {
-        return Err("shim path or name is too long");
+        return Err("shim path or name is too long".to_owned());
     }
     if arguments
         .as_ref()
         .is_some_and(|value| value.len() > 16 * 1024)
     {
-        return Err("shim arguments are too long");
+        return Err("shim arguments are too long".to_owned());
     }
     if queued.len() >= 64 {
-        return Err("too many shims");
+        return Err("too many shims".to_owned());
     }
     queued.push((path, alias, arguments));
     Ok(())
@@ -1784,6 +1814,7 @@ mod tests {
         assert!(
             queue_start_menu_shortcut(
                 true,
+                false,
                 &mut queued,
                 HookPhase::PostInstall,
                 QueuedShortcut {
@@ -1802,6 +1833,7 @@ mod tests {
         assert_eq!(
             queue_start_menu_shortcut(
                 true,
+                false,
                 &mut queued,
                 HookPhase::PostInstall,
                 QueuedShortcut {
@@ -1812,11 +1844,49 @@ mod tests {
                 },
                 true,
             ),
-            Err("startmenu_shortcut -Global is not supported")
+            Err(
+                "startmenu_shortcut -Global is not supported during a user installation".to_owned()
+            )
+        );
+        assert_eq!(
+            queue_start_menu_shortcut(
+                true,
+                true,
+                &mut queued,
+                HookPhase::PostInstall,
+                QueuedShortcut {
+                    target: "x.exe".into(),
+                    name: "UserInGlobal".into(),
+                    arguments: None,
+                    icon: None,
+                },
+                false,
+            ),
+            Err(
+                "user-scope startmenu_shortcut is not supported during a global installation"
+                    .to_owned()
+            )
         );
         assert!(
             queue_start_menu_shortcut(
                 true,
+                true,
+                &mut queued,
+                HookPhase::PostInstall,
+                QueuedShortcut {
+                    target: "$dir\\app.exe".into(),
+                    name: "GlobalOk".into(),
+                    arguments: None,
+                    icon: None,
+                },
+                true,
+            )
+            .is_ok()
+        );
+        assert!(
+            queue_start_menu_shortcut(
+                true,
+                false,
                 &mut queued,
                 HookPhase::PreInstall,
                 QueuedShortcut {

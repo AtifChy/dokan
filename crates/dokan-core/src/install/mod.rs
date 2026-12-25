@@ -181,6 +181,15 @@ pub use update::{
     UpdatePackageResult, UpdateRequest, UpdateSkipReason,
 };
 
+/// Audience served by an installation store. Callers select matching native targets.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum InstallScope {
+    #[default]
+    User,
+    Global,
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum StateError {
     #[cfg(windows)]
@@ -245,4 +254,6 @@ pub enum StateError {
     Held { name: String },
     #[error("dependency '{name}' changed or is unavailable")]
     DependencyChanged { name: String },
+    #[error("package scope for '{name}' differs from the operation scope")]
+    ScopeMismatch { name: String },
 }

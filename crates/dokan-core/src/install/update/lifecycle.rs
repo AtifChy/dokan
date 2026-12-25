@@ -49,6 +49,11 @@ pub(in crate::install) async fn replace(
         .join(super::super::state::MANIFEST_FILE);
     let retained = LoadedManifest::from_named_path(&old.record.name, &saved)
         .map_err(|e| InstallError::Manifest(Box::new(e)))?;
+    if old.record.scope != options.scope {
+        return Err(InstallError::InputState(
+            "package scope differs from the operation scope",
+        ));
+    }
     let mut transaction = Transaction::begin(
         root,
         stage,
@@ -56,6 +61,7 @@ pub(in crate::install) async fn replace(
         source,
         &old,
         InstallContext {
+            scope: options.scope,
             bucket: bucket.as_deref(),
             dependencies,
         },

@@ -12,6 +12,7 @@ use crate::{
 
 #[derive(Debug, Clone)]
 pub struct InstallOptions {
+    pub scope: super::InstallScope,
     pub architecture: Architecture,
     pub verification: VerificationPolicy,
     pub cache: CacheMode,
@@ -22,6 +23,8 @@ pub struct InstallOptions {
     /// Also publishes top-level commands found in relative env_add_path directories.
     pub shim_launcher: Option<PathBuf>,
     pub powershell: Option<PathBuf>,
+    /// Optional bucket registry root used by Find-BucketDirectory instead of the install root.
+    pub bucket_root: Option<PathBuf>,
     pub environment_target: Option<super::EnvironmentTarget>,
     pub integrations: super::IntegrationTargets,
     pub environment: Vec<(std::ffi::OsString, std::ffi::OsString)>,
@@ -35,6 +38,7 @@ impl InstallOptions {
     /// Start with explicit integration defaults and no implicitly selected engine or environment.
     pub fn new(architecture: Architecture) -> Self {
         Self {
+            scope: super::InstallScope::User,
             architecture,
             verification: VerificationPolicy::Check,
             cache: CacheMode::Use,
@@ -43,6 +47,7 @@ impl InstallOptions {
             max_packages: 64,
             shim_launcher: None,
             powershell: None,
+            bucket_root: None,
             environment_target: None,
             integrations: super::IntegrationTargets::default(),
             environment: Vec::new(),
@@ -272,6 +277,11 @@ pub(super) fn supported(
 impl PortableInstaller {
     /// Construct inside a caller-owned Tokio runtime. no runtime is selected.
     pub fn new(options: InstallOptions) -> Result<Self, InstallError> {
+        if options.scope == super::InstallScope::Global && options.environment_target.is_none() {
+            return Err(InstallError::Options {
+                reason: "an explicit environment target is required for global installations",
+            });
+        }
         if options.max_packages == 0
             || options.max_packages > crate::staging::DEFAULT_MAX_ARTIFACTS
             || options.staging.max_output_nodes > crate::staging::DEFAULT_MAX_OUTPUT_NODES
@@ -680,6 +690,11 @@ impl PortableInstaller {
                         });
                     }
                     if let Some(old) = replacement {
+                        if old.record.scope != options.scope {
+                            return Err(InstallError::InputState(
+                                "package scope differs from the operation scope",
+                            ));
+                        }
                         let providers = worker_root
                             .list()?
                             .into_iter()
@@ -1185,6 +1200,7 @@ impl PortableInstaller {
                         root.contextualize(
                             &mut prepared,
                             super::state::InstallContext {
+                                scope: options.scope,
                                 bucket: item.bucket.as_deref(),
                                 dependencies: &dependencies,
                             },

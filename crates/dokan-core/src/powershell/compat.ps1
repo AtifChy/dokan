@@ -1,6 +1,17 @@
 # Scoop-compatible helpers, adapted from Scoop e6aa3b366bdee8ed138c1e0f7b85192ebdd35d0f.
 # Distributed under the MIT option of the accompanying SCOOP-LICENSE.
 $script:DokanShowHookStatus = $true
+$script:DokanGlobal = $false
+
+# Reject helper calls whose requested scope does not match the active operation.
+function Test-DokanScopeMatch([bool] $RequestedGlobal, [string] $HelperName) {
+    if ($RequestedGlobal -ne [bool] $script:DokanGlobal) {
+        if ($RequestedGlobal) {
+            throw "$HelperName -Global is not supported during a user installation"
+        }
+        throw "user-scope $HelperName is not supported during a global installation"
+    }
+}
 
 # Match Scoop's normalization for mutable JSON object properties.
 function ConvertTo-DokanNormalizedValues($json) {
@@ -279,7 +290,7 @@ function persist_data {
     }
 }
 
-# Scoop leaves user-scope permissions unchanged. Dokan does not change global permissions.
+# Validate persist_permission against the active operation scope. Native code applies global ACLs.
 function persist_permission {
     [CmdletBinding()]
     param(
@@ -296,9 +307,7 @@ function persist_permission {
     if ($script:DokanActivePhase -notin @('pre_install', 'installer', 'post_install')) {
         throw 'persist_permission is only supported during pre_install, installer, and post_install hooks'
     }
-    if ($IsGlobal) {
-        throw 'global persist_permission is not supported'
-    }
+    Test-DokanScopeMatch $IsGlobal 'persist_permission'
 }
 
 # Extract one 7z archive into the provisional package payload through bounded native staging.
@@ -465,7 +474,7 @@ function Add-Path {
         [switch] $Force,
         [switch] $Quiet
     )
-    if ($Global) { throw 'Global Add-Path is not supported' }
+    Test-DokanScopeMatch ([bool] $Global) 'Add-Path'
     if (-not $TargetEnvVar.Equals('PATH', [StringComparison]::OrdinalIgnoreCase)) {
         throw "Add-Path target '$TargetEnvVar' is not supported"
     }
@@ -509,7 +518,7 @@ function Remove-Path {
         [switch] $Quiet,
         [switch] $PassThru
     )
-    if ($Global) { throw 'Global Remove-Path is not supported' }
+    Test-DokanScopeMatch ([bool] $Global) 'Remove-Path'
     if (-not $TargetEnvVar.Equals('PATH', [StringComparison]::OrdinalIgnoreCase)) {
         throw "Remove-Path target '$TargetEnvVar' is not supported"
     }
@@ -627,10 +636,9 @@ function Get-EnvVar {
         [string] $Name,
         [switch] $Global
     )
-    if ($Global) { throw 'Get-EnvVar -Global is not supported' }
-
+    Test-DokanScopeMatch ([bool] $Global) 'Get-EnvVar'
     if ($script:DokanLifecycle) {
-        return Invoke-DokanHelper @{ kind = 'read_user_environment'; name = $Name }
+        return Invoke-DokanHelper @{ kind = 'read_user_environment'; name = $Name; global = [bool] $Global }
     }
     $DokanEnvironmentKey = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment')
     if ($null -eq $DokanEnvironmentKey) { return $null }
@@ -657,6 +665,7 @@ function Set-EnvVar {
         [switch] $Global
     )
     if (-not $script:DokanLifecycle) { throw 'Set-EnvVar is only supported during installation' }
+    Test-DokanScopeMatch ([bool] $Global) 'Set-EnvVar'
     [void] (Invoke-DokanHelper @{
         kind = 'set_user_environment'
         name = $Name
@@ -800,7 +809,7 @@ function currentdir($app, [bool] $global = $false) {
 }
 # Return only the shortcut destination recorded by the active Dokan lifecycle.
 function shortcut_folder($global) {
-    if ($global) { throw 'Global shortcut folders are not supported' }
+    Test-DokanScopeMatch ([bool] $global) 'shortcut_folder'
     if ([string]::IsNullOrWhiteSpace([string] $script:DokanShortcutFolder)) {
         throw 'Shortcut destination is unavailable'
     }
@@ -825,6 +834,7 @@ function startmenu_shortcut {
         [switch] $Global
     )
     if (-not $script:DokanLifecycle) { throw 'startmenu_shortcut is only supported during installation' }
+    Test-DokanScopeMatch ([bool] $Global) 'startmenu_shortcut'
     # Hook $dir can be the current junction; links must point at this candidate generation.
     $DokanCurrentDirectory = [string] $dir
     $DokanCandidateDirectory = [string] $original_dir
@@ -865,6 +875,7 @@ function shim {
         [string] $Arg
     )
     if (-not $script:DokanLifecycle) { throw 'shim is only supported during installation' }
+    Test-DokanScopeMatch ([bool] $Global) 'shim'
     $DokanCurrentDirectory = [string] $dir
     $DokanCandidateDirectory = [string] $original_dir
     if (-not [string]::IsNullOrWhiteSpace($DokanCurrentDirectory) -and
@@ -932,7 +943,7 @@ function installed {
         [switch] $global
     )
     $DokanPackageName = ($app -split '/|\\')[-1]
-    if ($global) { return $false }
+    if ([bool] $global -ne [bool] $script:DokanGlobal) { return $false }
     return $null -ne $script:DokanInstalledVersions[$DokanPackageName]
 }
 # Resolve an installed package file only beneath its portable current payload.

@@ -186,6 +186,7 @@ pub(super) async fn run(
                     | InstallError::State(
                         super::StateError::Name { .. }
                             | super::StateError::RequiredBy { .. }
+                            | super::StateError::ScopeMismatch { .. }
                             | super::StateError::Busy
                     ))
             );

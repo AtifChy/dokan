@@ -69,6 +69,8 @@ pub enum PowerShellHelperAction {
     },
     ReadUserEnvironment {
         name: String,
+        #[serde(default)]
+        global: bool,
     },
     SetUserEnvironment {
         name: String,
@@ -255,7 +257,7 @@ pub(crate) fn lifecycle_helper_handler_with_environment(
 ) -> PowerShellHelperHandler {
     let process_handler = process_helper_handler(limits);
     Arc::new(move |call| match call.action {
-        PowerShellHelperAction::ReadUserEnvironment { name } => {
+        PowerShellHelperAction::ReadUserEnvironment { name, .. } => {
             let environment = environment_target.clone();
             Box::pin(async move {
                 let environment = environment.ok_or_else(|| {
@@ -545,6 +547,7 @@ mod environment_tests {
             phase: HookPhase::PreInstall,
             action: PowerShellHelperAction::ReadUserEnvironment {
                 name: name.to_owned(),
+                global: false,
             },
             cancel: CancellationToken::new(),
         };

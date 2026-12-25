@@ -46,12 +46,12 @@ pub use install::{
     CleanupPackageResult, CleanupReport, CustomShim, EnvironmentChange, EnvironmentScope,
     EnvironmentTarget, InstallBatchReport, InstallError, InstallOptions, InstallPackageEvent,
     InstallPackageObserver, InstallPackageOutcome, InstallPackageResult, InstallPhase,
-    InstallPhaseObserver, InstallRecipe, InstallRequest, InstallStore, InstalledModule,
-    InstalledPackage, InstalledRecord, InstalledShim, InstalledShortcut, IntegrationTargets,
-    PackageInstallResult, PersistKind, PersistMapping, PortableInstaller, SHIM_CONFIG_LIMIT,
-    SHIM_LAUNCHER_FILE, StateError, UninstallBatchReport, UninstallPackageResult,
-    UpdateBatchReport, UpdateOptions, UpdatePackageOutcome, UpdatePackageResult, UpdateRequest,
-    UpdateSkipReason,
+    InstallPhaseObserver, InstallRecipe, InstallRequest, InstallScope, InstallStore,
+    InstalledModule, InstalledPackage, InstalledRecord, InstalledShim, InstalledShortcut,
+    IntegrationTargets, PackageInstallResult, PersistKind, PersistMapping, PortableInstaller,
+    SHIM_CONFIG_LIMIT, SHIM_LAUNCHER_FILE, StateError, UninstallBatchReport,
+    UninstallPackageResult, UpdateBatchReport, UpdateOptions, UpdatePackageOutcome,
+    UpdatePackageResult, UpdateRequest, UpdateSkipReason,
 };
 pub use manifest::{
     Architecture, DownloadInfo, InstallationInfo, LoadedManifest, MAX_MANIFEST_BYTES, Manifest,

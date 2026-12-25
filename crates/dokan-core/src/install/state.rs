@@ -39,6 +39,7 @@ const MAX_RECORDED_DEPENDENCIES: usize = 1024;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InstalledRecord {
     pub schema_version: u32,
+    pub scope: super::InstallScope,
     pub name: String,
     pub version: String,
     pub architecture: Architecture,
@@ -68,6 +69,7 @@ impl Serialize for InstalledRecord {
         use serde::ser::SerializeMap;
         let mut map = serializer.serialize_map(None)?;
         map.serialize_entry("schema_version", &self.schema_version)?;
+        map.serialize_entry("scope", &self.scope)?;
         map.serialize_entry("name", &self.name)?;
         map.serialize_entry("version", &self.version)?;
         map.serialize_entry("architecture", &self.architecture)?;
@@ -118,6 +120,7 @@ impl<'de> Deserialize<'de> for InstalledRecord {
             }
             fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
                 let mut schema_version = None;
+                let mut scope = None;
                 let mut name = None;
                 let mut version = None;
                 let mut architecture = None;
@@ -141,6 +144,7 @@ impl<'de> Deserialize<'de> for InstalledRecord {
                 while let Some(key) = map.next_key::<String>()? {
                     match key.as_str() {
                         "schema_version" => set(&mut schema_version, "schema_version", &mut map)?,
+                        "scope" => set(&mut scope, "scope", &mut map)?,
                         "name" => set(&mut name, "name", &mut map)?,
                         "version" => set(&mut version, "version", &mut map)?,
                         "architecture" => set(&mut architecture, "architecture", &mut map)?,
@@ -180,6 +184,7 @@ impl<'de> Deserialize<'de> for InstalledRecord {
                 Ok(InstalledRecord {
                     schema_version: schema_version
                         .ok_or_else(|| de::Error::missing_field("schema_version"))?,
+                    scope: scope.unwrap_or_default(),
                     name: name.ok_or_else(|| de::Error::missing_field("name"))?,
                     version: version.ok_or_else(|| de::Error::missing_field("version"))?,
                     architecture: architecture
@@ -291,6 +296,7 @@ pub(super) struct DependencySnapshot {
 
 #[derive(Default, Clone, Copy)]
 pub(super) struct InstallContext<'a> {
+    pub scope: super::InstallScope,
     pub bucket: Option<&'a str>,
     pub dependencies: &'a [DependencySnapshot],
 }
@@ -1968,6 +1974,7 @@ impl InstallStore {
         prepared: &mut Prepared,
         context: InstallContext<'_>,
     ) -> Result<(), StateError> {
+        prepared.record.scope = context.scope;
         prepared.record.bucket = context.bucket.map(str::to_owned);
         prepared.record.dependencies = context.dependencies.iter().map(|d| d.id.clone()).collect();
         prepared.dependencies = context.dependencies.to_vec();
@@ -2015,6 +2022,7 @@ impl InstallStore {
         let payload = stage.into_temp_dir();
         let record = InstalledRecord {
             schema_version: STATE_SCHEMA,
+            scope: super::InstallScope::User,
             name: package,
             version: manifest.manifest().version.clone(),
             architecture,
@@ -2742,12 +2750,13 @@ impl InstallStore {
     pub(super) fn begin_uninstall(
         &self,
         package: &str,
+        scope: super::InstallScope,
     ) -> Result<(File, InstalledPackage, LoadedManifest), StateError> {
         let operation = self.operation_lock()?;
         self.check_layout()?;
         let _writer = self.lock()?;
         self.recover_locked()?;
-        let (installed, manifest) = self.begin_uninstall_admitted(package, None)?;
+        let (installed, manifest) = self.begin_uninstall_admitted(package, Some(scope), None)?;
         Ok((operation, installed, manifest))
     }
 
@@ -2830,17 +2839,19 @@ impl InstallStore {
     pub(super) fn begin_uninstall_in_batch(
         &self,
         package: &str,
+        scope: super::InstallScope,
         batch: &RemovalBatch,
     ) -> Result<(InstalledPackage, LoadedManifest), StateError> {
         self.check_layout()?;
         let _writer = self.lock()?;
-        self.begin_uninstall_admitted(package, Some(batch))
+        self.begin_uninstall_admitted(package, Some(scope), Some(batch))
     }
 
     /// Share ownership checks and journal preparation without reacquiring the operation lease.
     fn begin_uninstall_admitted(
         &self,
         package: &str,
+        expected_scope: Option<super::InstallScope>,
         batch: Option<&RemovalBatch>,
     ) -> Result<(InstalledPackage, LoadedManifest), StateError> {
         let package = name(package)?;
@@ -2852,6 +2863,9 @@ impl InstallStore {
             return Err(StateError::NotInstalled { name: package });
         }
         let installed = self.read_package(&active, &package)?;
+        if expected_scope.is_some_and(|scope| installed.record.scope != scope) {
+            return Err(StateError::ScopeMismatch { name: package });
+        }
         let providers = if installed.record.shims.is_empty() {
             Vec::new()
         } else {

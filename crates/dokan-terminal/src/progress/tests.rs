@@ -2688,6 +2688,7 @@ fn fixture_installed(name: &str, version: &str) -> dokan_core::InstalledPackage 
     dokan_core::InstalledPackage {
         record: dokan_core::InstalledRecord {
             schema_version: 4,
+            scope: dokan_core::InstallScope::User,
             name: name.to_owned(),
             version: version.to_owned(),
             architecture: dokan_core::Architecture::X64,

@@ -105,6 +105,7 @@ function Invoke-DokanOperation($DokanContext, $DokanSource) {
     $version = $DokanSource.version
     $architecture = $DokanContext.architecture
     $global = [bool] $DokanContext.global
+    $script:DokanGlobal = $global
     $cmd = $DokanContext.cmd
     $manifest = $DokanSource
     $dir = $DokanContext.dir

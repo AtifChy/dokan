@@ -181,6 +181,7 @@ pub(super) fn validate_integrated(
 #[cfg(windows)]
 fn context(
     root: &InstallStore,
+    scope: super::InstallScope,
     manifest: &LoadedManifest,
     record: &InstalledRecord,
     cmd: crate::HookOperation,
@@ -194,7 +195,7 @@ fn context(
     Ok(crate::HookContext {
         app: record.name.clone(),
         architecture: record.architecture,
-        global: false,
+        global: scope == super::InstallScope::Global,
         cmd,
         original_dir: dir.clone(),
         dir,
@@ -251,7 +252,15 @@ pub(super) async fn start_session(
     session_options.process_limits = options.process_limits;
     session_options.show_hook_status = options.show_hook_status;
     let installed = root.list_locked()?;
-    let mut context = context(root, manifest, record, cmd, payload.clone(), &installed)?;
+    let mut context = context(
+        root,
+        options.scope,
+        manifest,
+        record,
+        cmd,
+        payload.clone(),
+        &installed,
+    )?;
     context.config = options.powershell_config.clone();
     let mut session = crate::PowerShellSession::start_with_shortcut_folder(
         session_options,
@@ -305,6 +314,19 @@ pub(super) async fn start_session(
     )
     .to_owned();
     let persist_root = dunce::simplified(&root.persist().join(&record.name)).to_owned();
+    let environment_target = match options.environment_target.clone() {
+        Some(target) => Some(target),
+        None if options.scope == super::InstallScope::Global => {
+            return Err(InstallError::Options {
+                reason: "an explicit environment target is required for global installations",
+            });
+        }
+        None => Some(crate::EnvironmentTarget::current_user()),
+    };
+    let bucket_root = options
+        .bucket_root
+        .clone()
+        .unwrap_or_else(|| root.path().to_owned());
     session.set_lifecycle_helper_handler(Some(
         crate::powershell::lifecycle_helper_handler_with_environment(
             options.process_limits,
@@ -315,13 +337,8 @@ pub(super) async fn start_session(
                 (persist_root.clone(), persist_root),
             ],
             dunce::simplified(&payload).to_owned(),
-            Some(
-                options
-                    .environment_target
-                    .clone()
-                    .unwrap_or_else(crate::EnvironmentTarget::current_user),
-            ),
-            Some(root.path().to_owned()),
+            environment_target,
+            Some(bucket_root),
         ),
     ));
     Ok(session)
@@ -452,6 +469,7 @@ pub(super) async fn install(
         source,
         options.architecture,
         super::state::InstallContext {
+            scope: options.scope,
             bucket: bucket.as_deref(),
             dependencies,
         },
@@ -672,10 +690,24 @@ pub(super) async fn uninstall_in_batch(
         return Err(InstallError::Cancelled);
     }
     let (_lease, installed, original) = if let Some((batch, _)) = batch.as_ref() {
-        let (installed, original) = root.begin_uninstall_in_batch(package, batch)?;
+        let (installed, original) = root
+            .begin_uninstall_in_batch(package, options.scope, batch)
+            .map_err(|error| match error {
+                super::StateError::ScopeMismatch { .. } => {
+                    InstallError::InputState("package scope differs from the operation scope")
+                }
+                other => other.into(),
+            })?;
         (None, installed, original)
     } else {
-        let (lease, installed, original) = root.begin_uninstall(package)?;
+        let (lease, installed, original) =
+            root.begin_uninstall(package, options.scope)
+                .map_err(|error| match error {
+                    super::StateError::ScopeMismatch { .. } => {
+                        InstallError::InputState("package scope differs from the operation scope")
+                    }
+                    other => other.into(),
+                })?;
         (Some(lease), installed, original)
     };
     if let Some((_, hooks)) = batch {

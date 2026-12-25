@@ -1968,7 +1968,7 @@ async fn persist_data_uses_scoped_recipe_mappings_on_both_engines() {
             .result;
         assert!(
             format!("{:?}", failure.unwrap_err())
-                .contains("global persist_permission is not supported")
+                .contains("persist_permission -Global is not supported during a user installation")
         );
     }
 }
@@ -2787,6 +2787,126 @@ async fn powershell_installer_files_preserve_arguments_session_and_uninstall_ord
         assert!(result.is_ok(), "{result:?}");
         runner
             .uninstall(&root, "script-file", false, &CancellationToken::new())
+            .await
+            .unwrap();
+        assert!(root.list().unwrap().is_empty());
+    }
+}
+
+/// Global installs record their scope, match helper scope, use bucket_root, and reject user uninstall before hooks.
+#[cfg(windows)]
+#[tokio::test]
+async fn global_scope_install_records_scope_and_uses_bucket_root() {
+    let artifact = zip_files(&[("tool.exe", &pe_header_fixture(2))]);
+    let server = Server::start(artifact.clone()).await;
+    let fixture = tempfile::tempdir().unwrap();
+    let registry = RegistryFixture::new(fixture.path());
+    let launcher = fixture.path().join("launcher.exe");
+    fs::write(&launcher, pe_header_fixture(3)).unwrap();
+    let mut no_env = InstallOptions::new(Architecture::X64);
+    no_env.scope = dokan_core::InstallScope::Global;
+    assert!(matches!(
+        PortableInstaller::new(no_env),
+        Err(InstallError::Options { .. })
+    ));
+
+    let bucket_root = fixture.path().join("user-buckets");
+    let bucket_dir = fixture.path().join("main-src");
+    fs::create_dir_all(&bucket_dir).unwrap();
+    dokan_core::BucketStore::new(&bucket_root)
+        .add(
+            "main",
+            dokan_core::BucketSource::Local {
+                path: bucket_dir.clone(),
+            },
+        )
+        .unwrap();
+    let root = InstallStore::initialize(&fixture.path().join("global-root")).unwrap();
+
+    for engine in powershell_engines() {
+        let shortcut_dir = fixture.path().join("shortcuts");
+        let recipe = manifest(
+            fixture.path(),
+            "global-pkg",
+            json!({
+                "version": "1",
+                "url": server.url("/app.zip"),
+                "hash": hash(&artifact),
+                "pre_install": [
+                    "$found = Find-BucketDirectory -Name 'main'",
+                    "[IO.File]::WriteAllText(\"$dir\\bucket.txt\", [string] $found)",
+                    "persist_permission -Manifest $manifest -Global:$true",
+                    "$userPersist = $false; try { persist_permission -Manifest $manifest -Global:$false } catch { $userPersist = $true }",
+                    "if (-not $userPersist) { throw 'user persist_permission accepted in global install' }",
+                    "$userGetEnv = $false; try { Get-EnvVar -Name 'PATH' | Out-Null } catch { $userGetEnv = $true }",
+                    "if (-not $userGetEnv) { throw 'user Get-EnvVar accepted in global install' }",
+                    "$shortcutOk = shortcut_folder $true",
+                    "if ($shortcutOk -ne $env:DOKAN_TEST_GLOBAL_SHORTCUTS) { throw 'unexpected global shortcut folder' }"
+                ],
+                "post_install": [
+                    "Set-EnvVar -Name 'DOKAN_GLOBAL_TEST' -Value 'ok' -Global",
+                    "if ((Get-EnvVar -Name 'DOKAN_GLOBAL_TEST' -Global) -ne 'ok') { throw 'global env readback failed' }",
+                    "$userSetEnv = $false; try { Set-EnvVar -Name 'DOKAN_USER_TEST' -Value 'no' } catch { $userSetEnv = $true }",
+                    "if (-not $userSetEnv) { throw 'user Set-EnvVar accepted in global install' }",
+                    "shim \"$dir\\tool.exe\" $true 'global-tool' $null",
+                    "$userShim = $false; try { shim \"$dir\\tool.exe\" $false 'user-tool' $null } catch { $userShim = $true }",
+                    "if (-not $userShim) { throw 'user shim accepted in global install' }",
+                    "$userShortcut = $false; try { startmenu_shortcut \"$dir\\tool.exe\" 'UserTool' $null $null } catch { $userShortcut = $true }",
+                    "if (-not $userShortcut) { throw 'user startmenu_shortcut accepted in global install' }"
+                ],
+                "pre_uninstall": [
+                    "[IO.File]::WriteAllText(\"$dir\\hook-ran.txt\", 'should not run')"
+                ]
+            }),
+        );
+        let mut options = hook_options(&engine, &registry);
+        options.scope = dokan_core::InstallScope::Global;
+        options.bucket_root = Some(bucket_root.clone());
+        options.shim_launcher = Some(launcher.clone());
+        options.integrations.shortcuts = Some(shortcut_dir.clone());
+        options.environment.push((
+            "DOKAN_TEST_GLOBAL_SHORTCUTS".into(),
+            shortcut_dir.as_os_str().to_owned(),
+        ));
+        let installed = PortableInstaller::new(options.clone())
+            .unwrap()
+            .install(&root, vec![recipe], &CancellationToken::new())
+            .await
+            .unwrap()
+            .pop()
+            .unwrap()
+            .result
+            .unwrap();
+        assert_eq!(installed.record.scope, dokan_core::InstallScope::Global);
+        assert_eq!(
+            registry
+                .open()
+                .get_value::<String, _>("DOKAN_GLOBAL_TEST")
+                .unwrap(),
+            "ok"
+        );
+        let found = fs::read_to_string(installed.payload.join("bucket.txt")).unwrap();
+        assert_eq!(
+            dunce::canonicalize(found.trim()).unwrap(),
+            dunce::canonicalize(&bucket_dir).unwrap()
+        );
+
+        let user_options = hook_options(&engine, &registry);
+        let mismatch = PortableInstaller::new(user_options)
+            .unwrap()
+            .uninstall(&root, "global-pkg", false, &CancellationToken::new())
+            .await;
+        assert!(matches!(
+            mismatch,
+            Err(InstallError::InputState(
+                "package scope differs from the operation scope"
+            ))
+        ));
+        assert!(!installed.payload.join("hook-ran.txt").exists());
+
+        PortableInstaller::new(options)
+            .unwrap()
+            .uninstall(&root, "global-pkg", false, &CancellationToken::new())
             .await
             .unwrap();
         assert!(root.list().unwrap().is_empty());
