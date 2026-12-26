@@ -9,6 +9,20 @@ use git2::{IndexAddOption, Repository, RepositoryInitOptions, Signature};
 use serde_json::Value;
 use tempfile::TempDir;
 
+/// Move recorded bucket sync times outside the CLI rest period for explicit refresh tests.
+fn expire_bucket_sync(root: &Path) {
+    let registry_path = root.join("state/buckets.json");
+    let mut registry: Value = serde_json::from_slice(&fs::read(&registry_path).unwrap()).unwrap();
+    if let Some(buckets) = registry["buckets"].as_array_mut() {
+        for bucket in buckets {
+            if bucket["source"]["kind"] == "git" {
+                bucket["synced_at"] = serde_json::json!("2020-01-01T00:00:00Z");
+            }
+        }
+    }
+    fs::write(&registry_path, serde_json::to_vec(&registry).unwrap()).unwrap();
+}
+
 fn run(root: &Path, args: &[&OsStr]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_dokan"))
         .arg("--root")
@@ -270,6 +284,7 @@ fn native_bucket_to_search_info_cat_refresh_and_remove_workflow() {
         "--config \"$persist_dir\\config.toml\""
     );
     commit(&repo, "2");
+    expire_bucket_sync(&root);
     success(cli(&root, &["update"]));
     let updated: Value =
         serde_json::from_str(&success(cli(&root, &["info", "ripgrep", "--json"]))).unwrap();
@@ -586,6 +601,7 @@ fn bucket_refresh_reports_failures_and_keeps_independent_successes() {
         )
         .unwrap();
     commit(&repo, "2");
+    expire_bucket_sync(&root);
     let result = cli(&root, &["bucket", "update"]);
     assert!(!result.status.success());
     assert!(String::from_utf8_lossy(&result.stdout).contains("Refreshed healthy"));
@@ -596,6 +612,7 @@ fn bucket_refresh_reports_failures_and_keeps_independent_successes() {
         assert_eq!(info["manifest"]["version"], version);
     }
     commit(&repo, "3");
+    expire_bucket_sync(&root);
     assert!(!closed_stdout(&root, &["bucket", "update"]).status.success());
     let info: Value =
         serde_json::from_str(&success(cli(&root, &["info", "healthy/ripgrep", "--json"]))).unwrap();
@@ -682,7 +699,6 @@ fn clap_errors_and_update_admission_have_no_side_effects() {
     for operand in [
         "tool",
         "--global",
-        "--force",
         "--independent",
         "--no-cache",
         "--skip-hash-check",
@@ -702,6 +718,10 @@ fn clap_errors_and_update_admission_have_no_side_effects() {
     }
     assert_eq!(
         success(cli(&root, &["update", "--quiet"])),
+        "No apps installed\n"
+    );
+    assert_eq!(
+        success(cli(&root, &["update", "--force"])),
         "No apps installed\n"
     );
     assert!(!root.exists());

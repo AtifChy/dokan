@@ -1,8 +1,11 @@
 //! Shared source synchronization and explicit, observed search-index maintenance.
 
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
 };
 
 use dokan_core::{
@@ -13,6 +16,8 @@ use dokan_core::{
 
 use crate::progress::Progress;
 
+const BUCKET_SYNC_REST_PERIOD: Duration = Duration::from_secs(15 * 60);
+
 pub(super) struct IndexReport {
     pub stats: CatalogCacheStats,
     pub notices: Vec<String>,
@@ -22,6 +27,7 @@ pub(super) struct IndexReport {
 pub(super) struct SourceResult {
     pub name: String,
     pub managed: bool,
+    pub skipped: bool,
     pub result: Result<BucketRecord, BucketError>,
     pub index: Option<Result<IndexReport, BucketError>>,
 }
@@ -59,6 +65,7 @@ pub(super) struct SourceRefresh {
 pub(super) fn refresh(
     store: &BucketStore,
     selected: Option<&str>,
+    force: bool,
     cancel: &CancellationToken,
     progress: &Progress,
 ) -> Result<SourceRefresh, BucketError> {
@@ -75,14 +82,14 @@ pub(super) fn refresh(
             .map(|record| record.name.clone())
             .collect(),
     };
-    if !names.is_empty() {
-        progress.heading("Syncing buckets");
-    }
     progress.register_bucket_labels(names.iter().map(String::as_str));
     let mut refreshed = store
         .update_many_observed(
             &names,
-            BucketUpdateOptions::default(),
+            BucketUpdateOptions {
+                min_interval: (!force).then_some(BUCKET_SYNC_REST_PERIOD),
+                ..BucketUpdateOptions::default()
+            },
             cancel,
             sync_observer(progress),
         )?
@@ -90,19 +97,20 @@ pub(super) fn refresh(
     let mut results = Vec::new();
     for record in records {
         let managed = matches!(record.source, BucketSource::Git { .. }) || selected.is_some();
-        let (name, result) = if managed {
+        let (name, skipped, result) = if managed {
             let outcome = refreshed
                 .next()
                 .ok_or_else(|| BucketError::WorkerPanicked {
                     name: record.name.clone(),
                 })?;
-            (outcome.name, outcome.result)
+            (outcome.name, outcome.skipped, outcome.result)
         } else {
-            (record.name.clone(), Ok(record))
+            (record.name.clone(), false, Ok(record))
         };
         results.push(SourceResult {
             name,
             managed,
+            skipped,
             result,
             index: None,
         });
@@ -111,6 +119,7 @@ pub(super) fn refresh(
     results.extend(refreshed.map(|outcome| SourceResult {
         name: outcome.name,
         managed: true,
+        skipped: outcome.skipped,
         result: outcome.result,
         index: None,
     }));
@@ -204,8 +213,12 @@ pub(super) fn refresh(
 fn sync_observer(progress: &Progress) -> Option<BucketBatchObserver> {
     progress.enabled().then(|| {
         let progress = progress.clone();
+        let heading_shown = Arc::new(AtomicBool::new(false));
         Arc::new(move |event: BucketBatchEvent<'_>| match event {
             BucketBatchEvent::Started { index, name } => {
+                if !heading_shown.swap(true, Ordering::SeqCst) {
+                    progress.heading("Syncing buckets");
+                }
                 progress.live_start(index, name, "connecting");
             }
             BucketBatchEvent::Progress { index, event, .. } => match event {

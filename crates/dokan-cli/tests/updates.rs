@@ -14,6 +14,21 @@ use git2::{Repository, RepositoryInitOptions, Signature};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 
+/// Move recorded bucket sync times outside the CLI rest period for explicit refresh tests.
+fn expire_bucket_sync(root: &Path) {
+    let registry_path = root.join("state/buckets.json");
+    let mut registry: serde_json::Value =
+        serde_json::from_slice(&fs::read(&registry_path).unwrap()).unwrap();
+    if let Some(buckets) = registry["buckets"].as_array_mut() {
+        for bucket in buckets {
+            if bucket["source"]["kind"] == "git" {
+                bucket["synced_at"] = json!("2020-01-01T00:00:00Z");
+            }
+        }
+    }
+    fs::write(&registry_path, serde_json::to_vec(&registry).unwrap()).unwrap();
+}
+
 /// Run the active binary with isolated root and child-only networking inputs.
 fn cli(root: &Path, args: &[&OsStr]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_dokan"))
@@ -168,6 +183,7 @@ async fn active_cli_refreshes_then_updates_named_all_and_wildcard_with_truthful_
         "1"
     );
     let before_preview = count.load(Ordering::SeqCst);
+    expire_bucket_sync(&root);
     let preview = success(cli(&root, &["update".as_ref()]));
     assert!(preview.contains("app"), "{preview}");
     assert!(preview.contains("dep"), "{preview}");
@@ -232,6 +248,7 @@ async fn active_cli_refreshes_then_updates_named_all_and_wildcard_with_truthful_
     let parked = fixture.path().join("parked");
     fs::rename(&managed, &parked).unwrap();
     fs::create_dir(&managed).unwrap();
+    expire_bucket_sync(&root);
     let output = cli(&root, &["update".as_ref()]);
     assert!(!output.status.success());
     let text = String::from_utf8(output.stdout).unwrap();
@@ -243,6 +260,7 @@ async fn active_cli_refreshes_then_updates_named_all_and_wildcard_with_truthful_
     assert!(!errors.contains("unavailable after refresh"), "{errors}");
 
     recipe(&local, "good", "2", &url, json!(null));
+    expire_bucket_sync(&root);
     let output = cli(&root, &["update".as_ref(), "--quiet".as_ref()]);
     assert!(!output.status.success());
     let text = String::from_utf8(output.stdout).unwrap();
@@ -256,6 +274,7 @@ async fn active_cli_refreshes_then_updates_named_all_and_wildcard_with_truthful_
     fs::rename(&parked, &managed).unwrap();
 
     fs::write(root.join("buckets/main/dirty"), b"keep local edit").unwrap();
+    expire_bucket_sync(&root);
     let output = cli(&root, &["update".as_ref(), "--all".as_ref()]);
     assert!(!output.status.success());
     let text = String::from_utf8(output.stdout).unwrap();
@@ -309,7 +328,6 @@ async fn active_cli_refreshes_then_updates_named_all_and_wildcard_with_truthful_
         vec!["update", "*", "app"],
         vec!["update", "--independent", "app"],
         vec!["update", "--global", "app"],
-        vec!["update", "--force"],
         vec!["update", ""],
     ] {
         let output = cli(&root, &args.iter().map(OsStr::new).collect::<Vec<_>>());
@@ -595,6 +613,7 @@ fn every_update_form_publishes_changed_git_and_local_indexes_before_returning() 
         )
         .unwrap();
         commit(&repo);
+        expire_bucket_sync(&root);
         let operands = args.iter().map(OsStr::new).collect::<Vec<_>>();
         success(cli(&root, &operands));
         // A stale cache would parse here, so these assertions cannot pass via lazy search repair.
@@ -635,6 +654,7 @@ fn every_update_form_publishes_changed_git_and_local_indexes_before_returning() 
         store.remove_search_cache("main").unwrap();
         let dirty = root.join("buckets/main/dirty");
         fs::write(&dirty, b"preserve local edit").unwrap();
+        expire_bucket_sync(&root);
         let failed = cli(&root, &operands);
         assert!(!failed.status.success(), "{args:?}");
         assert!(
@@ -642,6 +662,7 @@ fn every_update_form_publishes_changed_git_and_local_indexes_before_returning() 
             "failed refresh must not index stale sources"
         );
         fs::remove_file(dirty).unwrap();
+        expire_bucket_sync(&root);
         success(cli(&root, &operands));
         let repaired = store.search_cached(None, CatalogLimits::default()).unwrap();
         assert_eq!(
@@ -696,6 +717,7 @@ fn bucket_refresh_batches_share_plain_quiet_and_selected_behavior() {
         .unwrap();
     fs::write(source.join("bucket/app.json"), br#"{"version":"2"}"#).unwrap();
     commit(&repo);
+    expire_bucket_sync(&root);
     let args = ["bucket", "update"];
     let text = success(cli(&root, &args.iter().map(OsStr::new).collect::<Vec<_>>()));
     let names = text
@@ -709,6 +731,7 @@ fn bucket_refresh_batches_share_plain_quiet_and_selected_behavior() {
         "No apps installed\n"
     );
     fs::write(root.join("buckets/second/dirty"), b"keep local edits").unwrap();
+    expire_bucket_sync(&root);
     let output = cli(&root, &["update".as_ref(), "--quiet".as_ref()]);
     assert!(!output.status.success());
     assert_eq!(
@@ -716,6 +739,7 @@ fn bucket_refresh_batches_share_plain_quiet_and_selected_behavior() {
         "No apps installed\n"
     );
     assert!(String::from_utf8_lossy(&output.stderr).contains("second"));
+    expire_bucket_sync(&root);
     let text = success(cli(
         &root,
         &["bucket".as_ref(), "update".as_ref(), "third".as_ref()],
@@ -723,6 +747,7 @@ fn bucket_refresh_batches_share_plain_quiet_and_selected_behavior() {
     assert!(text.starts_with("Refreshed third at "), "{text}");
     assert_eq!(text.lines().count(), 1);
     InstallStore::initialize(&root).unwrap();
+    expire_bucket_sync(&root);
     let output = cli(&root, &["update".as_ref(), "--all".as_ref()]);
     assert!(!output.status.success());
     assert_eq!(
@@ -901,4 +926,101 @@ async fn update_all_skips_global_apps_and_hints_guide_global_only_commands() {
         String::from_utf8_lossy(&bare_update.stderr)
     );
     server.abort();
+}
+
+/// Recently synced buckets skip Git refreshes until --force is supplied or the rest period expires.
+#[test]
+fn bucket_resync_rest_period_skips_fresh_buckets_until_force() {
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path().join("root");
+    let source = fixture.path().join("upstream");
+    let repo = Repository::init(&source).unwrap();
+    fs::create_dir(source.join("bucket")).unwrap();
+    fs::write(source.join("bucket/app.json"), br#"{"version":"1"}"#).unwrap();
+    commit(&repo);
+    InstallStore::initialize(&root).unwrap();
+    let store = BucketStore::new(&root);
+    store
+        .add(
+            "main",
+            BucketSource::Git {
+                repository: source.clone(),
+            },
+        )
+        .unwrap();
+
+    fs::write(source.join("bucket/app.json"), br#"{"version":"2"}"#).unwrap();
+    commit(&repo);
+
+    let fresh_all = success(cli(&root, &["bucket".as_ref(), "update".as_ref()]));
+    assert_eq!(
+        fresh_all,
+        "All buckets synced recently (use --force to refresh).\n"
+    );
+    let fresh_named = success(cli(
+        &root,
+        &["bucket".as_ref(), "update".as_ref(), "main".as_ref()],
+    ));
+    assert_eq!(
+        fresh_named,
+        "Bucket 'main' was synced recently (use --force to refresh).\n"
+    );
+    let info_before: serde_json::Value = serde_json::from_str(&success(cli(
+        &root,
+        &["info".as_ref(), "app".as_ref(), "--json".as_ref()],
+    )))
+    .unwrap();
+    assert_eq!(info_before["manifest"]["version"], "1");
+
+    success(cli(&root, &["update".as_ref()]));
+    let info_after_rest: serde_json::Value = serde_json::from_str(&success(cli(
+        &root,
+        &["info".as_ref(), "app".as_ref(), "--json".as_ref()],
+    )))
+    .unwrap();
+    assert_eq!(info_after_rest["manifest"]["version"], "1");
+
+    success(cli(&root, &["update".as_ref(), "--force".as_ref()]));
+    let info_after_force: serde_json::Value = serde_json::from_str(&success(cli(
+        &root,
+        &["info".as_ref(), "app".as_ref(), "--json".as_ref()],
+    )))
+    .unwrap();
+    assert_eq!(info_after_force["manifest"]["version"], "2");
+
+    fs::write(source.join("bucket/app.json"), br#"{"version":"3"}"#).unwrap();
+    commit(&repo);
+    let forced_named = success(cli(
+        &root,
+        &[
+            "bucket".as_ref(),
+            "update".as_ref(),
+            "main".as_ref(),
+            "--force".as_ref(),
+        ],
+    ));
+    assert!(
+        forced_named.starts_with("Refreshed main at "),
+        "{forced_named}"
+    );
+    let info_v3: serde_json::Value = serde_json::from_str(&success(cli(
+        &root,
+        &["info".as_ref(), "app".as_ref(), "--json".as_ref()],
+    )))
+    .unwrap();
+    assert_eq!(info_v3["manifest"]["version"], "3");
+
+    fs::write(source.join("bucket/app.json"), br#"{"version":"4"}"#).unwrap();
+    commit(&repo);
+    let forced_all = success(cli(
+        &root,
+        &["bucket".as_ref(), "update".as_ref(), "--force".as_ref()],
+    ));
+    assert!(forced_all.starts_with("Refreshed main at "), "{forced_all}");
+    let info_v4: serde_json::Value = serde_json::from_str(&success(cli(
+        &root,
+        &["info".as_ref(), "app".as_ref(), "--json".as_ref()],
+    )))
+    .unwrap();
+    assert_eq!(info_v4["manifest"]["version"], "4");
 }

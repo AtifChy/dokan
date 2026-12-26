@@ -39,13 +39,13 @@ pub(crate) fn update(
     let quiet = Progress::quiet()?;
     let progress = if args.quiet { &quiet } else { progress };
     if args.apps.is_empty() && !args.all {
-        if args.global || args.force || args.no_cache || args.skip_hash_check {
+        if args.global || args.no_cache || args.skip_hash_check {
             return Err(dokan_core::InstallError::Options {
                 reason: "package options require APP or --all",
             }
             .into());
         }
-        return check_available(path, progress);
+        return check_available(path, args.force, progress);
     }
     if global {
         crate::scope::require_elevated("update")?;
@@ -117,7 +117,7 @@ pub(crate) fn update(
             let worker_progress = progress.clone();
             let token = cancel.clone();
             let refreshed = tokio::task::spawn_blocking(move || {
-                super::sources::refresh(&store, None, &token, &worker_progress)
+                super::sources::refresh(&store, None, args.force, &token, &worker_progress)
             })
             .await??;
             let repository = refreshed.repository;
@@ -388,7 +388,11 @@ async fn update_scope(
 }
 
 /// Refresh sources, then compare installed versions without invoking package execution.
-fn check_available(path: Option<PathBuf>, progress: &Progress) -> Result<(), CliError> {
+fn check_available(
+    path: Option<PathBuf>,
+    force: bool,
+    progress: &Progress,
+) -> Result<(), CliError> {
     let bucket_store = crate::root::store(path)?;
     let root = bucket_store.root().to_owned();
     let session = progress.session();
@@ -408,7 +412,7 @@ fn check_available(path: Option<PathBuf>, progress: &Progress) -> Result<(), Cli
             }
         });
         let result = tokio::task::spawn_blocking(move || {
-            super::sources::refresh(&bucket_store, None, &cancel, &worker_progress)
+            super::sources::refresh(&bucket_store, None, force, &cancel, &worker_progress)
         })
         .await;
         signal.abort();
@@ -772,7 +776,9 @@ impl UpdateCounts {
         refresh_cancelled: bool,
     ) -> Self {
         let managed = || refreshes.iter().filter(|outcome| outcome.managed);
-        let updated_buckets = managed().filter(|outcome| outcome.result.is_ok()).count();
+        let updated_buckets = managed()
+            .filter(|outcome| !outcome.skipped && outcome.result.is_ok())
+            .count();
         // Local registrations are not synchronized, but a missing/unreadable source
         // still makes package lookup incomplete and must affect the command result.
         let bucket_failures = refreshes
@@ -862,6 +868,7 @@ mod tests {
         SourceResult {
             name: name.to_owned(),
             managed: true,
+            skipped: false,
             result: result.map(|()| BucketRecord {
                 name: name.to_owned(),
                 source: BucketSource::Git {

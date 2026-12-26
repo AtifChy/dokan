@@ -123,9 +123,9 @@ impl BucketStore {
                         return None;
                     }
                     let synced_at = record.synced_at?;
-                    if !now
+                    if now
                         .elapsed_since(synced_at)
-                        .is_some_and(|elapsed| elapsed < min_interval)
+                        .is_none_or(|elapsed| elapsed >= min_interval)
                     {
                         return None;
                     }

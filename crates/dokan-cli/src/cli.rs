@@ -152,7 +152,7 @@ pub(crate) enum Command {
     Uninstall(UninstallArgs),
     /// Update apps or buckets.
     #[command(
-        after_help = "Without apps, checks installed apps for available updates. Use --all to install all available updates. Self-update is not supported."
+        after_help = "Without apps, checks installed apps for available updates. Use --all to install all available updates. Use --force to bypass the bucket resync rest period. Self-update is not supported."
     )]
     Update(UpdateArgs),
     /// Check package hashes or URLs with VirusTotal (pending).
@@ -212,6 +212,9 @@ pub(crate) enum BucketAction {
     },
     Update {
         name: Option<String>,
+        /// Refresh buckets even if synced within the rest period.
+        #[arg(short, long)]
+        force: bool,
     },
 }
 
@@ -411,7 +414,7 @@ pub(crate) struct UpdateArgs {
     pub apps: Vec<OsString>,
     #[arg(short, long)]
     pub global: bool,
-    /// Reinstall equal versions. Downgrades are not supported.
+    /// Reinstall equal versions and bypass the bucket resync rest period. Downgrades are not supported.
     #[arg(short, long)]
     pub force: bool,
     #[arg(short, long)]

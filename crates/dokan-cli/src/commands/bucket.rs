@@ -43,8 +43,8 @@ pub(crate) fn bucket(
         return Ok(());
     }
 
-    if let BucketAction::Update { name } = args.action {
-        return refresh(root, name, &progress);
+    if let BucketAction::Update { name, force } = args.action {
+        return refresh(root, name, force, &progress);
     }
 
     let store = store(root)?;
@@ -256,21 +256,31 @@ fn add(
 pub(crate) fn refresh(
     root: Option<PathBuf>,
     name: Option<String>,
+    force: bool,
     progress: &crate::progress::Progress,
 ) -> Result<(), CliError> {
-    refresh_with_output(root, name, progress, false, "Cancelling bucket refresh")
+    refresh_with_output(
+        root,
+        name,
+        force,
+        progress,
+        false,
+        "Cancelling bucket refresh",
+    )
 }
 
 /// Share bucket-only refresh and quiet update without changing the active command grammar.
 pub(super) fn refresh_with_output(
     root: Option<PathBuf>,
     name: Option<String>,
+    force: bool,
     progress: &crate::progress::Progress,
     quiet: bool,
     cancelling: &'static str,
 ) -> Result<(), CliError> {
     let store = store(root)?;
     let session = progress.session();
+    let requested = name.clone();
 
     // Finish every authorized refresh before output can fail. Buckets are
     // independent and the batch is bounded by the registry's 256-entry limit.
@@ -289,7 +299,7 @@ pub(super) fn refresh_with_output(
             }
         });
         let result = tokio::task::spawn_blocking(move || {
-            super::sources::refresh(&store, name.as_deref(), &cancel, &worker_progress)
+            super::sources::refresh(&store, name.as_deref(), force, &cancel, &worker_progress)
         })
         .await;
         signal.abort();
@@ -316,18 +326,33 @@ pub(super) fn refresh_with_output(
                     .is_err_and(|error| !matches!(error, dokan_core::BucketError::Cancelled))
         })
         .count();
+    let skipped = outcomes
+        .results
+        .iter()
+        .filter(|outcome| outcome.managed && outcome.skipped && outcome.result.is_ok())
+        .count();
     let updated = outcomes
         .results
         .iter()
-        .filter(|outcome| outcome.managed && outcome.result.is_ok())
+        .filter(|outcome| outcome.managed && !outcome.skipped && outcome.result.is_ok())
         .count();
-    let local_only = updated + failures == 0 && outcomes.index_started;
-    let empty = updated + failures == 0 && !local_only;
+    let all_fresh = updated == 0 && failures == 0 && skipped > 0;
+    let local_only = updated + failures + skipped == 0 && outcomes.index_started;
+    let empty = updated + failures + skipped == 0 && !local_only;
     let mut out = io::stdout();
 
     let report = (|| -> Result<(), CliError> {
         if empty && !cancelled && !quiet && !progress.enabled() {
             writeln!(out, "No managed buckets to refresh")?;
+        } else if all_fresh && !cancelled && !quiet && !progress.enabled() {
+            if let Some(bucket) = &requested {
+                writeln!(
+                    out,
+                    "Bucket '{bucket}' was synced recently (use --force to refresh)."
+                )?;
+            } else {
+                writeln!(out, "All buckets synced recently (use --force to refresh).")?;
+            }
         }
 
         for outcome in outcomes.results {
@@ -339,6 +364,9 @@ pub(super) fn refresh_with_output(
                 if let Err(error) = outcome.result {
                     writeln!(io::stderr().lock(), "warning: {}: {error}", outcome.name)?;
                 }
+                continue;
+            }
+            if outcome.skipped && outcome.result.is_ok() {
                 continue;
             }
             match outcome.result {
@@ -372,7 +400,9 @@ pub(super) fn refresh_with_output(
     if cancelled {
         session.finish_cancelled();
     } else {
-        session.finish_with(if report.is_ok() && local_only {
+        session.finish_with(if report.is_ok() && all_fresh {
+            Outcome::BucketsFresh { count: skipped }
+        } else if report.is_ok() && local_only {
             Outcome::Sources
         } else if report.is_ok() && empty {
             Outcome::NoBuckets

@@ -94,6 +94,9 @@ pub enum Outcome<'a> {
     },
     Failed(BatchAction),
     NoBuckets,
+    BucketsFresh {
+        count: usize,
+    },
     Sources,
 }
 
@@ -356,6 +359,18 @@ impl Outcome<'_> {
                 return format!(
                     "No managed buckets to update {}",
                     palette.dim(&format!("({elapsed})"))
+                );
+            }
+            Self::BucketsFresh { count } => {
+                let message = if count == 1 {
+                    "Bucket synced recently (use --force to refresh)"
+                } else {
+                    "All buckets synced recently (use --force to refresh)"
+                };
+                return format!(
+                    "{} {}",
+                    palette.wrap(Style::new().green(), message),
+                    palette.dim(&format!("in {elapsed}"))
                 );
             }
             Self::Sources => ("Source refresh finished".to_owned(), false, None),
@@ -856,6 +871,14 @@ mod tests {
                 "Failed to update buckets in 2.4s",
             ),
             (Outcome::NoBuckets, "No managed buckets to update (2.4s)"),
+            (
+                Outcome::BucketsFresh { count: 1 },
+                "Bucket synced recently (use --force to refresh) in 2.4s",
+            ),
+            (
+                Outcome::BucketsFresh { count: 3 },
+                "All buckets synced recently (use --force to refresh) in 2.4s",
+            ),
         ] {
             let line = outcome.line(palette, Duration::from_millis(2400));
             assert_eq!(line, expected);
