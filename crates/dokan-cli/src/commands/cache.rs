@@ -230,6 +230,7 @@ fn cache_rows(entries: &[CacheEntry]) -> Vec<[String; 3]> {
         let versions = comparable
             .into_iter()
             .chain(opaque)
+            .rev()
             .map(|version| version.escape_debug().to_string())
             .collect::<Vec<_>>()
             .join(", ");
@@ -355,7 +356,7 @@ mod tests {
             cache_rows(&entries),
             [[
                 "app".to_owned(),
-                "1.2, 1.2.1, 1.10".to_owned(),
+                "1.10, 1.2.1, 1.2".to_owned(),
                 "1.50 KiB".to_owned(),
             ]]
         );
