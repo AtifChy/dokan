@@ -44,6 +44,20 @@ impl Timestamp {
         self.secs
     }
 
+    /// Return the non-negative elapsed duration since `earlier`, or `None` if `self < earlier`.
+    pub fn elapsed_since(self, earlier: Self) -> Option<Duration> {
+        let mut secs = self.secs.checked_sub(earlier.secs)?;
+        let nanos = if self.nanos >= earlier.nanos {
+            self.nanos - earlier.nanos
+        } else {
+            secs = secs.checked_sub(1)?;
+            NANOS_PER_SEC + self.nanos - earlier.nanos
+        };
+        u64::try_from(secs)
+            .ok()
+            .map(|secs| Duration::new(secs, nanos))
+    }
+
     /// Format this instant as `YYYY-MM-DD HH:MM` using a fixed UTC offset in minutes.
     pub fn format_offset_minute(self, offset_minutes: i32) -> String {
         let shifted = self.secs.saturating_add(i64::from(offset_minutes) * 60);
@@ -361,5 +375,23 @@ mod tests {
         assert_eq!(json, "\"2026-10-26T22:15:37.12Z\"");
         let decoded: Timestamp = serde_json::from_str(&json).unwrap();
         assert_eq!(decoded, ts);
+    }
+
+    /// Verify elapsed_since handles equal times, subsecond borrows, and clock rollback.
+    #[test]
+    fn elapsed_since_handles_subseconds_and_clock_rollback() {
+        let earlier: Timestamp = "2026-10-26T10:00:00.750Z".parse().unwrap();
+        let later: Timestamp = "2026-10-26T10:00:02.250Z".parse().unwrap();
+        assert_eq!(earlier.elapsed_since(earlier), Some(Duration::ZERO));
+        assert_eq!(
+            later.elapsed_since(earlier),
+            Some(Duration::new(1, 500_000_000))
+        );
+        let exact_later: Timestamp = "2026-10-26T10:00:01.900Z".parse().unwrap();
+        assert_eq!(
+            exact_later.elapsed_since(earlier),
+            Some(Duration::new(1, 150_000_000))
+        );
+        assert_eq!(earlier.elapsed_since(later), None);
     }
 }

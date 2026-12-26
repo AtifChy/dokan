@@ -869,6 +869,7 @@ mod tests {
                 },
                 revision: None,
                 updated_at: None,
+                synced_at: None,
             }),
             index: None,
         }

@@ -170,6 +170,7 @@ fn sync_disk_benchmark() {
                             &names,
                             BucketUpdateOptions {
                                 max_parallel_buckets: NonZeroUsize::new(workers).unwrap(),
+                                ..BucketUpdateOptions::default()
                             },
                             &CancellationToken::new(),
                             None,

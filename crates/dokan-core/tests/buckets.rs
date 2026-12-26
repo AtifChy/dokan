@@ -177,6 +177,7 @@ fn batch_refresh_bounds_overlap_and_preserves_order_under_one_lease() {
             &names,
             BucketUpdateOptions {
                 max_parallel_buckets: std::num::NonZeroUsize::new(2).unwrap(),
+                ..BucketUpdateOptions::default()
             },
             &CancellationToken::new(),
             Some(observer),
@@ -350,6 +351,7 @@ fn sequential_batch_keeps_successes_alongside_unknown_local_and_dirty_targets() 
             ],
             BucketUpdateOptions {
                 max_parallel_buckets: std::num::NonZeroUsize::MIN,
+                ..BucketUpdateOptions::default()
             },
             &CancellationToken::new(),
             Some(observer),
@@ -422,6 +424,7 @@ fn batch_cancellation_joins_active_work_and_reports_unstarted_targets() {
             &names,
             BucketUpdateOptions {
                 max_parallel_buckets: std::num::NonZeroUsize::MIN,
+                ..BucketUpdateOptions::default()
             },
             &cancel,
             Some(observer),
@@ -515,6 +518,7 @@ fn batch_cancellation_before_checkout_preserves_all_registered_revisions() {
             &names,
             BucketUpdateOptions {
                 max_parallel_buckets: std::num::NonZeroUsize::new(2).unwrap(),
+                ..BucketUpdateOptions::default()
             },
             &cancel,
             Some(observer),
@@ -590,6 +594,7 @@ fn batch_registry_save_failure_restores_the_entry_before_later_publication() {
             &names,
             BucketUpdateOptions {
                 max_parallel_buckets: std::num::NonZeroUsize::MIN,
+                ..BucketUpdateOptions::default()
             },
             &CancellationToken::new(),
             Some(observer),
@@ -1680,4 +1685,163 @@ fn bucket_removal_workspace_rejects_redirected_storage() {
     assert_eq!(fs::read_dir(&outside).unwrap().count(), 1);
     assert_eq!(fs::read(outside.join("keep")).unwrap(), b"untouched");
     junction::delete(&link).unwrap();
+}
+
+/// Rest interval skips fresh buckets without events and retries after legacy, rollback, or failed syncs.
+#[test]
+fn update_many_respects_min_interval_and_retries_missing_future_or_failed_syncs() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    let fixture = TempDir::new().unwrap();
+    let repo = upstream(&fixture.path().join("upstream"));
+    commit(&repo, "1");
+    let store = BucketStore::new(fixture.path().join("dokan"));
+    let added = store
+        .add(
+            "main",
+            BucketSource::Git {
+                repository: repo.workdir().unwrap().to_owned(),
+            },
+        )
+        .unwrap();
+    assert!(added.synced_at.is_some());
+    commit(&repo, "2");
+
+    let events = Arc::new(AtomicUsize::new(0));
+    let seen = events.clone();
+    let observer: dokan_core::BucketBatchObserver = Arc::new(move |_| {
+        seen.fetch_add(1, Ordering::SeqCst);
+    });
+    let names = vec!["main".to_owned()];
+    let skipped = store
+        .update_many_observed(
+            &names,
+            BucketUpdateOptions {
+                min_interval: Some(std::time::Duration::from_secs(900)),
+                ..BucketUpdateOptions::default()
+            },
+            &CancellationToken::new(),
+            Some(observer.clone()),
+        )
+        .unwrap();
+    assert_eq!(skipped.len(), 1);
+    assert!(skipped[0].skipped);
+    assert_eq!(events.load(Ordering::SeqCst), 0);
+    assert!(
+        fs::read_to_string(store.path(&added).join("bucket/app.json"))
+            .unwrap()
+            .contains(r#""version":"1""#)
+    );
+
+    let forced = store
+        .update_many_observed(
+            &names,
+            BucketUpdateOptions::default(),
+            &CancellationToken::new(),
+            Some(observer.clone()),
+        )
+        .unwrap();
+    assert!(!forced[0].skipped);
+    assert!(events.load(Ordering::SeqCst) > 0);
+    assert!(
+        fs::read_to_string(store.path(&added).join("bucket/app.json"))
+            .unwrap()
+            .contains(r#""version":"2""#)
+    );
+
+    // Missing synced_at (legacy registry entry) syncs immediately.
+    let registry_path = store.root().join("state/buckets.json");
+    let mut registry: serde_json::Value =
+        serde_json::from_slice(&fs::read(&registry_path).unwrap()).unwrap();
+    registry["buckets"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("synced_at");
+    fs::write(&registry_path, serde_json::to_vec(&registry).unwrap()).unwrap();
+    commit(&repo, "3");
+    let legacy = store
+        .update_many_observed(
+            &names,
+            BucketUpdateOptions {
+                min_interval: Some(std::time::Duration::from_secs(900)),
+                ..BucketUpdateOptions::default()
+            },
+            &CancellationToken::new(),
+            None,
+        )
+        .unwrap();
+    assert!(!legacy[0].skipped);
+    assert!(legacy[0].result.as_ref().unwrap().synced_at.is_some());
+    assert!(
+        fs::read_to_string(store.path(&added).join("bucket/app.json"))
+            .unwrap()
+            .contains(r#""version":"3""#)
+    );
+
+    // Future synced_at (clock rollback) syncs immediately.
+    let mut registry: serde_json::Value =
+        serde_json::from_slice(&fs::read(&registry_path).unwrap()).unwrap();
+    registry["buckets"][0]["synced_at"] = serde_json::json!("2999-01-01T00:00:00Z");
+    fs::write(&registry_path, serde_json::to_vec(&registry).unwrap()).unwrap();
+    commit(&repo, "4");
+    let future = store
+        .update_many_observed(
+            &names,
+            BucketUpdateOptions {
+                min_interval: Some(std::time::Duration::from_secs(900)),
+                ..BucketUpdateOptions::default()
+            },
+            &CancellationToken::new(),
+            None,
+        )
+        .unwrap();
+    assert!(!future[0].skipped);
+    assert!(
+        fs::read_to_string(store.path(&added).join("bucket/app.json"))
+            .unwrap()
+            .contains(r#""version":"4""#)
+    );
+
+    // Failed sync does not update synced_at, so retrying succeeds immediately.
+    let mut registry: serde_json::Value =
+        serde_json::from_slice(&fs::read(&registry_path).unwrap()).unwrap();
+    registry["buckets"][0]["synced_at"] = serde_json::json!("2020-01-01T00:00:00Z");
+    fs::write(&registry_path, serde_json::to_vec(&registry).unwrap()).unwrap();
+    let parked = fixture.path().join("parked");
+    let upstream_path = repo.workdir().unwrap().to_owned();
+    drop(repo);
+    fs::rename(&upstream_path, &parked).unwrap();
+    let failed = store
+        .update_many_observed(
+            &names,
+            BucketUpdateOptions {
+                min_interval: Some(std::time::Duration::from_secs(900)),
+                ..BucketUpdateOptions::default()
+            },
+            &CancellationToken::new(),
+            None,
+        )
+        .unwrap();
+    assert!(!failed[0].skipped);
+    assert!(failed[0].result.is_err());
+    assert_eq!(
+        store.list().unwrap()[0].synced_at.unwrap().to_string(),
+        "2020-01-01T00:00:00Z"
+    );
+    fs::rename(&parked, &upstream_path).unwrap();
+    let retried = store
+        .update_many_observed(
+            &names,
+            BucketUpdateOptions {
+                min_interval: Some(std::time::Duration::from_secs(900)),
+                ..BucketUpdateOptions::default()
+            },
+            &CancellationToken::new(),
+            None,
+        )
+        .unwrap();
+    assert!(!retried[0].skipped);
+    assert!(retried[0].result.is_ok());
 }

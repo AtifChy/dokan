@@ -96,6 +96,9 @@ pub struct BucketRecord {
     pub revision: Option<String>,
     /// UTC committer time of `revision`, not the refresh time. Unknown for local or older records.
     pub updated_at: Option<crate::Timestamp>,
+    /// UTC time of the last successful Git clone or refresh. Local and older records use `None`.
+    #[serde(default)]
+    pub synced_at: Option<crate::Timestamp>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -556,6 +559,7 @@ impl BucketStore {
             source,
             revision,
             updated_at,
+            synced_at: staged.is_some().then(crate::Timestamp::now),
         };
         if let Some(candidate) = staged {
             transaction::publish(
@@ -598,6 +602,7 @@ impl BucketStore {
             &[name.to_owned()],
             BucketUpdateOptions {
                 max_parallel_buckets: std::num::NonZeroUsize::MIN,
+                ..BucketUpdateOptions::default()
             },
             cancel,
             observer,

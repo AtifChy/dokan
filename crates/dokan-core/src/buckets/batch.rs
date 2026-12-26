@@ -6,7 +6,7 @@ use std::{
     panic::{AssertUnwindSafe, catch_unwind},
     sync::{Arc, mpsc},
     thread,
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use super::{
@@ -15,10 +15,11 @@ use super::{
 };
 use crate::CancellationToken;
 
-/// Limits concurrent Git work independently of per-bucket transfer and tree budgets.
+/// Limits concurrent Git work and optional per-bucket sync rest intervals.
 #[derive(Debug, Clone, Copy)]
 pub struct BucketUpdateOptions {
     pub max_parallel_buckets: NonZeroUsize,
+    pub min_interval: Option<Duration>,
 }
 
 impl Default for BucketUpdateOptions {
@@ -26,6 +27,7 @@ impl Default for BucketUpdateOptions {
     fn default() -> Self {
         Self {
             max_parallel_buckets: NonZeroUsize::new(4).unwrap_or(NonZeroUsize::MIN),
+            min_interval: None,
         }
     }
 }
@@ -35,6 +37,7 @@ impl Default for BucketUpdateOptions {
 pub struct BucketUpdateResult {
     pub name: String,
     pub result: Result<BucketRecord, BucketError>,
+    pub skipped: bool,
 }
 
 /// Live events identify the input index even when workers complete out of order.
@@ -107,8 +110,51 @@ impl BucketStore {
                     .map(|index| registry.buckets[index].clone())
             })
             .collect();
-        let mut results: Vec<_> = (0..names.len()).map(|_| None).collect();
-        let worker_count = options.max_parallel_buckets.get().min(names.len());
+        let now = crate::Timestamp::now();
+        let mut results: Vec<Option<BucketUpdateResult>> = (0..names.len()).map(|_| None).collect();
+        let mut to_sync = Vec::new();
+        for (index, name) in names.iter().enumerate() {
+            let skip = options
+                .min_interval
+                .filter(|interval| !interval.is_zero())
+                .and_then(|min_interval| {
+                    let record = records[index].as_ref()?;
+                    if !matches!(record.source, BucketSource::Git { .. }) {
+                        return None;
+                    }
+                    let synced_at = record.synced_at?;
+                    if !now
+                        .elapsed_since(synced_at)
+                        .is_some_and(|elapsed| elapsed < min_interval)
+                    {
+                        return None;
+                    }
+                    if transaction::available(&lease.root, name).is_err()
+                        || !lease
+                            .root
+                            .join(crate::layout::BUCKETS_DIR)
+                            .join(name)
+                            .is_dir()
+                    {
+                        return None;
+                    }
+                    Some(record.clone())
+                });
+            if let Some(record) = skip {
+                tracing::debug!(bucket = %name, "Skipping bucket synced recently");
+                results[index] = Some(BucketUpdateResult {
+                    name: name.clone(),
+                    result: Ok(record),
+                    skipped: true,
+                });
+            } else {
+                to_sync.push(index);
+            }
+        }
+        if to_sync.is_empty() {
+            return Ok(results.into_iter().flatten().collect());
+        }
+        let worker_count = options.max_parallel_buckets.get().min(to_sync.len());
         let dispatch = tracing::dispatcher::get_default(Clone::clone);
         let parent = tracing::Span::current();
 
@@ -189,8 +235,8 @@ impl BucketStore {
             let mut next = 0;
             let mut active = 0;
             for sender in &senders {
-                if !cancel.is_cancelled() && next < names.len() {
-                    if sender.send(next).is_ok() {
+                if !cancel.is_cancelled() && next < to_sync.len() {
+                    if sender.send(to_sync[next]).is_ok() {
                         active += 1;
                     }
                     next += 1;
@@ -208,8 +254,8 @@ impl BucketStore {
                     result,
                     notify.as_ref(),
                 ));
-                if !cancel.is_cancelled() && next < names.len() {
-                    if senders[worker].send(next).is_ok() {
+                if !cancel.is_cancelled() && next < to_sync.len() {
+                    if senders[worker].send(to_sync[next]).is_ok() {
                         active += 1;
                     }
                     next += 1;
@@ -279,6 +325,7 @@ fn refresh(
         record: BucketRecord {
             revision: Some(revision),
             updated_at: Some(updated_at),
+            synced_at: Some(crate::Timestamp::now()),
             ..record.clone()
         },
     })
@@ -318,5 +365,9 @@ fn complete(
             result: &result,
         });
     }
-    BucketUpdateResult { name, result }
+    BucketUpdateResult {
+        name,
+        result,
+        skipped: false,
+    }
 }

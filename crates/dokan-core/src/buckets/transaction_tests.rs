@@ -105,6 +105,7 @@ fn legacy_update(store: &BucketStore) -> Result<(), BucketError> {
     let after = BucketRecord {
         revision: Some(revision),
         updated_at: Some(updated_at),
+        synced_at: Some(crate::Timestamp::now()),
         ..before.clone()
     };
     publish(
