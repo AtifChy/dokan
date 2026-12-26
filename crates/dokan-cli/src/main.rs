@@ -20,6 +20,10 @@ pub(crate) use dokan_terminal as progress;
 
 /// Render unreported errors and preserve failure status after per-package reporting.
 fn main() -> ExitCode {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("__complete")) {
+        completions::respond(std::env::args_os().skip(1), &mut std::io::stdout().lock());
+        return ExitCode::SUCCESS;
+    }
     let cli = Cli::parse();
     let result = run(cli);
     match result {
