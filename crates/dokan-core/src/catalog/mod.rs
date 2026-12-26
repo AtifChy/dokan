@@ -253,6 +253,18 @@ impl LocalRepository {
             .collect()
     }
 
+    /// List discovered package identities without opening or parsing manifest contents.
+    pub fn package_ids(&self, limits: CatalogLimits) -> Result<Vec<PackageId>, Error> {
+        let mut budget = Budget::default();
+        let mut packages = Vec::new();
+        for bucket in &self.buckets {
+            for item in scan(bucket, limits, &mut budget, false)? {
+                packages.push(item.location.id);
+            }
+        }
+        Ok(packages)
+    }
+
     /// Case-insensitive Rust regex over qualified names and binary
     /// basenames/aliases in generic and architecture-specific fields. No network,
     /// process execution, full manifest loading or installation validation.

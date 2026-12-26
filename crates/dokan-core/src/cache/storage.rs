@@ -75,6 +75,43 @@ pub(super) fn layout(root: &Path) -> Result<PathBuf, CacheError> {
     Ok(child)
 }
 
+/// Locate the cache artifacts directory without creating roots or subdirectories.
+pub(super) fn layout_if_present(root: &Path) -> Result<Option<PathBuf>, CacheError> {
+    if metadata(root)?.is_none() {
+        return Ok(None);
+    }
+    directory(root)?;
+    let root = root
+        .canonicalize()
+        .map_err(|source| io_error("canonicalize root", root, source))?;
+    let child = root.join(ARTIFACTS_DIR);
+    if metadata(&child)?.is_none() {
+        return Ok(None);
+    }
+    directory(&child)?;
+    Ok(Some(child))
+}
+
+/// Acquire a shared lease when present without creating a lease file.
+pub(super) fn shared_lease_if_present(directory: &Path) -> Result<Option<File>, CacheError> {
+    let path = directory.join(LEASE_FILE);
+    let Some(meta) = metadata(&path)? else {
+        return Ok(None);
+    };
+    if !meta.is_file() {
+        return Err(CacheError::UnsafePath {
+            path,
+            reason: "expected an ordinary lease file",
+        });
+    }
+    let file = File::open(&path).map_err(|source| io_error("open lease", &path, source))?;
+    match file.try_lock_shared() {
+        Ok(()) => Ok(Some(file)),
+        Err(TryLockError::WouldBlock) => Err(CacheError::Busy { path }),
+        Err(TryLockError::Error(source)) => Err(io_error("lock lease", &path, source)),
+    }
+}
+
 pub(super) fn lease(directory: &Path, exclusive: bool) -> Result<File, CacheError> {
     let path = directory.join(LEASE_FILE);
     if metadata(&path)?.is_some_and(|meta| !meta.is_file()) {

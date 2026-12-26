@@ -265,6 +265,23 @@ impl BucketStore {
         self.repository_from_records(&self.list()?)
     }
 
+    /// List discovered package identities from registered buckets without creating storage.
+    pub fn package_ids_readonly(
+        &self,
+        bucket: Option<&str>,
+        limits: crate::CatalogLimits,
+    ) -> Result<Vec<crate::PackageId>, BucketError> {
+        let mut records = self.list()?;
+        if let Some(name) = bucket {
+            records.retain(|record| record.name.eq_ignore_ascii_case(name));
+        }
+        if records.is_empty() {
+            return Ok(Vec::new());
+        }
+        let repository = self.repository_from_records(&records)?;
+        Ok(repository.package_ids(limits)?)
+    }
+
     /// Load an exact manifest version from the registered Git bucket's available history.
     pub fn load_version(
         &self,
@@ -685,5 +702,67 @@ fn io_error(operation: &'static str, path: &Path, source: std::io::Error) -> Buc
         operation,
         path: path.to_owned(),
         source,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use super::*;
+
+    /// Missing roots return no packages and must not be created.
+    #[test]
+    fn package_ids_readonly_handles_missing_root_and_bucket_filter() {
+        let temp = tempfile::tempdir().unwrap();
+        let missing_root = temp.path().join("missing");
+        assert!(
+            BucketStore::new(&missing_root)
+                .package_ids_readonly(None, crate::CatalogLimits::default())
+                .unwrap()
+                .is_empty()
+        );
+        assert!(!missing_root.exists());
+
+        let main_dir = temp.path().join("main");
+        let extras_dir = temp.path().join("extras");
+        fs::create_dir(&main_dir).unwrap();
+        fs::create_dir(&extras_dir).unwrap();
+        fs::write(main_dir.join("git.json"), br#"{}"#).unwrap();
+        fs::write(main_dir.join("ripgrep.json"), br#"{}"#).unwrap();
+        fs::write(extras_dir.join("vscode.json"), br#"{}"#).unwrap();
+
+        let store = BucketStore::new(temp.path().join("root"));
+        store
+            .add("main", BucketSource::Local { path: main_dir })
+            .unwrap();
+        store
+            .add("extras", BucketSource::Local { path: extras_dir })
+            .unwrap();
+
+        let mut all: Vec<_> = store
+            .package_ids_readonly(None, crate::CatalogLimits::default())
+            .unwrap()
+            .into_iter()
+            .map(|id| id.to_string())
+            .collect();
+        all.sort();
+        assert_eq!(all, ["extras/vscode", "main/git", "main/ripgrep"]);
+
+        let mut filtered: Vec<_> = store
+            .package_ids_readonly(Some("MAIN"), crate::CatalogLimits::default())
+            .unwrap()
+            .into_iter()
+            .map(|id| id.to_string())
+            .collect();
+        filtered.sort();
+        assert_eq!(filtered, ["main/git", "main/ripgrep"]);
+
+        assert!(
+            store
+                .package_ids_readonly(Some("missing"), crate::CatalogLimits::default())
+                .unwrap()
+                .is_empty()
+        );
     }
 }

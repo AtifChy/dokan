@@ -466,6 +466,112 @@ async fn cli_installs_dependency_graphs_reuses_existing_packages_and_protects_re
             "{output}"
         );
     }
+    // Complete against the real installation without running a removal.
+    let no_global = fixture.path().join("no-global");
+    let complete = |args: &[&str]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_dokan"))
+            .args(args)
+            .env("DOKAN_ROOT", &root)
+            .env("DOKAN_GLOBAL_ROOT", &no_global)
+            .env_remove("RUST_LOG")
+            .output()
+            .unwrap();
+        success(output)
+            .lines()
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        complete(&["__complete", "2", "uninstall", "LEFT", ""]),
+        ["app", "right", "shared"]
+    );
+    assert_eq!(
+        complete(&["__complete", "1", "install", ""]),
+        ["addon", "bad", "good"]
+    );
+    assert_eq!(
+        complete(&["__complete", "1", "install", "main/"]),
+        ["main/addon", "main/bad", "main/good"]
+    );
+    assert_eq!(
+        complete(&["__complete", "2", "install", "-g", ""]),
+        ["addon", "app", "bad", "good", "left", "right", "shared"]
+    );
+    for cmd in ["info", "search"] {
+        assert_eq!(
+            complete(&["__complete", "1", cmd, ""]),
+            ["addon", "app", "bad", "good", "left", "right", "shared"],
+            "{cmd}"
+        );
+    }
+    for cmd in ["list", "prefix", "cleanup", "reset"] {
+        assert_eq!(
+            complete(&["__complete", "1", cmd, ""]),
+            ["app", "left", "right", "shared"],
+            "{cmd}"
+        );
+    }
+    for sub in ["show", "rm"] {
+        assert_eq!(
+            complete(&["__complete", "2", "cache", sub, ""]),
+            ["app", "left", "right", "shared"],
+            "cache {sub}"
+        );
+    }
+    success(cli(&[
+        "--root".as_ref(),
+        root.as_os_str(),
+        "hold".as_ref(),
+        "left".as_ref(),
+    ]));
+    assert_eq!(
+        complete(&["__complete", "1", "hold", ""]),
+        ["app", "right", "shared"]
+    );
+    assert_eq!(
+        complete(&["__complete", "1", "update", ""]),
+        ["app", "right", "shared"]
+    );
+    assert_eq!(complete(&["__complete", "1", "unhold", ""]), ["left"]);
+    success(cli(&[
+        "--root".as_ref(),
+        root.as_os_str(),
+        "unhold".as_ref(),
+        "left".as_ref(),
+    ]));
+    let demo_script = fixture.path().join("demo.bat");
+    fs::write(&demo_script, "@echo off\r\n").unwrap();
+    success(cli(&[
+        "--root".as_ref(),
+        root.as_os_str(),
+        "shim".as_ref(),
+        "add".as_ref(),
+        "demo-alias".as_ref(),
+        demo_script.as_os_str(),
+    ]));
+    assert_eq!(
+        complete(&["__complete", "2", "shim", "info", "demo"]),
+        ["demo-alias"]
+    );
+    assert_eq!(
+        complete(&["__complete", "2", "shim", "list", "demo"]),
+        ["demo-alias"]
+    );
+    assert_eq!(
+        complete(&["__complete", "2", "shim", "rm", "demo"]),
+        ["demo-alias"]
+    );
+    assert_eq!(
+        complete(&["__complete", "1", "which", "demo"]),
+        ["demo-alias"]
+    );
+    success(cli(&[
+        "--root".as_ref(),
+        root.as_os_str(),
+        "shim".as_ref(),
+        "rm".as_ref(),
+        "demo-alias".as_ref(),
+    ]));
     let blocked = cli(&[
         "--root".as_ref(),
         root.as_os_str(),
@@ -1202,6 +1308,13 @@ async fn uninstall_without_global_suggests_global_flag_for_global_only_app() {
         .result
         .unwrap();
 
+    let suggestions = Command::new(env!("CARGO_BIN_EXE_dokan"))
+        .args(["__complete", "2", "uninstall", "-g", "GLO"])
+        .env("DOKAN_GLOBAL_ROOT", &global_root)
+        .env("DOKAN_ROOT", &user_root)
+        .output()
+        .unwrap();
+    assert_eq!(success(suggestions).trim(), "global-only");
     let output = Command::new(env!("CARGO_BIN_EXE_dokan"))
         .args([
             "--root",

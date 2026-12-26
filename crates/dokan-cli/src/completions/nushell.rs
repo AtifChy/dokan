@@ -4,7 +4,7 @@ use clap::Command;
 use clap_complete::Generator;
 use clap_complete_nushell::Nushell;
 
-/// Write Clap's extern declarations with a command-wide package completer.
+/// Write Clap's extern declarations with a dynamic completer for supported commands.
 pub(super) fn write(command: &Command, output: &mut dyn Write) -> io::Result<()> {
     let mut generated = Vec::new();
     Nushell.try_generate(command, &mut generated)?;
@@ -17,11 +17,36 @@ pub(super) fn write(command: &Command, output: &mut dyn Write) -> io::Result<()>
             if matches!(
                 line.trim(),
                 "export extern dokan ["
+                    | "export extern \"dokan bucket\" ["
+                    | "export extern \"dokan bucket add\" ["
+                    | "export extern \"dokan bucket rm\" ["
+                    | "export extern \"dokan bucket update\" ["
+                    | "export extern \"dokan cache\" ["
+                    | "export extern \"dokan cache show\" ["
+                    | "export extern \"dokan cache rm\" ["
+                    | "export extern \"dokan cat\" ["
+                    | "export extern \"dokan cleanup\" ["
+                    | "export extern \"dokan depends\" ["
+                    | "export extern \"dokan download\" ["
+                    | "export extern \"dokan hold\" ["
+                    | "export extern \"dokan home\" ["
+                    | "export extern \"dokan info\" ["
                     | "export extern \"dokan install\" ["
-                    | "export extern \"dokan uninstall\" ["
+                    | "export extern \"dokan list\" ["
+                    | "export extern \"dokan prefix\" ["
+                    | "export extern \"dokan reset\" ["
                     | "export extern \"dokan search\" ["
+                    | "export extern \"dokan shim\" ["
+                    | "export extern \"dokan shim info\" ["
+                    | "export extern \"dokan shim list\" ["
+                    | "export extern \"dokan shim rm\" ["
+                    | "export extern \"dokan shim alter\" ["
+                    | "export extern \"dokan unhold\" ["
+                    | "export extern \"dokan uninstall\" ["
+                    | "export extern \"dokan update\" ["
+                    | "export extern \"dokan which\" ["
             ) {
-                writeln!(output, "  @complete \"dokan complete packages\"")?;
+                writeln!(output, "  @complete \"dokan complete\"")?;
             }
             writeln!(output, "{line}")?;
         }

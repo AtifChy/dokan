@@ -39,7 +39,7 @@ $dokanCompleter = {
         }
         # Leave argument classification to Clap. Skip unrelated commands and flags.
         if ($arguments[$activeIndex].StartsWith('-') -or
-            -not ($arguments -cmatch '^(install|uninstall|search)$')) {
+            -not ($arguments -cmatch '^(bucket|cache|cat|cleanup|depends|download|hold|home|info|install|list|prefix|reset|search|shim|unhold|uninstall|update|which)$')) {
             & $dokanStaticCompleter $wordToComplete $commandAst $cursorPosition
             return
         }

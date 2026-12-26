@@ -805,6 +805,32 @@ impl ArtifactCache {
         write_index(&self.directory, &index)
     }
 
+    /// List cached app names without creating directories, leases, or modifying indexes.
+    pub fn cached_apps_readonly(root: &Path) -> Result<BTreeSet<String>, CacheError> {
+        let Some(directory) = storage::layout_if_present(root)? else {
+            return Ok(BTreeSet::new());
+        };
+        let _guard = storage::shared_lease_if_present(&directory)?;
+        let mut apps = BTreeSet::new();
+        let index = read_index(&directory)?;
+        for (key, references) in index.entries {
+            if entry_file(&directory.join(&key))?.is_some() {
+                for reference in references {
+                    apps.insert(reference.app);
+                }
+            }
+        }
+        if let Some(files) = unverified_directory(&directory, false)? {
+            let unverified = read_unverified_index(&directory)?;
+            for (key, record) in unverified.entries {
+                if entry_file(&files.join(&key))?.is_some() {
+                    apps.insert(record.reference.app);
+                }
+            }
+        }
+        Ok(apps)
+    }
+
     /// Read cache entries and filter by canonical package names.
     pub fn show(root: &Path, apps: &[String]) -> Result<Vec<CacheEntry>, CacheError> {
         if root_missing(root)? {
@@ -1285,3 +1311,59 @@ fn valid_reference(reference: &CacheReference) -> bool {
 
 #[cfg(test)]
 mod owned_tests;
+
+#[cfg(test)]
+mod readonly_tests {
+    use super::*;
+
+    /// Missing cache roots return empty without creating directories or leases.
+    #[test]
+    fn cached_apps_readonly_is_non_mutating_and_reads_indexed_entries() {
+        let temp = tempfile::tempdir().unwrap();
+        let missing = temp.path().join("missing-cache");
+        assert!(
+            ArtifactCache::cached_apps_readonly(&missing)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(!missing.exists());
+
+        let empty = temp.path().join("empty-cache");
+        fs::create_dir(&empty).unwrap();
+        assert!(
+            ArtifactCache::cached_apps_readonly(&empty)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(!empty.join("artifacts").exists());
+
+        let populated = temp.path().join("populated");
+        fs::create_dir(&populated).unwrap();
+        let cache = ArtifactCache::open(
+            &populated,
+            CacheOptions {
+                max_artifact_bytes: 1024,
+            },
+        )
+        .unwrap();
+        let key = "sha256-".to_owned() + &"a".repeat(64);
+        fs::write(cache.directory.join(&key), b"data").unwrap();
+        let mut index = CacheIndex {
+            schema: INDEX_SCHEMA,
+            entries: BTreeMap::new(),
+        };
+        index.entries.insert(
+            key,
+            vec![CacheReference {
+                app: "ripgrep".to_owned(),
+                version: "14.0.0".to_owned(),
+                filename: "rg.zip".to_owned(),
+            }],
+        );
+        write_index(&cache.directory, &index).unwrap();
+
+        let apps =
+            ArtifactCache::cached_apps_readonly(temp.path().join("populated").as_path()).unwrap();
+        assert_eq!(apps.into_iter().collect::<Vec<_>>(), ["ripgrep"]);
+    }
+}
