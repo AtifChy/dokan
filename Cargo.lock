@@ -423,7 +423,7 @@ dependencies = [
 
 [[package]]
 name = "dokan-cli"
-version = "0.0.16"
+version = "0.0.17"
 dependencies = [
  "axum",
  "clap",
@@ -452,7 +452,7 @@ dependencies = [
 
 [[package]]
 name = "dokan-core"
-version = "0.0.16"
+version = "0.0.17"
 dependencies = [
  "axum",
  "bzip2",
@@ -497,7 +497,7 @@ dependencies = [
 
 [[package]]
 name = "dokan-shim"
-version = "0.0.16"
+version = "0.0.17"
 dependencies = [
  "serde_json",
  "tempfile",
@@ -507,7 +507,7 @@ dependencies = [
 
 [[package]]
 name = "dokan-terminal"
-version = "0.0.16"
+version = "0.0.17"
 dependencies = [
  "console",
  "dokan-core",
