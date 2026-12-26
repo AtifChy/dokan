@@ -21,6 +21,7 @@ fn cli(root: &Path, args: &[&OsStr]) -> Output {
         .arg(root)
         .args(args)
         .env("NO_PROXY", "*")
+        .env("DOKAN_GLOBAL_ROOT", root.with_file_name(".dokan-no-global"))
         .env_remove("HTTP_PROXY")
         .env_remove("HTTPS_PROXY")
         .env_remove("ALL_PROXY")

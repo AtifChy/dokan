@@ -16,6 +16,7 @@ fn run(root: &Path, args: &[&OsStr]) -> Output {
         .args(args)
         // Native bucket operations must work without Git installed/on PATH.
         .env("PATH", "")
+        .env("DOKAN_GLOBAL_ROOT", root.with_file_name(".dokan-no-global"))
         .env_remove("RUST_LOG")
         .env("TZ", "UTC")
         .output()
@@ -690,6 +691,13 @@ fn clap_errors_and_update_admission_have_no_side_effects() {
         let output = cli(&root, &["update", operand]);
         assert_eq!(output.status.code(), Some(1), "{operand}");
         assert!(!output.stderr.is_empty(), "{operand}");
+        if operand == "--global" {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(
+                stderr.contains("package options require APP or --all"),
+                "{stderr}"
+            );
+        }
         assert!(!root.exists());
     }
     assert_eq!(

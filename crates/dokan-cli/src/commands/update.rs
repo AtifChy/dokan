@@ -38,17 +38,17 @@ pub(crate) fn update(
     }
     let quiet = Progress::quiet()?;
     let progress = if args.quiet { &quiet } else { progress };
-    if global {
-        crate::scope::require_elevated("update")?;
-    }
     if args.apps.is_empty() && !args.all {
-        if args.force || args.no_cache || args.skip_hash_check {
+        if args.global || args.force || args.no_cache || args.skip_hash_check {
             return Err(dokan_core::InstallError::Options {
                 reason: "package options require APP or --all",
             }
             .into());
         }
         return check_available(path, progress);
+    }
+    if global {
+        crate::scope::require_elevated("update")?;
     }
     let update_all = args.all || wildcard;
     let requests = if update_all {
