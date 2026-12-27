@@ -67,9 +67,15 @@
 
 ## Validation and workflow
 
-- Plan implementation in Sol, then use Luna subagents to implement focused
-  slices. Review and validate each slice in Sol and commit it before starting
-  the next one.
+- Astra plans the work, defines each slice and its acceptance criteria, and
+  coordinates subagents directly. Use Luna for focused implementation, tests,
+  and targeted investigation. Use Sol for complex changes or independent review.
+- Give each subagent a clear scope and only the context it needs. Parallelize
+  independent tasks within a slice when their edits do not overlap. Leave
+  integration and commits to Astra.
+- Astra reviews the diff, verifies the acceptance criteria, and runs the
+  relevant checks for each slice. When commits are requested, commit each
+  validated slice before starting the next one.
 
 See CONTRIBUTING.md for commands and the current lint baseline.
 
