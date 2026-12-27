@@ -7,13 +7,13 @@ $PSNativeCommandUseErrorActionPreference = $true
 Push-Location (Split-Path -Parent $PSScriptRoot)
 try {
     $version = (Get-Content .release-please-manifest.json -Raw | ConvertFrom-Json).'.'
-    if ($version -notmatch '^\d+\.\d+\.\d+$') { throw 'Invalid release version' }
+    . "$PSScriptRoot/release-files.ps1"
     $tag = "v$version"
     $sha = git rev-parse HEAD
     if ($sha -ne $env:GITHUB_SHA) { throw 'Release checkout does not match the workflow commit' }
     $base = if ($env:RELEASE_BASE) { $env:RELEASE_BASE } else { 'HEAD^' }
     $previous = (git show "${base}:.release-please-manifest.json" | ConvertFrom-Json).'.'
-    if ([version]$version -le [version]$previous) { throw 'Release version did not increase' }
+    Assert-ReleaseTransition $previous $version
 
     $name = "dokan-$version-x86_64-pc-windows-msvc.zip"
     $archive = Join-Path $PWD "dist/$name"
@@ -69,7 +69,9 @@ try {
     } else {
         gh release create $tag --verify-tag --draft --title "dokan $version" --notes-file $notesPath $archive $sums
     }
-    gh release edit $tag --verify-tag --draft=false
+    $flags = @()
+    if ($version.Contains('-rc')) { $flags = @('--prerelease', '--latest=false') }
+    gh release edit $tag --verify-tag --draft=false @flags
 } finally {
     Pop-Location
 }

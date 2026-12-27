@@ -65,7 +65,7 @@ jobs:
         if: github.event_name != 'pull_request'
         run: |
           $zip = Get-ChildItem dist/*.zip
-          if ($zip.Count -ne 1 -or $zip.Name -notmatch '^dokan-(\d+\.\d+\.\d+)-x86_64-pc-windows-msvc\.zip$') {
+          if ($zip.Count -ne 1 -or $zip.Name -notmatch '^dokan-(\d+\.\d+\.\d+(?:-rc[1-9][0-9]*)?)-x86_64-pc-windows-msvc\.zip$') {
             throw 'Expected one Windows x64 archive'
           }
           $root = Join-Path $env:RUNNER_TEMP 'dokan-smoke'

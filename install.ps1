@@ -13,6 +13,7 @@ then %USERPROFILE%\.dokan. No administrator rights are needed.
 
 .PARAMETER Version
 Release version such as 0.0.20, or latest (default).
+Release candidates use X.Y.Z-rcN, where N is a positive integer.
 
 .PARAMETER Root
 Dokan root. Falls back to DOKAN_ROOT, %LOCALAPPDATA%\dokan, %USERPROFILE%\.dokan.
@@ -131,19 +132,22 @@ function Resolve-Version {
             $version = $version.Substring(1)
         }
     }
-    if ($version -notmatch '^\d+\.\d+\.\d+$') {
-        Fail 2 "unsupported version '$version': expected X.Y.Z"
+    if ($version -cnotmatch '\A(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}(?:-rc[1-9][0-9]*)?\z') {
+        Fail 2 "unsupported version '$version': expected X.Y.Z or X.Y.Z-rcN"
     }
     return $version
 }
 
 function Compare-Version {
     param([string]$Left, [string]$Right)
-    $leftParts = $Left.Split('.') | ForEach-Object { [long]$_ }
-    $rightParts = $Right.Split('.') | ForEach-Object { [long]$_ }
-    for ($index = 0; $index -lt 3; $index++) {
-        if ($leftParts[$index] -lt $rightParts[$index]) { return -1 }
-        if ($leftParts[$index] -gt $rightParts[$index]) { return 1 }
+    $leftParts = $Left -split '-rc'
+    $rightParts = $Right -split '-rc'
+    $order = ([version]$leftParts[0]).CompareTo([version]$rightParts[0])
+    if ($order -ne 0) { return $order }
+    if ($leftParts.Count -eq 2 -and $rightParts.Count -eq 1) { return -1 }
+    if ($leftParts.Count -eq 1 -and $rightParts.Count -eq 2) { return 1 }
+    if ($leftParts.Count -eq 2) {
+        return ([bigint]$leftParts[1]).CompareTo([bigint]$rightParts[1])
     }
     return 0
 }

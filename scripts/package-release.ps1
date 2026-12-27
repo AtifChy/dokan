@@ -24,8 +24,9 @@ try {
         }
         $Version = $tag.TrimStart('v', 'V')
     }
-    if ($Version -notmatch '^\d+\.\d+\.\d+$') {
-        Fail "version '$Version' must look like X.Y.Z"
+    . "$PSScriptRoot/release-files.ps1"
+    if (!(Test-ReleaseVersion $Version)) {
+        Fail "version '$Version' must look like X.Y.Z or X.Y.Z-rcN"
     }
 
     $name = "dokan-$Version-$target"

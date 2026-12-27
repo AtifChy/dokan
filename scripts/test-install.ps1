@@ -97,15 +97,40 @@ try {
 
     $release010 = Join-Path $work 'release-0.1.0'
     $release020 = Join-Path $work 'release-0.2.0'
+    $releaseRc2 = Join-Path $work 'release-0.3.0-rc2'
+    $releaseRc10 = Join-Path $work 'release-0.3.0-rc10'
+    $release030 = Join-Path $work 'release-0.3.0'
     $releaseBad = Join-Path $work 'release-bad-checksum'
     $releaseSlip = Join-Path $work 'release-zip-slip'
     New-FakeRelease $release010 '0.1.0'
     New-FakeRelease $release020 '0.2.0'
+    New-FakeRelease $releaseRc2 '0.3.0-rc2'
+    New-FakeRelease $releaseRc10 '0.3.0-rc10'
+    New-FakeRelease $release030 '0.3.0'
     New-FakeRelease $releaseBad '0.1.0' -CorruptChecksum
     New-FakeRelease $releaseSlip '0.1.0' -ZipSlip
 
     $root = Join-Path $work 'root'
     $bin = Join-Path $root 'bin'
+
+    [Console]::Out.WriteLine('canonical version validation')
+    foreach ($invalidVersion in @('01.2.3', '1.02.3', '1.2.03', '1.2.3-rc0', '1.2.3-rc01', '1.2.3-rc', '1.2.3-RC1')) {
+        $result = Invoke-Installer @('-Version', $invalidVersion, '-Root', (Join-Path $work 'root-invalid'), '-BaseUrl', $release010, '-NoPath')
+        Assert ($result.Code -eq 2) "invalid version $invalidVersion exited $($result.Code): $($result.Output)"
+    }
+
+    [Console]::Out.WriteLine('release candidate ordering')
+    $rcRoot = Join-Path $work 'root-rc'
+    $result = Invoke-Installer @('-Version', '0.3.0-rc2', '-Root', $rcRoot, '-BaseUrl', $releaseRc2, '-NoPath')
+    Assert ($result.Code -eq 0) "rc2 install exited $($result.Code): $($result.Output)"
+    $result = Invoke-Installer @('-Version', '0.3.0-rc10', '-Root', $rcRoot, '-BaseUrl', $releaseRc10, '-NoPath')
+    Assert ($result.Code -eq 0) "rc10 upgrade exited $($result.Code): $($result.Output)"
+    $result = Invoke-Installer @('-Version', '0.3.0-rc2', '-Root', $rcRoot, '-BaseUrl', $releaseRc2, '-NoPath')
+    Assert ($result.Code -eq 1) "rc2 downgrade exited $($result.Code): $($result.Output)"
+    $result = Invoke-Installer @('-Version', '0.3.0', '-Root', $rcRoot, '-BaseUrl', $release030, '-NoPath')
+    Assert ($result.Code -eq 0) "stable upgrade exited $($result.Code): $($result.Output)"
+    $result = Invoke-Installer @('-Version', '0.3.0-rc10', '-Root', $rcRoot, '-BaseUrl', $releaseRc10, '-NoPath')
+    Assert ($result.Code -eq 1) "stable-to-rc downgrade exited $($result.Code): $($result.Output)"
 
     [Console]::Out.WriteLine('fresh install')
     $result = Invoke-Installer @('-Version', '0.1.0', '-Root', $root, '-BaseUrl', $release010, '-NoPath')

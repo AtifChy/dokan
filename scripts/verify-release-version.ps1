@@ -22,8 +22,9 @@ try {
     if ([string]::IsNullOrWhiteSpace($Tag)) {
         Fail 'no release tag was supplied and HEAD is not tagged'
     }
-    if ($Tag -notmatch '^v\d+\.\d+\.\d+$') {
-        Fail "tag '$Tag' must look like vX.Y.Z"
+    . "$PSScriptRoot/release-files.ps1"
+    if (!$Tag.StartsWith('v') -or !(Test-ReleaseVersion $Tag.Substring(1))) {
+        Fail "tag '$Tag' must look like vX.Y.Z or vX.Y.Z-rcN"
     }
     $version = $Tag.Substring(1)
 

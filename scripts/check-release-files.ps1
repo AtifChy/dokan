@@ -4,7 +4,8 @@ param([string]$Base)
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 $version = (Get-Content .release-please-manifest.json -Raw | ConvertFrom-Json).'.'
-if ($version -notmatch '^\d+\.\d+\.\d+$') { throw 'Invalid Release Please manifest version' }
+. "$PSScriptRoot/release-files.ps1"
+if (!(Test-ReleaseVersion $version)) { throw 'Invalid Release Please manifest version' }
 $metadata = cargo +1.93.0 metadata --no-deps --format-version 1 --locked | ConvertFrom-Json
 foreach ($package in $metadata.packages) {
     if ($package.version -ne $version) { throw "Expected $($package.name) version $version" }
@@ -23,7 +24,6 @@ foreach ($example in @(
 if (!$Base) { return }
 
 # Only generated version changes may reuse the base commit's tested binaries.
-. "$PSScriptRoot/release-files.ps1"
 $changes = @(git diff --name-only --no-renames $Base HEAD)
 $delta = Compare-Object $ReleaseFiles $changes -CaseSensitive
 if ($delta) { throw "Unexpected or missing release files: $($delta.InputObject)" }

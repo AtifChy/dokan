@@ -501,6 +501,7 @@ implemented, while release-discovery execution is not an installation prerequisi
 - [x] Document installation, root selection, supported manifest boundaries, deferred migrations, and recovery in README.md and the linked architecture/recovery guides.
 - [x] Add a bootstrap installer for `<root>/bin` with checksum verification, ownership marker, PATH, `-Force` and `-Uninstall`, plus offline installer tests.
 - [x] Automate patch release PRs with Release Please and git-cliff. Validate merged commits, package both Windows x64 executables and publish an annotated tag, archive and `SHA256SUMS`.
+- [x] Support numbered release candidates in release checks, Windows packaging, explicit installer upgrades and GitHub prerelease publication.
 - [x] Add manual, scheduled and release PR workflows for advisory live Windows container tests.
 - [x] Prepare releases after successful main CI, share version edit rules with PR validation, and reuse the exact base commit's tested binaries for PR smoke tests.
 - [x] Reconcile pending merged release PRs against published assets and annotated tags before running Release Please.
@@ -509,5 +510,5 @@ implemented, while release-discovery execution is not an installation prerequisi
 - [x] Treat fresh roots as empty without initializing installation storage. Keep `list` and `status` usable before the first install and report missing apps by name.
 - [x] Cover bootstrap files, bucket-only roots, global-only packages, first install and final uninstall in offline CLI tests.
 - [x] Exercise local and global installs of 7-Zip, Git, ripgrep and Notepad++ in disposable Windows containers. Verify protected global root creation, user bucket assets in global hooks, shims, GUI startup and removal.
-- [ ] Revisit patch-only versioning before 0.1.0 and define signing and self-update distribution.
+- [ ] Define signing and self-update distribution.
 - [ ] Publish only when explicitly requested. keep release limitations accurate.

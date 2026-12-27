@@ -120,9 +120,10 @@ Pushing a tag alone does not start a release.
 
 1. After CI passes on the latest push to `main`,
    [Release Please](https://github.com/googleapis/release-please) maintains
-   `release-please--branches--main`. During `0.0.x`, `feat`, `fix`
-   and `perf` commits qualify for a patch release. Revisit `always-bump-patch`
-   in [the configuration](release-please-config.json) before `0.1.0`.
+   `release-please--branches--main`. The `release-as` setting in
+   [the configuration](release-please-config.json) selects `0.1.0-rc1`.
+   Advance it for each candidate and set it to `0.1.0` for the final release.
+   Remove the override after the final release to resume automatic versioning.
 2. The [preparation workflow](.github/workflows/release-please.yml) reads the
    proposed version from `.release-please-manifest.json`, synchronizes the
    Cargo workspace, lockfile and examples, then runs [git-cliff](https://git-cliff.org/)
@@ -144,7 +145,9 @@ Pushing a tag alone does not start a release.
    After CI passes on the merged commit, the [publication workflow](.github/workflows/release.yml)
    checks the merged PR identity and [builds the versioned archive](.github/workflows/package.yml).
    It tests the optimized shim and bootstraps the archive before creating an
-   annotated `vX.Y.Z` tag. A separate job publishes the ZIP and `SHA256SUMS`
+   annotated `vX.Y.Z` or `vX.Y.Z-rcN` tag. Candidates are GitHub prereleases
+   and require explicit `-Version` selection in the installer.
+   A separate job publishes the ZIP and `SHA256SUMS`
    with the reviewed changelog section. After CI succeeds, **Prepare release PR**
    verifies the annotated tag, merge commit and published assets, then replaces
    `autorelease: pending` with `autorelease: tagged` before running Release Please.

@@ -36,6 +36,9 @@ To install a specific release with the PowerShell installer:
 & ([scriptblock]::Create((irm https://raw.githubusercontent.com/AtifChy/dokan/main/install.ps1))) -Version 0.0.20
 ```
 
+The default installer selects the latest stable release. To try a published
+release candidate, pass its full version (including `-rc1`, for example).
+
 See [`install.ps1`](install.ps1) for options such as `-Root`, `-NoPath`, and
 `-Uninstall`. Uninstalling Dokan itself keeps your packages and saved data.
 
