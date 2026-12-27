@@ -21,6 +21,8 @@ fn cli(args: &[&std::ffi::OsStr]) -> Output {
         .env_remove("HTTPS_PROXY")
         .env_remove("ALL_PROXY")
         .env_remove("DOKAN_ROOT")
+        .env_remove("DOKAN_GLOBAL_ROOT")
+        .env_remove("ProgramData")
         .env_remove("LOCALAPPDATA")
         .env_remove("USERPROFILE")
         .env_remove("RUST_LOG")
@@ -678,6 +680,25 @@ async fn cli_install_list_prefix_uninstall_and_offline_reinstall_complete_the_po
     let recipes = fixture.path().join("recipes");
     fs::create_dir(&recipes).unwrap();
     fs::copy(&manifest, recipes.join("portable.json")).unwrap();
+    let bin = root.join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    for file in ["dokan.exe", "dokan-shim.exe", "installed.json"] {
+        fs::write(bin.join(file), file).unwrap();
+    }
+    let check_empty = || {
+        for command in ["list", "status"] {
+            assert_eq!(
+                success(cli(&[
+                    "--root".as_ref(),
+                    root.as_os_str(),
+                    command.as_ref()
+                ])),
+                "No apps installed\n"
+            );
+        }
+    };
+    check_empty();
+    assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
     success(cli(&[
         "--root".as_ref(),
         root.as_os_str(),
@@ -695,6 +716,9 @@ async fn cli_install_list_prefix_uninstall_and_offline_reinstall_complete_the_po
         "--json".as_ref(),
     ]));
     assert!(catalog.contains("portable"));
+    check_empty();
+    assert!(!root.join("state/install").exists());
+    assert!(!root.join("apps").exists());
     let installed = success(cli(&[
         "--root".as_ref(),
         root.as_os_str(),
@@ -846,10 +870,10 @@ async fn cli_install_list_prefix_uninstall_and_offline_reinstall_complete_the_po
         "uninstall".as_ref(),
         "portable".as_ref(),
     ]));
-    assert_eq!(
-        success(cli(&["--root".as_ref(), root.as_os_str(), "list".as_ref()])),
-        "No apps installed\n"
-    );
+    check_empty();
+    for file in ["dokan.exe", "dokan-shim.exe", "installed.json"] {
+        assert_eq!(fs::read(bin.join(file)).unwrap(), file.as_bytes());
+    }
     assert!(
         success(cli(&[
             "--root".as_ref(),
@@ -1286,7 +1310,7 @@ async fn uninstall_without_global_suggests_global_flag_for_global_only_app() {
     let fixture = tempfile::tempdir().unwrap();
     let user_root = fixture.path().join("user");
     let global_root = fixture.path().join("global");
-    dokan_core::InstallStore::initialize(&user_root).unwrap();
+    fs::create_dir_all(user_root.join("bin")).unwrap();
     let store = dokan_core::InstallStore::initialize(&global_root).unwrap();
     let recipe_path = fixture.path().join("global-only.json");
     let digest = hex::encode(sha2::Sha256::digest(b"payload"));
@@ -1328,6 +1352,14 @@ async fn uninstall_without_global_suggests_global_flag_for_global_only_app() {
         .output()
         .unwrap();
     assert_eq!(success(suggestions).trim(), "global-only");
+    let listed = Command::new(env!("CARGO_BIN_EXE_dokan"))
+        .arg("list")
+        .env("DOKAN_GLOBAL_ROOT", &global_root)
+        .env("DOKAN_ROOT", &user_root)
+        .output()
+        .unwrap();
+    assert!(success(listed).contains("global-only"));
+    assert_eq!(fs::read_dir(&user_root).unwrap().count(), 1);
     let output = Command::new(env!("CARGO_BIN_EXE_dokan"))
         .args([
             "--root",
