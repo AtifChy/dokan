@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.0.20
+
+### Fixes
+
+- Let the core secure fresh global roots before installing
+- Resolve global hook bucket assets from the user root
+- Validate release PR changes from the merge base and sync main
+
 ## v0.0.19
 
 ### Features
