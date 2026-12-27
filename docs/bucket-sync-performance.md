@@ -52,7 +52,7 @@ four managed buckets with one or four workers. Every source and root is an owned
 temporary directory. No user buckets or remote services are involved.
 
 ```powershell
-cargo test -p dokan-core --release --test bucket_sync sync_disk_benchmark --locked --offline -- --ignored --nocapture
+cargo nextest run -p dokan-core --release --test bucket_sync --locked --offline --run-ignored only --no-capture sync_disk_benchmark
 ```
 
 Each configuration creates four independent clones of one local source, then

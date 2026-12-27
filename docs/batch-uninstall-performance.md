@@ -17,7 +17,7 @@ and callbacks, while writer leases protect only short state changes.
 ## Local release measurement
 
 ```powershell
-cargo +stable test -p dokan-core --release --test dependency_install batch_uninstall_benchmark --locked --offline -- --ignored --nocapture
+cargo +stable nextest run -p dokan-core --release --test dependency_install --locked --offline --run-ignored only --no-capture batch_uninstall_benchmark
 ```
 
 The ignored benchmark installs 64 independent checked plain-file packages from a

@@ -14,7 +14,7 @@ toolchain is required.
 ## Reproduce
 
 ```powershell
-cargo +stable test -p dokan-core --release --test search_cache search_disk_benchmark --locked --offline -- --ignored --nocapture
+cargo +stable nextest run -p dokan-core --release --test search_cache --locked --offline --run-ignored only --no-capture search_disk_benchmark
 ```
 
 The ignored benchmark creates 4,096 flat manifests in an owned temporary local

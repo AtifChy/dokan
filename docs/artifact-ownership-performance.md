@@ -25,7 +25,7 @@ report these publication counts and the bytes reused by owned staging.
 ## Local release measurement
 
 ```powershell
-cargo +stable test -p dokan-core --release --lib cache::owned_tests::owned_publication_benchmark --locked --offline -- --ignored --nocapture
+cargo +stable nextest run -p dokan-core --release --lib --locked --offline --run-ignored only --no-capture cache::owned_tests::owned_publication_benchmark
 ```
 
 On Windows x64 with Rust 1.99.1 on 2026-11-01, publication of one verified 16 MiB

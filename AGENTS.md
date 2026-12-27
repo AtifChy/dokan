@@ -79,8 +79,10 @@
 
 See CONTRIBUTING.md for commands and the current lint baseline.
 
-- Run focused tests for behavioral changes and appropriate broader checks when
-  their impact warrants it. Use regressions that protect observable contracts.
+- Use `cargo nextest run` for Rust unit and integration tests. Start with the
+  affected target, then run `cargo nextest run --workspace --locked --offline`
+  for broader checks. Keep Nextest's default concurrency. Run doctests
+  separately with `cargo test --workspace --doc --locked --offline`.
 - Documentation-only changes need link/content review; do not add or repeat
   runtime tests just to validate prose.
 - Keep offline tests deterministic. Use local fixtures and loopback servers for

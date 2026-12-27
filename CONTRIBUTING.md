@@ -11,6 +11,21 @@ remaining-work roadmap.
 
 ## Build and validate
 
+Install [cargo-nextest](https://nexte.st/docs/installation/) once for Rust
+unit and integration tests. To install from source:
+
+```powershell
+cargo +stable install cargo-nextest --locked
+```
+
+For a focused check, select the affected package and test target:
+
+```powershell
+cargo nextest run -p dokan-cli --test fresh_root --locked --offline
+```
+
+Keep Nextest's default concurrency. Cargo runs doctests separately.
+
 Formatting uses the nightly toolchain pinned in `rust-toolchain.toml` because
 the repository config enables rustfmt options that are not stable:
 
@@ -23,8 +38,10 @@ run the broader workspace suite:
 
 ```powershell
 cargo +1.93.0 check --workspace --all-targets --locked --offline
-cargo test --workspace --locked --offline
-cargo +1.93.0 test --workspace --locked --offline
+cargo nextest run --workspace --locked --offline
+cargo test --workspace --doc --locked --offline
+cargo +1.93.0 nextest run --workspace --locked --offline
+cargo +1.93.0 test --workspace --doc --locked --offline
 cargo clippy --workspace --all-targets --locked --offline -- -D warnings
 pwsh -NoProfile -File scripts/test-install.ps1
 ```
@@ -38,7 +55,7 @@ PowerShell 7 on `PATH`; at least one engine must be available. To run the
 completion smoke tests, use clean PowerShell and Nushell sessions:
 
 ```powershell
-cargo test -p dokan-cli --test completions --locked --offline -- --include-ignored
+cargo nextest run -p dokan-cli --test completions --locked --offline --run-ignored all
 ```
 
 Default tests use owned temporary roots, local Git repositories, generated
@@ -56,7 +73,7 @@ The bucket synchronization comparison uses local fixtures and asserts no
 wall-clock thresholds:
 
 ```powershell
-cargo test -p dokan-core --release --test bucket_sync sync_disk_benchmark --locked --offline -- --ignored --nocapture
+cargo nextest run -p dokan-core --release --test bucket_sync --locked --offline --run-ignored only --no-capture sync_disk_benchmark
 ```
 
 See the [bucket sync measurements](docs/bucket-sync-performance.md),
