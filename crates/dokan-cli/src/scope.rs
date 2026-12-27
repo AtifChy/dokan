@@ -28,10 +28,10 @@ pub(crate) fn require_elevated(action: &'static str) -> Result<(), CliError> {
 /// Open or initialize the global installation store after verifying root permissions.
 pub(crate) fn global_store(create: bool) -> Result<InstallStore, CliError> {
     let selected = crate::root::global_path()?;
-    ordinary_root(&selected, create)?;
     if create {
         Ok(InstallStore::initialize_global(&selected)?)
     } else {
+        ordinary_root(&selected, false)?;
         Ok(InstallStore::open_global(&selected)?)
     }
 }

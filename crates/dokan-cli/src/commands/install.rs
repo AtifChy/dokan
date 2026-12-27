@@ -224,10 +224,11 @@ pub(crate) fn install(
 
         let outcome = async {
             let root = tokio::task::spawn_blocking(move || {
-                ordinary_root(&install_root, true)?;
                 if global {
+                    // The core applies a protected DACL only to roots it creates.
                     InstallStore::initialize_global(&install_root).map_err(CliError::from)
                 } else {
+                    ordinary_root(&install_root, true)?;
                     InstallStore::initialize(&install_root).map_err(CliError::from)
                 }
             })
