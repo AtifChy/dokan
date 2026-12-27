@@ -22,6 +22,18 @@ jobs:
     env:
       DOKAN_ISOLATION: process
     steps:
+      - name: Start the Windows Docker engine
+        id: engine
+        timeout-minutes: 2
+        run: |
+          # Hosted Windows VMs can boot with Docker stopped (actions/runner-images#13729).
+          if ((Get-Service docker).Status -ne 'Running') { Start-Service docker }
+          $os = docker info --format '{{.OSType}}'
+          if ($LASTEXITCODE) {
+            Restart-Service docker
+            $os = docker info --format '{{.OSType}}'
+          }
+          if ($LASTEXITCODE -or $os -ne 'windows') { throw 'Windows Docker engine required' }
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
@@ -52,13 +64,11 @@ jobs:
         id: image
         env:
           DOKAN_PROFILE: ${{ github.event_name == 'pull_request' && 'debug' || 'release' }}
-        run: |
-          if ((docker info --format '{{.OSType}}') -ne 'windows') { throw 'Windows Docker engine required' }
-          docker compose build local-smoke
+        run: docker compose build local-smoke
       - name: Test local packages
         run: docker compose run --rm -T --pull never local-smoke
       - name: Test global packages in a fresh container
         if: ${{ !cancelled() && steps.image.outcome == 'success' }}
         run: docker compose run --rm -T --pull never global-smoke
-      - if: always()
+      - if: ${{ always() && steps.engine.outcome == 'success' && steps.image.outcome == 'success' }}
         run: docker compose down
