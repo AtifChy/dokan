@@ -1,5 +1,17 @@
 # Changelog
 
+## v0.1.0-rc1
+
+### Features
+
+- Support numbered release candidates
+
+### Fixes
+
+- Avoid stderr lock deadlock with active progress spinners
+- Reconcile published PR labels before running Release Please
+- Ignore empty PATH entries
+
 ## v0.0.20
 
 ### Fixes
