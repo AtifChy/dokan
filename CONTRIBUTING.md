@@ -118,8 +118,9 @@ the scope and limitations of each local benchmark.
 **Merge the release PR to publish.** Keep it open while more changes land.
 Pushing a tag alone does not start a release.
 
-1. On pushes to `main`, [Release Please](https://github.com/googleapis/release-please)
-   maintains `release-please--branches--main`. During `0.0.x`, `feat`, `fix`
+1. After CI passes on the latest push to `main`,
+   [Release Please](https://github.com/googleapis/release-please) maintains
+   `release-please--branches--main`. During `0.0.x`, `feat`, `fix`
    and `perf` commits qualify for a patch release. Revisit `always-bump-patch`
    in [the configuration](release-please-config.json) before `0.1.0`.
 2. The [preparation workflow](.github/workflows/release-please.yml) reads the
@@ -129,13 +130,19 @@ Pushing a tag alone does not start a release.
    The workflow regenerates those files on subsequent runs.
 3. Check the latest PR commit for a passing [CI check](.github/workflows/ci.yml).
    CI skips the initial manifest-only change and cancels superseded PR runs.
-   After Nextest passes, [live smoke tests](.github/workflows/smoke.yml) reuse
-   its debug binaries in one image with separate local and global containers.
+   Only the same-repository release branch uses lightweight checks. These
+   require the six generated files and reject unrelated changes to the Cargo
+   files, installer or README. Ordinary PRs and `main` run the full suite.
+   Release PR [smoke tests](.github/workflows/smoke.yml) reuse the Nextest
+   binaries from the successful `main` push at the PR's exact base commit.
+   Those binaries report the previous version. The artifact expires after
+   seven days. If needed, rerun the corresponding `main` push CI before
+   retrying smoke tests.
    Nightly runs at 02:17 UTC and manual runs use the optimized release archive.
    Review failures before merging. These network-dependent checks are advisory.
 4. Leave the `autorelease: pending` label in place. Merge the PR into `main`.
    After CI passes on the merged commit, the [publication workflow](.github/workflows/release.yml)
-   checks the merged PR identity and [builds the archive](.github/workflows/package.yml).
+   checks the merged PR identity and [builds the versioned archive](.github/workflows/package.yml).
    It tests the optimized shim and bootstraps the archive before creating an
    annotated `vX.Y.Z` tag. A separate job publishes the ZIP and `SHA256SUMS`
    with the reviewed changelog section, then replaces the pending label with

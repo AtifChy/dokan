@@ -502,6 +502,7 @@ implemented, while release-discovery execution is not an installation prerequisi
 - [x] Add a bootstrap installer for `<root>/bin` with checksum verification, ownership marker, PATH, `-Force` and `-Uninstall`, plus offline installer tests.
 - [x] Automate patch release PRs with Release Please and git-cliff. Validate merged commits, package both Windows x64 executables and publish an annotated tag, archive and `SHA256SUMS`.
 - [x] Add manual, scheduled and release PR workflows for advisory live Windows container tests.
+- [x] Prepare releases after successful main CI, validate generated release changes without rebuilding, and reuse the exact base commit's tested binaries for PR smoke tests.
 - [ ] Configure release PR credentials and main branch protection. Verify the first automated publication and its downloaded archive on a clean Windows machine.
 - [ ] Keep `<root>/bin` outside root reset, cache/temp cleanup and recovery. the installer and self-update own those files.
 - [x] Treat fresh roots as empty without initializing installation storage. Keep `list` and `status` usable before the first install and report missing apps by name.

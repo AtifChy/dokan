@@ -1,7 +1,9 @@
 name: Prepare release PR
 
 on:
-  push:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
     branches: [main]
   workflow_dispatch:
 
@@ -10,16 +12,30 @@ concurrency:
   cancel-in-progress: false
 
 permissions:
+  actions: read
   contents: write
   pull-requests: write
   issues: write
 
 jobs:
   prepare:
-    if: github.ref == 'refs/heads/main'
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event.workflow_run.event == 'push' &&
+        github.event.workflow_run.head_repository.full_name == github.repository &&
+        github.event.workflow_run.head_sha == github.sha &&
+        github.event.workflow_run.conclusion == 'success'))
     runs-on: windows-2025
     timeout-minutes: 20
     steps:
+      - name: Require successful main CI on manual retries
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $run = gh api "repos/$env:GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?branch=main&event=push&status=success&head_sha=$env:GITHUB_SHA&per_page=1" --jq '.workflow_runs[0].id // empty'
+          if (!$run) { throw 'Run or retry the main push checks before preparing a release.' }
       - name: Get an installation token for PR checks
         if: vars.RELEASE_APP_CLIENT_ID != ''
         id: app

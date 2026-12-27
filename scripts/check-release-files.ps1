@@ -1,4 +1,6 @@
 # Reject incomplete release PRs before they can pass the required checks.
+param([string]$Base)
+
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 $version = (Get-Content .release-please-manifest.json -Raw | ConvertFrom-Json).'.'
@@ -16,4 +18,29 @@ foreach ($example in @(
     if (!(Select-String -LiteralPath $example.File -SimpleMatch $example.Text -Quiet)) {
         throw "Update the version example in $($example.File)"
     }
+}
+
+if (!$Base) { return }
+
+# Only generated version changes may reuse the base commit's tested binaries.
+$files = @('.release-please-manifest.json', 'Cargo.toml', 'Cargo.lock', 'README.md', 'install.ps1', 'CHANGELOG.md')
+$changes = @(git diff --name-only --no-renames $Base HEAD)
+$delta = Compare-Object $files $changes -CaseSensitive
+if ($delta) { throw "Unexpected or missing release files: $($delta.InputObject)" }
+$previous = (git show "${Base}:.release-please-manifest.json" | ConvertFrom-Json).'.'
+if ([version]$version -le [version]$previous) { throw "Expected a release after $previous" }
+
+# Check the full file contents so changed dependencies or installer logic cannot slip through.
+foreach ($file in 'Cargo.toml', 'Cargo.lock', 'README.md', 'install.ps1') {
+    $before = (git show "${Base}:$file") -join "`n"
+    $after = (git show "HEAD:$file") -join "`n"
+    $old = [regex]::Escape($previous)
+    $pattern = switch ($file) {
+        'Cargo.toml' { '(?m)(^\[workspace\.package\]\nversion = ")' + $old + '(?="$)' }
+        'Cargo.lock' { '(?m)(^name = "dokan-[a-z-]+"\nversion = ")' + $old + '(?="$)' }
+        'README.md' { '(-Version )' + $old + '\b' }
+        'install.ps1' { '(Release version such as )' + $old + '\b' }
+    }
+    $expected = [regex]::Replace($before, $pattern, '${1}' + $version)
+    if ($after -cne $expected) { throw "Expected only generated version changes in $file" }
 }
