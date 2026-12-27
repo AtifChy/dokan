@@ -1,0 +1,5 @@
+services:
+  global-smoke:
+    build: .
+    isolation: hyperv
+    mem_limit: 4g

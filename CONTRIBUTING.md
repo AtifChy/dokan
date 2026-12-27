@@ -67,6 +67,31 @@ key.
 Documentation-only changes need link, command, and status review. They do not
 need Rust compilation or tests unless they change executable examples.
 
+## Global Windows smoke test
+
+Use Docker Desktop in Windows containers mode with Hyper-V isolation and
+support for Windows Server Core LTSC 2025. From the repository root:
+
+```powershell
+cargo build --release --locked -p dokan-cli -p dokan-shim
+docker compose run --rm --build global-smoke
+```
+
+This opt-in test needs network access. It runs the built executables as
+`ContainerAdministrator`, adds Scoop's live `main` bucket, and installs
+7-Zip, Git, and ripgrep globally. It checks the inventory, package prefixes,
+machine PATH, command execution, and removal. Upstream recipes run with
+administrator privileges inside the disposable container. Run the script
+through Compose only. The service mounts no host directories.
+
+The first run downloads a large Windows base image and installs Microsoft's
+signed x64 Visual C++ runtime in the image. Docker retains the images after
+removing the container. Rebuild the release binaries after source changes.
+
+With a terminal, the test resolves each shim through the persisted machine
+PATH. Use `docker compose run --rm -T global-smoke` to check redirected
+installs, which leave PATH unchanged and run shims by absolute path.
+
 ## Measurements
 
 The bucket synchronization comparison uses local fixtures and asserts no

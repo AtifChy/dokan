@@ -1,0 +1,10 @@
+**
+!target/
+target/*
+!target/release/
+target/release/*
+!target/release/dokan.exe
+!target/release/dokan-shim.exe
+!scripts/
+scripts/*
+!scripts/smoke-global.ps1
