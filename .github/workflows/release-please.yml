@@ -59,11 +59,17 @@ jobs:
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           $branch = 'release-please--branches--main'
-          git fetch origin "refs/heads/$branch"
+          git fetch origin "refs/heads/$branch" refs/heads/main:refs/remotes/origin/main
           $head = git rev-parse FETCH_HEAD
+          if ((git rev-parse origin/main) -ne $env:GITHUB_SHA) {
+            Write-Host 'A newer main commit superseded this run.'
+            exit 0
+          }
+          # Release Please can leave the PR unchanged when only CI or docs changed on main.
+          $fork = git merge-base $env:GITHUB_SHA $head
           $files = @('.release-please-manifest.json', 'Cargo.toml', 'Cargo.lock', 'README.md', 'install.ps1', 'CHANGELOG.md')
-          $unexpected = git diff --name-only $env:GITHUB_SHA $head | Where-Object { $_ -notin $files }
-          if ($unexpected) { throw "Release branch is stale or contains unexpected changes: $unexpected" }
+          $unexpected = git diff --no-renames --name-only $fork $head | Where-Object { $_ -cnotin $files }
+          if ($unexpected) { throw "Unexpected changes on the release branch: $unexpected" }
           git restore --source=$head -- .release-please-manifest.json
           ./scripts/prepare-release.ps1 -Base $env:GITHUB_SHA
           git add -- $files
@@ -71,5 +77,8 @@ jobs:
           if ($tree -eq (git rev-parse "$head^{tree}")) { exit 0 }
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          $commit = git commit-tree $tree -p $head -m 'chore(release): synchronize workspace and changelog'
+          # Keep the push fast-forward and record main as merged when the PR was behind.
+          $parents = @('-p', $head)
+          if ($fork -ne $env:GITHUB_SHA) { $parents += @('-p', $env:GITHUB_SHA) }
+          $commit = git commit-tree $tree @parents -m 'chore(release): synchronize workspace and changelog'
           git push origin "${commit}:refs/heads/$branch"
