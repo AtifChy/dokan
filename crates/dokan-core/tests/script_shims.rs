@@ -89,8 +89,7 @@ exit 37
         options.environment = env::vars_os()
             .filter(|(key, _)| !key.eq_ignore_ascii_case("PATH"))
             .collect();
-        let mut paths = vec![outside];
-        paths.extend(env::split_paths(&env::var_os("PATH").unwrap()));
+        let paths = [PathBuf::new(), outside, PathBuf::new()];
         options
             .environment
             .push(("PATH".into(), env::join_paths(paths).unwrap()));

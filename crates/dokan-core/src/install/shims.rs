@@ -535,6 +535,10 @@ fn external(target: &Path, inputs: Inputs<'_>) -> Result<PathBuf, StateError> {
                         "command search path exceeds 128 directories",
                     ));
                 }
+                // Ignore empty PATH segments without searching the working directory.
+                if directory.as_os_str().is_empty() {
+                    continue;
+                }
                 if !directory.is_absolute() {
                     return Err(invalid(&directory, "command search paths must be absolute"));
                 }
