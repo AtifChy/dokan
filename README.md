@@ -36,6 +36,10 @@ See [`install.ps1`](install.ps1) for options such as `-Root`, `-NoPath`, and
 
 ## Try it
 
+Run `dokan list` or `dokan status` right after installation. If you have no
+local or global apps, both commands print `No apps installed`. They leave
+the fresh installation directory unchanged.
+
 A bucket is a collection of package manifests. Add Scoop's `main` bucket and
 install ripgrep from it:
 

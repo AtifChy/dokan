@@ -82,6 +82,15 @@ work, and the bootstrap executables in `bin`. The core owns the package
 namespaces; `install.ps1` owns bootstrap files in `bin`. Package versions are
 metadata, not path components.
 
+Installation storage is initialized on demand. A missing root or one containing
+only bootstrap files or bucket data has an empty local inventory. The core
+checks for conflicting package paths before reporting an absent store.
+`InstallStore::open_if_initialized` validates an existing layout without
+creating directories. Operations such as `list` still lock and recover an
+established store. Read-only inventory queries skip recovery and take shared
+locks when present. The CLI combines local and global results before deciding
+whether to report an empty inventory.
+
 Each package has generations under `apps/<name>`. A verified `current` link
 selects the active payload. Installed records retain the validated recipe,
 source, architecture, dependency identities, and owned integrations. Shims,

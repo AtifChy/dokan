@@ -503,6 +503,7 @@ implemented, while release-discovery execution is not an installation prerequisi
 - [x] Add a tagged release workflow for the x86_64 Windows target that tests, packages both executables, and publishes `SHA256SUMS`.
 - [ ] Run the first tagged release and verify the downloaded archive and installer on a clean Windows machine.
 - [ ] Keep `<root>/bin` outside root reset, cache/temp cleanup and recovery. the installer and self-update own those files.
-- [ ] Decide whether read-only commands initialize an empty install layout, so `list` works on a freshly bootstrapped root before the first install.
+- [x] Treat fresh roots as empty without initializing installation storage. Keep `list` and `status` usable before the first install and report missing apps by name.
+- [x] Cover bootstrap files, bucket-only roots, global-only packages, first install and final uninstall in offline CLI tests.
 - [ ] Define release versioning, changelog, signing, and self-update distribution.
 - [ ] Publish only when explicitly requested. keep release limitations accurate.
