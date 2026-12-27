@@ -230,8 +230,9 @@ pub(crate) fn update(
     // The token also catches cancellation during discovery, before any result exists.
     let cancelled = counts.cancelled || cancel.is_cancelled();
     let output = (|| -> io::Result<()> {
-        let mut stdout = io::stdout().lock();
-        let mut stderr = io::stderr().lock();
+        // Avoid holding stdio locks across progress coordination
+        let mut stdout = io::stdout();
+        let mut stderr = io::stderr();
         if !progress.enabled() {
             write_refresh_diagnostics(&refreshes, &mut stderr)?;
         }
@@ -387,7 +388,7 @@ async fn update_scope(
     installer.set_phase_observer(progress.phase_observer());
     installer.set_package_observer(progress.package_observer());
     progress.transient_phase("Checking for updates");
-    installer
+    let result = installer
         .update_requests(
             root,
             repository,
@@ -399,7 +400,9 @@ async fn update_scope(
             cancel,
         )
         .await
-        .map_err(CliError::from)
+        .map_err(CliError::from);
+    progress.clear_transient();
+    result
 }
 
 /// Refresh sources, then compare installed versions without invoking package execution.
@@ -447,7 +450,8 @@ fn check_available(
         return Err(CliError::Partial { count: 0 });
     }
 
-    let mut stderr = io::stderr().lock();
+    // Avoid holding stderr locked across indicatif's steady-tick redraw thread
+    let mut stderr = io::stderr();
     let bucket_failures = refreshed
         .results
         .iter()
@@ -580,6 +584,7 @@ pub(super) fn write_available_report(
     };
     rows.extend(unknown);
     rows.extend(held);
+    progress.clear_transient();
     let mut stdout = io::stdout().lock();
     if !rows.is_empty() {
         crate::table::write_rows(

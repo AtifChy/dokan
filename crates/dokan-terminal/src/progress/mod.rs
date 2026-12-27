@@ -939,6 +939,19 @@ impl Progress {
         rows.transient = Some(bar);
     }
 
+    /// Clear any active transient spinner before printing uncoordinated output.
+    pub fn clear_transient(&self) {
+        if !self.inner.enabled {
+            return;
+        }
+        let mut rows = self
+            .inner
+            .rows
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        self.clear_transient_locked(&mut rows);
+    }
+
     /// Clear any active transient spinner without leaving a permanent heading line.
     fn clear_transient_locked(&self, rows: &mut Rows) {
         if let Some(bar) = rows.transient.take() {

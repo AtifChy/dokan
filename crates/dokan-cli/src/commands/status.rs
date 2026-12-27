@@ -51,7 +51,8 @@ pub(crate) fn status(
         return Err(CliError::Partial { count: 0 });
     }
 
-    let mut stderr = io::stderr().lock();
+    // Avoid holding stderr locked across indicatif's steady-tick redraw thread
+    let mut stderr = io::stderr();
     let mut buckets_failed = 0;
     let mut buckets_outdated = 0;
     for result in remote {

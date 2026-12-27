@@ -2899,6 +2899,21 @@ fn transient_phase_clears_without_leaving_empty_headings_and_sections_have_spaci
     );
 }
 
+/// Clearing a transient spinner explicitly removes it and stays safe when repeated.
+#[test]
+fn clear_transient_removes_active_spinner_and_is_idempotent() {
+    let (progress, term) = progress_with_size(24, 120);
+    let session = progress.session();
+    progress.transient_phase("Checking for updates");
+    assert!(rows(&progress).transient.is_some());
+    progress.clear_transient();
+    assert!(rows(&progress).transient.is_none());
+    progress.clear_transient();
+    drop(session);
+    let text = term.contents();
+    assert!(!text.contains("Checking for updates"), "{text}");
+}
+
 /// Search index and bucket sync rows anchor live statuses onto the same column 60.
 #[test]
 fn search_index_and_bucket_sync_share_status_column_60() {
