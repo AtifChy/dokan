@@ -31,6 +31,9 @@ try {
     if ($kind -ne 'tag') {
         Fail "tag '$Tag' must be annotated"
     }
+    if ((git rev-parse "$Tag^{commit}") -ne (git rev-parse HEAD)) {
+        Fail "tag '$Tag' does not point at the checked out commit"
+    }
 
     $dirty = (& git status --porcelain)
     if (-not [string]::IsNullOrWhiteSpace(($dirty -join ''))) {

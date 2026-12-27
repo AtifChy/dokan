@@ -1,100 +1,70 @@
-name: release
+name: Publish merged release
 
 on:
-  push:
-    tags:
-      - "v*"
+  workflow_call:
 
 permissions:
-  contents: write
-
-concurrency:
-  group: release-${{ github.ref }}
-  cancel-in-progress: false
+  contents: read
 
 jobs:
-  release:
-    runs-on: windows-latest
-    timeout-minutes: 60
-    env:
-      CARGO_INCREMENTAL: "0"
+  candidate:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      number: ${{ steps.detect.outputs.number }}
     steps:
-      - name: Check out the tagged revision
-        uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
-
-      - name: Install the minimum supported toolchain
-        uses: dtolnay/rust-toolchain@v1
-        with:
-          toolchain: 1.93.0
-          components: clippy
-
-      - name: Install the formatting toolchain
-        uses: dtolnay/rust-toolchain@v1
-        with:
-          toolchain: nightly
-          components: rustfmt
-
-      - name: Install cargo-nextest
-        uses: taiki-e/install-action@nextest
-
-      - name: Restore dependency builds
-        uses: Swatinem/rust-cache@v2
-        with:
-          # The workflow only runs for tags, so cache every run for release retries.
-          save-if: true
-          cache-on-failure: true
-
-      - name: Verify the release version
-        shell: pwsh
-        run: ./scripts/verify-release-version.ps1
-
-      - name: Check formatting, lints and tests
-        shell: pwsh
-        run: |
-          cargo fmt --all --check
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo +1.93.0 clippy --workspace --all-targets --locked -- -D warnings
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo +1.93.0 nextest run --workspace --locked
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo +1.93.0 test --workspace --doc --locked
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-      - name: Test the bootstrap installer
-        shell: pwsh
-        run: ./scripts/test-install.ps1
-
-      - name: Build release binaries
-        shell: pwsh
-        run: |
-          cargo +1.93.0 build -p dokan-cli -p dokan-shim --release --locked
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-      - name: Test the size-optimized launcher
-        shell: pwsh
-        run: |
-          $env:DOKAN_SHIM_TEST_LAUNCHER = (Resolve-Path target/release/dokan-shim.exe).Path
-          cargo +1.93.0 nextest run -p dokan-shim --test launcher --locked
-
-      - name: Package release assets
-        shell: pwsh
-        run: ./scripts/package-release.ps1
-
-      - name: Smoke-test the packaged archive
-        shell: pwsh
-        run: |
-          $version = $env:GITHUB_REF_NAME.TrimStart('v')
-          $root = Join-Path $env:RUNNER_TEMP 'dokan-smoke'
-          $installer = Join-Path $env:GITHUB_WORKSPACE 'install.ps1'
-          & pwsh -NoProfile -File $installer -Version $version -Root $root -BaseUrl (Resolve-Path dist) -NoPath
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          & (Join-Path $root 'bin/dokan.exe') --version
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-      - name: Publish the GitHub release
-        shell: pwsh
+      - name: Require a merged release PR at the tested commit
+        id: detect
         env:
           GH_TOKEN: ${{ github.token }}
-        run: ./scripts/publish-release.ps1
+        run: |
+          number=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls" --jq '
+            .[] | select(.merged_at and .merge_commit_sha == env.GITHUB_SHA
+              and .base.ref == "main" and .head.repo.full_name == env.GITHUB_REPOSITORY
+              and .head.ref == "release-please--branches--main"
+              and any(.labels[]; .name == "autorelease: pending")) | .number')
+          if [[ -n "$number" ]]; then
+            [[ "$number" =~ ^[0-9]+$ ]]
+            echo "number=$number" >> "$GITHUB_OUTPUT"
+          fi
+
+  package:
+    needs: candidate
+    if: needs.candidate.outputs.number != ''
+    uses: ./.github/workflows/package.yml
+
+  publish:
+    needs: [candidate, package]
+    runs-on: windows-2025
+    timeout-minutes: 15
+    concurrency: dokan-publication
+    permissions:
+      contents: write
+      issues: write
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: windows-release
+          path: dist
+      - name: Verify, tag and publish the tested archive
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_BASE: ${{ github.event.before }}
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          ./scripts/publish-release.ps1
+      - name: Mark the PR as released
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ needs.candidate.outputs.number }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $path = "repos/$env:GITHUB_REPOSITORY/issues/$env:PR_NUMBER/labels"
+          '{"labels":["autorelease: tagged"]}' | gh api --method POST $path --input - --silent
+          gh api --method DELETE "$path/autorelease%3A%20pending" --silent

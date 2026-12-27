@@ -4,23 +4,23 @@ on:
   schedule:
     - cron: '17 2 * * *'
   workflow_dispatch:
-  workflow_call:
-    inputs:
-      packaged:
-        type: boolean
-        default: false
+  pull_request:
+    branches: [main]
+    paths: ['.release-please-manifest.json']
 
 permissions:
   contents: read
 
 jobs:
   package:
-    if: ${{ !inputs.packaged }}
+    if: >-
+      github.event_name != 'pull_request' ||
+      (github.head_ref == 'release-please--branches--main' &&
+      github.event.pull_request.head.repo.full_name == github.repository)
     uses: ./.github/workflows/package.yml
 
   smoke:
     needs: package
-    if: ${{ !cancelled() && (inputs.packaged || needs.package.result == 'success') }}
     runs-on: windows-2025
     timeout-minutes: 45
     strategy:

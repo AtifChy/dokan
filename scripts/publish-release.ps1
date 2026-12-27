@@ -1,150 +1,75 @@
 [CmdletBinding()]
-param([string]$Version)
+param([switch]$DryRun)
 
-# Publish the packaged assets and notes generated from Conventional Commits.
+# Publish only the archive built from this merged PR. A retry may resume a draft.
 $ErrorActionPreference = 'Stop'
-$repo = Split-Path -Parent $PSScriptRoot
-
-function Fail {
-    param([string]$Message)
-    [Console]::Error.WriteLine("error: $Message")
-    exit 1
-}
-
-Push-Location $repo
+$PSNativeCommandUseErrorActionPreference = $true
+Push-Location (Split-Path -Parent $PSScriptRoot)
 try {
-    $tag = $env:GITHUB_REF_NAME
-    if ([string]::IsNullOrWhiteSpace($tag)) {
-        $tag = (& git describe --tags --exact-match 2>$null)
-    }
-    if ([string]::IsNullOrWhiteSpace($tag)) {
-        Fail 'no release tag was supplied'
-    }
-    if ([string]::IsNullOrWhiteSpace($Version)) {
-        $Version = $tag.TrimStart('v', 'V')
-    }
-    if ([string]::IsNullOrWhiteSpace($env:GH_TOKEN)) {
-        Fail 'GH_TOKEN is required to publish a release'
-    }
+    $version = (Get-Content .release-please-manifest.json -Raw | ConvertFrom-Json).'.'
+    if ($version -notmatch '^\d+\.\d+\.\d+$') { throw 'Invalid release version' }
+    $tag = "v$version"
+    $sha = git rev-parse HEAD
+    if ($sha -ne $env:GITHUB_SHA) { throw 'Release checkout does not match the workflow commit' }
+    $base = if ($env:RELEASE_BASE) { $env:RELEASE_BASE } else { 'HEAD^' }
+    $previous = (git show "${base}:.release-please-manifest.json" | ConvertFrom-Json).'.'
+    if ([version]$version -le [version]$previous) { throw 'Release version did not increase' }
 
-    $archive = Join-Path $repo "dist/dokan-$Version-x86_64-pc-windows-msvc.zip"
-    $sums = Join-Path $repo 'dist/SHA256SUMS'
-    foreach ($asset in @($archive, $sums)) {
-        if (-not (Test-Path -LiteralPath $asset -PathType Leaf)) {
-            Fail "missing release asset: $asset"
+    $name = "dokan-$version-x86_64-pc-windows-msvc.zip"
+    $archive = Join-Path $PWD "dist/$name"
+    $sums = Join-Path $PWD 'dist/SHA256SUMS'
+    $digest = (Get-FileHash $archive -Algorithm SHA256).Hash
+    if ((Get-Content $sums -Raw).Trim() -ne "$digest  $name") { throw 'Archive checksum mismatch' }
+    $zip = [IO.Compression.ZipFile]::OpenRead($archive)
+    try {
+        $reader = [IO.StreamReader]::new($zip.GetEntry('build.json').Open())
+        try { $build = $reader.ReadToEnd() | ConvertFrom-Json } finally { $reader.Dispose() }
+        if ($build.version -ne $version -or $build.tag -ne $tag -or $build.commit -ne $sha) {
+            throw 'Archive metadata does not match the release commit'
         }
-    }
+    } finally { $zip.Dispose() }
 
-    $previous = (& git describe --tags --abbrev=0 "$tag^" 2>$null)
-    if ([string]::IsNullOrWhiteSpace($previous)) {
-        $range = $tag
+    $sections = (Get-Content CHANGELOG.md -Raw).Replace("`r`n", "`n") -split '(?m)^## v'
+    if ($sections.Count -lt 2 -or !$sections[1].StartsWith("$version`n")) {
+        throw "Missing notes for $tag"
     }
-    else {
-        $range = "$previous..$tag"
-    }
-    $subjects = @(& git log $range --no-merges --pretty=format:'%s')
+    $notes = $sections[1].Substring($version.Length).Trim()
+    if (!$notes) { throw 'Empty release notes' }
+    $notes += @'
 
-    $added = @()
-    $fixed = @()
-    $performance = @()
-    $other = @()
-    foreach ($subject in $subjects) {
-        if ([string]::IsNullOrWhiteSpace($subject)) { continue }
-        if ($subject -match '^(?<type>[A-Za-z]+)(\([^)]*\))?!?:\s*(?<text>.+)$') {
-            $text = $matches['text']
-            switch ($matches['type'].ToLowerInvariant()) {
-                'feat' { $added += $text }
-                'fix' { $fixed += $text }
-                'perf' { $performance += $text }
-                'chore' { }
-                'ci' { }
-                'test' { }
-                'style' { }
-                'build' { }
-                default { $other += $text }
-            }
-        }
-        else {
-            $other += $subject
-        }
-    }
 
-    $notes = New-Object System.Collections.Generic.List[string]
-    $notes.Add("dokan $Version")
-    $notes.Add('')
-    $notes.Add('## Install')
-    $notes.Add('')
-    $notes.Add('```powershell')
-    $notes.Add('irm https://raw.githubusercontent.com/AtifChy/dokan/main/install.ps1 | iex')
-    $notes.Add('```')
-    $notes.Add('')
-    $notes.Add('To pin this version:')
-    $notes.Add('')
-    $notes.Add('```powershell')
-    $notes.Add("& ([scriptblock]::Create((irm https://raw.githubusercontent.com/AtifChy/dokan/main/install.ps1))) -Version $Version")
-    $notes.Add('```')
-    $notes.Add('')
-    $anySection = $false
-    foreach ($section in @(
-        @{ Title = 'Added'; Items = $added },
-        @{ Title = 'Fixed'; Items = $fixed },
-        @{ Title = 'Performance'; Items = $performance },
-        @{ Title = 'Other changes'; Items = $other }
-    )) {
-        if ($section.Items.Count -eq 0) { continue }
-        $anySection = $true
-        $notes.Add("## $($section.Title)")
-        $notes.Add('')
-        foreach ($item in $section.Items) {
-            $notes.Add("- $item")
-        }
-        $notes.Add('')
-    }
-    if (-not $anySection) {
-        $notes.Add('No user-facing changes.')
-        $notes.Add('')
-    }
+## Install
 
-    $notesPath = Join-Path $repo 'dist/release-notes.md'
-    $encoding = New-Object System.Text.UTF8Encoding($false)
-    [IO.File]::WriteAllText($notesPath, (($notes -join "`n") + "`n"), $encoding)
+```powershell
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/AtifChy/dokan/TAG/install.ps1))) -Version VERSION
+```
+'@.Replace('TAG', $tag).Replace('VERSION', $version)
+    $notesPath = Join-Path $PWD 'dist/release-notes.md'
+    [IO.File]::WriteAllText($notesPath, $notes)
+    if ($DryRun) {
+        Write-Host "Verified $tag at $sha. Draft notes: $notesPath"
+        return
+    }
+    if (!$env:GH_TOKEN) { throw 'GH_TOKEN is required to publish' }
+    if (!(git tag --list $tag)) {
+        git tag -a $tag $sha -m "dokan $version"
+    }
+    ./scripts/verify-release-version.ps1 -Tag $tag
+    git push origin "refs/tags/$tag"
 
-    $existingAssets = @(& gh release view $tag --json assets --jq '.assets[].name' 2>$null)
-    $releaseExists = $LASTEXITCODE -eq 0
-    if ($releaseExists) {
-        & gh release edit $tag --title "dokan $Version" --notes-file $notesPath
-        if ($LASTEXITCODE -ne 0) {
-            Fail "gh release edit failed with exit code $LASTEXITCODE"
-        }
-        & gh release upload $tag $archive $sums --clobber
-        if ($LASTEXITCODE -ne 0) {
-            Fail "gh release upload failed with exit code $LASTEXITCODE"
-        }
-        if ($existingAssets -contains 'install.ps1') {
-            & gh release delete-asset $tag install.ps1 --yes
-            if ($LASTEXITCODE -ne 0) {
-                Fail "gh release delete-asset failed with exit code $LASTEXITCODE"
-            }
-        }
+    $releases = gh release list --limit 100 --json tagName,isDraft | ConvertFrom-Json
+    $existing = $releases | Where-Object tagName -eq $tag
+    if ($existing -and !$existing.isDraft) {
+        Write-Host "$tag is already published"
+        return
     }
-    else {
-        & gh release create $tag `
-            --title "dokan $Version" `
-            --notes-file $notesPath `
-            --draft `
-            --verify-tag `
-            $archive `
-            $sums
-        if ($LASTEXITCODE -ne 0) {
-            Fail "gh release create failed with exit code $LASTEXITCODE"
-        }
+    if ($existing) {
+        gh release edit $tag --notes-file $notesPath
+        gh release upload $tag $archive $sums --clobber
+    } else {
+        gh release create $tag --verify-tag --draft --title "dokan $version" --notes-file $notesPath $archive $sums
     }
-    & gh release edit $tag --draft=false --verify-tag
-    if ($LASTEXITCODE -ne 0) {
-        Fail "gh release publish failed with exit code $LASTEXITCODE"
-    }
-    [Console]::Out.WriteLine("Published dokan $Version")
-}
-finally {
+    gh release edit $tag --verify-tag --draft=false
+} finally {
     Pop-Location
 }
