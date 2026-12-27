@@ -125,12 +125,12 @@ jobs:
           }
           # Release Please can leave the PR unchanged when only CI or docs changed on main.
           $fork = git merge-base $env:GITHUB_SHA $head
-          $files = @('.release-please-manifest.json', 'Cargo.toml', 'Cargo.lock', 'README.md', 'install.ps1', 'CHANGELOG.md')
-          $unexpected = git diff --no-renames --name-only $fork $head | Where-Object { $_ -cnotin $files }
+          . ./scripts/release-files.ps1
+          $unexpected = git diff --no-renames --name-only $fork $head | Where-Object { $_ -cnotin $ReleaseFiles }
           if ($unexpected) { throw "Unexpected changes on the release branch: $unexpected" }
           git restore --source=$head -- .release-please-manifest.json
           ./scripts/prepare-release.ps1 -Base $env:GITHUB_SHA
-          git add -- $files
+          git add -- $ReleaseFiles
           $tree = git write-tree
           if ($tree -eq (git rev-parse "$head^{tree}")) { exit 0 }
           git config user.name 'github-actions[bot]'
