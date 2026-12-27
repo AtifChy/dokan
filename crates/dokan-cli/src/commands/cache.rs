@@ -19,9 +19,14 @@ pub(crate) fn cache(
     progress: &Progress,
 ) -> Result<(), CliError> {
     let root = crate::root::path(path)?;
-    super::install::ordinary_root(&root, true)?;
     let cache_root = root.join("cache");
-    super::install::ordinary_root(&cache_root, true)?;
+    let present = match super::ordinary_root(&root, false)
+        .and_then(|()| super::ordinary_root(&cache_root, false))
+    {
+        Ok(()) => true,
+        Err(CliError::Io(error)) if error.kind() == io::ErrorKind::NotFound => false,
+        Err(error) => return Err(error),
+    };
 
     match args
         .action
@@ -29,6 +34,9 @@ pub(crate) fn cache(
     {
         CacheAction::Show { apps } => {
             let apps = package_names(&apps)?;
+            if !present {
+                return show_entries(&[]);
+            }
             let entries = ArtifactCache::show(&cache_root, &apps)?;
             show_entries(&entries)?;
             let unverified = ArtifactCache::show_unverified(&cache_root, &apps)?;
@@ -36,15 +44,15 @@ pub(crate) fn cache(
         }
         CacheAction::Rm { apps, all } => {
             let apps = package_names(&apps)?;
-            let removed = ArtifactCache::remove_for_apps(
-                &cache_root,
-                if all { None } else { Some(&apps) },
-                None,
-            )?;
-            let unverified = ArtifactCache::remove_unverified_for_apps(
-                &cache_root,
-                if all { None } else { Some(&apps) },
-            )?;
+            let selected = (!all).then_some(apps.as_slice());
+            let (removed, unverified) = if present {
+                (
+                    ArtifactCache::remove_for_apps(&cache_root, selected, None)?,
+                    ArtifactCache::remove_unverified_for_apps(&cache_root, selected)?,
+                )
+            } else {
+                Default::default()
+            };
             let total_bytes = removed.bytes.saturating_add(unverified.bytes);
             let total_refs = removed.references + unverified.references;
             let nothing = removed.files == 0 && unverified.files == 0 && total_refs == 0;

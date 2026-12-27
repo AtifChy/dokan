@@ -130,7 +130,8 @@ pub(crate) fn search(
     query: Option<String>,
     json: bool,
 ) -> Result<(), CliError> {
-    let cached = store(root.clone())?.search_cached(query.as_deref(), CatalogLimits::default())?;
+    let buckets = store(root.clone())?;
+    let cached = buckets.search_cached(query.as_deref(), CatalogLimits::default())?;
     warnings(cached.notices)?;
     let report = cached.report;
     let incomplete = !report.errors.is_empty();
@@ -164,6 +165,8 @@ pub(crate) fn search(
                 &mut out,
                 &serde_json::json!({"schema_version": 1, "matches": report.matches, "errors": errors}),
             )?;
+        } else if report.matches.is_empty() && !incomplete && buckets.list()?.is_empty() {
+            writeln!(out, "{}", super::bucket::NO_BUCKETS)?;
         } else if report.matches.is_empty() {
             writeln!(out, "No matching packages in registered buckets.")?;
         } else {

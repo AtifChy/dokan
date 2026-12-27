@@ -16,6 +16,8 @@ use crate::{
     table,
 };
 
+pub(super) const NO_BUCKETS: &str = "No buckets registered. Add one with 'dokan bucket add main'.";
+
 /// Manage bucket sources and render their paths for the terminal.
 pub(crate) fn bucket(
     root: Option<PathBuf>,
@@ -120,10 +122,7 @@ pub(crate) fn bucket(
         BucketAction::List => {
             let records = store.list()?;
             if records.is_empty() {
-                writeln!(
-                    out,
-                    "No buckets registered. Add one with 'dokan bucket add main'."
-                )?;
+                writeln!(out, "{NO_BUCKETS}")?;
             } else {
                 let manifest_counts: std::collections::HashMap<_, _> = store
                     .repository()?

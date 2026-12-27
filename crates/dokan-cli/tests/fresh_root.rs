@@ -55,6 +55,10 @@ fn absent_root_list_and_read_only_or_all_commands_are_empty_and_do_not_create_st
         &["update"][..],
         &["update", "--all"][..],
         &["cleanup", "--all"][..],
+        &["cache", "show"],
+        &["cache", "rm", "--all"],
+        &["shim", "list"],
+        &["export"],
     ] {
         assert_success(&cli(&root, &global, command));
     }
@@ -71,6 +75,19 @@ fn bin_only_root_behaves_as_empty_without_mutating_install_storage() {
     let global = fixture.path().join("global");
     fs::create_dir_all(root.join("bin")).unwrap();
     fs::write(root.join("bin/keep"), b"existing user file").unwrap();
+
+    for args in [["bucket", "list"], ["search", "git"]] {
+        let result = cli(&root, &global, &args);
+        assert_success(&result);
+        assert!(String::from_utf8_lossy(&result.stdout).contains("dokan bucket add main"));
+    }
+    let json = cli(&root, &global, &["search", "git", "--json"]);
+    assert_success(&json);
+    let report: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
+    assert_eq!(report["matches"], serde_json::json!([]));
+    let cache = cli(&root, &global, &["cache", "show"]);
+    assert_success(&cache);
+    assert_eq!(cache.stdout, b"Total: 0 cached files, 0 B\n");
 
     for command in [
         &["list"][..],
