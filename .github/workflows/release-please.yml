@@ -1,0 +1,75 @@
+name: Prepare release PR
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: release-please-main
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+
+jobs:
+  prepare:
+    if: github.ref == 'refs/heads/main'
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - name: Get an installation token for PR checks
+        if: vars.RELEASE_APP_CLIENT_ID != ''
+        id: app
+        uses: actions/create-github-app-token@v3.5.0
+        with:
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+          permission-issues: write
+      - name: Maintain the release PR without creating tags or releases
+        uses: googleapis/release-please-action@v5.0.4
+        with:
+          token: ${{ steps.app.outputs.token || github.token }}
+          skip-github-release: true
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
+      - name: Find the open PR, including on a retry
+        id: pr
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token || github.token }}
+        run: |
+          $pr = gh pr list --repo $env:GITHUB_REPOSITORY --base main --state open --head release-please--branches--main --json number,isCrossRepository --jq '.[] | select(.isCrossRepository == false) | .number'
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          "number=$pr" >> $env:GITHUB_OUTPUT
+      - uses: actions/checkout@v7.0.1
+        if: steps.pr.outputs.number != ''
+        with:
+          fetch-depth: 0
+          token: ${{ steps.app.outputs.token || github.token }}
+      - uses: taiki-e/install-action@v2.91.10
+        if: steps.pr.outputs.number != ''
+        with:
+          tool: git-cliff@2.14.2
+      - name: Synchronize workspace, examples and git-cliff changelog
+        if: steps.pr.outputs.number != ''
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $branch = 'release-please--branches--main'
+          git fetch origin "refs/heads/$branch"
+          $head = git rev-parse FETCH_HEAD
+          $files = @('.release-please-manifest.json', 'Cargo.toml', 'Cargo.lock', 'README.md', 'install.ps1', 'CHANGELOG.md')
+          $unexpected = git diff --name-only $env:GITHUB_SHA $head | Where-Object { $_ -notin $files }
+          if ($unexpected) { throw "Release branch is stale or contains unexpected changes: $unexpected" }
+          git restore --source=$head -- .release-please-manifest.json
+          ./scripts/prepare-release.ps1 -Base $env:GITHUB_SHA
+          git add -- $files
+          $tree = git write-tree
+          if ($tree -eq (git rev-parse "$head^{tree}")) { exit 0 }
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          $commit = git commit-tree $tree -p $head -m 'chore(release): synchronize workspace and changelog'
+          git push origin "${commit}:refs/heads/$branch"

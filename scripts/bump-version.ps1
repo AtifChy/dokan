@@ -118,11 +118,10 @@ try {
     Write-Host "  git commit -m `"chore(release): $Version`""
     Write-Host '  cargo +nightly fmt --all --check'
     Write-Host '  cargo +1.93.0 clippy --workspace --all-targets --locked -- -D warnings'
-    Write-Host '  cargo +1.93.0 test --workspace --locked'
+    Write-Host '  cargo +1.93.0 nextest run --workspace --locked'
+    Write-Host '  cargo +1.93.0 test --workspace --doc --locked'
     Write-Host '  pwsh -NoProfile -File scripts/test-install.ps1'
-    Write-Host "  git tag -a v$Version -m `"dokan $Version`""
-    Write-Host "  pwsh -NoProfile -File scripts/verify-release-version.ps1 -Tag v$Version"
-    Write-Host "  git push origin main v$Version"
+    Write-Host '  Review the generated release PR before merging.'
 }
 finally {
     Pop-Location
