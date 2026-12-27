@@ -13,7 +13,7 @@ use super::super::{
     StateError, current, fs as owned, persist, shims,
     state::{
         self, CURRENT_DIR, CURRENT_PREFIX, GENERATIONS_DIR, InstallContext, MANIFEST_FILE,
-        MANIFEST_LIMIT, PAYLOAD_DIR, RECORD_FILE, RECORD_LIMIT,
+        MANIFEST_LIMIT, PAYLOAD_DIR, RECORD_FILE, RECORD_LIMIT, optional_directory,
     },
 };
 use crate::{CancellationToken, LoadedManifest, StagedPackage, StagingLimits};
@@ -78,6 +78,12 @@ pub(super) struct Transaction {
 }
 
 impl InstallStore {
+    /// Validate an existing update journal directory without creating it.
+    pub(in crate::install) fn validate_update_journal_directory(&self) -> Result<(), StateError> {
+        optional_directory(&self.state().join(UPDATES_DIR))?;
+        Ok(())
+    }
+
     /// Recover package updates independently without replaying scripts.
     pub(in crate::install) fn recover_update_locked(&self) -> Result<bool, StateError> {
         let directory = self.state().join(UPDATES_DIR);

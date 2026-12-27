@@ -16,6 +16,7 @@ use crate::{
     layout::{CACHE_DIR, PERSIST_DIR, STATE_DIR, TEMP_DIR},
 };
 const INSTALL_STATE_DIR: &str = "install";
+const BOOTSTRAP_BIN_DIR: &str = "bin";
 const TRANSACTIONS_DIR: &str = "transactions";
 const ACTIVATIONS_DIR: &str = "activations";
 const REMOVALS_DIR: &str = "removals";
@@ -415,6 +416,15 @@ fn unclaimed_directory(path: &Path) -> Result<(), StateError> {
     Ok(())
 }
 
+/// Distinguish absent directories from conflicting or redirected paths.
+pub(super) fn optional_directory(path: &Path) -> Result<bool, StateError> {
+    match metadata(path)? {
+        Some(meta) if meta.is_dir() => Ok(true),
+        Some(_) => Err(invalid(path, "expected an ordinary directory")),
+        None => Ok(false),
+    }
+}
+
 /// Validate every recorded native ownership field without requiring the current manifest fingerprint.
 pub(super) fn validate_record(
     record: &InstalledRecord,
@@ -565,11 +575,29 @@ impl InstallStore {
         Ok(root)
     }
 
+    /// Open an initialized store without creating directories or recovering pending work.
+    /// Return `None` for fresh roots and an error for unsafe or partial layouts.
+    pub fn open_if_initialized(path: &Path) -> Result<Option<Self>, StateError> {
+        let Some(root) = Self::detect_installation(path)? else {
+            return Ok(None);
+        };
+        root.validate_layout()?;
+        root.validate_update_journal_directory()?;
+        for lock in [OPERATION_LOCK, LOCK_FILE] {
+            let path = root.state().join(lock);
+            if metadata(&path)?.is_some_and(|meta| !meta.is_file()) {
+                return Err(invalid(&path, "invalid lock file"));
+            }
+        }
+        Ok(Some(root))
+    }
+
     /// Read installed packages without creating state directories or running recovery.
     pub fn list_readonly(path: &Path) -> Result<Vec<InstalledPackage>, StateError> {
-        let root = Self::open_base(path)?;
-        directory(&root.state())?;
-        directory(&root.apps())?;
+        let Some(root) = Self::detect_installation(path)? else {
+            return Ok(Vec::new());
+        };
+        root.validate_package_read_layout()?;
         let _operation = root.shared_lock_if_present(OPERATION_LOCK)?;
         let _writer = root.shared_lock_if_present(LOCK_FILE)?;
         root.list_locked()
@@ -580,9 +608,11 @@ impl InstallStore {
         path: &Path,
         alias: &str,
     ) -> Result<Option<String>, StateError> {
-        let root = Self::open_base(path)?;
-        directory(&root.state())?;
-        directory(&root.apps())?;
+        let Some(root) = Self::detect_installation(path)? else {
+            return Ok(None);
+        };
+        root.validate_package_read_layout()?;
+        optional_directory(&root.shims())?;
         let _operation = root.shared_lock_if_present(OPERATION_LOCK)?;
         let _writer = root.shared_lock_if_present(LOCK_FILE)?;
         root.selected_shim_provider_locked(&name(alias)?)
@@ -590,8 +620,9 @@ impl InstallStore {
 
     /// Read owned custom aliases without creating storage or recovering pending work.
     pub fn custom_shims_readonly(path: &Path) -> Result<Vec<super::CustomShim>, StateError> {
-        let root = Self::open_base(path)?;
-        directory(&root.state())?;
+        let Some(root) = Self::detect_installation(path)? else {
+            return Ok(Vec::new());
+        };
         let _operation = root.shared_lock_if_present(OPERATION_LOCK)?;
         let _writer = root.shared_lock_if_present(LOCK_FILE)?;
         super::custom_shims::list_readonly(&root.state())
@@ -752,25 +783,68 @@ impl InstallStore {
     /// Revalidate the owned namespace before operations that read or mutate it.
     pub(super) fn check_layout(&self) -> Result<(), StateError> {
         Self::open_base(&self.path)?;
+        self.validate_layout()?;
         owned::ensure_directory(&self.removals())?;
-        owned::ensure_directory(&self.activations())?;
+        owned::ensure_directory(&self.activations())
+    }
+    /// Validate the established install layout without creating journal directories.
+    fn validate_layout(&self) -> Result<(), StateError> {
         for path in [
             self.path.join(STATE_DIR),
             self.path.join(TEMP_DIR),
             self.state(),
             self.apps(),
             self.transactions(),
-            self.removals(),
             self.work(),
             self.cache(),
             self.shims(),
         ] {
             directory(&path)?
         }
-        if metadata(&self.persist())?.is_some() {
-            directory(&self.persist())?;
+        for path in [self.persist(), self.removals(), self.activations()] {
+            optional_directory(&path)?;
         }
         Ok(())
+    }
+    /// Detect install state independently of the layout required by a specific operation.
+    fn detect_installation(path: &Path) -> Result<Option<Self>, StateError> {
+        if !optional_directory(path)? {
+            return Ok(None);
+        }
+        let root = Self::open_base(path)?;
+        let state = root.state();
+        if optional_directory(&root.path.join(STATE_DIR))? && optional_directory(&state)? {
+            if fs::read_dir(&state)
+                .and_then(|mut entries| entries.next().transpose())
+                .map_err(|source| error("inspect install state", &state, source))?
+                .is_none()
+            {
+                return Err(invalid(&state, "partial installation layout"));
+            }
+            return Ok(Some(root));
+        }
+
+        // Shared namespaces do not indicate an installation by themselves.
+        for name in [
+            crate::layout::BUCKETS_DIR,
+            BOOTSTRAP_BIN_DIR,
+            CACHE_DIR,
+            TEMP_DIR,
+        ] {
+            optional_directory(&root.path.join(name))?;
+        }
+        for path in [root.apps(), root.shims(), root.persist(), root.work()] {
+            if optional_directory(&path)? {
+                return Err(invalid(&path, "partial installation layout"));
+            }
+        }
+        Ok(None)
+    }
+    /// Validate the package and journal paths read by installed-package queries.
+    fn validate_package_read_layout(&self) -> Result<(), StateError> {
+        directory(&self.apps())?;
+        optional_directory(&self.activations())?;
+        self.validate_update_journal_directory()
     }
     pub(super) fn lock(&self) -> Result<File, StateError> {
         directory(&self.state())?;

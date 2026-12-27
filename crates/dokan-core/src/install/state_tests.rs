@@ -57,7 +57,7 @@ fn copy_tree(source: &Path, destination: &Path) {
 fn readonly_listing_does_not_initialize_or_recover_install_state() {
     let directory = tempfile::tempdir().unwrap();
     let absent = directory.path().join("absent");
-    assert!(InstallStore::list_readonly(&absent).is_err());
+    assert!(InstallStore::list_readonly(&absent).unwrap().is_empty());
     assert!(!absent.exists());
 
     let root = InstallStore::initialize(&directory.path().join("root")).unwrap();
@@ -68,6 +68,136 @@ fn readonly_listing_does_not_initialize_or_recover_install_state() {
     assert!(InstallStore::list_readonly(root.path()).unwrap().is_empty());
     assert!(!updates.exists());
     assert_eq!(fs::read(journal).unwrap(), b"not a valid recovery journal");
+}
+
+#[test]
+fn optional_open_leaves_fresh_roots_untouched() {
+    let directory = tempfile::tempdir().unwrap();
+    let absent = directory.path().join("absent");
+    assert!(
+        InstallStore::open_if_initialized(&absent)
+            .unwrap()
+            .is_none()
+    );
+    assert!(!absent.exists());
+
+    let empty = directory.path().join("empty");
+    fs::create_dir(&empty).unwrap();
+    assert!(InstallStore::open_if_initialized(&empty).unwrap().is_none());
+    assert_eq!(fs::read_dir(&empty).unwrap().count(), 0);
+
+    for (name, relative_file) in [
+        ("bootstrap", "bin/dokan.exe"),
+        ("buckets", "buckets/main/bucket/tool.json"),
+        ("registry", "state/buckets.json"),
+        ("cache", "cache/catalog/main"),
+        ("workspace", "temp/buckets/checkout"),
+    ] {
+        let root = directory.path().join(name);
+        let file = root.join(relative_file);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(&file, b"keep").unwrap();
+
+        assert!(InstallStore::open_if_initialized(&root).unwrap().is_none());
+        assert!(InstallStore::list_readonly(&root).unwrap().is_empty());
+        assert!(
+            InstallStore::custom_shims_readonly(&root)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            InstallStore::selected_shim_provider_readonly(&root, "tool").unwrap(),
+            None
+        );
+        assert!(InstallStore::open(&root).is_err());
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
+        assert_eq!(fs::read(file).unwrap(), b"keep");
+    }
+}
+
+#[test]
+fn optional_open_leaves_legacy_recovery_to_a_store_operation() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = InstallStore::initialize(&directory.path().join("established")).unwrap();
+    root.activate_with(prepared(&root, "tool"), |point| {
+        if point == Boundary::InstallIntent {
+            Err(interrupt())
+        } else {
+            Ok(())
+        }
+    })
+    .unwrap_err();
+    fs::rename(root.activation_journal("tool"), root.journal()).unwrap();
+    fs::remove_dir(root.activations()).unwrap();
+    fs::remove_dir(root.removals()).unwrap();
+    let opened = InstallStore::open_if_initialized(root.path())
+        .unwrap()
+        .unwrap();
+    assert!(!root.activations().exists());
+    assert!(!root.removals().exists());
+    assert!(root.journal().exists());
+
+    InstallStore::open(root.path()).unwrap();
+    assert!(root.activations().is_dir());
+    assert!(root.removals().is_dir());
+    assert!(opened.recover().unwrap());
+    assert!(!root.journal().exists());
+    assert!(opened.find("tool").unwrap().is_some());
+}
+
+#[test]
+fn readonly_store_detection_accepts_minimal_established_layout() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    fs::create_dir(root.join("state")).unwrap();
+    fs::create_dir(root.join("state/install")).unwrap();
+    fs::write(root.join("state/install/legacy-marker"), b"existing").unwrap();
+    fs::create_dir(root.join("apps")).unwrap();
+    assert!(InstallStore::open_if_initialized(root).is_err());
+    assert!(InstallStore::list_readonly(root).unwrap().is_empty());
+    assert!(
+        InstallStore::selected_shim_provider_readonly(root, "tool")
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        InstallStore::custom_shims_readonly(root)
+            .unwrap()
+            .is_empty()
+    );
+    assert!(!root.join("temp").exists());
+    assert!(!root.join("cache").exists());
+    assert!(!root.join("shims").exists());
+    assert!(!root.join("state/install/lock").exists());
+    assert!(!root.join("state/install/operation.lock").exists());
+}
+
+#[test]
+fn optional_open_rejects_partial_and_unsafe_install_layouts() {
+    let directory = tempfile::tempdir().unwrap();
+    for child in ["apps", "shims", "persist", "temp/install", "state/install"] {
+        let root = directory.path().join(child.replace('/', "_"));
+        fs::create_dir(&root).unwrap();
+        let occupied = root.join(child);
+        fs::create_dir_all(&occupied).unwrap();
+        assert!(InstallStore::open_if_initialized(&root).is_err(), "{child}");
+    }
+    let conflict = directory.path().join("conflict");
+    fs::create_dir(&conflict).unwrap();
+    fs::write(conflict.join("state"), b"keep").unwrap();
+    assert!(InstallStore::open_if_initialized(&conflict).is_err());
+    assert_eq!(fs::read(conflict.join("state")).unwrap(), b"keep");
+
+    let unsafe_root = directory.path().join("unsafe");
+    fs::create_dir(&unsafe_root).unwrap();
+    let outside = directory.path().join("outside");
+    fs::create_dir(&outside).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&outside, unsafe_root.join("state")).unwrap();
+    #[cfg(windows)]
+    junction::create(&outside, unsafe_root.join("state")).unwrap();
+    assert!(InstallStore::open_if_initialized(&unsafe_root).is_err());
+    assert!(InstallStore::list_readonly(&unsafe_root).is_err());
 }
 
 /// Preparation has no completion date, and activation persists its time across reads.
