@@ -36,6 +36,9 @@ jobs:
           toolchain: nightly
           components: rustfmt
 
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@nextest
+
       - name: Restore dependency builds
         uses: Swatinem/rust-cache@v2
         with:
@@ -54,7 +57,9 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo +1.93.0 clippy --workspace --all-targets --locked -- -D warnings
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo +1.93.0 test --workspace --locked
+          cargo +1.93.0 nextest run --workspace --locked
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo +1.93.0 test --workspace --doc --locked
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Test the bootstrap installer
@@ -71,7 +76,7 @@ jobs:
         shell: pwsh
         run: |
           $env:DOKAN_SHIM_TEST_LAUNCHER = (Resolve-Path target/release/dokan-shim.exe).Path
-          cargo +1.93.0 test -p dokan-shim --test launcher --locked
+          cargo +1.93.0 nextest run -p dokan-shim --test launcher --locked
 
       - name: Package release assets
         shell: pwsh
