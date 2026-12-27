@@ -12,6 +12,7 @@ RUN $ErrorActionPreference = 'Stop'; `
     $process = Start-Process .\redist.exe -ArgumentList '/install /quiet /norestart' -Wait -PassThru; `
     if ($process.ExitCode -ne 0) { throw "Visual C++ runtime installation failed: $($process.ExitCode)" }; `
     Remove-Item .\redist.exe
-COPY target/release/dokan.exe target/release/dokan-shim.exe scripts/smoke-global.ps1 C:/smoke/
-ENV DOKAN_ROOT=C:/smoke/user DOKAN_CONTAINER_SMOKE=1
-ENTRYPOINT ["powershell.exe", "-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", "C:\\smoke\\smoke-global.ps1"]
+COPY target/release/dokan.exe target/release/dokan-shim.exe scripts/smoke-packages.ps1 C:/smoke/
+ENV DOKAN_CONTAINER_SMOKE=1
+USER ContainerUser
+ENTRYPOINT ["powershell.exe", "-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", "C:\\smoke\\smoke-packages.ps1"]

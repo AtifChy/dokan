@@ -505,5 +505,6 @@ implemented, while release-discovery execution is not an installation prerequisi
 - [ ] Keep `<root>/bin` outside root reset, cache/temp cleanup and recovery. the installer and self-update own those files.
 - [x] Treat fresh roots as empty without initializing installation storage. Keep `list` and `status` usable before the first install and report missing apps by name.
 - [x] Cover bootstrap files, bucket-only roots, global-only packages, first install and final uninstall in offline CLI tests.
+- [x] Exercise local and global installs of 7-Zip, Git, ripgrep and Notepad++ in disposable Windows containers. Verify protected global root creation, user bucket assets in global hooks, shims, GUI startup and removal.
 - [ ] Define release versioning, changelog, signing, and self-update distribution.
 - [ ] Publish only when explicitly requested. keep release limitations accurate.

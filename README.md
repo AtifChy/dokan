@@ -21,6 +21,9 @@ irm https://raw.githubusercontent.com/AtifChy/dokan/main/install.ps1 | iex
 The installer checks the download against `SHA256SUMS` and adds Dokan to your
 user `PATH`. Open a new terminal and run `dokan --version`.
 
+If Windows reports a missing `VCRUNTIME140.dll`, install Microsoft's
+[x64 Visual C++ Redistributable](https://aka.ms/vs/17/release/vc_redist.x64.exe).
+
 You can also download the Windows x64 ZIP from [GitHub Releases](https://github.com/AtifChy/dokan/releases).
 Keep `dokan.exe` and `dokan-shim.exe` in the same directory. The executables are
 unsigned, so Windows SmartScreen may warn on first run.

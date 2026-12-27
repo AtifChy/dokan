@@ -1,5 +1,13 @@
+x-smoke: &smoke
+  build: .
+  isolation: hyperv
+  mem_limit: 4g
+
 services:
+  local-smoke:
+    <<: *smoke
+    user: ContainerUser
   global-smoke:
-    build: .
-    isolation: hyperv
-    mem_limit: 4g
+    <<: *smoke
+    user: ContainerAdministrator
+    command: ["-Machine"]

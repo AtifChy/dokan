@@ -7,4 +7,4 @@ target/release/*
 !target/release/dokan-shim.exe
 !scripts/
 scripts/*
-!scripts/smoke-global.ps1
+!scripts/smoke-packages.ps1
