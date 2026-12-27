@@ -181,7 +181,7 @@ pub(super) fn validate_integrated(
 #[cfg(windows)]
 fn context(
     root: &InstallStore,
-    scope: super::InstallScope,
+    options: &InstallOptions,
     manifest: &LoadedManifest,
     record: &InstalledRecord,
     cmd: crate::HookOperation,
@@ -189,23 +189,32 @@ fn context(
     installed: &[InstalledPackage],
 ) -> Result<crate::HookContext, InstallError> {
     let script_root = dunce::simplified(root.path()).to_owned();
+    // Global hooks still read bucket assets and configuration from the user's root.
+    let scoop_dir = match options.bucket_root.as_deref() {
+        Some(path) => dunce::simplified(
+            &std::path::absolute(path)
+                .map_err(|source| super::fs::error("resolve bucket root", path, source))?,
+        )
+        .to_owned(),
+        None => script_root.clone(),
+    };
     let source = dunce::simplified(&record.source_manifest)
         .to_string_lossy()
         .into_owned();
     Ok(crate::HookContext {
         app: record.name.clone(),
         architecture: record.architecture,
-        global: scope == super::InstallScope::Global,
+        global: options.scope == super::InstallScope::Global,
         cmd,
         original_dir: dir.clone(),
         dir,
         persist_dir: dunce::simplified(&root.persist().join(&record.name)).to_owned(),
         app_dir: script_root.join(APPS_DIR).join(&record.name),
-        scoop_dir: script_root.clone(),
-        global_dir: script_root.clone(),
+        config_file: scoop_dir.join(CONFIG_FILE),
+        scoop_dir,
+        global_dir: script_root,
         cache_dir: dunce::simplified(&root.cache()).to_owned(),
-        config_file: script_root.join(CONFIG_FILE),
-        config: serde_json::json!({}),
+        config: options.powershell_config.clone(),
         bucket: record.bucket.clone(),
         url: record.bucket.is_none().then(|| source.clone()),
         filenames: manifest
@@ -252,16 +261,15 @@ pub(super) async fn start_session(
     session_options.process_limits = options.process_limits;
     session_options.show_hook_status = options.show_hook_status;
     let installed = root.list_locked()?;
-    let mut context = context(
+    let context = context(
         root,
-        options.scope,
+        options,
         manifest,
         record,
         cmd,
         payload.clone(),
         &installed,
     )?;
-    context.config = options.powershell_config.clone();
     let mut session = crate::PowerShellSession::start_with_shortcut_folder(
         session_options,
         context,

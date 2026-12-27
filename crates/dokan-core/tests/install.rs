@@ -2834,6 +2834,8 @@ async fn global_scope_install_records_scope_and_uses_bucket_root() {
                 "hash": hash(&artifact),
                 "pre_install": [
                     "$found = Find-BucketDirectory -Name 'main'",
+                    "if ($bucketsdir -ne (Join-Path $env:DOKAN_TEST_BUCKET_ROOT 'buckets')) { throw \"wrong bucket directory: $bucketsdir\" }",
+                    "if ($globaldir -eq $scoopdir -or $appDir -ne (Join-Path $globaldir 'apps\\global-pkg')) { throw 'wrong global application root' }",
                     "[IO.File]::WriteAllText(\"$dir\\bucket.txt\", [string] $found)",
                     "persist_permission -Manifest $manifest -Global:$true",
                     "$userPersist = $false; try { persist_permission -Manifest $manifest -Global:$false } catch { $userPersist = $true }",
@@ -2862,6 +2864,10 @@ async fn global_scope_install_records_scope_and_uses_bucket_root() {
         let mut options = hook_options(&engine, &registry);
         options.scope = dokan_core::InstallScope::Global;
         options.bucket_root = Some(bucket_root.clone());
+        options.environment.push((
+            "DOKAN_TEST_BUCKET_ROOT".into(),
+            bucket_root.as_os_str().to_owned(),
+        ));
         options.shim_launcher = Some(launcher.clone());
         options.integrations.shortcuts = Some(shortcut_dir.clone());
         options.environment.push((
