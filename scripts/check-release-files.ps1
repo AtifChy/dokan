@@ -6,7 +6,7 @@ $PSNativeCommandUseErrorActionPreference = $true
 $version = (Get-Content .release-please-manifest.json -Raw | ConvertFrom-Json).'.'
 . "$PSScriptRoot/release-files.ps1"
 if (!(Test-ReleaseVersion $version)) { throw 'Invalid Release Please manifest version' }
-$metadata = cargo +1.93.0 metadata --no-deps --format-version 1 --locked | ConvertFrom-Json
+$metadata = cargo +stable metadata --no-deps --format-version 1 --locked | ConvertFrom-Json
 foreach ($package in $metadata.packages) {
     if ($package.version -ne $version) { throw "Expected $($package.name) version $version" }
 }

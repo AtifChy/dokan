@@ -1,14 +1,16 @@
 # dokan
 
-[![Latest release](https://img.shields.io/github/v/release/AtifChy/dokan)](https://github.com/AtifChy/dokan/releases/latest)
+[![Latest release](https://img.shields.io/github/v/release/AtifChy/dokan?sort=semver)](https://github.com/AtifChy/dokan/releases/latest)
 [![CI](https://github.com/AtifChy/dokan/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/AtifChy/dokan/actions/workflows/ci.yml)
 [![Windows x64](https://img.shields.io/badge/Windows-x64-0078D4)](https://github.com/AtifChy/dokan/releases/latest)
-[![Rust 1.93+](https://img.shields.io/badge/Rust-1.93%2B-orange?logo=rust)](CONTRIBUTING.md#build-and-validate)
+[![Rust stable](https://img.shields.io/badge/Rust-stable-orange?logo=rust)](CONTRIBUTING.md#build-and-validate)
 [![MIT license](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
 Dokan is a Windows package manager written in Rust. It uses [Scoop](https://scoop.sh/)
 manifests and buckets, so you can use familiar commands like `search`, `install`,
 and `update` with many of the same packages.
+
+![Dokan updating installed packages](docs/dokan-update.png)
 
 ## Install
 
@@ -110,7 +112,7 @@ script after upgrading Dokan.
 
 ## Build from source
 
-Build on Windows with Rust 1.93 or newer:
+Build on Windows with current stable Rust:
 
 ```powershell
 cargo build -p dokan-cli -p dokan-shim --release --locked

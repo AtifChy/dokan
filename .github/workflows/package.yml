@@ -16,19 +16,19 @@ jobs:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@v1
         with:
-          toolchain: 1.93.0
+          toolchain: stable
       - uses: taiki-e/install-action@v2.91.10
         with:
           tool: nextest
       - uses: Swatinem/rust-cache@v2.9.3
-      - run: cargo +1.93.0 build --release --locked -p dokan-cli -p dokan-shim
+      - run: cargo +stable build --release --locked -p dokan-cli -p dokan-shim
       - name: Test the size-optimized launcher
         run: |
           $env:DOKAN_SHIM_TEST_LAUNCHER = (Resolve-Path target/release/dokan-shim.exe).Path
-          cargo +1.93.0 nextest run -p dokan-shim --test launcher --locked
+          cargo +stable nextest run -p dokan-shim --test launcher --locked
       - name: Package and bootstrap the archive
         run: |
-          $metadata = cargo +1.93.0 metadata --locked --no-deps --format-version 1 | ConvertFrom-Json
+          $metadata = cargo +stable metadata --locked --no-deps --format-version 1 | ConvertFrom-Json
           $version = ($metadata.packages | Where-Object name -eq dokan-cli).version
           ./scripts/package-release.ps1 -Version $version
           $root = Join-Path $env:RUNNER_TEMP 'dokan-smoke'

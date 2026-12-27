@@ -11,7 +11,7 @@ installation behavior. Keep this file as the single completion checklist.
 
 ## Workspace and existing behavior
 
-- [x] Rust 2024 workspace with declared minimum Rust version 1.93 for native extraction dependencies.
+- [x] Rust 2024 workspace supporting current stable Rust.
 - [x] Separate `dokan-core` library and `dokan-cli` executable.
 - [x] Separate native `dokan-shim` launcher and shared sidecar data from the CLI and engine.
 - [x] Separate terminal progress/output rendering into `dokan-terminal`, keeping command orchestration and subscriber setup in the CLI.
@@ -63,8 +63,8 @@ installation behavior. Keep this file as the single completion checklist.
 - [x] Ignore build output and scratch/staging files.
 - [x] Initial Conventional Commit.
 - [x] Remove unused CLI error variants and pass workspace-wide strict Clippy.
-- [x] Verify locked workspace tests on Rust 1.90.0 for x86_64-pc-windows-msvc, older than the declared Rust 1.93 minimum.
-- [x] Add Windows CI for nightly formatting, Rust 1.93 Clippy, Nextest, doctests and offline bootstrap checks.
+- [x] Verify locked workspace tests on an older Rust 1.90.0 toolchain for x86_64-pc-windows-msvc.
+- [x] Add Windows CI for nightly formatting, stable Clippy, Nextest, doctests and offline bootstrap checks.
 - [x] Replace the LICENSE year/name placeholders with owner-supplied details.
 
 ## Manifest parsing and inspection
