@@ -799,14 +799,14 @@ async fn cli_install_list_prefix_uninstall_and_offline_reinstall_complete_the_po
             vec!["portable", "1", "local", "-", ""],
         ]
     );
-    assert!(
+    assert_eq!(
         success(cli(&[
             "--root".as_ref(),
             root.as_os_str(),
             "list".as_ref(),
             "nonmatching".as_ref()
-        ]))
-        .is_empty()
+        ])),
+        "No matching apps installed\n"
     );
     let prefix = success(cli(&[
         "--root".as_ref(),
@@ -846,7 +846,10 @@ async fn cli_install_list_prefix_uninstall_and_offline_reinstall_complete_the_po
         "uninstall".as_ref(),
         "portable".as_ref(),
     ]));
-    assert!(success(cli(&["--root".as_ref(), root.as_os_str(), "list".as_ref()])).is_empty());
+    assert_eq!(
+        success(cli(&["--root".as_ref(), root.as_os_str(), "list".as_ref()])),
+        "No apps installed\n"
+    );
     assert!(
         success(cli(&[
             "--root".as_ref(),
@@ -914,7 +917,10 @@ async fn cli_reports_partial_failure_and_preserves_independent_installations() {
     ]);
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stdout).contains("Uninstalled good"));
-    assert!(success(cli(&["--root".as_ref(), root.as_os_str(), "list".as_ref()])).is_empty());
+    assert_eq!(
+        success(cli(&["--root".as_ref(), root.as_os_str(), "list".as_ref()])),
+        "No apps installed\n"
+    );
     server.abort();
 }
 
@@ -1024,7 +1030,10 @@ async fn cli_reports_recipe_blockers_by_operand_and_keeps_manifest_paths_in_debu
         assert!(!logs.contains(absent), "{absent}: {logs}");
     }
     assert_eq!(requests.load(Ordering::SeqCst), 0);
-    assert!(success(cli(&["--root".as_ref(), root.as_os_str(), "list".as_ref()])).is_empty());
+    assert_eq!(
+        success(cli(&["--root".as_ref(), root.as_os_str(), "list".as_ref()])),
+        "No apps installed\n"
+    );
     server.abort();
 }
 
@@ -1067,7 +1076,11 @@ fn missing_roots_unsupported_options_and_help_do_not_initialize_state() {
     );
     assert!(!root.exists());
     let output = cli(&["--root".as_ref(), root.as_os_str(), "list".as_ref()]);
-    assert!(!output.status.success());
+    assert!(output.status.success());
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap(),
+        "No apps installed\n"
+    );
     assert!(!root.exists());
 }
 

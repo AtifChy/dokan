@@ -27,10 +27,19 @@ pub(crate) fn cleanup(
     };
     let store = if global {
         crate::scope::require_elevated("clean up")?;
-        crate::scope::global_store(false)?
+        crate::scope::existing_global_store()?
     } else {
         let root_path = crate::root::path(path)?;
-        InstallStore::open(&root_path)?
+        InstallStore::open_if_initialized(&root_path)?
+    };
+    let Some(store) = store else {
+        if let Some(name) = names.into_iter().next() {
+            if !global && let Some(hint) = crate::scope::global_hint(&name) {
+                eprintln!("{hint}");
+            }
+            return Err(dokan_core::StateError::NotInstalled { name }.into());
+        }
+        return Ok(());
     };
 
     if progress.enabled() {

@@ -144,21 +144,17 @@ pub(crate) fn search(
         HashSet::new()
     } else {
         let root = crate::root::path(root)?;
-        if root.join("apps").is_dir() && root.join("state").is_dir() {
-            InstallStore::list_readonly(&root)?
-                .into_iter()
-                .filter_map(|package| {
-                    package.record.bucket.map(|bucket| {
-                        (
-                            bucket.to_ascii_lowercase(),
-                            package.record.name.to_ascii_lowercase(),
-                        )
-                    })
+        InstallStore::list_readonly(&root)?
+            .into_iter()
+            .filter_map(|package| {
+                package.record.bucket.map(|bucket| {
+                    (
+                        bucket.to_ascii_lowercase(),
+                        package.record.name.to_ascii_lowercase(),
+                    )
                 })
-                .collect()
-        } else {
-            HashSet::new()
-        }
+            })
+            .collect()
     };
 
     let output = (|| -> Result<(), CliError> {
@@ -328,9 +324,6 @@ pub(crate) fn info(root: Option<PathBuf>, args: InfoArgs) -> Result<(), CliError
 
 /// Match installed state to this exact bucket recipe or canonical local source.
 fn installed_package(root: &Path, recipe: &Recipe) -> Result<Option<InstalledPackage>, CliError> {
-    if !root.join("apps").is_dir() || !root.join("state").is_dir() {
-        return Ok(None);
-    }
     let packages = InstallStore::list_readonly(root)?;
     Ok(packages.into_iter().find(|package| {
         package

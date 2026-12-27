@@ -67,12 +67,12 @@ pub(crate) fn shim(root: Option<PathBuf>, args: ShimArgs) -> Result<(), CliError
 /// Switch a command alias to one of its installed package providers.
 fn alter(root: Option<PathBuf>, global: bool, name: &str, provider: &str) -> Result<(), CliError> {
     let store = if global {
-        crate::scope::global_store(false)?
+        crate::scope::existing_global_store()?
     } else {
         let root_path = crate::root::path(root)?;
-        super::install::ordinary_root(&root_path, false)?;
-        InstallStore::open(&root_path)?
-    };
+        InstallStore::open_if_initialized(&root_path)?
+    }
+    .ok_or_else(|| CliError::ShimNotFound(name.to_owned()))?;
     store.set_shim_provider(name, provider)?;
     writeln!(
         io::stdout().lock(),
@@ -84,18 +84,7 @@ fn alter(root: Option<PathBuf>, global: bool, name: &str, provider: &str) -> Res
 /// Print the resolved target for an installed shim or a command on PATH.
 pub(crate) fn which(root: Option<PathBuf>, command: &OsStr) -> Result<(), CliError> {
     let root_path = crate::root::path(root)?;
-    let store = match fs::symlink_metadata(&root_path) {
-        Ok(_) => {
-            super::install::ordinary_root(&root_path, false)?;
-            if !missing(&root_path.join("state/install"))? {
-                Some(InstallStore::open(&root_path)?)
-            } else {
-                None
-            }
-        }
-        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-        Err(error) => return Err(error.into()),
-    };
+    let store = InstallStore::open_if_initialized(&root_path)?;
 
     let target = resolve_target(store.as_ref(), command)?;
     writeln!(io::stdout().lock(), "{}", display_path(&target))?;
@@ -114,11 +103,10 @@ fn list(root: Option<PathBuf>, global: bool, patterns: &[String]) -> Result<(), 
                 .map_err(|_| CliError::InvalidShimPattern(pattern.clone()))
         })
         .collect::<Result<Vec<_>, _>>()?;
-    let Some(packages) = packages(root.clone(), false)? else {
-        return Ok(());
-    };
-    let customs = custom_shims(root.clone(), false)?.unwrap_or_default();
-    let shim_directory = crate::root::path(root.clone())?.join("shims");
+    let root_path = crate::root::path(root)?;
+    let packages = InstallStore::list_readonly(&root_path)?;
+    let customs = InstallStore::custom_shims_readonly(&root_path)?;
+    let shim_directory = root_path.join("shims");
     let shims = packages
         .iter()
         .flat_map(package_shims)
@@ -129,6 +117,11 @@ fn list(root: Option<PathBuf>, global: bool, patterns: &[String]) -> Result<(), 
         )
         .filter(|shim| patterns.is_empty() || patterns.iter().any(|p| p.is_match(&shim.name)))
         .collect::<Vec<_>>();
+
+    if shims.is_empty() && patterns.is_empty() && io::stdout().is_terminal() {
+        writeln!(io::stdout().lock(), "No shims installed")?;
+        return Ok(());
+    }
 
     let mut stdout = io::stdout().lock();
     table::write_rows(
@@ -149,16 +142,17 @@ fn list(root: Option<PathBuf>, global: bool, patterns: &[String]) -> Result<(), 
 }
 
 fn info(root: Option<PathBuf>, global: bool, name: &str) -> Result<(), CliError> {
-    let packages = packages(root.clone(), true)?.unwrap_or_default();
-    let customs = custom_shims(root.clone(), true)?.unwrap_or_default();
-    let shim_directory = crate::root::path(root.clone())?.join("shims");
+    let root_path = crate::root::path(root)?;
+    let packages = InstallStore::list_readonly(&root_path)?;
+    let customs = InstallStore::custom_shims_readonly(&root_path)?;
+    let shim_directory = root_path.join("shims");
     let mut providers = packages
         .iter()
         .flat_map(package_shims)
         .filter(|shim| shim.name.eq_ignore_ascii_case(name))
         .collect::<Vec<_>>();
     let selected = if providers.len() > 1 {
-        InstallStore::selected_shim_provider_readonly(&crate::root::path(root.clone())?, name)?
+        InstallStore::selected_shim_provider_readonly(&root_path, name)?
     } else {
         None
     };
@@ -229,45 +223,6 @@ fn display_path(path: &Path) -> String {
     dunce::simplified(path).display().to_string()
 }
 
-/// Missing roots have no shims; existing roots are read through the non-recovering API.
-fn packages(
-    root: Option<PathBuf>,
-    required: bool,
-) -> Result<Option<Vec<InstalledPackage>>, CliError> {
-    let path = crate::root::path(root)?;
-    match fs::symlink_metadata(&path) {
-        Ok(_) => (),
-        Err(error) if error.kind() == io::ErrorKind::NotFound && !required => return Ok(None),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            return Ok(Some(Vec::new()));
-        }
-        Err(error) => return Err(error.into()),
-    }
-    super::install::ordinary_root(&path, false)?;
-    if missing(&path.join("apps"))? || missing(&path.join("state/install"))? {
-        return Ok(Some(Vec::new()));
-    }
-    Ok(Some(InstallStore::list_readonly(&path)?))
-}
-
-fn custom_shims(
-    root: Option<PathBuf>,
-    required: bool,
-) -> Result<Option<Vec<CustomShim>>, CliError> {
-    let path = crate::root::path(root)?;
-    match fs::symlink_metadata(&path) {
-        Ok(_) => (),
-        Err(error) if error.kind() == io::ErrorKind::NotFound && !required => return Ok(None),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Some(Vec::new())),
-        Err(error) => return Err(error.into()),
-    }
-    super::install::ordinary_root(&path, false)?;
-    if missing(&path.join("state/install"))? {
-        return Ok(Some(Vec::new()));
-    }
-    Ok(Some(InstallStore::custom_shims_readonly(&path)?))
-}
-
 fn add(
     root: Option<PathBuf>,
     global: bool,
@@ -324,14 +279,18 @@ fn add(
 
 fn remove(root: Option<PathBuf>, global: bool, names: &[String]) -> Result<(), CliError> {
     let store = if global {
-        crate::scope::global_store(false)?
+        crate::scope::existing_global_store()?
     } else {
         let root_path = crate::root::path(root)?;
-        super::install::ordinary_root(&root_path, false)?;
-        InstallStore::open(&root_path)?
+        InstallStore::open_if_initialized(&root_path)?
     };
     let mut failures = 0;
     for name in names {
+        let Some(store) = &store else {
+            eprintln!("error: {}", CliError::ShimNotFound(name.clone()));
+            failures += 1;
+            continue;
+        };
         match store.remove_custom_shim(name) {
             Ok(_) => println!("Removed custom shim '{name}'"),
             Err(error) => {
@@ -523,14 +482,6 @@ fn quote_windows_argument(argument: &str) -> String {
     output.push_str(&"\\".repeat(slashes * 2));
     output.push('"');
     output
-}
-
-fn missing(path: &Path) -> Result<bool, io::Error> {
-    match fs::symlink_metadata(path) {
-        Ok(_) => Ok(false),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(true),
-        Err(error) => Err(error),
-    }
 }
 
 fn package_shims(package: &InstalledPackage) -> impl Iterator<Item = ShimInfo> + '_ {

@@ -339,7 +339,10 @@ async fn bucket_zip_install_run_aliases_conflict_and_uninstall_complete_the_nati
         assert!(!shimdir.join(format!("{alias}.exe")).exists());
         assert!(!shimdir.join(format!("{alias}.shim")).exists());
     }
-    assert!(success(cli(&root, &["list".as_ref()])).is_empty());
+    assert_eq!(
+        success(cli(&root, &["list".as_ref()])),
+        "No apps installed\n"
+    );
     assert!(root.join("cache/artifacts").exists());
     success(cli(&root, &["install".as_ref(), "local/conflict".as_ref()]));
     assert!(shimdir.join("demo.exe").exists());

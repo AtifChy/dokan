@@ -36,6 +36,15 @@ pub(crate) fn global_store(create: bool) -> Result<InstallStore, CliError> {
     }
 }
 
+/// Skip absent machine storage while retaining the global ACL check before mutation.
+pub(crate) fn existing_global_store() -> Result<Option<InstallStore>, CliError> {
+    let path = crate::root::global_path()?;
+    if InstallStore::open_if_initialized(&path)?.is_none() {
+        return Ok(None);
+    }
+    Ok(Some(InstallStore::open_global(&path)?))
+}
+
 /// Build global lifecycle options pointing buckets at the user root and targets at the machine.
 pub(crate) fn global_lifecycle_options(
     architecture: dokan_core::Architecture,

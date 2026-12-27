@@ -2,13 +2,13 @@
 use std::{
     cmp::Ordering,
     io::{self, Write},
-    path::{Path, PathBuf},
+    path::PathBuf,
 };
 
 use dokan_core::{
-    Architecture, CacheMode, CancellationToken, InstallStore, LoadedManifest, LocalRepository,
-    PackageSpec, PortableInstaller, UpdateBatchReport, UpdateOptions, UpdatePackageOutcome,
-    UpdateRequest, VerificationPolicy, compare_versions,
+    Architecture, CacheMode, CancellationToken, InstallStore, InstalledPackage, LoadedManifest,
+    LocalRepository, PackageSpec, PortableInstaller, UpdateBatchReport, UpdateOptions,
+    UpdatePackageOutcome, UpdateRequest, VerificationPolicy, compare_versions,
 };
 
 use super::sources::{SourceResult, sync_error};
@@ -69,19 +69,28 @@ pub(crate) fn update(
     };
     let bucket_root = crate::root::path(path)?;
     let (root, mut options) = if global {
-        let root = crate::scope::global_store(false)?;
+        let root = crate::scope::existing_global_store()?;
+        let global_path = crate::root::global_path()?;
         let options = crate::scope::global_lifecycle_options(
             Architecture::X64,
             powershell.clone(),
             &bucket_root,
-            root.path(),
+            &global_path,
         )?;
         (root, options)
     } else {
         let options = super::install::lifecycle_options(Architecture::X64, powershell.clone())?;
-        let root = InstallStore::open(&bucket_root)?;
+        let root = InstallStore::open_if_initialized(&bucket_root)?;
         (root, options)
     };
+    if root.is_none()
+        && let Some(UpdateRequest::Package(spec)) = requests.first()
+    {
+        return Err(dokan_core::StateError::NotInstalled {
+            name: spec.name().to_owned(),
+        }
+        .into());
+    }
     let store = crate::root::store(Some(bucket_root.clone()))?;
     let global_repo_store = (!global && update_all)
         .then(|| crate::root::store(Some(bucket_root.clone())))
@@ -127,17 +136,23 @@ pub(crate) fn update(
             if refresh_cancelled || cancel.is_cancelled() {
                 return Ok::<_, CliError>((None, refreshes, refresh_cancelled, false));
             }
-            let mut report = match update_scope(
-                &root,
-                options.clone(),
-                repository,
-                requests,
-                args.force,
-                progress,
-                &cancel,
-            )
-            .await
-            {
+            let mut report = match if let Some(root) = &root {
+                update_scope(
+                    root,
+                    options.clone(),
+                    repository,
+                    requests,
+                    args.force,
+                    progress,
+                    &cancel,
+                )
+                .await
+            } else {
+                Ok(UpdateBatchReport {
+                    requests: Vec::new(),
+                    packages: Vec::new(),
+                })
+            } {
                 Ok(report) => report,
                 // Cancellation during discovery still summarizes the buckets it finished.
                 Err(CliError::Install(error))
@@ -442,11 +457,12 @@ fn check_available(
         write_refresh_diagnostics(&refreshed.results, &mut stderr)?;
     }
 
-    let has_user_apps = root.join("apps").is_dir();
-    let global_root = crate::root::global_path()
-        .ok()
-        .filter(|path| path.join("apps").is_dir() && path.join("state/install").is_dir());
-    let (outcome, failed) = if !has_user_apps && global_root.is_none() {
+    let user_apps = InstallStore::list_readonly(&root)?;
+    let global = crate::scope::global_packages_readonly();
+    let global_has_apps = global
+        .as_ref()
+        .is_some_and(|(_, packages)| !packages.is_empty());
+    let (outcome, failed) = if user_apps.is_empty() && !global_has_apps {
         if !progress.enabled() {
             writeln!(io::stdout().lock(), "No apps installed")?;
         }
@@ -463,34 +479,13 @@ fn check_available(
         )
     } else {
         progress.transient_phase("Checking for updates");
-        let checked = (|| -> Result<AvailableUpdateRows, CliError> {
-            let mut combined = if has_user_apps {
-                installed_updates(&root, &refreshed.repository, progress, &mut stderr)?
-            } else {
-                AvailableUpdateRows::default()
-            };
-            if let Some(global_path) = global_root {
-                match installed_updates_scoped(
-                    &global_path,
-                    &refreshed.repository,
-                    true,
-                    progress,
-                    &mut stderr,
-                ) {
-                    Ok(global_rows) => {
-                        combined.rows.extend(global_rows.rows);
-                        combined.held.extend(global_rows.held);
-                        combined.unknown.extend(global_rows.unknown);
-                        combined.failed += global_rows.failed;
-                        combined.skipped += global_rows.skipped;
-                    }
-                    Err(error) => {
-                        write_check_error(progress, &mut stderr, "global", &error.to_string())?;
-                    }
-                }
-            }
-            Ok(combined)
-        })()
+        let checked = installed_updates_for_scopes(
+            user_apps,
+            global,
+            &refreshed.repository,
+            progress,
+            &mut stderr,
+        )
         .and_then(|checked| {
             let failed = checked.failed;
             write_available_report(checked, bucket_failures, 0, progress)
@@ -609,19 +604,28 @@ pub(super) fn write_available_report(
     Ok(outcome)
 }
 
-/// Compare installed packages with manifests from the supplied local repository.
-pub(super) fn installed_updates(
-    root: &Path,
+/// Compare user and optional global inventories, reading each package list only once.
+pub(super) fn installed_updates_for_scopes(
+    user_packages: Vec<InstalledPackage>,
+    global: Option<(PathBuf, Vec<InstalledPackage>)>,
     repository: &LocalRepository,
     progress: &Progress,
     stderr: &mut impl Write,
 ) -> Result<AvailableUpdateRows, CliError> {
-    installed_updates_scoped(root, repository, false, progress, stderr)
+    let mut combined =
+        installed_updates_scoped(user_packages, repository, false, progress, stderr)?;
+    if let Some((_, packages)) = global.filter(|(_, packages)| !packages.is_empty()) {
+        match installed_updates_scoped(packages, repository, true, progress, stderr) {
+            Ok(global_rows) => combined.extend(global_rows),
+            Err(error) => write_check_error(progress, stderr, "global", &error.to_string())?,
+        }
+    }
+    Ok(combined)
 }
 
-/// Compare installed packages for one scope, labeling global rows when displaying both.
+/// Compare a previously read package inventory, labeling global rows when requested.
 pub(super) fn installed_updates_scoped(
-    root: &Path,
+    packages: Vec<InstalledPackage>,
     repository: &LocalRepository,
     global: bool,
     progress: &Progress,
@@ -629,7 +633,7 @@ pub(super) fn installed_updates_scoped(
 ) -> Result<AvailableUpdateRows, CliError> {
     let mut checked = AvailableUpdateRows::default();
 
-    for package in InstallStore::list_readonly(root)? {
+    for package in packages {
         let name = package.record.name;
         let display_name = if global {
             format!("{name} (global)")

@@ -18,13 +18,6 @@ use crate::{
     table::{self, updated_stamp},
 };
 
-/// Open installation state at the same selected root used for bucket storage.
-fn root(path: Option<PathBuf>) -> Result<InstallStore, CliError> {
-    let selected = crate::root::path(path)?;
-    ordinary_root(&selected, false)?;
-    Ok(InstallStore::open(&selected)?)
-}
-
 fn text(value: &OsStr) -> Result<&str, CliError> {
     value.to_str().ok_or(CliError::NonTextPackageName)
 }
@@ -467,17 +460,19 @@ pub(crate) fn uninstall(
     let (root, mut options) = if global {
         crate::scope::require_elevated("uninstall")?;
         let bucket_root = crate::root::path(path)?;
-        let root = crate::scope::global_store(false)?;
+        let global_path = crate::root::global_path()?;
+        let root = crate::scope::existing_global_store()?;
         let options = crate::scope::global_lifecycle_options(
             dokan_core::Architecture::X64,
             powershell,
             &bucket_root,
-            root.path(),
+            &global_path,
         )?;
         (root, options)
     } else {
         let options = lifecycle_options(dokan_core::Architecture::X64, powershell)?;
-        let root = root(path)?;
+        let selected = crate::root::path(path)?;
+        let root = InstallStore::open_if_initialized(&selected)?;
         (root, options)
     };
     options.show_hook_status = !progress.enabled();
@@ -516,15 +511,27 @@ pub(crate) fn uninstall(
             .iter()
             .filter_map(|(_, name)| name.as_ref().ok().cloned())
             .collect();
-        let batch = executor
-            .uninstall_many(&root, &targets, args.purge, &cancel)
-            .await;
+        let batch = match &root {
+            Some(root) => Some(
+                executor
+                    .uninstall_many(root, &targets, args.purge, &cancel)
+                    .await,
+            ),
+            None => None,
+        };
         signal.abort();
         let _ = signal.await;
-        let mut entries = batch?.results.into_iter();
+        let mut entries = batch
+            .transpose()?
+            .map(|batch| batch.results.into_iter())
+            .unwrap_or_default();
         let mut outcomes = Vec::new();
         for (app, parsed) in parsed {
             let (recovered, result) = match parsed {
+                Ok(name) if root.is_none() => (
+                    false,
+                    Err(dokan_core::InstallError::State(StateError::NotInstalled { name }).into()),
+                ),
                 Ok(_) => {
                     let outcome = entries.next().ok_or_else(|| {
                         CliError::from(dokan_core::InstallError::InputState(
@@ -640,18 +647,16 @@ pub(crate) fn uninstall(
 /// Render installed packages from user and global scopes as a table.
 pub(crate) fn list(path: Option<PathBuf>, query: Option<String>) -> Result<(), CliError> {
     let global_entries = crate::scope::global_packages_readonly().map(|(_, packages)| packages);
-    let mut entries: Vec<(dokan_core::InstalledPackage, bool)> = match root(path) {
-        Ok(store) => store
-            .list()?
-            .into_iter()
-            .map(|package| (package, false))
-            .collect(),
-        Err(error) if global_entries.is_some() => {
-            let _ = error;
-            Vec::new()
-        }
-        Err(error) => return Err(error),
-    };
+    let selected = crate::root::path(path)?;
+    let mut entries: Vec<(dokan_core::InstalledPackage, bool)> =
+        match InstallStore::open_if_initialized(&selected)? {
+            Some(store) => store
+                .list()?
+                .into_iter()
+                .map(|package| (package, false))
+                .collect(),
+            None => Vec::new(),
+        };
     if let Some(global_packages) = global_entries {
         entries.extend(global_packages.into_iter().map(|package| (package, true)));
     }
@@ -668,7 +673,7 @@ pub(crate) fn list(path: Option<PathBuf>, query: Option<String>) -> Result<(), C
     let mut stdout = io::stdout().lock();
 
     let headers = ["Name", "Version", "Source", "Updated", "Info"];
-    let rows = entries
+    let mut rows = entries
         .into_iter()
         .filter(|(package, _)| package.record.name.contains(&query))
         .map(|(package, is_global)| {
@@ -691,8 +696,21 @@ pub(crate) fn list(path: Option<PathBuf>, query: Option<String>) -> Result<(), C
                 updated_stamp(package.record.updated_at),
                 info.join(", "),
             ]
-        });
+        })
+        .peekable();
 
+    if rows.peek().is_none() {
+        writeln!(
+            stdout,
+            "{}",
+            if query.is_empty() {
+                "No apps installed"
+            } else {
+                "No matching apps installed"
+            }
+        )?;
+        return Ok(());
+    }
     table::write_rows(&mut stdout, headers, rows, output)?;
 
     Ok(())
@@ -707,9 +725,10 @@ pub(crate) fn hold(
     let global = args.global;
     let store = if global {
         crate::scope::require_elevated(if held { "hold" } else { "unhold" })?;
-        crate::scope::global_store(false)?
+        crate::scope::existing_global_store()?
     } else {
-        root(path)?
+        let selected = crate::root::path(path)?;
+        InstallStore::open_if_initialized(&selected)?
     };
     let mut failures = 0;
     let mut stdout = io::stdout().lock();
@@ -723,7 +742,13 @@ pub(crate) fn hold(
                 continue;
             }
         };
-        match store.set_held(name, held) {
+        let result = match &store {
+            Some(store) => store.set_held(name, held),
+            None => Err(StateError::NotInstalled {
+                name: name.to_owned(),
+            }),
+        };
+        match result {
             Ok(true) => writeln!(
                 stdout,
                 "{} {}",
@@ -765,24 +790,11 @@ pub(crate) fn hold(
 /// Print the installed current path from user scope first, then global scope.
 pub(crate) fn prefix(path: Option<PathBuf>, args: AppArgs) -> Result<(), CliError> {
     let name = text(&args.app)?;
-    let user_package = match root(path) {
-        Ok(store) => store.find(name)?,
-        Err(error) => {
-            if let Some((_, packages)) = crate::scope::global_packages_readonly()
-                && let Some(package) = packages
-                    .into_iter()
-                    .find(|package| package.record.name.eq_ignore_ascii_case(name))
-            {
-                writeln!(
-                    io::stdout().lock(),
-                    "{}",
-                    dunce::simplified(&package.prefix).display()
-                )?;
-                return Ok(());
-            }
-            return Err(error);
-        }
-    };
+    let selected = crate::root::path(path)?;
+    let user_package = InstallStore::open_if_initialized(&selected)?
+        .map(|store| store.find(name))
+        .transpose()?
+        .flatten();
     let package = match user_package {
         Some(package) => package,
         None => crate::scope::global_packages_readonly()

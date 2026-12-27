@@ -107,7 +107,7 @@ pub(crate) fn export(root: Option<PathBuf>, _args: ExportArgs) -> Result<(), Cli
         .manifest_counts(dokan_core::CatalogLimits::default())?
         .into_iter()
         .collect();
-    let mut apps: Vec<(InstalledPackage, bool)> = installed_readonly(&root)?
+    let mut apps: Vec<(InstalledPackage, bool)> = InstallStore::list_readonly(&root)?
         .into_iter()
         .map(|package| (package, false))
         .collect();
@@ -262,7 +262,7 @@ pub(crate) fn import(
         }
     }
 
-    let installed_user = installed_readonly(&root)?;
+    let installed_user = InstallStore::list_readonly(&root)?;
     let installed_global = crate::scope::global_packages_readonly()
         .map(|(_, packages)| packages)
         .unwrap_or_default();
@@ -585,15 +585,6 @@ fn same_bucket_source(record: &BucketRecord, source: &str) -> bool {
                     && same_path(repository, Path::new(source)))
         }
         BucketSource::Local { path } => same_path(path, Path::new(source)),
-    }
-}
-
-/// Read installed packages only when the portable state layout already exists.
-fn installed_readonly(root: &Path) -> Result<Vec<InstalledPackage>, CliError> {
-    if root.join("apps").exists() || root.join("state").join("install").exists() {
-        Ok(InstallStore::list_readonly(root)?)
-    } else {
-        Ok(Vec::new())
     }
 }
 

@@ -702,7 +702,6 @@ fn clap_errors_and_update_admission_have_no_side_effects() {
         "--independent",
         "--no-cache",
         "--skip-hash-check",
-        "--all",
     ] {
         let output = cli(&root, &["update", operand]);
         assert_eq!(output.status.code(), Some(1), "{operand}");
@@ -716,6 +715,10 @@ fn clap_errors_and_update_admission_have_no_side_effects() {
         }
         assert!(!root.exists());
     }
+    assert_eq!(
+        success(cli(&root, &["update", "--all"])),
+        "Everything is up to date\n"
+    );
     assert_eq!(
         success(cli(&root, &["update", "--quiet"])),
         "No apps installed\n"

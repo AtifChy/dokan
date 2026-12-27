@@ -11,12 +11,14 @@ use crate::{cli::ResetArgs, error::CliError};
 /// Restore each selected package's active native integrations without running hooks.
 pub(crate) fn reset(path: Option<PathBuf>, args: ResetArgs) -> Result<(), CliError> {
     let root = crate::root::path(path)?;
-    let store = InstallStore::open(&root)?;
+    let store = InstallStore::open_if_initialized(&root)?;
     let mut output = io::stdout().lock();
     if args.all {
-        for package in store.list()? {
-            store.reset(&package.record.name)?;
-            writeln!(output, "Reset {}", package.record.name)?;
+        if let Some(store) = &store {
+            for package in store.list()? {
+                store.reset(&package.record.name)?;
+                writeln!(output, "Reset {}", package.record.name)?;
+            }
         }
         if crate::scope::global_root_has_packages() {
             if crate::scope::require_elevated("reset").is_ok() {
@@ -35,21 +37,17 @@ pub(crate) fn reset(path: Option<PathBuf>, args: ResetArgs) -> Result<(), CliErr
         return Ok(());
     }
     for (name, version) in reset_targets(&args.apps)? {
-        let target_store = if store.find(&name)?.is_some() {
-            &store
+        let global_store;
+        let target_store = if let Some(local) = &store
+            && local.find(&name)?.is_some()
+        {
+            local
         } else if crate::scope::installed_globally(&name) {
             crate::scope::require_elevated("reset")?;
-            let global_store = crate::scope::global_store(false)?;
-            if let Some(version) = version {
-                global_store.select_generation(&name, &version)?;
-                writeln!(output, "Reset {name} to {version}")?;
-            } else {
-                global_store.reset(&name)?;
-                writeln!(output, "Reset {name}")?;
-            }
-            continue;
+            global_store = crate::scope::global_store(false)?;
+            &global_store
         } else {
-            &store
+            return Err(dokan_core::StateError::NotInstalled { name }.into());
         };
         if let Some(version) = version {
             target_store.select_generation(&name, &version)?;
