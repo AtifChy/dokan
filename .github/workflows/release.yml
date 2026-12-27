@@ -42,7 +42,6 @@ jobs:
     concurrency: dokan-publication
     permissions:
       contents: write
-      issues: write
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -59,12 +58,3 @@ jobs:
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           ./scripts/publish-release.ps1
-      - name: Mark the PR as released
-        env:
-          GH_TOKEN: ${{ github.token }}
-          PR_NUMBER: ${{ needs.candidate.outputs.number }}
-        run: |
-          $PSNativeCommandUseErrorActionPreference = $true
-          $path = "repos/$env:GITHUB_REPOSITORY/issues/$env:PR_NUMBER/labels"
-          '{"labels":["autorelease: tagged"]}' | gh api --method POST $path --input - --silent
-          gh api --method DELETE "$path/autorelease%3A%20pending" --silent

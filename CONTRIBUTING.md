@@ -145,8 +145,9 @@ Pushing a tag alone does not start a release.
    checks the merged PR identity and [builds the versioned archive](.github/workflows/package.yml).
    It tests the optimized shim and bootstraps the archive before creating an
    annotated `vX.Y.Z` tag. A separate job publishes the ZIP and `SHA256SUMS`
-   with the reviewed changelog section, then replaces the pending label with
-   `autorelease: tagged`.
+   with the reviewed changelog section. After CI succeeds, **Prepare release PR**
+   verifies the annotated tag, merge commit and published assets, then replaces
+   `autorelease: pending` with `autorelease: tagged` before running Release Please.
 
 ### Repository setup
 
@@ -165,7 +166,9 @@ recommended when branch protection requires checks.
 Protect `main` with a required PR and the `check` job. Allow the publication
 workflow to create `v*` tags. Only merge a release PR when publication is
 authorized. To retry preparation, dispatch **Prepare release PR** on `main`.
-For failed publication, rerun failed jobs on the original CI run. The script
+If only the label update failed, retry **Prepare release PR** after a successful
+`main` push. It can repair a previous merged PR without rebuilding or uploading
+assets. For failed publication, rerun failed jobs on the original CI run. The script
 checks existing tags against the commit and resumes drafts without replacing
 published releases.
 

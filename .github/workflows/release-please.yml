@@ -46,6 +46,48 @@ jobs:
           permission-contents: write
           permission-pull-requests: write
           permission-issues: write
+      - name: Mark published release PRs as tagged before preparing the next PR
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token || github.token }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $repo = $env:GITHUB_REPOSITORY
+          $head = "${env:GITHUB_REPOSITORY_OWNER}:release-please--branches--main"
+          $closed = gh api "repos/$repo/pulls?state=closed&base=main&head=$head&per_page=100" | ConvertFrom-Json
+          foreach ($pr in $closed) {
+            if (!$pr.merged_at -or $pr.head.repo.full_name -ne $repo -or
+                'autorelease: pending' -notin $pr.labels.name) { continue }
+
+            # A previous run may have published successfully but failed to update the PR.
+            $sha = $pr.merge_commit_sha
+            $manifest = gh api "repos/$repo/contents/.release-please-manifest.json?ref=$sha" -H 'Accept: application/vnd.github.raw+json' | ConvertFrom-Json
+            $version = $manifest.'.'
+            if ($version -notmatch '^\d+\.\d+\.\d+$') { throw "Invalid release version at $sha" }
+            $tag = "v$version"
+            $ref = gh api "repos/$repo/git/ref/tags/$tag" | ConvertFrom-Json
+            if ($ref.object.type -ne 'tag') { throw "Expected an annotated tag for $tag" }
+            $annotation = gh api "repos/$repo/git/tags/$($ref.object.sha)" | ConvertFrom-Json
+            if ($annotation.object.type -ne 'commit' -or $annotation.object.sha -ne $sha) {
+              throw "$tag does not point to the merge of PR #$($pr.number)"
+            }
+            $release = gh api "repos/$repo/releases/tags/$tag" | ConvertFrom-Json
+            $assets = ($release.assets | Where-Object state -eq 'uploaded').name
+            if ($release.draft -or !$release.published_at -or 'SHA256SUMS' -notin $assets -or
+                "dokan-$version-x86_64-pc-windows-msvc.zip" -notin $assets) {
+              throw "Finish publishing $tag before preparing another release"
+            }
+
+            $known = gh label list --repo $repo --search 'autorelease' --json name --jq '.[].name'
+            if ('autorelease: tagged' -notin $known) {
+              gh label create 'autorelease: tagged' --repo $repo --color ededed
+            }
+            $path = "repos/$repo/issues/$($pr.number)/labels"
+            $labels = '{"labels":["autorelease: tagged"]}' | gh api --method POST $path --input - --jq '.[].name'
+            if ('autorelease: tagged' -notin $labels) { throw "Could not label PR #$($pr.number)" }
+            if ('autorelease: pending' -in $labels) {
+              gh api --method DELETE "$path/autorelease%3A%20pending" --silent
+            }
+          }
       - name: Maintain the release PR without creating tags or releases
         uses: googleapis/release-please-action@v5.0.4
         with:
