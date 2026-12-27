@@ -128,9 +128,11 @@ Pushing a tag alone does not start a release.
    with [cliff.toml](cliff.toml). Review the resulting [changelog](CHANGELOG.md).
    The workflow regenerates those files on subsequent runs.
 3. Check the latest PR commit for a passing [CI check](.github/workflows/ci.yml).
-   The [live smoke tests](.github/workflows/smoke.yml) run on release PRs,
-   nightly at 02:17 UTC, and on manual dispatch. Review failures before merging.
-   These network-dependent checks are advisory.
+   CI skips the initial manifest-only change and cancels superseded PR runs.
+   After Nextest passes, [live smoke tests](.github/workflows/smoke.yml) reuse
+   its debug binaries in one image with separate local and global containers.
+   Nightly runs at 02:17 UTC and manual runs use the optimized release archive.
+   Review failures before merging. These network-dependent checks are advisory.
 4. Leave the `autorelease: pending` label in place. Merge the PR into `main`.
    After CI passes on the merged commit, the [publication workflow](.github/workflows/release.yml)
    checks the merged PR identity and [builds the archive](.github/workflows/package.yml).

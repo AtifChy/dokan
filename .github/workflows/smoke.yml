@@ -4,42 +4,41 @@ on:
   schedule:
     - cron: '17 2 * * *'
   workflow_dispatch:
-  pull_request:
-    branches: [main]
-    paths: ['.release-please-manifest.json']
+  workflow_call:
 
 permissions:
   contents: read
 
 jobs:
   package:
-    if: >-
-      github.event_name != 'pull_request' ||
-      (github.head_ref == 'release-please--branches--main' &&
-      github.event.pull_request.head.repo.full_name == github.repository)
+    if: github.event_name != 'pull_request'
     uses: ./.github/workflows/package.yml
 
   smoke:
     needs: package
+    if: ${{ !cancelled() && (github.event_name == 'pull_request' || needs.package.result == 'success') }}
     runs-on: windows-2025
-    timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        scope: [local, global]
+    timeout-minutes: 60
     env:
       DOKAN_ISOLATION: process
     steps:
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
+      - name: Download tested PR executables
+        if: github.event_name == 'pull_request'
+        uses: actions/download-artifact@v8.0.2
+        with:
+          name: windows-test-binaries
+          path: target/debug
       - uses: actions/download-artifact@v8.0.2
+        if: github.event_name != 'pull_request'
         with:
           name: windows-release
           path: dist
       - name: Verify and unpack the packaged binaries
+        if: github.event_name != 'pull_request'
         run: |
-          if ((docker info --format '{{.OSType}}') -ne 'windows') { throw 'Windows Docker engine required' }
           $zip = Get-ChildItem dist/*.zip
           if ($zip.Count -ne 1 -or $zip.Name -notmatch '^dokan-(\d+\.\d+\.\d+)-x86_64-pc-windows-msvc\.zip$') {
             throw 'Expected one Windows x64 archive'
@@ -49,6 +48,17 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           New-Item -ItemType Directory -Force target/release | Out-Null
           Copy-Item "$root/bin/*.exe" target/release
-      - run: docker compose run --rm --build -T ${{ matrix.scope }}-smoke
+      - name: Build one Windows image for both scopes
+        id: image
+        env:
+          DOKAN_PROFILE: ${{ github.event_name == 'pull_request' && 'debug' || 'release' }}
+        run: |
+          if ((docker info --format '{{.OSType}}') -ne 'windows') { throw 'Windows Docker engine required' }
+          docker compose build local-smoke
+      - name: Test local packages
+        run: docker compose run --rm -T --pull never local-smoke
+      - name: Test global packages in a fresh container
+        if: ${{ !cancelled() && steps.image.outcome == 'success' }}
+        run: docker compose run --rm -T --pull never global-smoke
       - if: always()
         run: docker compose down

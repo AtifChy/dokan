@@ -3,6 +3,8 @@ name: CI
 on:
   pull_request:
     branches: [main]
+    # Release Please writes the manifest before the workspace and changelog are ready.
+    paths-ignore: ['.release-please-manifest.json']
   push:
     branches: [main]
   workflow_dispatch:
@@ -10,6 +12,10 @@ on:
 
 permissions:
   contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   check:
@@ -41,6 +47,27 @@ jobs:
       - run: cargo +1.93.0 test --workspace --doc --locked
       - name: Test bootstrap installer
         run: ./scripts/test-install.ps1
+      - name: Share the binaries built by Nextest with the release PR smoke tests
+        if: >-
+          github.event_name == 'pull_request' &&
+          github.head_ref == 'release-please--branches--main' &&
+          github.event.pull_request.head.repo.full_name == github.repository
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: windows-test-binaries
+          path: |
+            target/debug/dokan.exe
+            target/debug/dokan-shim.exe
+          if-no-files-found: error
+          retention-days: 1
+
+  smoke:
+    needs: check
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.head_ref == 'release-please--branches--main' &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    uses: ./.github/workflows/smoke.yml
 
   release:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'

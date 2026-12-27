@@ -5,6 +5,10 @@ target/*
 target/release/*
 !target/release/dokan.exe
 !target/release/dokan-shim.exe
+!target/debug/
+target/debug/*
+!target/debug/dokan.exe
+!target/debug/dokan-shim.exe
 !scripts/
 scripts/*
 !scripts/smoke-packages.ps1

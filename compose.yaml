@@ -1,5 +1,9 @@
 x-smoke: &smoke
-  build: .
+  image: dokan-package-smoke:local
+  build:
+    context: .
+    args:
+      DOKAN_PROFILE: ${DOKAN_PROFILE:-release}
   isolation: ${DOKAN_ISOLATION:-hyperv}
   mem_limit: 4g
 
