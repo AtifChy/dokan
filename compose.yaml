@@ -1,6 +1,6 @@
 x-smoke: &smoke
   build: .
-  isolation: hyperv
+  isolation: ${DOKAN_ISOLATION:-hyperv}
   mem_limit: 4g
 
 services:

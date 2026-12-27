@@ -1,0 +1,54 @@
+name: Live Windows smoke tests
+
+on:
+  schedule:
+    - cron: '17 2 * * *'
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      packaged:
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    if: ${{ !inputs.packaged }}
+    uses: ./.github/workflows/package.yml
+
+  smoke:
+    needs: package
+    if: ${{ !cancelled() && (inputs.packaged || needs.package.result == 'success') }}
+    runs-on: windows-2025
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        scope: [local, global]
+    env:
+      DOKAN_ISOLATION: process
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: windows-release
+          path: dist
+      - name: Verify and unpack the packaged binaries
+        run: |
+          if ((docker info --format '{{.OSType}}') -ne 'windows') { throw 'Windows Docker engine required' }
+          $zip = Get-ChildItem dist/*.zip
+          if ($zip.Count -ne 1 -or $zip.Name -notmatch '^dokan-(\d+\.\d+\.\d+)-x86_64-pc-windows-msvc\.zip$') {
+            throw 'Expected one Windows x64 archive'
+          }
+          $root = Join-Path $env:RUNNER_TEMP 'dokan-smoke'
+          & pwsh -NoProfile -File ./install.ps1 -Version $Matches[1] -Root $root -BaseUrl (Resolve-Path dist) -NoPath
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Force target/release | Out-Null
+          Copy-Item "$root/bin/*.exe" target/release
+      - run: docker compose run --rm --build -T ${{ matrix.scope }}-smoke
+      - if: always()
+        run: docker compose down
