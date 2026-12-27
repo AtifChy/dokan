@@ -183,7 +183,10 @@ pwsh -NoProfile -File scripts/check-release-files.ps1
 For a local preparation rehearsal, use a disposable clone with full tag history
 and git-cliff 2.14.2. Set the proposed version in `.release-please-manifest.json`
 and run `./scripts/prepare-release.ps1 -Base HEAD` before committing anything.
-This updates the working tree without pushing or publishing.
+This updates the working tree without pushing or publishing. Preparation and
+PR validation share [the version edit rules](scripts/release-files.ps1).
+Keep [branch synchronization](scripts/sync-release-pr.ps1) and
+[PR labeling](scripts/mark-released.ps1) in CI. Both write to GitHub.
 
 ## Change conventions
 

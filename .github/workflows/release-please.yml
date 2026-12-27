@@ -46,48 +46,14 @@ jobs:
           permission-contents: write
           permission-pull-requests: write
           permission-issues: write
-      - name: Mark published release PRs as tagged before preparing the next PR
+      - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+          token: ${{ steps.app.outputs.token || github.token }}
+      - name: Mark published release PRs as tagged
         env:
           GH_TOKEN: ${{ steps.app.outputs.token || github.token }}
-        run: |
-          $PSNativeCommandUseErrorActionPreference = $true
-          $repo = $env:GITHUB_REPOSITORY
-          $head = "${env:GITHUB_REPOSITORY_OWNER}:release-please--branches--main"
-          $closed = gh api "repos/$repo/pulls?state=closed&base=main&head=$head&per_page=100" | ConvertFrom-Json
-          foreach ($pr in $closed) {
-            if (!$pr.merged_at -or $pr.head.repo.full_name -ne $repo -or
-                'autorelease: pending' -notin $pr.labels.name) { continue }
-
-            # A previous run may have published successfully but failed to update the PR.
-            $sha = $pr.merge_commit_sha
-            $manifest = gh api "repos/$repo/contents/.release-please-manifest.json?ref=$sha" -H 'Accept: application/vnd.github.raw+json' | ConvertFrom-Json
-            $version = $manifest.'.'
-            if ($version -notmatch '^\d+\.\d+\.\d+$') { throw "Invalid release version at $sha" }
-            $tag = "v$version"
-            $ref = gh api "repos/$repo/git/ref/tags/$tag" | ConvertFrom-Json
-            if ($ref.object.type -ne 'tag') { throw "Expected an annotated tag for $tag" }
-            $annotation = gh api "repos/$repo/git/tags/$($ref.object.sha)" | ConvertFrom-Json
-            if ($annotation.object.type -ne 'commit' -or $annotation.object.sha -ne $sha) {
-              throw "$tag does not point to the merge of PR #$($pr.number)"
-            }
-            $release = gh api "repos/$repo/releases/tags/$tag" | ConvertFrom-Json
-            $assets = ($release.assets | Where-Object state -eq 'uploaded').name
-            if ($release.draft -or !$release.published_at -or 'SHA256SUMS' -notin $assets -or
-                "dokan-$version-x86_64-pc-windows-msvc.zip" -notin $assets) {
-              throw "Finish publishing $tag before preparing another release"
-            }
-
-            $known = gh label list --repo $repo --search 'autorelease' --json name --jq '.[].name'
-            if ('autorelease: tagged' -notin $known) {
-              gh label create 'autorelease: tagged' --repo $repo --color ededed
-            }
-            $path = "repos/$repo/issues/$($pr.number)/labels"
-            $labels = '{"labels":["autorelease: tagged"]}' | gh api --method POST $path --input - --jq '.[].name'
-            if ('autorelease: tagged' -notin $labels) { throw "Could not label PR #$($pr.number)" }
-            if ('autorelease: pending' -in $labels) {
-              gh api --method DELETE "$path/autorelease%3A%20pending" --silent
-            }
-          }
+        run: ./scripts/mark-released.ps1
       - name: Maintain the release PR without creating tags or releases
         uses: googleapis/release-please-action@v5.0.4
         with:
@@ -103,40 +69,10 @@ jobs:
           $pr = gh pr list --repo $env:GITHUB_REPOSITORY --base main --state open --head release-please--branches--main --json number,isCrossRepository --jq '.[] | select(.isCrossRepository == false) | .number'
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           "number=$pr" >> $env:GITHUB_OUTPUT
-      - uses: actions/checkout@v7.0.1
-        if: steps.pr.outputs.number != ''
-        with:
-          fetch-depth: 0
-          token: ${{ steps.app.outputs.token || github.token }}
       - uses: taiki-e/install-action@v2.91.10
         if: steps.pr.outputs.number != ''
         with:
           tool: git-cliff@2.14.2
       - name: Synchronize workspace, examples and git-cliff changelog
         if: steps.pr.outputs.number != ''
-        run: |
-          $PSNativeCommandUseErrorActionPreference = $true
-          $branch = 'release-please--branches--main'
-          git fetch origin "refs/heads/$branch" refs/heads/main:refs/remotes/origin/main
-          $head = git rev-parse FETCH_HEAD
-          if ((git rev-parse origin/main) -ne $env:GITHUB_SHA) {
-            Write-Host 'A newer main commit superseded this run.'
-            exit 0
-          }
-          # Release Please can leave the PR unchanged when only CI or docs changed on main.
-          $fork = git merge-base $env:GITHUB_SHA $head
-          . ./scripts/release-files.ps1
-          $unexpected = git diff --no-renames --name-only $fork $head | Where-Object { $_ -cnotin $ReleaseFiles }
-          if ($unexpected) { throw "Unexpected changes on the release branch: $unexpected" }
-          git restore --source=$head -- .release-please-manifest.json
-          ./scripts/prepare-release.ps1 -Base $env:GITHUB_SHA
-          git add -- $ReleaseFiles
-          $tree = git write-tree
-          if ($tree -eq (git rev-parse "$head^{tree}")) { exit 0 }
-          git config user.name 'github-actions[bot]'
-          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          # Keep the push fast-forward and record main as merged when the PR was behind.
-          $parents = @('-p', $head)
-          if ($fork -ne $env:GITHUB_SHA) { $parents += @('-p', $env:GITHUB_SHA) }
-          $commit = git commit-tree $tree @parents -m 'chore(release): synchronize workspace and changelog'
-          git push origin "${commit}:refs/heads/$branch"
+        run: ./scripts/sync-release-pr.ps1 -Base $env:GITHUB_SHA
