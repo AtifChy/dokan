@@ -34,7 +34,7 @@ jobs:
           fetch-depth: 2
       - uses: dtolnay/rust-toolchain@v1
         with:
-          toolchain: 1.93.0
+          toolchain: stable
           components: ${{ env.RELEASE_PR == 'true' && 'cargo' || 'clippy' }}
       - name: Check workspace, lockfile, examples and changelog
         env:
@@ -56,9 +56,9 @@ jobs:
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           cargo +nightly fmt --all --check
-          cargo +1.93.0 clippy --workspace --all-targets --locked -- -D warnings
-          cargo +1.93.0 nextest run --workspace --locked
-          cargo +1.93.0 test --workspace --doc --locked
+          cargo +stable clippy --workspace --all-targets --locked -- -D warnings
+          cargo +stable nextest run --workspace --locked
+          cargo +stable test --workspace --doc --locked
       - name: Test bootstrap installer
         if: env.RELEASE_PR != 'true'
         run: |

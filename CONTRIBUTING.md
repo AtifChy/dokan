@@ -1,6 +1,6 @@
 # Contributing
 
-Dokan targets Windows and uses a Rust 2024 workspace with Rust 1.93 or newer.
+Dokan targets Windows and uses a Rust 2024 workspace with current stable Rust.
 Use the committed `Cargo.lock` and keep `--locked` on build and test commands.
 The first dependency fetch needs network access; the checks below assume
 dependencies are cached.
@@ -21,15 +21,17 @@ cargo +stable install cargo-nextest --locked
 For a focused check, select the affected package and test target:
 
 ```powershell
-cargo nextest run -p dokan-cli --test fresh_root --locked --offline
+cargo +stable nextest run -p dokan-cli --test fresh_root --locked --offline
 ```
 
 Keep Nextest's default concurrency. Cargo runs doctests separately.
 
-Formatting uses the nightly toolchain pinned in `rust-toolchain.toml` because
-the repository config enables rustfmt options that are not stable:
+Formatting uses the nightly toolchain because the repository config enables
+rustfmt options that are not stable. Install nightly rustfmt and check
+formatting:
 
 ```powershell
+rustup toolchain install nightly --component rustfmt
 cargo +nightly fmt --all --check
 ```
 
@@ -37,12 +39,10 @@ Run checks for the affected area first. For changes that cross crate boundaries,
 run the broader workspace suite:
 
 ```powershell
-cargo +1.93.0 check --workspace --all-targets --locked --offline
-cargo nextest run --workspace --locked --offline
-cargo test --workspace --doc --locked --offline
-cargo +1.93.0 nextest run --workspace --locked --offline
-cargo +1.93.0 test --workspace --doc --locked --offline
-cargo clippy --workspace --all-targets --locked --offline -- -D warnings
+cargo +stable check --workspace --all-targets --locked --offline
+cargo +stable nextest run --workspace --locked --offline
+cargo +stable test --workspace --doc --locked --offline
+cargo +stable clippy --workspace --all-targets --locked --offline -- -D warnings
 pwsh -NoProfile -File scripts/test-install.ps1
 ```
 
