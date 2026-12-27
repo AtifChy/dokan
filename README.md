@@ -1,7 +1,7 @@
 # dokan
 
 [![Latest release](https://img.shields.io/github/v/release/AtifChy/dokan)](https://github.com/AtifChy/dokan/releases/latest)
-[![Release workflow](https://github.com/AtifChy/dokan/actions/workflows/release.yml/badge.svg?event=push)](https://github.com/AtifChy/dokan/actions/workflows/release.yml)
+[![CI](https://github.com/AtifChy/dokan/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/AtifChy/dokan/actions/workflows/ci.yml)
 [![Windows x64](https://img.shields.io/badge/Windows-x64-0078D4)](https://github.com/AtifChy/dokan/releases/latest)
 [![Rust 1.93+](https://img.shields.io/badge/Rust-1.93%2B-orange?logo=rust)](CONTRIBUTING.md#build-and-validate)
 [![MIT license](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
@@ -11,6 +11,8 @@ manifests and buckets, so you can use familiar commands like `search`, `install`
 and `update` with many of the same packages.
 
 ## Install
+
+See the [changelog](CHANGELOG.md) for recent changes.
 
 Run this in PowerShell 5.1 or later. You don't need administrator rights.
 

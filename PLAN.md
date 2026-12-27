@@ -76,10 +76,9 @@ bounded and diagnosable.
 
 ### 5. Improve release readiness
 
-Add pull-request CI for formatting, tests, lint, and minimum compiler
-compatibility. Verify the first tagged release and installer on a clean Windows
-machine. Decide release versioning, changelog, signing, and self-update policy
-before claiming those features.
+Verify the release PR workflow and published installer on a clean Windows
+machine. Review live smoke results before making them required. Revisit
+patch-only versioning before 0.1.0 and decide signing and self-update policy.
 
 **Done when:** release artifacts and installer have been tested from a clean
 machine, and the support matrix matches released behavior.

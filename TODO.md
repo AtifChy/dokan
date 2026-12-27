@@ -64,7 +64,7 @@ installation behavior. Keep this file as the single completion checklist.
 - [x] Initial Conventional Commit.
 - [x] Remove unused CLI error variants and pass workspace-wide strict Clippy.
 - [x] Verify locked workspace tests on Rust 1.90.0 for x86_64-pc-windows-msvc, older than the declared Rust 1.93 minimum.
-- [ ] Add CI for formatting, tests, linting, and minimum compiler compatibility.
+- [x] Add Windows CI for nightly formatting, Rust 1.93 Clippy, Nextest, doctests and offline bootstrap checks.
 - [x] Replace the LICENSE year/name placeholders with owner-supplied details.
 
 ## Manifest parsing and inspection
@@ -500,11 +500,12 @@ implemented, while release-discovery execution is not an installation prerequisi
 - [ ] Measure concurrency defaults. do not infer speed from async use or enum layout alone.
 - [x] Document installation, root selection, supported manifest boundaries, deferred migrations, and recovery in README.md and the linked architecture/recovery guides.
 - [x] Add a bootstrap installer for `<root>/bin` with checksum verification, ownership marker, PATH, `-Force` and `-Uninstall`, plus offline installer tests.
-- [x] Add a tagged release workflow for the x86_64 Windows target that tests, packages both executables, and publishes `SHA256SUMS`.
-- [ ] Run the first tagged release and verify the downloaded archive and installer on a clean Windows machine.
+- [x] Automate patch release PRs with Release Please and git-cliff. Validate merged commits, package both Windows x64 executables and publish an annotated tag, archive and `SHA256SUMS`.
+- [x] Add manual, scheduled and release PR workflows for advisory live Windows container tests.
+- [ ] Configure release PR credentials and main branch protection. Verify the first automated publication and its downloaded archive on a clean Windows machine.
 - [ ] Keep `<root>/bin` outside root reset, cache/temp cleanup and recovery. the installer and self-update own those files.
 - [x] Treat fresh roots as empty without initializing installation storage. Keep `list` and `status` usable before the first install and report missing apps by name.
 - [x] Cover bootstrap files, bucket-only roots, global-only packages, first install and final uninstall in offline CLI tests.
 - [x] Exercise local and global installs of 7-Zip, Git, ripgrep and Notepad++ in disposable Windows containers. Verify protected global root creation, user bucket assets in global hooks, shims, GUI startup and removal.
-- [ ] Define release versioning, changelog, signing, and self-update distribution.
+- [ ] Revisit patch-only versioning before 0.1.0 and define signing and self-update distribution.
 - [ ] Publish only when explicitly requested. keep release limitations accurate.

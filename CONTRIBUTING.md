@@ -115,16 +115,63 @@ the scope and limitations of each local benchmark.
 
 ## Releases
 
-The tagged `v*` workflow builds and publishes the Windows x64 release archive
-and `SHA256SUMS`. Release assets are built locally with
-`scripts/package-release.ps1`. To bump the workspace version, run:
+**Merge the release PR to publish.** Keep it open while more changes land.
+Pushing a tag alone does not start a release.
+
+1. On pushes to `main`, [Release Please](https://github.com/googleapis/release-please)
+   maintains `release-please--branches--main`. During `0.0.x`, `feat`, `fix`
+   and `perf` commits qualify for a patch release. Revisit `always-bump-patch`
+   in [the configuration](release-please-config.json) before `0.1.0`.
+2. The [preparation workflow](.github/workflows/release-please.yml) reads the
+   proposed version from `.release-please-manifest.json`, synchronizes the
+   Cargo workspace, lockfile and examples, then runs [git-cliff](https://git-cliff.org/)
+   with [cliff.toml](cliff.toml). Review the resulting [changelog](CHANGELOG.md).
+   The workflow regenerates those files on subsequent runs.
+3. Check the latest PR commit for a passing [CI check](.github/workflows/ci.yml).
+   The [live smoke tests](.github/workflows/smoke.yml) run on release PRs,
+   nightly at 02:17 UTC, and on manual dispatch. Review failures before merging.
+   These network-dependent checks are advisory.
+4. Leave the `autorelease: pending` label in place. Merge the PR into `main`.
+   After CI passes on the merged commit, the [publication workflow](.github/workflows/release.yml)
+   checks the merged PR identity and [builds the archive](.github/workflows/package.yml).
+   It tests the optimized shim and bootstraps the archive before creating an
+   annotated `vX.Y.Z` tag. A separate job publishes the ZIP and `SHA256SUMS`
+   with the reviewed changelog section, then replaces the pending label with
+   `autorelease: tagged`.
+
+### Repository setup
+
+For automatic PR checks, install a GitHub App on this repository with
+read/write **Contents**, **Pull requests**, and **Issues** permissions.
+In **Settings → Secrets and variables → Actions**, add its client ID as
+the variable `RELEASE_APP_CLIENT_ID` and its PEM private key as the secret
+`RELEASE_APP_PRIVATE_KEY`. Keep the key out of the checkout.
+
+Without an App, enable **Settings → Actions → General → Allow GitHub Actions
+to create and approve pull requests**. The workflow then uses `GITHUB_TOKEN`.
+Bot-created events may not trigger PR checks. Manually dispatch **CI** and
+**Live Windows smoke tests** on the release branch if needed. The App is
+recommended when branch protection requires checks.
+
+Protect `main` with a required PR and the `check` job. Allow the publication
+workflow to create `v*` tags. Only merge a release PR when publication is
+authorized. To retry preparation, dispatch **Prepare release PR** on `main`.
+For failed publication, rerun failed jobs on the original CI run. The script
+checks existing tags against the commit and resumes drafts without replacing
+published releases.
+
+### Local checks
+
+Use PowerShell 7 from the repository root. To check the version files:
 
 ```powershell
-pwsh -NoProfile -File scripts/bump-version.ps1 X.Y.Z
+pwsh -NoProfile -File scripts/check-release-files.ps1
 ```
 
-The script updates `Cargo.toml`, `Cargo.lock`, and version examples, then prints
-the tag steps. Do not publish unless requested.
+For a local preparation rehearsal, use a disposable clone with full tag history
+and git-cliff 2.14.2. Set the proposed version in `.release-please-manifest.json`
+and run `./scripts/prepare-release.ps1 -Base HEAD` before committing anything.
+This updates the working tree without pushing or publishing.
 
 ## Change conventions
 
