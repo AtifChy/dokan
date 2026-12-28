@@ -1,0 +1,250 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+  <defs>
+    <!-- Box outer rounded silhouette clip -->
+    <clipPath id="box-clip">
+      <path d="M 200.66 37.96 Q 218.00 28.00 235.34 37.96 L 402.66 134.04 Q 420.00 144.00 420.00 164.00 L 420.00 350.00 Q 420.00 370.00 402.66 379.96 L 235.34 476.04 Q 218.00 486.00 200.66 476.04 L 33.34 379.96 Q 16.00 370.00 16.00 350.00 L 16.00 164.00 Q 16.00 144.00 33.34 134.04 Z" />
+    </clipPath>
+
+    <!-- Box face gradients -->
+    <linearGradient id="box-top-grad" x1="25%" y1="5%" x2="78%" y2="92%">
+      <stop offset="0%" stop-color="#F5BD78" />
+      <stop offset="55%" stop-color="#EB9F52" />
+      <stop offset="100%" stop-color="#DF9144" />
+    </linearGradient>
+
+    <linearGradient id="box-left-grad" x1="15%" y1="5%" x2="88%" y2="95%">
+      <stop offset="0%" stop-color="#E7994B" />
+      <stop offset="55%" stop-color="#D98338" />
+      <stop offset="100%" stop-color="#C66F29" />
+    </linearGradient>
+
+    <linearGradient id="box-right-grad" x1="10%" y1="8%" x2="90%" y2="92%">
+      <stop offset="0%" stop-color="#CD7B32" />
+      <stop offset="60%" stop-color="#B66323" />
+      <stop offset="100%" stop-color="#9E4F18" />
+    </linearGradient>
+
+    <!-- Soft warm edge vignette / inner rounding -->
+    <linearGradient id="ridge-light" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#F9D19C" stop-opacity="0.25" />
+      <stop offset="50%" stop-color="#FCE0B8" stop-opacity="0.72" />
+      <stop offset="100%" stop-color="#F9D19C" stop-opacity="0.25" />
+    </linearGradient>
+
+    <linearGradient id="center-ridge-grad" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#F9D09B" stop-opacity="0.65" />
+      <stop offset="55%" stop-color="#F0B16B" stop-opacity="0.30" />
+      <stop offset="100%" stop-color="#DC8D43" stop-opacity="0.15" />
+    </linearGradient>
+
+    <!-- Packing tape gradients -->
+    <linearGradient id="tape-top-grad" x1="80%" y1="10%" x2="20%" y2="90%">
+      <stop offset="0%" stop-color="#F4D7B0" />
+      <stop offset="55%" stop-color="#F5DAB7" />
+      <stop offset="100%" stop-color="#EBC596" />
+    </linearGradient>
+
+    <linearGradient id="tape-flap-grad" x1="15%" y1="0%" x2="85%" y2="100%">
+      <stop offset="0%" stop-color="#EBC697" />
+      <stop offset="55%" stop-color="#E6BD8A" />
+      <stop offset="100%" stop-color="#D9AA74" />
+    </linearGradient>
+
+    <!-- Gear gradients -->
+    <linearGradient id="gear-outer-grad" x1="15%" y1="8%" x2="85%" y2="92%">
+      <stop offset="0%" stop-color="#0077E6" />
+      <stop offset="50%" stop-color="#005FC4" />
+      <stop offset="100%" stop-color="#00449E" />
+    </linearGradient>
+
+    <linearGradient id="gear-inner-grad" x1="12%" y1="10%" x2="88%" y2="90%">
+      <stop offset="0%" stop-color="#35D6FF" />
+      <stop offset="40%" stop-color="#149EFF" />
+      <stop offset="100%" stop-color="#1E63FF" />
+    </linearGradient>
+
+    <linearGradient id="gear-sheen-grad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#B0F0FF" stop-opacity="0.72" />
+      <stop offset="45%" stop-color="#5BD7FF" stop-opacity="0.22" />
+      <stop offset="100%" stop-color="#1E63FF" stop-opacity="0.0" />
+    </linearGradient>
+
+    <!-- Subtle inner highlight along top/upper edges only -->
+    <linearGradient id="box-rim-grad" x1="20%" y1="0%" x2="80%" y2="100%">
+      <stop offset="0%" stop-color="#FCE0B8" stop-opacity="0.48" />
+      <stop offset="45%" stop-color="#F8D2A0" stop-opacity="0.16" />
+      <stop offset="100%" stop-color="#8F4312" stop-opacity="0.0" />
+    </linearGradient>
+
+    <!-- Diagonal highlight for gear inner hole ring -->
+    <linearGradient id="gear-hole-sheen" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#9BEBFF" stop-opacity="0.62" />
+      <stop offset="50%" stop-color="#5BD7FF" stop-opacity="0.18" />
+      <stop offset="100%" stop-color="#1E63FF" stop-opacity="0.0" />
+    </linearGradient>
+
+    <!-- Ground shadows -->
+    <radialGradient id="box-shadow-grad" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#2E1C0E" stop-opacity="0.18" />
+      <stop offset="60%" stop-color="#2E1C0E" stop-opacity="0.06" />
+      <stop offset="100%" stop-color="#2E1C0E" stop-opacity="0" />
+    </radialGradient>
+
+    <radialGradient id="gear-ground-shadow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#0E2038" stop-opacity="0.24" />
+      <stop offset="55%" stop-color="#0E2038" stop-opacity="0.08" />
+      <stop offset="100%" stop-color="#0E2038" stop-opacity="0" />
+    </radialGradient>
+
+    <!-- Subtle drop shadows -->
+    <filter id="flap-shadow" x="-15%" y="-15%" width="140%" height="140%">
+      <feGaussianBlur in="SourceAlpha" stdDeviation="3.2" />
+      <feOffset dx="0" dy="2.5" result="off" />
+      <feComponentTransfer>
+        <feFuncA type="linear" slope="0.24" />
+      </feComponentTransfer>
+      <feMerge>
+        <feMergeNode />
+        <feMergeNode in="SourceGraphic" />
+      </feMerge>
+    </filter>
+
+    <filter id="gear-shadow" x="-20%" y="-20%" width="140%" height="140%">
+      <feDropShadow dx="-4" dy="8" stdDeviation="10" flood-color="#1A2C46" flood-opacity="0.28" />
+    </filter>
+
+    <filter id="soft-blur" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="5" />
+    </filter>
+  </defs>
+
+  <!-- Soft ground shadows -->
+  <ellipse cx="218" cy="485" rx="72" ry="12" fill="url(#box-shadow-grad)" />
+  <ellipse cx="374" cy="480" rx="82" ry="13" fill="url(#gear-ground-shadow)" />
+
+  <!-- Isometric cardboard box -->
+  <g clip-path="url(#box-clip)">
+    <!-- Top face -->
+    <polygon
+      points="218.0,28.0 420.0,144.0 218.0,260.0 16.0,144.0"
+      fill="url(#box-top-grad)"
+    />
+    <!-- Left face -->
+    <polygon
+      points="16.0,144.0 218.0,260.0 218.0,486.0 16.0,370.0"
+      fill="url(#box-left-grad)"
+    />
+    <!-- Right face -->
+    <polygon
+      points="218.0,260.0 420.0,144.0 420.0,370.0 218.0,486.0"
+      fill="url(#box-right-grad)"
+    />
+
+    <!-- Subtle interior ridge bevel highlights -->
+    <polyline
+      points="16.0,144.0 218.0,260.0 420.0,144.0"
+      fill="none"
+      stroke="url(#ridge-light)"
+      stroke-width="4.5"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+    />
+    <line
+      x1="218.0" y1="262.0"
+      x2="218.0" y2="486.0"
+      stroke="url(#center-ridge-grad)"
+      stroke-width="4"
+      stroke-linecap="round"
+    />
+
+    <!-- Slight darker crease along the right side of the center vertical edge -->
+    <line
+      x1="220.2" y1="262.0"
+      x2="220.2" y2="486.0"
+      stroke="#8F4312"
+      stroke-opacity="0.18"
+      stroke-width="1.8"
+    />
+
+    <!-- Packing tape hanging flap shadow -->
+    <path d="M 89.74 188.92 L 144.76 219.58 L 144.76 303.58 Q 144.76 308.58 141.68 304.64 L 121.92 279.31 Q 117.00 273.00 109.15 274.56 L 94.64 277.44 Q 89.74 278.42 89.74 273.42 Z" fill="#7D3B10" opacity="0.22" filter="url(#soft-blur)" />
+
+    <!-- Packing tape top strip -->
+    <path d="M 292.74 70.92 L 345.26 101.08 L 143.26 217.08 L 90.74 186.92 Z" fill="url(#tape-top-grad)" />
+    <!-- Subtle center seam on top tape -->
+    <line
+      x1="319.00" y1="86.00"
+      x2="117.00" y2="202.00"
+      stroke="#E2B986"
+      stroke-opacity="0.38"
+      stroke-width="1.2"
+    />
+
+    <!-- Packing tape hanging flap -->
+    <path d="M 90.74 186.92 L 143.26 217.08 L 143.26 299.58 Q 143.26 304.08 140.56 300.48 L 121.79 275.40 Q 117.00 269.00 109.14 270.47 L 95.16 273.09 Q 90.74 273.92 90.74 269.42 Z" fill="url(#tape-flap-grad)" />
+
+    <!-- Crisp highlight along the tape fold ridge -->
+    <line
+      x1="90.74" y1="186.92"
+      x2="143.26" y2="217.08"
+      stroke="#FBE5C8"
+      stroke-opacity="0.82"
+      stroke-width="2.4"
+      stroke-linecap="round"
+    />
+
+    <!-- Subtle inner border highlight along upper edges of box -->
+    <path
+      d="M 200.66 37.96 Q 218.00 28.00 235.34 37.96 L 402.66 134.04 Q 420.00 144.00 420.00 164.00 L 420.00 350.00 Q 420.00 370.00 402.66 379.96 L 235.34 476.04 Q 218.00 486.00 200.66 476.04 L 33.34 379.96 Q 16.00 370.00 16.00 350.00 L 16.00 164.00 Q 16.00 144.00 33.34 134.04 Z"
+      fill="none"
+      stroke="url(#box-rim-grad)"
+      stroke-width="3"
+    />
+
+    <!-- Embossed pill grooves on bottom-left face -->
+    <g stroke-linecap="round" fill="none">
+      <!-- Lower lip warm highlight -->
+      <line x1="44" y1="316" x2="102" y2="349" stroke="#F0B16B" stroke-opacity="0.56" stroke-width="10.5" />
+      <line x1="44" y1="344" x2="102" y2="377" stroke="#F0B16B" stroke-opacity="0.56" stroke-width="10.5" />
+      <!-- Upper recessed dark groove -->
+      <line x1="44" y1="313.5" x2="102" y2="346.5" stroke="#9A4B14" stroke-opacity="0.7" stroke-width="10.5" />
+      <line x1="44" y1="341.5" x2="102" y2="374.5" stroke="#9A4B14" stroke-opacity="0.7" stroke-width="10.5" />
+      <!-- Inner groove body -->
+      <line x1="44" y1="314.5" x2="102" y2="347.5" stroke="#B35C1E" stroke-width="9.5" />
+      <line x1="44" y1="342.5" x2="102" y2="375.5" stroke="#B35C1E" stroke-width="9.5" />
+    </g>
+  </g>
+
+  <!-- Foreground 8-tooth blue gear -->
+  <g filter="url(#gear-shadow)">
+    <!-- Outer dark-blue bevel / rim -->
+    <path
+      d="M 340.42 265.07 Q 349.48 262.18 349.92 252.70 L 350.26 245.23 Q 350.72 235.24 360.56 233.74 A 122.00 122.00 0 0 1 387.44 233.74 Q 397.28 235.24 397.74 245.23 L 398.08 252.70 Q 398.52 262.18 407.58 265.07 A 96.00 96.00 0 0 1 413.85 267.66 Q 422.29 272.03 429.31 265.63 L 434.83 260.59 Q 442.22 253.86 450.23 259.75 A 122.00 122.00 0 0 1 469.25 278.77 Q 475.14 286.78 468.41 294.17 L 463.37 299.69 Q 456.97 306.71 461.34 315.15 A 96.00 96.00 0 0 1 463.93 321.42 Q 466.82 330.48 476.30 330.92 L 483.77 331.26 Q 493.76 331.72 495.26 341.56 A 122.00 122.00 0 0 1 495.26 368.44 Q 493.76 378.28 483.77 378.74 L 476.30 379.08 Q 466.82 379.52 463.93 388.58 A 96.00 96.00 0 0 1 461.34 394.85 Q 456.97 403.29 463.37 410.31 L 468.41 415.83 Q 475.14 423.22 469.25 431.23 A 122.00 122.00 0 0 1 450.23 450.25 Q 442.22 456.14 434.83 449.41 L 429.31 444.37 Q 422.29 437.97 413.85 442.34 A 96.00 96.00 0 0 1 407.58 444.93 Q 398.52 447.82 398.08 457.30 L 397.74 464.77 Q 397.28 474.76 387.44 476.26 A 122.00 122.00 0 0 1 360.56 476.26 Q 350.72 474.76 350.26 464.77 L 349.92 457.30 Q 349.48 447.82 340.42 444.93 A 96.00 96.00 0 0 1 334.15 442.34 Q 325.71 437.97 318.69 444.37 L 313.17 449.41 Q 305.78 456.14 297.77 450.25 A 122.00 122.00 0 0 1 278.75 431.23 Q 272.86 423.22 279.59 415.83 L 284.63 410.31 Q 291.03 403.29 286.66 394.85 A 96.00 96.00 0 0 1 284.07 388.58 Q 281.18 379.52 271.70 379.08 L 264.23 378.74 Q 254.24 378.28 252.74 368.44 A 122.00 122.00 0 0 1 252.74 341.56 Q 254.24 331.72 264.23 331.26 L 271.70 330.92 Q 281.18 330.48 284.07 321.42 A 96.00 96.00 0 0 1 286.66 315.15 Q 291.03 306.71 284.63 299.69 L 279.59 294.17 Q 272.86 286.78 278.75 278.77 A 122.00 122.00 0 0 1 297.77 259.75 Q 305.78 253.86 313.17 260.59 L 318.69 265.63 Q 325.71 272.03 334.15 267.66 A 96.00 96.00 0 0 1 340.42 265.07 Z M 418.00 355.00 A 44.00 44.00 0 1 0 330.00 355.00 A 44.00 44.00 0 1 0 418.00 355.00 Z"
+      fill="url(#gear-outer-grad)"
+      fill-rule="evenodd"
+    />
+    <!-- Inner vibrant-blue face -->
+    <path
+      d="M 351.41 272.02 Q 358.18 270.47 358.50 263.47 L 359.06 250.95 Q 359.38 243.96 366.33 243.26 A 112.00 112.00 0 0 1 381.67 243.26 Q 388.62 243.96 388.94 250.95 L 389.50 263.47 Q 389.82 270.47 396.59 272.02 A 86.00 86.00 0 0 1 416.70 280.35 Q 422.59 284.04 427.76 279.32 L 437.01 270.87 Q 442.18 266.14 447.59 270.57 A 112.00 112.00 0 0 1 458.43 281.41 Q 462.86 286.82 458.13 291.99 L 449.68 301.24 Q 444.96 306.41 448.65 312.30 A 86.00 86.00 0 0 1 456.98 332.41 Q 458.53 339.18 465.53 339.50 L 478.05 340.06 Q 485.04 340.38 485.74 347.33 A 112.00 112.00 0 0 1 485.74 362.67 Q 485.04 369.62 478.05 369.94 L 465.53 370.50 Q 458.53 370.82 456.98 377.59 A 86.00 86.00 0 0 1 448.65 397.70 Q 444.96 403.59 449.68 408.76 L 458.13 418.01 Q 462.86 423.18 458.43 428.59 A 112.00 112.00 0 0 1 447.59 439.43 Q 442.18 443.86 437.01 439.13 L 427.76 430.68 Q 422.59 425.96 416.70 429.65 A 86.00 86.00 0 0 1 396.59 437.98 Q 389.82 439.53 389.50 446.53 L 388.94 459.05 Q 388.62 466.04 381.67 466.74 A 112.00 112.00 0 0 1 366.33 466.74 Q 359.38 466.04 359.06 459.05 L 358.50 446.53 Q 358.18 439.53 351.41 437.98 A 86.00 86.00 0 0 1 331.30 429.65 Q 325.41 425.96 320.24 430.68 L 310.99 439.13 Q 305.82 443.86 300.41 439.43 A 112.00 112.00 0 0 1 289.57 428.59 Q 285.14 423.18 289.87 418.01 L 298.32 408.76 Q 303.04 403.59 299.35 397.70 A 86.00 86.00 0 0 1 291.02 377.59 Q 289.47 370.82 282.47 370.50 L 269.95 369.94 Q 262.96 369.62 262.26 362.67 A 112.00 112.00 0 0 1 262.26 347.33 Q 262.96 340.38 269.95 340.06 L 282.47 339.50 Q 289.47 339.18 291.02 332.41 A 86.00 86.00 0 0 1 299.35 312.30 Q 303.04 306.41 298.32 301.24 L 289.87 291.99 Q 285.14 286.82 289.57 281.41 A 112.00 112.00 0 0 1 300.41 270.57 Q 305.82 266.14 310.99 270.87 L 320.24 279.32 Q 325.41 284.04 331.30 280.35 A 86.00 86.00 0 0 1 351.41 272.02 Z M 430.00 355.00 A 56.00 56.00 0 1 0 318.00 355.00 A 56.00 56.00 0 1 0 430.00 355.00 Z"
+      fill="url(#gear-inner-grad)"
+      fill-rule="evenodd"
+    />
+    <!-- Subtle top-left glossy bevel highlight on gear face -->
+    <path
+      d="M 351.02 270.57 Q 357.30 269.11 358.28 262.68 L 359.94 251.70 Q 360.92 245.28 367.38 244.70 A 110.50 110.50 0 0 1 380.62 244.70 Q 387.08 245.28 388.06 251.70 L 389.72 262.68 Q 390.70 269.11 396.98 270.57 A 87.50 87.50 0 0 1 417.45 279.05 Q 422.93 282.46 428.16 278.60 L 437.10 272.02 Q 442.33 268.16 447.32 272.33 A 110.50 110.50 0 0 1 456.67 281.68 Q 460.84 286.67 456.98 291.90 L 450.40 300.84 Q 446.54 306.07 449.95 311.55 A 87.50 87.50 0 0 1 458.43 332.02 Q 459.89 338.30 466.32 339.28 L 477.30 340.94 Q 483.72 341.92 484.30 348.38 A 110.50 110.50 0 0 1 484.30 361.62 Q 483.72 368.08 477.30 369.06 L 466.32 370.72 Q 459.89 371.70 458.43 377.98 A 87.50 87.50 0 0 1 449.95 398.45 Q 446.54 403.93 450.40 409.16 L 456.98 418.10 Q 460.84 423.33 456.67 428.32 A 110.50 110.50 0 0 1 447.32 437.67 Q 442.33 441.84 437.10 437.98 L 428.16 431.40 Q 422.93 427.54 417.45 430.95 A 87.50 87.50 0 0 1 396.98 439.43 Q 390.70 440.89 389.72 447.32 L 388.06 458.30 Q 387.08 464.72 380.62 465.30 A 110.50 110.50 0 0 1 367.38 465.30 Q 360.92 464.72 359.94 458.30 L 358.28 447.32 Q 357.30 440.89 351.02 439.43 A 87.50 87.50 0 0 1 330.55 430.95 Q 325.07 427.54 319.84 431.40 L 310.90 437.98 Q 305.67 441.84 300.68 437.67 A 110.50 110.50 0 0 1 291.33 428.32 Q 287.16 423.33 291.02 418.10 L 297.60 409.16 Q 301.46 403.93 298.05 398.45 A 87.50 87.50 0 0 1 289.57 377.98 Q 288.11 371.70 281.68 370.72 L 270.70 369.06 Q 264.28 368.08 263.70 361.62 A 110.50 110.50 0 0 1 263.70 348.38 Q 264.28 341.92 270.70 340.94 L 281.68 339.28 Q 288.11 338.30 289.57 332.02 A 87.50 87.50 0 0 1 298.05 311.55 Q 301.46 306.07 297.60 300.84 L 291.02 291.90 Q 287.16 286.67 291.33 281.68 A 110.50 110.50 0 0 1 300.68 272.33 Q 305.67 268.16 310.90 272.02 L 319.84 278.60 Q 325.07 282.46 330.55 279.05 A 87.50 87.50 0 0 1 351.02 270.57 Z"
+      fill="none"
+      stroke="url(#gear-sheen-grad)"
+      stroke-width="2.5"
+    />
+    <!-- Subtle diagonal bright arc on inside of inner ring -->
+    <circle
+      cx="374"
+      cy="355"
+      r="56"
+      fill="none"
+      stroke="url(#gear-hole-sheen)"
+      stroke-width="1.8"
+    />
+  </g>
+</svg>

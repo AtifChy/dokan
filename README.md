@@ -1,5 +1,9 @@
 # dokan
 
+<p align="center">
+  <img src="docs/dokan-logo.svg" alt="Dokan logo" width="180">
+</p>
+
 [![Latest release](https://img.shields.io/github/v/release/AtifChy/dokan?sort=semver)](https://github.com/AtifChy/dokan/releases/latest)
 [![CI](https://github.com/AtifChy/dokan/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/AtifChy/dokan/actions/workflows/ci.yml)
 [![Windows x64](https://img.shields.io/badge/Windows-x64-0078D4)](https://github.com/AtifChy/dokan/releases/latest)
