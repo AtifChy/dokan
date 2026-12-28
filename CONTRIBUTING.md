@@ -120,10 +120,12 @@ Pushing a tag alone does not start a release.
 
 1. After CI passes on the latest push to `main`,
    [Release Please](https://github.com/googleapis/release-please) maintains
-   `release-please--branches--main`. The `release-as` setting in
-   [the configuration](release-please-config.json) selects `0.1.0-rc1`.
-   Advance it for each candidate and set it to `0.1.0` for the final release.
-   Remove the override after the final release to resume automatic versioning.
+   `release-please--branches--main`. The `versioning` and `prerelease`
+   settings in [the configuration](release-please-config.json) increment
+   candidates automatically (`0.1.0-rc1`, `0.1.0-rc2`, and so on). To promote
+   the current candidate to the final release, set `release-as` to `0.1.0` in
+   the configuration. Remove that override after the final release so future
+   releases increment automatically.
 2. The [preparation workflow](.github/workflows/release-please.yml) reads the
    proposed version from `.release-please-manifest.json`, synchronizes the
    Cargo workspace, lockfile and examples, then runs [git-cliff](https://git-cliff.org/)

@@ -502,6 +502,7 @@ implemented, while release-discovery execution is not an installation prerequisi
 - [x] Add a bootstrap installer for `<root>/bin` with checksum verification, ownership marker, PATH, `-Force` and `-Uninstall`, plus offline installer tests.
 - [x] Automate patch release PRs with Release Please and git-cliff. Validate merged commits, package both Windows x64 executables and publish an annotated tag, archive and `SHA256SUMS`.
 - [x] Support numbered release candidates in release checks, Windows packaging, explicit installer upgrades and GitHub prerelease publication.
+- [x] Increment release candidate numbers automatically while the manifest is a prerelease.
 - [x] Add manual, scheduled and release PR workflows for advisory live Windows container tests.
 - [x] Prepare releases after successful main CI, share version edit rules with PR validation, and reuse the exact base commit's tested binaries for PR smoke tests.
 - [x] Reconcile pending merged release PRs against published assets and annotated tags before running Release Please.
