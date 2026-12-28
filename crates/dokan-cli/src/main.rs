@@ -40,6 +40,12 @@ fn main() -> ExitCode {
 
 /// Dispatch script generation without setting up terminal progress or logging.
 fn run(cli: Cli) -> Result<(), CliError> {
+    if let Some(Command::SelfUpdate(args)) = cli.command {
+        if cli.root.is_some() {
+            return Err(CliError::UnsupportedOption("--root with self-update"));
+        }
+        return commands::self_update(args);
+    }
     if let Some(Command::Completions { shell }) = cli.command {
         return completions::write_script(shell, &mut std::io::stdout().lock());
     }

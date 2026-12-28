@@ -152,9 +152,14 @@ pub(crate) enum Command {
     Uninstall(UninstallArgs),
     /// Update apps or buckets.
     #[command(
-        after_help = "Without apps, checks installed apps for available updates. Use --all to install all available updates. Use --force to bypass the bucket resync rest period. Self-update is not supported."
+        after_help = "Without apps, checks installed apps for available updates. Use --all to install all available updates. Use --force to bypass the bucket resync rest period."
     )]
     Update(UpdateArgs),
+    /// Update Dokan itself.
+    #[command(
+        after_help = "Updates the running copy installed by install.ps1. Stable releases are selected by default. Dokan never downgrades."
+    )]
+    SelfUpdate(SelfUpdateArgs),
     /// Check package hashes or URLs with VirusTotal (pending).
     #[command(after_help = PENDING)]
     Virustotal(VirustotalArgs),
@@ -435,6 +440,22 @@ pub(crate) struct UpdateArgs {
 }
 
 #[derive(Debug, Args)]
+pub(crate) struct SelfUpdateArgs {
+    /// Check for an update without installing it.
+    #[arg(long, conflicts_with = "force")]
+    pub check: bool,
+    /// Reinstall even if the selected release is already installed.
+    #[arg(long, conflicts_with = "check")]
+    pub force: bool,
+    /// Include prereleases when checking for an update.
+    #[arg(long)]
+    pub prerelease: bool,
+    /// Recover an interrupted update or remove verified backups offline.
+    #[arg(long, conflicts_with_all = ["check", "force", "prerelease"])]
+    pub recover: bool,
+}
+
+#[derive(Debug, Args)]
 pub(crate) struct VirustotalArgs {
     #[arg(value_name = "APP")]
     pub apps: Vec<OsString>,
@@ -507,6 +528,43 @@ mod tests {
                 .to_string();
             assert!(help.contains("--verbose"), "{name}: {help}");
             assert!(!help.contains("-v, --verbose"), "{name}: {help}");
+        }
+    }
+
+    #[test]
+    fn self_update_options_are_parsed_and_exclusive() {
+        for (args, check, force, prerelease) in [
+            (vec!["dokan", "self-update"], false, false, false),
+            (vec!["dokan", "self-update", "--check"], true, false, false),
+            (vec!["dokan", "self-update", "--force"], false, true, false),
+            (
+                vec!["dokan", "self-update", "--prerelease"],
+                false,
+                false,
+                true,
+            ),
+        ] {
+            let cli = Cli::try_parse_from(args).unwrap();
+            assert!(matches!(
+                cli.command,
+                Some(Command::SelfUpdate(SelfUpdateArgs {
+                    check: parsed_check,
+                    force: parsed_force,
+                    prerelease: parsed_prerelease,
+                    recover: false,
+                })) if parsed_check == check && parsed_force == force && parsed_prerelease == prerelease
+            ));
+        }
+        assert!(Cli::try_parse_from(["dokan", "self-update", "--check", "--force"]).is_err());
+
+        let mut command = <Cli as clap::CommandFactory>::command();
+        let help = command
+            .find_subcommand_mut("self-update")
+            .unwrap()
+            .render_help()
+            .to_string();
+        for option in ["--check", "--force", "--prerelease", "--recover"] {
+            assert!(help.contains(option), "{help}");
         }
     }
 }

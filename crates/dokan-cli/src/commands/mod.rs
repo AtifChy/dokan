@@ -10,6 +10,7 @@ mod integrations;
 mod powershell;
 mod reset;
 mod scoopfile;
+mod self_update;
 mod shim;
 mod sources;
 mod status;
@@ -31,6 +32,7 @@ pub(crate) use install::{
 pub(crate) use integrations::global_targets;
 pub(crate) use reset::reset;
 pub(crate) use scoopfile::{export, import};
+pub(crate) use self_update::self_update;
 pub(crate) use shim::{shim, which};
 pub(crate) use status::status;
 pub(crate) use update::update;

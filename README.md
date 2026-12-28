@@ -68,6 +68,28 @@ dokan list
 `dokan update ripgrep` to update one package or `dokan update --all` to apply
 available updates. Run `dokan --help` or `dokan install --help` for options.
 
+## Update Dokan
+
+For copies installed by `install.ps1`, use:
+
+```powershell
+dokan self-update --check
+dokan self-update
+```
+
+The default channel is stable. Add `--prerelease` to include release candidates
+or `--force` to reinstall an equal version. Neither option permits downgrades.
+Package updates never update Dokan automatically.
+
+Self-update checks the running copy against `bin/installed.json`. If you have
+multiple copies, use `Get-Command dokan -All` and run the intended executable
+by its full path. For older versions without this command, rerun the installer.
+Cargo builds and manually unpacked ZIPs must be updated separately.
+
+The next self-update cleans up verified backups. Run `dokan self-update --recover`
+to do this offline before reinstalling or uninstalling, or to recover from an
+interruption. See [self-update recovery](docs/recovery.md#dokan-self-update).
+
 ## Scoop compatibility
 
 Dokan supports local manifests and Git buckets, resolves dependencies, and
@@ -88,8 +110,8 @@ terminal. Global packages live in `%ProgramData%\dokan` (override with
 download cache. Read-only commands such as `dokan list`, `dokan prefix`, and
 `dokan status` include global packages without requiring elevation.
 
-Some Scoop recipes still require features Dokan doesn't support. Installing
-historical package versions and Dokan self-update are unavailable.
+Some Scoop recipes still require features Dokan doesn't support, including
+installation of historical package versions.
 See the [implementation checklist](TODO.md) for command and recipe support, the
 [PowerShell guide](docs/powershell.md) for hook behavior, and the
 [integration guide](docs/common-recipe-integrations.md) for shortcuts and modules.

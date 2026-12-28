@@ -50,6 +50,7 @@ $script:Target = 'x86_64-pc-windows-msvc'
 $script:ExitCode = 1
 $script:AsScript = -not [string]::IsNullOrEmpty($PSCommandPath)
 $script:Executables = @('dokan-shim.exe', 'dokan.exe')
+$script:UpdateLock = '.self-update.lock'
 
 function Fail {
     param([int]$Code, [string]$Message)
@@ -409,7 +410,7 @@ function Invoke-Install {
     $marker = Read-Marker $markerPath
     $content = @()
     if (Test-Path -LiteralPath $bin -PathType Container) {
-        $content = @(Get-ChildItem -LiteralPath $bin -Force)
+        $content = @(Get-ChildItem -LiteralPath $bin -Force | Where-Object Name -ne $script:UpdateLock)
     }
     if ($null -eq $marker -and $content.Count -gt 0 -and -not $Force) {
         Fail 4 "refusing to replace unmanaged files in $bin. Re-run with -Force."
@@ -564,7 +565,7 @@ function Invoke-Uninstall {
 
     $markerPath = Join-Path $bin 'installed.json'
     $marker = Read-Marker $markerPath
-    $content = @(Get-ChildItem -LiteralPath $bin -Force)
+    $content = @(Get-ChildItem -LiteralPath $bin -Force | Where-Object Name -ne $script:UpdateLock)
     if ($null -eq $marker -and $content.Count -gt 0 -and -not $Force) {
         Fail 4 "refusing to remove unmanaged files in $bin. Re-run with -Force."
     }
@@ -586,10 +587,7 @@ function Invoke-Uninstall {
     if (Remove-UserPath $bin) {
         Write-Step "Removed $bin from your user PATH"
     }
-    if (@(Get-ChildItem -LiteralPath $bin -Force).Count -eq 0) {
-        Remove-Item -LiteralPath $bin -Force
-    }
-    else {
+    if (@(Get-ChildItem -LiteralPath $bin -Force | Where-Object Name -ne $script:UpdateLock).Count) {
         Write-Step "Left other files in $bin"
     }
 
@@ -615,11 +613,35 @@ try {
     }
 
     $resolvedRoot = Resolve-Root $Root
-    if ($Uninstall) {
-        Invoke-Uninstall $resolvedRoot ([bool]$Force)
+    # Serialize repairs and removal with the native self-updater on existing installs.
+    $bin = Join-Path $resolvedRoot 'bin'
+    $lease = $null
+    try {
+        if (Test-Path -LiteralPath $bin -PathType Container) {
+            try {
+                $lease = [IO.FileStream]::new((Join-Path $bin $script:UpdateLock),
+                    [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None,
+                    4096, [IO.FileOptions]::DeleteOnClose)
+            }
+            catch {
+                Fail 5 "cannot lock $bin for installation: $($_.Exception.Message)"
+            }
+            if (Test-Path -LiteralPath (Join-Path $bin '.dokan-self-update.json')) {
+                Fail 5 "run 'dokan self-update --recover' in $bin before changing this installation"
+            }
+        }
+        if ($Uninstall) {
+            Invoke-Uninstall $resolvedRoot ([bool]$Force)
+        }
+        else {
+            Invoke-Install $resolvedRoot $Version $Repository $BaseUrl ([bool]$Force) ([bool]$NoPath)
+        }
     }
-    else {
-        Invoke-Install $resolvedRoot $Version $Repository $BaseUrl ([bool]$Force) ([bool]$NoPath)
+    finally {
+        if ($null -ne $lease) { $lease.Dispose() }
+    }
+    if ($Uninstall -and $null -ne $lease -and @(Get-ChildItem -LiteralPath $bin -Force).Count -eq 0) {
+        [IO.Directory]::Delete($bin)
     }
 }
 catch {

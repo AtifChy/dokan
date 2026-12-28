@@ -100,3 +100,27 @@ If ownership validation fails, retain the affected data and journal while
 investigating the reported path. Do not delete an active generation, persistence
 directory or registration to make recovery appear successful. Power-loss
 durability, root-wide reset and cache age/quota policies remain future work.
+
+## Dokan self-update
+
+`dokan self-update` checks the running installation and downloads a verified
+release before replacing files in `bin`. Windows can keep the old executable
+open until the command exits. The next self-update removes the recorded backups
+after checking their hashes. `--check` never changes files.
+
+To clean up or recover offline, run `dokan self-update --recover` from the
+affected installation. A complete set of new binaries and metadata is kept.
+An interrupted replacement restores the previous set. If the process stopped
+between renaming the old CLI and publishing the new one, `dokan.exe` can be
+missing. In that case, open PowerShell in the affected `bin` directory and run:
+
+```powershell
+.\.dokan-self-update-old.exe self-update --recover
+```
+
+The bootstrap installer refuses to overwrite a pending self-update journal.
+If recovery reports a mismatch, preserve `.dokan-self-update.json` and the
+backups for inspection. A crash can also leave a `.self-update-stage-*`
+directory. Recovery does not need or automatically delete these directories.
+This protocol handles process interruption without guaranteeing power-loss
+durability or atomic visibility of all three files.

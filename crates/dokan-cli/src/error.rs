@@ -30,6 +30,9 @@ pub(crate) enum CliError {
     Install(Box<dokan_core::InstallError>),
 
     #[error(transparent)]
+    SelfUpdate(Box<dokan_core::self_update::Error>),
+
+    #[error(transparent)]
     Worker(#[from] tokio::task::JoinError),
 
     #[error("unsupported option: {0}")]
@@ -162,6 +165,7 @@ impl_boxed_from! {
     DownloadSetup => dokan_core::DownloadSetupError,
     RemoteManifestFetch => dokan_core::RemoteManifestError,
     Install => dokan_core::InstallError,
+    SelfUpdate => dokan_core::self_update::Error,
 }
 
 #[cfg(test)]

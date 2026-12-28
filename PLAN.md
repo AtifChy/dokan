@@ -78,7 +78,7 @@ bounded and diagnosable.
 
 Verify the release PR workflow and published installer on a clean Windows
 machine. Review live smoke results before making them required. Promote a
-tested release candidate to 0.1.0 and decide signing and self-update policy.
+tested release candidate to 0.1.0 and decide release signing policy.
 
 **Done when:** release artifacts and installer have been tested from a clean
 machine, and the support matrix matches released behavior.
@@ -96,7 +96,7 @@ as evidence:
 | Additional source and filename forms | Scoop behavior, filesystem safety, and collision tests |
 | Cache quota and freshness policy | Real usage, bounded storage, and provenance requirements |
 | Released-state migrations | Actual compatibility need after release |
-| Release signing and self-update | Distribution and ownership model |
+| Release signing | Independent authenticity checks for bootstrap and self-update |
 
 No decision here authorizes publishing, changing user package roots, or discarding
 user data.

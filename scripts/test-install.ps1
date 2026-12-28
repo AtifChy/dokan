@@ -143,6 +143,25 @@ try {
     Assert ($marker.source -eq 'github-release') 'marker source is wrong'
     $installedHash = (Get-FileHash -LiteralPath (Join-Path $bin 'dokan.exe') -Algorithm SHA256).Hash
 
+    [Console]::Out.WriteLine('self-update excludes repairs and removal')
+    $lock = [IO.File]::Open((Join-Path $bin '.self-update.lock'), 'CreateNew', 'Write', 'None')
+    try {
+        $result = Invoke-Installer @('-Version', '0.2.0', '-Root', $root, '-BaseUrl', $release020, '-NoPath', '-Force')
+        Assert ($result.Code -eq 5) "concurrent repair exited $($result.Code): $($result.Output)"
+        $result = Invoke-Installer @('-Root', $root, '-Uninstall', '-Force')
+        Assert ($result.Code -eq 5) "concurrent removal exited $($result.Code): $($result.Output)"
+    }
+    finally {
+        $lock.Dispose()
+        Remove-Item -LiteralPath (Join-Path $bin '.self-update.lock')
+    }
+    $journal = Join-Path $bin '.dokan-self-update.json'
+    Write-Utf8File $journal 'pending'
+    $result = Invoke-Installer @('-Root', $root, '-Uninstall', '-Force')
+    Assert ($result.Code -eq 5 -and $result.Output -match '--recover') 'pending self-update did not block removal'
+    Assert ((Get-Content $journal -Raw) -eq 'pending') 'installer changed the self-update journal'
+    Remove-Item -LiteralPath $journal
+
     [Console]::Out.WriteLine('idempotent reinstall')
     $result = Invoke-Installer @('-Version', '0.1.0', '-Root', $root, '-BaseUrl', $release010, '-NoPath')
     Assert ($result.Code -eq 0) "reinstall exited $($result.Code): $($result.Output)"

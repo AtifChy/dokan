@@ -11,13 +11,19 @@ fn completion_scripts_are_clean_and_do_not_create_a_root() {
             "nushell",
             [
                 r#"export extern "dokan bucket add""#,
+                r#"export extern "dokan self-update""#,
                 "--json",
                 r#""32bit" "64bit" "arm64""#,
             ],
         ),
         (
             "powershell",
-            ["Register-ArgumentCompleter", "bucket", "--json"],
+            [
+                "Register-ArgumentCompleter",
+                "bucket",
+                "self-update",
+                "--json",
+            ],
         ),
     ] {
         let output = Command::new(env!("CARGO_BIN_EXE_dokan"))

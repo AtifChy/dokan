@@ -15,6 +15,7 @@ mod powershell;
 mod process;
 mod repository;
 mod resolve;
+pub mod self_update;
 mod staging;
 mod stream_verification;
 mod timestamp;

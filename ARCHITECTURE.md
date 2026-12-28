@@ -79,8 +79,16 @@ The CLI selects the root from `--root`, `DOKAN_ROOT`,
 `%LOCALAPPDATA%\dokan`, then `%USERPROFILE%\.dokan`. The root contains buckets,
 installed packages, shims, saved data, operation state, cache data, temporary
 work, and the bootstrap executables in `bin`. The core owns the package
-namespaces; `install.ps1` owns bootstrap files in `bin`. Package versions are
+namespaces. `install.ps1` and the explicit self-updater share `bin`. Package versions are
 metadata, not path components.
+
+The CLI passes the running executable path and compiled version to
+`dokan_core::self_update`. The updater verifies the bootstrap marker and
+both executable digests. It selects official GitHub releases, checks the ZIP
+against `SHA256SUMS` and verifies the staged CLI version before activation.
+Checksums come from the same release and provide no independent publisher
+authentication. The installer and updater serialize changes to existing
+installations with an exclusive, delete-on-close file in `bin`.
 
 Installation storage is initialized on demand. A missing root or one containing
 only bootstrap files or bucket data has an empty local inventory. The core

@@ -443,13 +443,14 @@ Every unchecked runtime row needs implementation and command-level tests.
 | `status` | Defined | Installed app versions, held-package status, and managed bucket upstream status; `--local` skips remote checks |
 | `unhold` | Defined | Remove an installed-package update hold. `--global` requires an elevated terminal. Self-update holds are unsupported |
 | `uninstall` | Defined | Ordered removal hooks, journaled native cleanup and optional purge |
-| `update` | Defined | Named/all/wildcard portable updates refresh managed buckets first and skip held packages. Bare invocation refreshes buckets. Self-update pending |
+| `self-update` | Defined | Explicit bootstrap updates with `--check`, `--prerelease` and `--force` |
+| `update` | Defined | Named/all/wildcard portable updates refresh managed buckets first and skip held packages. Bare invocation refreshes buckets. |
 | `virustotal` | Defined | Pending |
 | `which` | Defined | Resolve installed shims and caller PATH commands |
 
 - [ ] Wire core operations into each pending row without adding business logic to the CLI.
 - [ ] Retain Scoop command/flag names without reproducing /?, --%, or case-insensitive command names.
-- [x] Distinguish package update, bucket refresh and deferred dokan self-update. Reject conflicting targets and unsupported flags before mutation.
+- [x] Distinguish package update, bucket refresh and explicit Dokan self-update. Reject conflicting targets and unsupported flags before mutation.
 - [ ] Complete import/export edge-case compatibility; implement aliases and optional remote integrations.
 
 ## Release discovery and maintainer functionality
@@ -511,5 +512,6 @@ implemented, while release-discovery execution is not an installation prerequisi
 - [x] Treat fresh roots as empty without initializing installation storage. Keep `list` and `status` usable before the first install and report missing apps by name.
 - [x] Cover bootstrap files, bucket-only roots, global-only packages, first install and final uninstall in offline CLI tests.
 - [x] Exercise local and global installs of 7-Zip, Git, ripgrep and Notepad++ in disposable Windows containers. Verify protected global root creation, user bucket assets in global hooks, shims, GUI startup and removal.
-- [ ] Define signing and self-update distribution.
+- [ ] Define independent signature verification for bootstrap and self-update.
+- [x] Update the running bootstrap installation from official Windows x64 releases. Verify checksums, check the staged CLI version and recover journaled replacements offline.
 - [ ] Publish only when explicitly requested. keep release limitations accurate.
