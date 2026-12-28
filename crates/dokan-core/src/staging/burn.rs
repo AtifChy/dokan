@@ -631,13 +631,11 @@ mod tests {
         assert!(!mappings.attached.contains_key("external"));
     }
 
-    #[test]
-    fn burn_ux_cab_uses_manifest_output_names() {
-        let manifest = br#"<BurnManifest xmlns="http://schemas.microsoft.com/wix/2008/Burn"><UX><Payload SourcePath="u1" FilePath="engine\host.exe" /></UX></BurnManifest>"#;
-        let entries: [(&str, &[u8]); 2] = [("0", manifest), ("u1", b"payload")];
+    /// Build a cabinet with distinct member identifiers and supplied contents.
+    fn cabinet(entries: &[(&str, &[u8])]) -> Vec<u8> {
         let mut builder = cab::CabinetBuilder::new();
         let folder = builder.add_folder(cab::CompressionType::MsZip);
-        for (name, _) in entries {
+        for &(name, _) in entries {
             folder.add_file(name);
         }
         let mut writer = builder.build(io::Cursor::new(Vec::new())).unwrap();
@@ -648,7 +646,69 @@ mod tests {
                 .unwrap();
             member.write_all(content).unwrap();
         }
-        let cabinet = writer.finish().unwrap().into_inner();
+        writer.finish().unwrap().into_inner()
+    }
+
+    /// Build a Burn bundle whose two attached members share a destination.
+    fn duplicate_destination_bundle(second: &[u8]) -> File {
+        let manifest = br#"<BurnManifest xmlns="http://schemas.microsoft.com/wix/2008/Burn"><UX></UX><Payload SourcePath="a1" FilePath="packages\setup.msi" Packaging="embedded" /><Payload SourcePath="a2" FilePath="packages\setup.msi" Packaging="embedded" /></BurnManifest>"#;
+        let ux = cabinet(&[("0", manifest)]);
+        let attached = cabinet(&[("a1", b"installer"), ("a2", second)]);
+        let mut file = fixture(2, attached.len() as u32);
+        file.set_len(512 + ux.len() as u64 + attached.len() as u64)
+            .unwrap();
+        file.seek(SeekFrom::Start(512)).unwrap();
+        file.write_all(&ux).unwrap();
+        file.write_all(&attached).unwrap();
+        file.seek(SeekFrom::Start(400 + 48)).unwrap();
+        file.write_all(&(ux.len() as u32).to_le_bytes()).unwrap();
+        file
+    }
+
+    #[test]
+    fn burn_reuses_identical_attached_destinations() {
+        use crate::staging::{HookArchiveFormat, stage_hook_archive};
+
+        let parent = tempfile::tempdir().unwrap();
+        let staged = stage_hook_archive(
+            duplicate_destination_bundle(b"installer"),
+            "python.exe",
+            parent.path(),
+            None,
+            HookArchiveFormat::Burn,
+            StagingLimits::default(),
+            &CancellationToken::new(),
+        )
+        .unwrap();
+        assert_eq!(
+            std::fs::read(staged.path().join("AttachedContainer/packages/setup.msi")).unwrap(),
+            b"installer"
+        );
+        assert_eq!(staged.report().files, 2);
+    }
+
+    #[test]
+    fn burn_rejects_different_bytes_at_attached_destination() {
+        use crate::staging::{HookArchiveFormat, stage_hook_archive};
+
+        let parent = tempfile::tempdir().unwrap();
+        let result = stage_hook_archive(
+            duplicate_destination_bundle(b"different"),
+            "python.exe",
+            parent.path(),
+            None,
+            HookArchiveFormat::Burn,
+            StagingLimits::default(),
+            &CancellationToken::new(),
+        );
+        assert!(matches!(result, Err(StagingError::Collision { .. })));
+        assert_eq!(std::fs::read_dir(parent.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn burn_ux_cab_uses_manifest_output_names() {
+        let manifest = br#"<BurnManifest xmlns="http://schemas.microsoft.com/wix/2008/Burn"><UX><Payload SourcePath="u1" FilePath="engine\host.exe" /></UX></BurnManifest>"#;
+        let cabinet = cabinet(&[("0", manifest), ("u1", b"payload")]);
 
         let mut file = fixture(1, 0);
         file.set_len(512 + cabinet.len() as u64).unwrap();

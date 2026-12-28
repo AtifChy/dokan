@@ -261,14 +261,14 @@ work. it is not implied by the parsing checkboxes above.
 - [ ] Support encrypted/multipart/non-PE SFX archives and additional archive formats explicitly.
 - [x] Apply extract_dir/extract_to in archive order, including blank slots. plain files consume no slot.
 - [x] Reject traversal, absolute/drive/UNC paths, alternate streams, device names, ZIP links/special files and existing reparse-point roots within the private-root contract.
-- [x] Reject file/directory/case collisions, missing wrappers and duplicate output names before creating a stage. create files without overwriting.
+- [x] Reject file/directory and case collisions, missing wrappers and duplicate archive names before creating a stage. Compare repeated Burn destinations during staging and never overwrite files.
 - [x] Bound input/expanded bytes, classic ZIP directory allocation, entry/node counts, path bytes and depth across a package.
 - [x] Classify compound TAR suffixes and compressed streams explicitly without treating recognized unsupported archives as plain files.
 - [x] Stage native 7z solid/independent blocks, encoded headers and bounded Windows PE 7z SFX overlays using the unmodified upstream decoder, with path/count/output checks and checksum completion.
 - [x] Extract native CAB and MSI source trees without executing installer actions. Strip the MSI `SourceDir` root and resolve `extract_dir` within it. Restrict external/loose media to declared, policy-verified handles and reject missing members.
 - [x] Extract embedded Inno user files through native checksum-verifying streams with `{app}` and explicit constant-directory selection. Exercise shared locations, unsafe paths, saved-cache installation and explicit unsupported slices.
 - [ ] Expand Burn compatibility beyond contiguous v2 UX/optional attached CABs. Certificate framing is structural only, not Authenticode or publisher verification. Split and non-v2 variants remain unsupported; external payloads are intentionally omitted without probing.
-- [ ] Reuse a Burn destination when separate cabinet members decode to identical bytes. Python installers can list duplicate names for per-user and all-users variants.
+- [x] Reuse a Burn destination only when separate cabinet members decode to identical bytes. Python installers can list duplicate names for per-user and all-users variants.
 - [x] Expose synchronous cache/staging APIs for caller-bounded blocking workers. never spawn extraction on network pollers implicitly.
 - [x] Attempt owned TempDir cleanup on errors, token cancellation and owner drop. preserve input/cache/active installation paths.
 

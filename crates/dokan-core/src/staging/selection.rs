@@ -1,10 +1,15 @@
 //! Shared layout admission for every archive backend before output creation.
 use super::*;
 
+pub(super) enum Source {
+    Archive(usize),
+    Burn,
+}
+
 /// Validate every source path and compose extraction slots into one collision-checked layout.
 pub(super) fn prepare(
     entries: impl IntoIterator<Item = Result<(usize, String, bool, u64), StagingError>>,
-    artifact: usize,
+    source: Source,
     extraction: ArchiveExtraction<'_>,
     paths: &mut Paths,
     budget: &mut Budget,
@@ -34,8 +39,10 @@ pub(super) fn prepare(
                 resource: "total entry path bytes",
             })?;
         let parts = components(&name, directory, limits)?;
-        if raw_paths.insert(&parts, directory, limits)? {
-            return Err(StagingError::Collision { name: name.clone() });
+        // Distinct Burn payload IDs can map to one filename. Keep both entries
+        // so write_entry_sync compares their bytes before accepting the stage.
+        if raw_paths.insert(&parts, directory, limits)? && !matches!(source, Source::Burn) {
+            return Err(StagingError::Collision { name });
         }
         let selected = match &wrapper {
             None => &parts[..],
@@ -89,7 +96,10 @@ pub(super) fn prepare(
     }
     if !wrapper_found {
         return Err(StagingError::MissingExtractDir {
-            artifact,
+            artifact: match source {
+                Source::Archive(index) => index,
+                Source::Burn => 0,
+            },
             name: extraction.extract_dir.unwrap().to_owned(),
         });
     }

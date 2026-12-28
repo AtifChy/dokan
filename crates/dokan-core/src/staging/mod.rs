@@ -418,8 +418,12 @@ pub(crate) fn stage_hook_archive(
     };
     let mut paths = Paths::default();
     let entries = selection::prepare(
-        decoded.entries.iter().cloned().map(Ok),
-        0,
+        decoded.entries.into_iter().map(Ok),
+        if format == HookArchiveFormat::Burn {
+            selection::Source::Burn
+        } else {
+            selection::Source::Archive(0)
+        },
         ArchiveExtraction {
             extract_dir: selector.as_deref(),
             extract_to: None,
@@ -718,7 +722,7 @@ fn stage_inner(
             };
             let entries = selection::prepare(
                 decoded.entries.into_iter().map(Ok),
-                index,
+                selection::Source::Archive(index),
                 extraction,
                 &mut paths,
                 &mut budget,
@@ -1304,7 +1308,15 @@ fn prepare_zip(
             .map_err(|source| StagingError::Zip { artifact, source })?;
         Ok((index, name.into_owned(), directory, file.size()))
     });
-    selection::prepare(entries, artifact, extraction, paths, budget, limits, cancel)
+    selection::prepare(
+        entries,
+        selection::Source::Archive(artifact),
+        extraction,
+        paths,
+        budget,
+        limits,
+        cancel,
+    )
 }
 
 #[cfg(test)]

@@ -213,7 +213,8 @@ semantics as the other archive helpers.
 `Expand-DarkArchive` extracts payloads from contiguous WiX Burn v2
 bundles with a UX CAB and an optional attached CAB. It keeps the manifest at
 `UX/manifest.xml` and uses `SourcePath`/`FilePath` mappings for UX files under
-`UX/` and attached files under `AttachedContainer/`. The XML reader rejects
+`UX/` and attached files under `AttachedContainer/`. Distinct payload IDs can
+share an output path only if the decoded bytes match. The XML reader rejects
 DTDs and does not resolve custom entities. Payloads marked external are omitted
 without probing their paths. Split containers and other Burn versions are
 rejected. Certificate framing and envelope ranges are checked for supported
