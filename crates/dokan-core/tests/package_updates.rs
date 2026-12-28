@@ -628,50 +628,53 @@ async fn root_transfer_failure_prevents_unused_dependency_updates_and_continues_
 #[tokio::test]
 async fn update_all_exceeds_install_batch_size_and_keeps_disjoint_architectures() {
     let f = Fixture::new().await;
-    for i in 0..70 {
-        f.write("main", &format!("app{i:03}"), Value::Null);
+    let packages = [
+        ("first", Architecture::X64),
+        ("second", Architecture::X64),
+        ("arm", Architecture::Arm64),
+    ];
+    for (name, _) in packages {
+        f.write("main", name, Value::Null);
     }
-    for chunk in (0..70).collect::<Vec<_>>().chunks(35) {
-        let names = chunk
-            .iter()
-            .map(|i| format!("app{i:03}"))
-            .collect::<Vec<_>>();
-        install(&f, &names.iter().map(String::as_str).collect::<Vec<_>>()).await;
+    // Cross the install limit even within the x64 group without staging dozens of apps.
+    let installer = |architecture| {
+        let mut options = InstallOptions::new(architecture);
+        options.max_packages = 1;
+        options.downloads.proxy = ProxyPolicy::Disabled;
+        options.cache = dokan_core::CacheMode::Bypass;
+        PortableInstaller::new(options).unwrap()
+    };
+    let cancel = CancellationToken::new();
+    for (name, architecture) in packages {
+        let report = installer(architecture)
+            .install_requests(
+                &f.root,
+                f.repository(&["main"]),
+                vec![InstallRequest::Package(name.parse().unwrap())],
+                &cancel,
+            )
+            .await
+            .unwrap();
+        assert_eq!(report.failed_requests(), 0, "{report:?}");
+        f.edit("main", name, "version", json!("2"));
     }
-    f.write("main", "arm", Value::Null);
-    let mut options = InstallOptions::new(Architecture::Arm64);
-    options.downloads.proxy = ProxyPolicy::Disabled;
-    PortableInstaller::new(options)
-        .unwrap()
-        .install_requests(
-            &f.root,
-            f.repository(&["main"]),
-            vec![InstallRequest::Package("arm".parse().unwrap())],
-            &CancellationToken::new(),
-        )
-        .await
-        .unwrap();
-    for i in 0..70 {
-        f.edit("main", &format!("app{i:03}"), "version", json!("2"));
-    }
-    f.edit("main", "arm", "version", json!("2"));
-    let report = f
-        .installer()
+    let report = installer(Architecture::X64)
         .update_requests(
             &f.root,
             f.repository(&["main"]),
             vec![UpdateRequest::All],
             UpdateOptions::default(),
-            &CancellationToken::new(),
+            &cancel,
         )
         .await
         .unwrap();
     assert_eq!(report.failed_requests(), 0, "{report:?}");
-    assert_eq!(report.updated_count(), 71);
-    assert_eq!(
-        f.root.find("arm").unwrap().unwrap().record.architecture,
-        Architecture::Arm64
-    );
+    assert_eq!(report.updated_count(), packages.len());
+    for (name, architecture) in packages {
+        let record = f.root.find(name).unwrap().unwrap().record;
+        assert_eq!(record.architecture, architecture, "{name}");
+        assert_eq!(record.version, "2", "{name}");
+    }
 }
 
 #[tokio::test]
