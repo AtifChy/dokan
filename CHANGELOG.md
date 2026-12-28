@@ -1,5 +1,16 @@
 # Changelog
 
+## v0.1.0-rc2
+
+### Features
+
+- Reuse identical Burn payload destinations
+- Add self-update for bootstrap installations
+
+### Fixes
+
+- Increment release candidates automatically
+
 ## v0.1.0-rc1
 
 ### Features
