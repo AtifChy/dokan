@@ -7,11 +7,11 @@ use std::{
 
 use dokan_core::{
     Architecture, CacheMode, CancellationToken, InstallStore, InstalledPackage, LoadedManifest,
-    LocalRepository, PackageSpec, PortableInstaller, UpdateBatchReport, UpdateOptions,
-    UpdatePackageOutcome, UpdateRequest, VerificationPolicy, compare_versions,
+    LocalRepository, PackageSpec, PortableInstaller, SourceRefreshEntry, UpdateBatchReport,
+    UpdateOptions, UpdatePackageOutcome, UpdateRequest, VerificationPolicy, compare_versions,
 };
 
-use super::sources::{SourceResult, sync_error};
+use super::sources::{entry_warnings, sync_error};
 use crate::{
     cli::UpdateArgs,
     error::CliError,
@@ -130,7 +130,7 @@ pub(crate) fn update(
             })
             .await??;
             let repository = refreshed.repository;
-            let refreshes = refreshed.results;
+            let refreshes = refreshed.entries;
             let refresh_cancelled = refreshed.cancelled;
             // Cancellation stops before update discovery or package work starts.
             if refresh_cancelled || cancel.is_cancelled() {
@@ -439,7 +439,7 @@ fn check_available(
     })??;
 
     let cancelled = refreshed.cancelled
-        || refreshed.results.iter().any(|outcome| {
+        || refreshed.entries.iter().any(|outcome| {
             matches!(
                 outcome.result.as_ref().err(),
                 Some(dokan_core::BucketError::Cancelled)
@@ -453,12 +453,12 @@ fn check_available(
     // Avoid holding stderr locked across indicatif's steady-tick redraw thread
     let mut stderr = io::stderr();
     let bucket_failures = refreshed
-        .results
+        .entries
         .iter()
         .filter(|outcome| outcome.result.is_err())
         .count();
     if !progress.enabled() {
-        write_refresh_diagnostics(&refreshed.results, &mut stderr)?;
+        write_refresh_diagnostics(&refreshed.entries, &mut stderr)?;
     }
 
     let user_apps = InstallStore::list_readonly(&root)?;
@@ -516,11 +516,11 @@ fn check_available(
 
 /// Emit refresh diagnostics for output modes that do not observe live source events.
 fn write_refresh_diagnostics(
-    refreshes: &[SourceResult],
+    refreshes: &[SourceRefreshEntry],
     stderr: &mut impl Write,
 ) -> io::Result<()> {
     for outcome in refreshes {
-        for notice in outcome.warnings() {
+        for notice in entry_warnings(outcome) {
             writeln!(stderr, "warning: {notice}")?;
         }
         // Cancellation is reported once for the whole run.
@@ -781,7 +781,7 @@ impl UpdateCounts {
     /// Derive counts from what actually ran, including bucket-only runs stopped by Ctrl-C.
     fn new(
         report: Option<&UpdateBatchReport>,
-        refreshes: &[SourceResult],
+        refreshes: &[SourceRefreshEntry],
         refresh_cancelled: bool,
     ) -> Self {
         let managed = || refreshes.iter().filter(|outcome| outcome.managed);
@@ -873,8 +873,8 @@ mod tests {
     use super::*;
 
     /// Build one managed refresh outcome with a fixture record for successes.
-    fn refreshed(name: &str, result: Result<(), BucketError>) -> SourceResult {
-        SourceResult {
+    fn refreshed(name: &str, result: Result<(), BucketError>) -> SourceRefreshEntry {
+        SourceRefreshEntry {
             name: name.to_owned(),
             managed: true,
             skipped: false,

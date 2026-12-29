@@ -308,14 +308,14 @@ pub(super) fn refresh_with_output(
 
     // Cancellation rows identify interrupted work, so no batch-wide error is needed.
     let cancelled = outcomes.cancelled
-        || outcomes.results.iter().any(|outcome| {
+        || outcomes.entries.iter().any(|outcome| {
             matches!(
                 outcome.result.as_ref().err(),
                 Some(dokan_core::BucketError::Cancelled)
             )
         });
     let failures = outcomes
-        .results
+        .entries
         .iter()
         .filter(|outcome| {
             outcome.managed
@@ -326,12 +326,12 @@ pub(super) fn refresh_with_output(
         })
         .count();
     let skipped = outcomes
-        .results
+        .entries
         .iter()
         .filter(|outcome| outcome.managed && outcome.skipped && outcome.result.is_ok())
         .count();
     let updated = outcomes
-        .results
+        .entries
         .iter()
         .filter(|outcome| outcome.managed && !outcome.skipped && outcome.result.is_ok())
         .count();
@@ -354,11 +354,11 @@ pub(super) fn refresh_with_output(
             }
         }
 
-        for outcome in outcomes.results {
+        for outcome in outcomes.entries {
             if progress.enabled() {
                 continue;
             }
-            warnings(outcome.warnings())?;
+            warnings(super::sources::entry_warnings(&outcome))?;
             if !outcome.managed {
                 if let Err(error) = outcome.result {
                     writeln!(io::stderr().lock(), "warning: {}: {error}", outcome.name)?;
