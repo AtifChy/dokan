@@ -2030,3 +2030,160 @@ fn junction_parent_is_rejected_without_writing_into_its_target() {
     assert_eq!(fs::read_dir(outside.path()).unwrap().count(), 1);
     assert_eq!(fs::read(outside.path().join("keep")).unwrap(), b"safe");
 }
+
+#[test]
+fn msi_extracts_multi_file_mszip_and_lzx_embedded_cabinets() {
+    use msi::{Column, Insert, Package, PackageType, Value};
+
+    let build_msi = |cab: &[u8], files: &[(&str, &str, u32)]| -> Vec<u8> {
+        let mut package = Package::create(PackageType::Installer, Cursor::new(Vec::new())).unwrap();
+        for (name, columns) in [
+            (
+                "Directory",
+                vec![
+                    Column::build("Directory").primary_key().string(72),
+                    Column::build("Directory_Parent").nullable().string(72),
+                    Column::build("DefaultDir").string(255),
+                ],
+            ),
+            (
+                "Component",
+                vec![
+                    Column::build("Component").primary_key().string(72),
+                    Column::build("Directory_").string(72),
+                ],
+            ),
+            (
+                "File",
+                vec![
+                    Column::build("File").primary_key().string(72),
+                    Column::build("Component_").string(72),
+                    Column::build("FileName").string(255),
+                    Column::build("FileSize").int32(),
+                    Column::build("Sequence").int32(),
+                ],
+            ),
+            (
+                "Media",
+                vec![
+                    Column::build("DiskId").primary_key().int16(),
+                    Column::build("LastSequence").int32(),
+                    Column::build("Cabinet").nullable().string(255),
+                ],
+            ),
+        ] {
+            package.create_table(name, columns).unwrap();
+        }
+        package
+            .insert_rows(
+                Insert::into("Directory")
+                    .row(vec![
+                        Value::from("TARGETDIR"),
+                        Value::Null,
+                        Value::from("SourceDir"),
+                    ])
+                    .row(vec![
+                        Value::from("APP"),
+                        Value::from("TARGETDIR"),
+                        Value::from("App"),
+                    ]),
+            )
+            .unwrap();
+        package
+            .insert_rows(Insert::into("Component").row(vec![Value::from("C"), Value::from("APP")]))
+            .unwrap();
+        for (index, &(id, name, size)) in files.iter().enumerate() {
+            package
+                .insert_rows(Insert::into("File").row(vec![
+                    Value::from(id),
+                    Value::from("C"),
+                    Value::from(name),
+                    Value::from(size as i32),
+                    Value::from((index + 1) as i32),
+                ]))
+                .unwrap();
+        }
+        package
+            .insert_rows(Insert::into("Media").row(vec![
+                Value::from(1),
+                Value::from(files.len() as i32),
+                Value::from("#payload.cab"),
+            ]))
+            .unwrap();
+        package
+            .write_stream("payload.cab")
+            .unwrap()
+            .write_all(cab)
+            .unwrap();
+        package.into_inner().unwrap().into_inner()
+    };
+
+    let parent = tempfile::tempdir().unwrap();
+
+    // Multi-file MSZIP embedded cabinet spanning multiple 32 KiB blocks.
+    let mut mszip_owned = Vec::new();
+    for index in 0..48 {
+        let id = format!("f{index:02}");
+        let name = format!("item-{index:02}.bin");
+        let body = vec![(index % 251) as u8; 2048 + index * 37];
+        mszip_owned.push((id, name, body));
+    }
+    let mszip_cab_entries: Vec<_> = mszip_owned
+        .iter()
+        .map(|(id, _, body)| (id.as_str(), body.as_slice()))
+        .collect();
+    let mszip_cab = cabinet_bytes(&mszip_cab_entries);
+    let mszip_files: Vec<_> = mszip_owned
+        .iter()
+        .map(|(id, name, body)| (id.as_str(), name.as_str(), body.len() as u32))
+        .collect();
+    let mszip_msi = build_msi(&mszip_cab, &mszip_files);
+    let stage = run(
+        document(&["mszip.msi"]),
+        &[mszip_msi],
+        parent.path(),
+        StagingLimits::default(),
+        &CancellationToken::new(),
+    )
+    .unwrap();
+    for (_, name, body) in &mszip_owned {
+        assert_eq!(
+            &fs::read(stage.path().join("App").join(name)).unwrap(),
+            body
+        );
+    }
+    drop(stage);
+
+    // LZX embedded cabinet fixture.
+    let lzx_cab: &[u8] = b"\x4d\x53\x43\x46\x00\x00\x00\x00\x97\x00\x00\x00\x00\x00\x00\
+        \x00\x2c\x00\x00\x00\x00\x00\x00\x00\x03\x01\x01\x00\x02\x00\
+        \x00\x00\x2d\x05\x00\x00\x5b\x00\x00\x00\x01\x00\x03\x13\x0f\
+        \x00\x00\x00\x00\x00\x00\x00\x00\x00\x21\x53\x0d\xb2\x20\x00\
+        \x68\x69\x2e\x74\x78\x74\x00\x10\x00\x00\x00\x0f\x00\x00\x00\
+        \x00\x00\x21\x53\x0b\xb2\x20\x00\x62\x79\x65\x2e\x74\x78\x74\
+        \x00\x5c\xef\x2a\xc7\x34\x00\x1f\x00\x5b\x80\x80\x8d\x00\x30\
+        \xf0\x01\x10\x00\x00\x00\x01\x00\x00\x00\x01\x00\x00\x00\x48\
+        \x65\x6c\x6c\x6f\x2c\x20\x77\x6f\x72\x6c\x64\x21\x0d\x0a\x53\
+        \x65\x65\x20\x79\x6f\x75\x20\x6c\x61\x74\x65\x72\x21\x0d\x0a\
+        \x00";
+    let lzx_msi = build_msi(
+        lzx_cab,
+        &[("hi.txt", "hi.txt", 15), ("bye.txt", "bye.txt", 16)],
+    );
+    let stage = run(
+        document(&["lzx.msi"]),
+        &[lzx_msi],
+        parent.path(),
+        StagingLimits::default(),
+        &CancellationToken::new(),
+    )
+    .unwrap();
+    assert_eq!(
+        fs::read(stage.path().join("App/hi.txt")).unwrap(),
+        b"Hello, world!\r\n"
+    );
+    assert_eq!(
+        fs::read(stage.path().join("App/bye.txt")).unwrap(),
+        b"See you later!\r\n"
+    );
+}

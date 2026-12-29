@@ -468,6 +468,7 @@ dependencies = [
  "inno",
  "junction",
  "lzma-rust2 0.27.0",
+ "lzxd",
  "md-5",
  "msi",
  "percent-encoding",
