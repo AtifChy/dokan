@@ -633,20 +633,7 @@ mod tests {
 
     /// Build a cabinet with distinct member identifiers and supplied contents.
     fn cabinet(entries: &[(&str, &[u8])]) -> Vec<u8> {
-        let mut builder = cab::CabinetBuilder::new();
-        let folder = builder.add_folder(cab::CompressionType::MsZip);
-        for &(name, _) in entries {
-            folder.add_file(name);
-        }
-        let mut writer = builder.build(io::Cursor::new(Vec::new())).unwrap();
-        while let Some(mut member) = writer.next_file().unwrap() {
-            let (_, content) = entries
-                .iter()
-                .find(|(name, _)| *name == member.file_name())
-                .unwrap();
-            member.write_all(content).unwrap();
-        }
-        writer.finish().unwrap().into_inner()
+        cabinet::tests::build_mszip_cabinet(entries)
     }
 
     /// Build a Burn bundle whose two attached members share a destination.

@@ -735,7 +735,7 @@ pub(super) fn prepare(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
     struct CountingCursor {
@@ -779,21 +779,90 @@ mod tests {
         data
     }
 
-    fn build_cabinet(compression: cab::CompressionType, entries: &[(&str, &[u8])]) -> Vec<u8> {
-        let mut builder = cab::CabinetBuilder::new();
-        let folder = builder.add_folder(compression);
-        for &(name, _) in entries {
-            folder.add_file(name);
+    /// Build a single-folder MSZIP cabinet using flate2 for unit test fixtures.
+    pub(in crate::staging) fn build_mszip_cabinet(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut payload = Vec::new();
+        let mut file_records = Vec::with_capacity(entries.len());
+        let mut file_table_size = 0usize;
+        for &(name, content) in entries {
+            let offset = payload.len();
+            payload.extend_from_slice(content);
+            file_records.push((name, content.len() as u32, offset as u32));
+            file_table_size += FILE_ENTRY_SIZE + name.len() + 1;
         }
-        let mut writer = builder.build(io::Cursor::new(Vec::new())).unwrap();
-        while let Some(mut member) = writer.next_file().unwrap() {
-            let (_, content) = entries
-                .iter()
-                .find(|(name, _)| *name == member.file_name())
+
+        let first_file_offset = HEADER_SIZE + FOLDER_ENTRY_SIZE;
+        let first_data_offset = first_file_offset + file_table_size;
+        let mut blocks = Vec::new();
+        let mut num_blocks = 0u16;
+        let mut dictionary = Vec::with_capacity(MAX_BLOCK_UNCOMPRESSED);
+        let mut compressor = flate2::Compress::new(flate2::Compression::best(), false);
+
+        for chunk in payload.chunks(MAX_BLOCK_UNCOMPRESSED) {
+            compressor.reset();
+            if !dictionary.is_empty() {
+                compressor.set_dictionary(&dictionary).unwrap();
+            }
+            let mut block = Vec::with_capacity(0x10000);
+            block.extend_from_slice(&MSZIP_SIGNATURE);
+            let status = compressor
+                .compress_vec(chunk, &mut block, flate2::FlushCompress::Finish)
                 .unwrap();
-            member.write_all(content).unwrap();
+            assert_eq!(status, flate2::Status::StreamEnd);
+            let mut sum = CabChecksum::new();
+            sum.update(&block);
+            let checksum = sum.finish() ^ ((block.len() as u32) | ((chunk.len() as u32) << 16));
+            blocks.extend_from_slice(&checksum.to_le_bytes());
+            blocks.extend_from_slice(&(block.len() as u16).to_le_bytes());
+            blocks.extend_from_slice(&(chunk.len() as u16).to_le_bytes());
+            blocks.extend_from_slice(&block);
+            num_blocks = num_blocks.checked_add(1).unwrap();
+
+            if chunk.len() >= MAX_BLOCK_UNCOMPRESSED {
+                dictionary.clear();
+                dictionary.extend_from_slice(&chunk[chunk.len() - MAX_BLOCK_UNCOMPRESSED..]);
+            } else {
+                let total = dictionary.len() + chunk.len();
+                if total > MAX_BLOCK_UNCOMPRESSED {
+                    dictionary.drain(..total - MAX_BLOCK_UNCOMPRESSED);
+                }
+                dictionary.extend_from_slice(chunk);
+            }
         }
-        writer.finish().unwrap().into_inner()
+
+        let total_size = (first_data_offset + blocks.len()) as u32;
+        let mut out = Vec::with_capacity(total_size as usize);
+        out.extend_from_slice(CAB_SIGNATURE);
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&total_size.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&(first_file_offset as u32).to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.push(MAX_VERSION_MINOR);
+        out.push(MAX_VERSION_MAJOR);
+        out.extend_from_slice(&1u16.to_le_bytes());
+        out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+
+        out.extend_from_slice(&(first_data_offset as u32).to_le_bytes());
+        out.extend_from_slice(&num_blocks.to_le_bytes());
+        out.extend_from_slice(&1u16.to_le_bytes());
+
+        for (name, size, offset) in file_records {
+            out.extend_from_slice(&size.to_le_bytes());
+            out.extend_from_slice(&offset.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(name.as_bytes());
+            out.push(0);
+        }
+
+        out.extend_from_slice(&blocks);
+        out
     }
 
     fn build_raw_uncompressed_cabinet(
@@ -927,7 +996,7 @@ mod tests {
             .iter()
             .map(|(name, bytes)| (name.as_str(), bytes.as_slice()))
             .collect();
-        let cab_bytes = build_cabinet(cab::CompressionType::MsZip, &borrowed);
+        let cab_bytes = build_mszip_cabinet(&borrowed);
         let cab_len = cab_bytes.len();
         let (decoded, bytes_read) = extract_bytes(
             cab_bytes,
@@ -961,6 +1030,23 @@ mod tests {
         assert_eq!(read_decoded(&decoded, "hi.txt"), b"Hello,");
         assert_eq!(read_decoded(&decoded, "bye.txt"), b" world!\n");
         assert_eq!(read_decoded(&decoded, "empty.txt"), b"");
+
+        // Externally encoded MSZIP two-file cabinet fixture.
+        let mszip_external: &[u8] = b"MSCF\0\0\0\0\x88\0\0\0\0\0\0\0\
+            \x2c\0\0\0\0\0\0\0\x03\x01\x01\0\x02\0\0\0\x34\x12\0\0\
+            \x5b\0\0\0\x01\0\x01\0\
+            \x0e\0\0\0\0\0\0\0\0\0\x6c\x22\xe7\x59\x01\0hi.txt\0\
+            \x0f\0\0\0\x0e\0\0\0\0\0\x6c\x22\xe7\x59\x01\0bye.txt\0\
+            \0\0\0\0\x25\0\x1d\0CK\xf3H\xcd\xc9\xc9\xd7Q(\xcf/\xcaIQ\xe4\
+            \nNMU\xa8\xcc/U\xc8I,I-R\xe4\x02\x00\x93\xfc\t\x91";
+        let (decoded, _) = extract_bytes(
+            mszip_external.to_vec(),
+            StagingLimits::default(),
+            &CancellationToken::new(),
+        )
+        .unwrap();
+        assert_eq!(read_decoded(&decoded, "hi.txt"), b"Hello, world!\n");
+        assert_eq!(read_decoded(&decoded, "bye.txt"), b"See you later!\n");
 
         // LZX two-file cabinet fixture (0x1303, 512 KiB window).
         let lzx: &[u8] = b"\x4d\x53\x43\x46\x00\x00\x00\x00\x97\x00\x00\x00\x00\x00\x00\

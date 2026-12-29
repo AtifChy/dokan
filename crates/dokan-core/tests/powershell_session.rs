@@ -1,5 +1,8 @@
 #![cfg(windows)]
 
+#[path = "support/cabinet.rs"]
+mod support_cabinet;
+
 use std::{
     collections::BTreeMap,
     env, fs,
@@ -40,33 +43,9 @@ fn engines() -> Vec<PathBuf> {
 fn burn_bundle() -> Vec<u8> {
     let manifest = br#"<BurnManifest xmlns="http://schemas.microsoft.com/wix/2008/Burn"><UX><Payload SourcePath="u1" FilePath="named\tool.exe" /></UX><Payload SourcePath="a1" FilePath="packages\setup.msi" Packaging="embedded" /><Payload SourcePath="external" FilePath="external.msi" Packaging="external" /></BurnManifest>"#;
     let entries: [(&str, &[u8]); 2] = [("0", manifest), ("u1", b"burn-payload")];
-    let mut builder = cab::CabinetBuilder::new();
-    let folder = builder.add_folder(cab::CompressionType::MsZip);
-    for (name, _) in entries {
-        folder.add_file(name);
-    }
-    let mut writer = builder.build(std::io::Cursor::new(Vec::new())).unwrap();
-    use std::io::Write;
-    while let Some(mut member) = writer.next_file().unwrap() {
-        let (_, bytes) = entries
-            .iter()
-            .find(|(name, _)| *name == member.file_name())
-            .unwrap();
-        member.write_all(bytes).unwrap();
-    }
-    let cabinet = writer.finish().unwrap().into_inner();
+    let cabinet = support_cabinet::mszip_cabinet(&entries);
     let attached_entries = [("a1", &b"attached-payload"[..])];
-    let mut builder = cab::CabinetBuilder::new();
-    let folder = builder.add_folder(cab::CompressionType::MsZip);
-    folder.add_file("a1");
-    let mut writer = builder.build(std::io::Cursor::new(Vec::new())).unwrap();
-    writer
-        .next_file()
-        .unwrap()
-        .unwrap()
-        .write_all(attached_entries[0].1)
-        .unwrap();
-    let attached = writer.finish().unwrap().into_inner();
+    let attached = support_cabinet::mszip_cabinet(&attached_entries);
     let mut bundle = vec![0; 512 + cabinet.len() + attached.len()];
     bundle[..2].copy_from_slice(b"MZ");
     bundle[60..64].copy_from_slice(&64u32.to_le_bytes());
@@ -1709,19 +1688,7 @@ fn hook_msi_fixture(cabinet_name: &str, embedded: Option<&[u8]>, has_file: bool)
 }
 
 fn hook_cabinet_fixture() -> Vec<u8> {
-    use std::io::Write;
-    let mut builder = cab::CabinetBuilder::new();
-    builder
-        .add_folder(cab::CompressionType::MsZip)
-        .add_file("F");
-    let mut writer = builder.build(std::io::Cursor::new(Vec::new())).unwrap();
-    writer
-        .next_file()
-        .unwrap()
-        .unwrap()
-        .write_all(b"payload")
-        .unwrap();
-    writer.finish().unwrap().into_inner()
+    support_cabinet::mszip_cabinet(&[("F", b"payload")])
 }
 
 #[tokio::test]
@@ -2642,26 +2609,14 @@ async fn expand_7zip_archive_accepts_native_cabinet_bytes_with_selection_and_saf
         let payload = root.path().join("apps/fixture/generation");
         fs::create_dir_all(&payload).unwrap();
         let source = payload.join("zoom.bin");
-        let mut builder = cab::CabinetBuilder::new();
-        let folder = builder.add_folder(cab::CompressionType::MsZip);
-        for name in ["wrapper/Zoom.exe", "other.txt"] {
-            folder.add_file(name);
-        }
-        let mut writer = builder.build(std::io::Cursor::new(Vec::new())).unwrap();
-        use std::io::Write;
-        writer
-            .next_file()
-            .unwrap()
-            .unwrap()
-            .write_all(b"zoom payload")
-            .unwrap();
-        writer
-            .next_file()
-            .unwrap()
-            .unwrap()
-            .write_all(b"skip")
-            .unwrap();
-        fs::write(&source, writer.finish().unwrap().into_inner()).unwrap();
+        fs::write(
+            &source,
+            support_cabinet::mszip_cabinet(&[
+                ("wrapper/Zoom.exe", b"zoom payload"),
+                ("other.txt", b"skip"),
+            ]),
+        )
+        .unwrap();
 
         let manifest = LoadedManifest::from_slice(
             "fixture",

@@ -180,18 +180,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "cab"
-version = "0.6.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "171228650e6721d5acc0868a462cd864f49ac5f64e4a42cde270406e64e404d2"
-dependencies = [
- "byteorder",
- "flate2",
- "lzxd",
- "time",
-]
-
-[[package]]
 name = "cc"
 version = "1.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -456,7 +444,6 @@ version = "0.1.0-rc2"
 dependencies = [
  "axum",
  "bzip2",
- "cab",
  "crc32fast",
  "dokan-shim",
  "dunce",

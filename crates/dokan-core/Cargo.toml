@@ -38,7 +38,6 @@ zip = { workspace = true, features = ["deflate-flate2-zlib-rs"] }
 quick-xml.workspace = true
 
 [dev-dependencies]
-cab.workspace = true
 sevenz-rust2 = { workspace = true, features = ["compress"] }
 lzma-rust2 = { workspace = true, features = ["encoder"] }
 axum = { workspace = true, features = ["http1", "tokio"] }

@@ -1,3 +1,6 @@
+#[path = "support/cabinet.rs"]
+mod support_cabinet;
+
 use std::{
     fs::{self, File},
     io::{self, Cursor, Seek, SeekFrom, Write},
@@ -163,20 +166,7 @@ fn inno_unsafe_paths_checksums_slices_and_decoded_budgets_fail_without_output() 
 
 /// Build a cabinet in memory using only deterministic synthetic member bytes.
 fn cabinet_bytes(entries: &[(&str, &[u8])]) -> Vec<u8> {
-    let mut builder = cab::CabinetBuilder::new();
-    let folder = builder.add_folder(cab::CompressionType::MsZip);
-    for (name, _) in entries {
-        folder.add_file(*name);
-    }
-    let mut writer = builder.build(Cursor::new(Vec::new())).unwrap();
-    while let Some(mut member) = writer.next_file().unwrap() {
-        let (_, bytes) = entries
-            .iter()
-            .find(|(name, _)| *name == member.file_name())
-            .unwrap();
-        member.write_all(bytes).unwrap();
-    }
-    writer.finish().unwrap().into_inner()
+    support_cabinet::mszip_cabinet(entries)
 }
 
 /// Construct the minimal declarative tables needed to recover a portable MSI source tree.
