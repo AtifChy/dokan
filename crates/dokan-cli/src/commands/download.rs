@@ -57,16 +57,14 @@ pub(crate) fn download(
     let mut packages = Vec::new();
     let mut failures = Vec::new();
     let mut seen = std::collections::HashSet::new();
-    let remote_runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()?;
+    let runtime = super::build_runtime()?;
     for operand in args.apps {
         let text = operand.to_str().ok_or(CliError::PackageNameEncoding)?;
         if !seen.insert(text.to_ascii_lowercase()) {
             continue;
         }
         let loaded = if text.contains("://") {
-            remote_runtime
+            runtime
                 .block_on(dokan_core::load_remote(text, &CancellationToken::new()))
                 .map_err(CliError::from)
         } else if !local_manifest_operand(text)
@@ -142,9 +140,6 @@ pub(crate) fn download(
     let observer = progress.observer();
     let mut options = DownloadOptions::default();
     options.max_artifacts = options.max_artifacts.min(requests.len().max(1));
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()?;
     let outcome = runtime.block_on(async {
         let signal_cancel = cancel.clone();
         let signal_progress = progress.clone();

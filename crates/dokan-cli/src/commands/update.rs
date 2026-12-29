@@ -108,9 +108,7 @@ pub(crate) fn update(
     options.show_hook_status = !args.quiet && !progress.enabled();
     progress.set_verbose(args.verbose);
     let session = progress.session();
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()?;
+    let runtime = super::build_runtime()?;
     // Keep the token outside the async block so the final report can see cancellation.
     let cancel = CancellationToken::new();
     let result = runtime.block_on(async {
@@ -414,29 +412,12 @@ fn check_available(
     let bucket_store = crate::root::store(path)?;
     let root = bucket_store.root().to_owned();
     let session = progress.session();
-    let cancel = CancellationToken::new();
     let worker_progress = progress.clone();
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()?;
-    let refreshed = runtime.block_on(async {
-        let token = cancel.clone();
-        let cancellation_progress = progress.clone();
-        let signal = tokio::spawn(async move {
-            if tokio::signal::ctrl_c().await.is_ok() {
-                token.cancel();
-                let _ =
-                    super::cancellation_notice(&cancellation_progress, "Cancelling update check");
-            }
-        });
-        let result = tokio::task::spawn_blocking(move || {
+    let refreshed =
+        super::run_blocking_cancellable(progress, "Cancelling update check", move |cancel| {
             super::sources::refresh(&bucket_store, None, force, &cancel, &worker_progress)
-        })
-        .await;
-        signal.abort();
-        let _ = signal.await;
-        result
-    })??;
+                .map_err(CliError::from)
+        })?;
 
     let cancelled = refreshed.cancelled
         || refreshed.entries.iter().any(|outcome| {

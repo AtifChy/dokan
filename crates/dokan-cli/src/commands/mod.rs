@@ -23,7 +23,7 @@ pub(crate) use cache::cache;
 pub(crate) use cleanup::cleanup;
 pub(crate) use create::create;
 pub(crate) use discover::{cat, depends, home, info, search};
-use dokan_core::{BucketStore, CatalogLimits};
+use dokan_core::{BucketStore, CancellationToken, CatalogLimits};
 pub(crate) use download::download;
 pub(crate) use install::{
     hold, install, lifecycle_options, list, ordinary_root, prefix, uninstall,
@@ -89,6 +89,41 @@ pub(super) fn report_cancelled(
     } else {
         Ok(())
     }
+}
+
+/// Build the CLI's current-thread Tokio runtime with I/O, timers, and signals enabled.
+pub(super) fn build_runtime() -> io::Result<tokio::runtime::Runtime> {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+}
+
+/// Run blocking work with Ctrl-C cancellation routed through the active progress mode.
+pub(super) fn run_blocking_cancellable<T, F>(
+    progress: &crate::progress::Progress,
+    cancelling: &'static str,
+    work: F,
+) -> Result<T, CliError>
+where
+    T: Send + 'static,
+    F: FnOnce(CancellationToken) -> Result<T, CliError> + Send + 'static,
+{
+    let runtime = build_runtime()?;
+    let cancel = CancellationToken::new();
+    runtime.block_on(async {
+        let token = cancel.clone();
+        let cancellation_progress = progress.clone();
+        let signal = tokio::spawn(async move {
+            if tokio::signal::ctrl_c().await.is_ok() {
+                token.cancel();
+                let _ = cancellation_notice(&cancellation_progress, cancelling);
+            }
+        });
+        let result = tokio::task::spawn_blocking(move || work(cancel)).await;
+        signal.abort();
+        let _ = signal.await;
+        result
+    })?
 }
 
 /// Acknowledge cancellation immediately in the active output mode.

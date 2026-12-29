@@ -5,9 +5,7 @@ use crate::{cli::SelfUpdateArgs, error::CliError};
 /// Run Dokan's explicit self-update without consulting package buckets or roots.
 pub(crate) fn self_update(args: SelfUpdateArgs) -> Result<(), CliError> {
     let executable = std::env::current_exe()?;
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()?;
+    let runtime = super::build_runtime()?;
     let outcome = runtime.block_on(dokan_core::self_update::run(
         &executable,
         env!("CARGO_PKG_VERSION"),

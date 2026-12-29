@@ -203,9 +203,7 @@ pub(crate) fn install(
     }
 
     let repository = crate::root::store(Some(bucket_root))?.repository()?;
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()?;
+    let runtime = super::build_runtime()?;
 
     let observer = progress.observer();
     let phases = progress.phase_observer();
@@ -486,9 +484,7 @@ pub(crate) fn uninstall(
     progress.register_labels(names.iter().map(String::as_str));
     progress.heading("Removing packages");
     let observer = progress.package_observer();
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()?;
+    let runtime = super::build_runtime()?;
     let outcomes = runtime.block_on(async move {
         let mut executor = PortableInstaller::new(options)?;
         executor.set_package_observer(observer);

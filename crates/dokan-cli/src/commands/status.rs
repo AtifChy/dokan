@@ -3,7 +3,7 @@ use std::{
     path::PathBuf,
 };
 
-use dokan_core::{BucketError, BucketSource, BucketStatusResult, BucketStore, CancellationToken};
+use dokan_core::{BucketError, BucketSource, BucketStatusResult, BucketStore};
 
 use crate::{
     cli::StatusArgs,
@@ -143,28 +143,11 @@ fn check_remote_status(
     root: PathBuf,
     progress: &Progress,
 ) -> Result<Vec<BucketStatusResult>, CliError> {
-    let cancel = CancellationToken::new();
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()?;
-    let result = runtime.block_on(async {
-        let token = cancel.clone();
-        let signal_token = cancel.clone();
-        let cancellation_progress = progress.clone();
-        let signal = tokio::spawn(async move {
-            if tokio::signal::ctrl_c().await.is_ok() {
-                signal_token.cancel();
-                let _ = super::cancellation_notice(&cancellation_progress, "Checking buckets");
-            }
-        });
-        let result =
-            tokio::task::spawn_blocking(move || BucketStore::new(root).check_remote_status(&token))
-                .await;
-        signal.abort();
-        let _ = signal.await;
-        result
-    })?;
-    result.map_err(CliError::from)
+    super::run_blocking_cancellable(progress, "Checking buckets", move |cancel| {
+        BucketStore::new(root)
+            .check_remote_status(&cancel)
+            .map_err(CliError::from)
+    })
 }
 
 /// Route per-bucket check failures through the terminal coordinator when active.

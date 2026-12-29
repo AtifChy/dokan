@@ -211,9 +211,7 @@ fn add(
     local: bool,
     notify: Option<dokan_core::BucketObserver>,
 ) -> Result<(BucketStore, BucketRecord), CliError> {
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()?;
+    let runtime = super::build_runtime()?;
     runtime.block_on(async move {
         let cancel = CancellationToken::new();
         let worker_cancel = cancel.clone();
@@ -283,28 +281,11 @@ pub(super) fn refresh_with_output(
 
     // Finish every authorized refresh before output can fail. Buckets are
     // independent and the batch is bounded by the registry's 256-entry limit.
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()?;
     let worker_progress = progress.clone();
-    let cancel = CancellationToken::new();
-    let outcomes = runtime.block_on(async {
-        let token = cancel.clone();
-        let cancellation_progress = progress.clone();
-        let signal = tokio::spawn(async move {
-            if tokio::signal::ctrl_c().await.is_ok() {
-                token.cancel();
-                let _ = super::cancellation_notice(&cancellation_progress, cancelling);
-            }
-        });
-        let result = tokio::task::spawn_blocking(move || {
-            super::sources::refresh(&store, name.as_deref(), force, &cancel, &worker_progress)
-        })
-        .await;
-        signal.abort();
-        let _ = signal.await;
-        result
-    })??;
+    let outcomes = super::run_blocking_cancellable(progress, cancelling, move |cancel| {
+        super::sources::refresh(&store, name.as_deref(), force, &cancel, &worker_progress)
+            .map_err(CliError::from)
+    })?;
 
     // Cancellation rows identify interrupted work, so no batch-wide error is needed.
     let cancelled = outcomes.cancelled
