@@ -28,8 +28,8 @@ The workspace has four crates:
 
 | Crate | Responsibility |
 | --- | --- |
-| `dokan-cli` | Clap commands, root/config selection, source refresh orchestration, runtime setup, logging, and exit/output policy |
-| `dokan-core` | Manifest and bucket APIs, search, dependency resolution, downloads, verification, cache, extraction, process/PowerShell execution, installation, updates, and recovery |
+| `dokan-cli` | Clap commands, root/config selection, runtime setup, logging, terminal event adaptation, and exit/output policy |
+| `dokan-core` | Manifest and bucket APIs, source refresh orchestration, search, dependency resolution, downloads, verification, cache, extraction, process/PowerShell execution, installation, updates, and recovery |
 | `dokan-terminal` | Progress display, captured output, summaries, and coordinated tracing output |
 | `dokan-shim` | Small Windows command launcher and its shared sidecar format |
 
@@ -40,8 +40,9 @@ Blocking filesystem, cache, and extraction work runs on caller-bounded workers.
 
 ## Package operation
 
-The CLI refreshes managed sources when a command requires it, then passes
-available sources and explicit package requests to the core. The core loads
+The CLI invokes `BucketStore::refresh_sources` when a command requires updated
+sources, then passes the returned repository and explicit package requests to
+the core. The core loads
 recipes, resolves a bounded dependency graph, and creates operation inputs. A
 portable installation downloads and verifies every required artifact before
 staging ready package closures. Independent closures can proceed when another
@@ -71,12 +72,19 @@ checkouts are rejected rather than reset.
 Search reads only package names, descriptions, and supported binary metadata. It
 does not validate install recipes or execute hooks. The optional per-bucket
 flat CRC-checked postcard index is rebuildable metadata, separate from authoritative
-installation records. The CLI explicitly refreshes indexes after source changes.
+installation records. `BucketStore::refresh_sources` coordinates filtering, managed sync, repository
+assembly, cancellation cutoffs, and sequential search-index maintenance behind
+typed observer events. The CLI adapts those events to terminal progress and
+diagnostics.
 
 ## Installation state and recovery
 
-The CLI selects the root from `--root`, `DOKAN_ROOT`,
-`%LOCALAPPDATA%\dokan`, then `%USERPROFILE%\.dokan`. The root contains buckets,
+The CLI selects the root via the core's explicit opt-in default resolvers:
+`resolve_default_root` checks `--root`, `DOKAN_ROOT`, `%LOCALAPPDATA%\dokan`,
+then `%USERPROFILE%\.dokan`, and `resolve_default_global_root` checks
+`DOKAN_GLOBAL_ROOT`, then `%ProgramData%\dokan`. `BucketStore` and
+`InstallStore` never call these resolvers or read environment variables
+implicitly. The root contains buckets,
 installed packages, shims, saved data, operation state, cache data, temporary
 work, and the bootstrap executables in `bin`. The core owns the package
 namespaces. `install.ps1` and the explicit self-updater share `bin`. Package versions are
