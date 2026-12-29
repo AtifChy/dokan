@@ -15,6 +15,7 @@ mod powershell;
 mod process;
 mod repository;
 mod resolve;
+mod root;
 pub mod self_update;
 mod staging;
 mod stream_verification;
@@ -82,6 +83,10 @@ pub use process::{
 pub use repository::{LoadedPackage, LocalBucket, LocalRepository, ResolvedPackage};
 pub use reqwest::header as download_headers;
 pub use resolve::{ResolutionLimits, ResolvedGraph, ResolvedPlan};
+pub use root::{
+    DOKAN_GLOBAL_ROOT_ENV, DOKAN_ROOT_ENV, resolve_default_global_root, resolve_default_root,
+    resolve_global_root_with, resolve_root_with,
+};
 pub use staging::{StagedPackage, StagingError, StagingLimits, StagingReport, stage_package};
 pub use stream_verification::{
     ArtifactVerifier, VerificationError, VerificationOutcome, verify_reader,
