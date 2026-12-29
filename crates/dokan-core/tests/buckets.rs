@@ -1845,3 +1845,246 @@ fn update_many_respects_min_interval_and_retries_missing_future_or_failed_syncs(
     assert!(!retried[0].skipped);
     assert!(retried[0].result.is_ok());
 }
+
+#[test]
+fn refresh_sources_syncs_mixed_buckets_respects_interval_and_emits_events() {
+    use std::{
+        sync::{Arc, Mutex},
+        time::Duration,
+    };
+
+    use dokan_core::{SearchCacheEvent, SourceRefreshEvent, SourceRefreshOptions};
+
+    let fixture = TempDir::new().unwrap();
+    let repo = upstream(&fixture.path().join("upstream"));
+    commit(&repo, "1.0");
+    let local_dir = fixture.path().join("local-bucket");
+    fs::create_dir_all(local_dir.join("bucket")).unwrap();
+    fs::write(
+        local_dir.join("bucket/local-tool.json"),
+        r#"{"version":"0.1","bin":"local-tool.exe"}"#,
+    )
+    .unwrap();
+
+    let store = BucketStore::new(fixture.path().join("dokan"));
+    store
+        .add(
+            "main",
+            BucketSource::Git {
+                repository: repo.workdir().unwrap().to_owned(),
+            },
+        )
+        .unwrap();
+    store
+        .add(
+            "local",
+            BucketSource::Local {
+                path: local_dir.clone(),
+            },
+        )
+        .unwrap();
+    commit(&repo, "2.0");
+
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let observer = {
+        let events = events.clone();
+        Arc::new(move |event: SourceRefreshEvent<'_>| {
+            let mut log = events.lock().unwrap();
+            match event {
+                SourceRefreshEvent::ManagedTargets { names } => {
+                    log.push(format!("targets:{}", names.join(",")));
+                }
+                SourceRefreshEvent::Bucket(BucketBatchEvent::Completed { name, .. }) => {
+                    log.push(format!("bucket:{name}"));
+                }
+                SourceRefreshEvent::SearchCache(SearchCacheEvent::Started { bucket }) => {
+                    log.push(format!("index-start:{bucket}"));
+                }
+                SourceRefreshEvent::IndexFinished { name, .. } => {
+                    log.push(format!("index-done:{name}"));
+                }
+                SourceRefreshEvent::RegistrationFailed { name, .. } => {
+                    log.push(format!("reg-fail:{name}"));
+                }
+                _ => (),
+            }
+        })
+    };
+
+    let report = store
+        .refresh_sources(
+            None,
+            SourceRefreshOptions::default(),
+            &CancellationToken::new(),
+            Some(observer),
+        )
+        .unwrap();
+    assert!(!report.cancelled);
+    assert!(report.index_started);
+    assert_eq!(report.entries.len(), 2);
+    assert_eq!(report.entries[0].name, "main");
+    assert!(report.entries[0].managed);
+    assert!(!report.entries[0].skipped);
+    assert!(report.entries[0].result.is_ok());
+    assert!(report.entries[0].index.as_ref().unwrap().is_ok());
+    assert_eq!(report.entries[1].name, "local");
+    assert!(!report.entries[1].managed);
+    assert!(!report.entries[1].skipped);
+    assert!(report.entries[1].result.is_ok());
+    assert!(report.entries[1].index.as_ref().unwrap().is_ok());
+    assert_eq!(report.repository.buckets().len(), 2);
+    assert!(
+        report
+            .repository
+            .buckets()
+            .iter()
+            .all(|b| !b.directory().as_os_str().is_empty())
+    );
+
+    let log = events.lock().unwrap();
+    assert!(log.iter().any(|item| item == "targets:main"));
+    assert!(log.iter().any(|item| item == "bucket:main"));
+    assert!(log.iter().any(|item| item == "index-start:main"));
+    assert!(log.iter().any(|item| item == "index-done:main"));
+    assert!(log.iter().any(|item| item == "index-start:local"));
+    assert!(log.iter().any(|item| item == "index-done:local"));
+    assert!(!log.iter().any(|item| item.starts_with("reg-fail:")));
+    drop(log);
+
+    let second = store
+        .refresh_sources(
+            None,
+            SourceRefreshOptions {
+                update: BucketUpdateOptions {
+                    min_interval: Some(Duration::from_secs(900)),
+                    ..BucketUpdateOptions::default()
+                },
+                ..SourceRefreshOptions::default()
+            },
+            &CancellationToken::new(),
+            None,
+        )
+        .unwrap();
+    assert!(!second.cancelled);
+    assert_eq!(second.entries.len(), 2);
+    assert!(second.entries[0].skipped);
+    assert!(!second.entries[1].skipped);
+}
+
+#[test]
+fn refresh_sources_handles_named_unknown_cancellation_and_late_registration_failure() {
+    use std::sync::{Arc, Mutex};
+
+    use dokan_core::{SourceRefreshEvent, SourceRefreshOptions};
+
+    let fixture = TempDir::new().unwrap();
+    let repo = upstream(&fixture.path().join("upstream"));
+    commit(&repo, "1.0");
+    let local_dir = fixture.path().join("local-bucket");
+    fs::create_dir_all(local_dir.join("bucket")).unwrap();
+    fs::write(
+        local_dir.join("bucket/tool.json"),
+        r#"{"version":"1.0","bin":"tool.exe"}"#,
+    )
+    .unwrap();
+
+    let store = BucketStore::new(fixture.path().join("dokan"));
+    store
+        .add(
+            "main",
+            BucketSource::Git {
+                repository: repo.workdir().unwrap().to_owned(),
+            },
+        )
+        .unwrap();
+    store
+        .add(
+            "local",
+            BucketSource::Local {
+                path: local_dir.clone(),
+            },
+        )
+        .unwrap();
+
+    // Unknown named target is reported as failed and unavailable in the repository.
+    let unknown = store
+        .refresh_sources(
+            Some("missing"),
+            SourceRefreshOptions::default(),
+            &CancellationToken::new(),
+            None,
+        )
+        .unwrap();
+    assert_eq!(unknown.entries.len(), 1);
+    assert_eq!(unknown.entries[0].name, "missing");
+    assert!(unknown.entries[0].managed);
+    assert!(unknown.entries[0].result.is_err());
+    assert!(unknown.entries[0].index.is_none());
+    assert!(!unknown.index_started);
+    assert_eq!(unknown.repository.buckets().len(), 1);
+    assert!(
+        unknown.repository.buckets()[0]
+            .directory()
+            .as_os_str()
+            .is_empty()
+    );
+
+    // Existing named local refresh stays scoped to that single bucket.
+    let single = store
+        .refresh_sources(
+            Some("local"),
+            SourceRefreshOptions::default(),
+            &CancellationToken::new(),
+            None,
+        )
+        .unwrap();
+    assert_eq!(single.entries.len(), 1);
+    assert_eq!(single.entries[0].name, "local");
+    assert!(single.entries[0].managed);
+    assert!(single.entries[0].result.is_err());
+
+    // Pre-cancelled refresh stops before any search-index maintenance starts.
+    let cancel = CancellationToken::new();
+    cancel.cancel();
+    let cancelled = store
+        .refresh_sources(None, SourceRefreshOptions::default(), &cancel, None)
+        .unwrap();
+    assert!(cancelled.cancelled);
+    assert!(!cancelled.index_started);
+    assert!(cancelled.entries.iter().all(|entry| entry.index.is_none()));
+
+    // Missing local bucket path fails during repository registration and emits the event.
+    fs::remove_dir_all(&local_dir).unwrap();
+    let failed_registrations = Arc::new(Mutex::new(Vec::new()));
+    let observer = {
+        let failed_registrations = failed_registrations.clone();
+        Arc::new(move |event: SourceRefreshEvent<'_>| {
+            if let SourceRefreshEvent::RegistrationFailed { name, .. } = event {
+                failed_registrations.lock().unwrap().push(name.to_owned());
+            }
+        })
+    };
+    let late = store
+        .refresh_sources(
+            None,
+            SourceRefreshOptions::default(),
+            &CancellationToken::new(),
+            Some(observer),
+        )
+        .unwrap();
+    assert_eq!(*failed_registrations.lock().unwrap(), vec!["local"]);
+    let local_entry = late
+        .entries
+        .iter()
+        .find(|entry| entry.name == "local")
+        .unwrap();
+    assert!(local_entry.result.is_err());
+    assert!(local_entry.index.is_none());
+    let local_bucket = late
+        .repository
+        .buckets()
+        .iter()
+        .find(|bucket| bucket.name() == "local")
+        .unwrap();
+    assert!(local_bucket.directory().as_os_str().is_empty());
+}

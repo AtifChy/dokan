@@ -5,6 +5,7 @@
 mod batch;
 mod git;
 mod progress;
+mod refresh;
 mod status;
 mod storage;
 mod transaction;
@@ -20,6 +21,10 @@ use crate::{CancellationToken, LocalRepository, package::valid_component};
 pub const MAX_BUCKETS: usize = 256;
 pub use batch::{BucketBatchEvent, BucketBatchObserver, BucketUpdateOptions, BucketUpdateResult};
 pub use progress::{BucketEvent, BucketObserver};
+pub use refresh::{
+    SourceRefreshEntry, SourceRefreshEvent, SourceRefreshObserver, SourceRefreshOptions,
+    SourceRefreshReport,
+};
 pub use status::BucketStatusResult;
 
 use crate::layout::BUCKETS_DIR;
