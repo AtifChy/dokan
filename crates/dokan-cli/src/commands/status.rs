@@ -65,21 +65,13 @@ pub(crate) fn status(
             }
         }
     }
-    if buckets_outdated > 0 {
-        let message = format!(
-            "{} bucket{} out of date. Run 'dokan update' to get the latest changes.",
-            buckets_outdated,
-            if buckets_outdated == 1 {
-                " is"
-            } else {
-                "s are"
-            }
-        );
-        if progress.enabled() {
-            progress.warning(&message);
+    if buckets_outdated > 0 && !progress.enabled() {
+        let noun = if buckets_outdated == 1 {
+            "bucket"
         } else {
-            writeln!(stderr, "{message}")?;
-        }
+            "buckets"
+        };
+        writeln!(io::stdout().lock(), "{buckets_outdated} {noun} out of date")?;
     }
 
     let repository = store.repository()?;

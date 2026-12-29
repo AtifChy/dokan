@@ -205,6 +205,8 @@ impl Outcome<'_> {
             };
             let style = if incomplete.is_some() {
                 Style::new().red()
+            } else if buckets_outdated > 0 {
+                Style::new()
             } else {
                 Style::new().green()
             };

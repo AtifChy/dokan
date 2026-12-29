@@ -440,7 +440,7 @@ Every unchecked runtime row needs implementation and command-level tests.
 | `reset` | Defined | Reapply active integrations or select an exact locally retained generation without running hooks |
 | `search` | Defined | Cached metadata search with text/JSON output |
 | `shim` | Defined | List/info, custom EXE/COM/BAT/CMD/PowerShell add/rm, journaled package-provider selection, and `--global` scope (reads need no elevation) |
-| `status` | Defined | Installed app versions, held-package status, and managed bucket upstream status; `--local` skips remote checks |
+| `status` | Defined | Installed app versions, held-package status, and managed bucket upstream status. Show outdated buckets as a normal result. `--local` skips remote checks |
 | `unhold` | Defined | Remove an installed-package update hold. `--global` requires an elevated terminal. Self-update holds are unsupported |
 | `uninstall` | Defined | Ordered removal hooks, journaled native cleanup and optional purge |
 | `self-update` | Defined | Explicit bootstrap updates with `--check`, `--prerelease` and `--force` |

@@ -167,10 +167,10 @@ async fn active_cli_refreshes_then_updates_named_all_and_wildcard_with_truthful_
         "{}",
         String::from_utf8_lossy(&status.stderr)
     );
-    assert!(
-        String::from_utf8_lossy(&status.stderr).contains("bucket is out of date"),
-        "{}",
-        String::from_utf8_lossy(&status.stderr)
+    assert!(status.stderr.is_empty());
+    assert_eq!(
+        String::from_utf8_lossy(&status.stdout).trim(),
+        "1 bucket out of date\nNo available updates"
     );
     assert_eq!(
         InstallStore::open(&root)
@@ -395,10 +395,10 @@ fn status_checks_remote_bucket_state_and_local_skips_remote() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    assert!(
-        String::from_utf8_lossy(&output.stderr).contains("1 bucket is out of date"),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
+    assert!(output.stderr.is_empty());
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout).trim(),
+        "1 bucket out of date\nNo apps installed"
     );
     assert_eq!(
         Repository::open(&checkout)
