@@ -1,7 +1,6 @@
 use std::{
     env,
     ffi::{OsStr, OsString},
-    fs,
     io::{self, IsTerminal, Write},
     path::{Path, PathBuf},
 };
@@ -9,7 +8,8 @@ use std::{
 #[cfg(windows)]
 use dokan_core::EnvironmentTarget;
 use dokan_core::{
-    CustomShim, InstallStore, InstalledPackage, InstalledShim, SHIM_LAUNCHER_FILE, StateError,
+    InstallStore, SHIM_LAUNCHER_FILE, ShimTargetError, StateError, find_shim_readonly,
+    list_shims_readonly, quote_shim_arguments, resolve_script_interpreter, resolve_shim_target,
 };
 use regex::RegexBuilder;
 
@@ -18,15 +18,6 @@ use crate::{
     error::CliError,
     table,
 };
-
-struct ShimInfo {
-    name: String,
-    path: PathBuf,
-    target: PathBuf,
-    source: String,
-    kind: &'static str,
-    hidden: bool,
-}
 
 /// Implement read-only inspection without creating the selected root or recovering state.
 pub(crate) fn shim(root: Option<PathBuf>, args: ShimArgs) -> Result<(), CliError> {
@@ -85,10 +76,8 @@ fn alter(root: Option<PathBuf>, global: bool, name: &str, provider: &str) -> Res
 pub(crate) fn which(root: Option<PathBuf>, command: &OsStr) -> Result<(), CliError> {
     let root_path = crate::root::path(root)?;
     let store = InstallStore::open_if_initialized(&root_path)?;
-
     let target = resolve_target(store.as_ref(), command)?;
     writeln!(io::stdout().lock(), "{}", display_path(&target))?;
-
     Ok(())
 }
 
@@ -104,17 +93,10 @@ fn list(root: Option<PathBuf>, global: bool, patterns: &[String]) -> Result<(), 
         })
         .collect::<Result<Vec<_>, _>>()?;
     let root_path = crate::root::path(root)?;
-    let packages = InstallStore::list_readonly(&root_path)?;
-    let customs = InstallStore::custom_shims_readonly(&root_path)?;
-    let shim_directory = InstallStore::shims_dir(&root_path);
-    let shims = packages
-        .iter()
-        .flat_map(package_shims)
-        .chain(
-            customs
-                .iter()
-                .map(|record| custom_info(record, &shim_directory)),
-        )
+    let path_env = env::var_os("PATH");
+    let pathext = env::var_os("PATHEXT");
+    let shims = list_shims_readonly(&root_path, path_env.as_deref(), pathext.as_deref())?
+        .into_iter()
         .filter(|shim| patterns.is_empty() || patterns.iter().any(|p| p.is_match(&shim.name)))
         .collect::<Vec<_>>();
 
@@ -131,7 +113,7 @@ fn list(root: Option<PathBuf>, global: bool, patterns: &[String]) -> Result<(), 
             [
                 shim.name,
                 shim.source,
-                shim.kind.to_owned(),
+                shim.kind.as_str().to_owned(),
                 global.to_string(),
                 shim.hidden.to_string(),
             ]
@@ -143,45 +125,21 @@ fn list(root: Option<PathBuf>, global: bool, patterns: &[String]) -> Result<(), 
 
 fn info(root: Option<PathBuf>, global: bool, name: &str) -> Result<(), CliError> {
     let root_path = crate::root::path(root)?;
-    let packages = InstallStore::list_readonly(&root_path)?;
-    let customs = InstallStore::custom_shims_readonly(&root_path)?;
-    let shim_directory = InstallStore::shims_dir(&root_path);
-    let mut providers = packages
-        .iter()
-        .flat_map(package_shims)
-        .filter(|shim| shim.name.eq_ignore_ascii_case(name))
-        .collect::<Vec<_>>();
-    let selected = if providers.len() > 1 {
-        InstallStore::selected_shim_provider_readonly(&root_path, name)?
-    } else {
-        None
-    };
-    let alternatives = providers
-        .iter()
-        .map(|shim| shim.source.clone())
-        .collect::<Vec<_>>();
-    let selected_index = selected
-        .as_ref()
-        .and_then(|selected| providers.iter().position(|shim| &shim.source == selected));
-    let shim = selected_index
-        .map(|index| providers.remove(index))
-        .or_else(|| (!providers.is_empty()).then(|| providers.remove(0)))
-        .or_else(|| {
-            customs
-                .iter()
-                .map(|record| custom_info(record, &shim_directory))
-                .find(|shim| shim.name.eq_ignore_ascii_case(name))
-        })
+    let path_env = env::var_os("PATH");
+    let pathext = env::var_os("PATHEXT");
+    let lookup = find_shim_readonly(&root_path, name, path_env.as_deref(), pathext.as_deref())?
         .ok_or_else(|| CliError::ShimNotFound(name.to_owned()))?;
+    let shim = lookup.shim;
     let rows = [
         ("Name", shim.name),
         ("Path", display_path(&shim.path)),
         ("Target", display_path(&shim.target)),
         ("Source", shim.source.clone()),
-        ("Type", shim.kind.to_owned()),
+        ("Type", shim.kind.as_str().to_owned()),
         (
             "Alternatives",
-            alternatives
+            lookup
+                .alternatives
                 .into_iter()
                 .filter(|provider| provider != &shim.source)
                 .collect::<Vec<_>>()
@@ -208,17 +166,6 @@ fn info(root: Option<PathBuf>, global: bool, name: &str) -> Result<(), CliError>
     Ok(())
 }
 
-fn custom_info(record: &CustomShim, shim_directory: &Path) -> ShimInfo {
-    ShimInfo {
-        name: record.name.clone(),
-        path: shim_directory.join(format!("{}.exe", record.name)),
-        target: record.target.clone(),
-        source: "External".to_owned(),
-        kind: "Application",
-        hidden: is_hidden(&record.name, shim_directory),
-    }
-}
-
 fn display_path(path: &Path) -> String {
     dunce::simplified(path).display().to_string()
 }
@@ -238,7 +185,7 @@ fn add(
     };
     let root_path = store.path().to_owned();
     let target = resolve_target(Some(&store), command)?;
-    let arguments = fixed_arguments(arguments)?;
+    let arguments = quote_shim_arguments(arguments).map_err(map_shim_error)?;
     let launcher = std::env::current_exe()?
         .parent()
         .map(|path| path.join(SHIM_LAUNCHER_FILE))
@@ -246,7 +193,16 @@ fn add(
             path: root_path.clone(),
             reason: "could not locate the native shim launcher",
         })?;
-    let interpreter = script_interpreter(&target)?;
+    let path_env = env::var_os("PATH");
+    let pathext = env::var_os("PATHEXT");
+    let comspec = env::var_os("COMSPEC");
+    let interpreter = resolve_script_interpreter(
+        &target,
+        comspec.as_deref(),
+        path_env.as_deref(),
+        pathext.as_deref(),
+    )
+    .map_err(map_shim_error)?;
     let added = store.add_custom_shim(
         name,
         &target,
@@ -307,257 +263,26 @@ fn remove(root: Option<PathBuf>, global: bool, names: &[String]) -> Result<(), C
 }
 
 fn resolve_target(store: Option<&InstallStore>, command: &OsStr) -> Result<PathBuf, CliError> {
-    let path = PathBuf::from(command);
-    let has_separator = command.to_string_lossy().contains(['\\', '/']);
-    if path.is_absolute() || has_separator {
-        return regular_target(&path);
+    let global_path = crate::root::global_path().ok();
+    let mut roots = Vec::new();
+    if let Some(store) = store {
+        roots.push(store.path());
     }
-
-    let name = path.file_stem().and_then(OsStr::to_str).unwrap_or_default();
-
-    if let Some(store) = store
-        && let Some(target) = resolve_in_root(store.path(), name)?
+    if let Some(global_path) = global_path.as_deref()
+        && InstallStore::has_install_state(global_path)
     {
-        return Ok(target);
+        roots.push(global_path);
     }
-
-    if let Ok(global_path) = crate::root::global_path()
-        && InstallStore::has_install_state(&global_path)
-        && let Some(target) = resolve_in_root(&global_path, name)?
-    {
-        return Ok(target);
-    }
-
-    find_on_path(command)
+    let path_env = env::var_os("PATH");
+    let pathext = env::var_os("PATHEXT");
+    resolve_shim_target(&roots, command, path_env.as_deref(), pathext.as_deref())
+        .map_err(map_shim_error)
 }
 
-/// Resolve a custom or package-owned shim target inside one root without creating storage.
-fn resolve_in_root(root: &Path, name: &str) -> Result<Option<PathBuf>, CliError> {
-    if let Some(record) = InstallStore::custom_shims_readonly(root)?
-        .into_iter()
-        .find(|record| record.name.eq_ignore_ascii_case(name))
-    {
-        return regular_target(&record.target).map(Some);
+fn map_shim_error(error: ShimTargetError) -> CliError {
+    match error {
+        ShimTargetError::NotFound { target } => CliError::ShimTargetNotFound { target },
+        ShimTargetError::InvalidArgument => CliError::InvalidShimArgument,
+        ShimTargetError::State(error) => error.into(),
     }
-    if !InstallStore::has_install_state(root) {
-        return Ok(None);
-    }
-    let selected = InstallStore::selected_shim_provider_readonly(root, name)?;
-    if let Some(package) = InstallStore::list_readonly(root)?
-        .into_iter()
-        .find(|package| Some(package.record.name.as_str()) == selected.as_deref())
-        && let Some(record) = package
-            .record
-            .shims
-            .iter()
-            .find(|shim| shim.name.eq_ignore_ascii_case(name))
-    {
-        let target = if record.external {
-            record.target.clone()
-        } else {
-            package.prefix.join(&record.target)
-        };
-        return regular_target(&target).map(Some);
-    }
-    Ok(None)
-}
-
-fn regular_target(path: &Path) -> Result<PathBuf, CliError> {
-    let resolved = fs::canonicalize(path)?;
-    let metadata = fs::metadata(&resolved)?;
-    if !metadata.is_file()
-        || !resolved
-            .extension()
-            .and_then(OsStr::to_str)
-            .is_some_and(|ext| {
-                ["exe", "com", "bat", "cmd", "ps1"]
-                    .iter()
-                    .any(|known| ext.eq_ignore_ascii_case(known))
-            })
-    {
-        return Err(StateError::Invalid {
-            path: resolved,
-            reason: "custom shim targets must be EXE, COM, BAT, CMD, or PS1 files",
-        }
-        .into());
-    }
-    Ok(resolved)
-}
-
-fn find_on_path(command: &OsStr) -> Result<PathBuf, CliError> {
-    let name = Path::new(command);
-    let extension = env::var_os("PATHEXT")
-        .and_then(|value| value.into_string().ok())
-        .unwrap_or_else(|| ".COM;.EXE;.BAT;.CMD".to_owned());
-    let extensions = if name.extension().is_some() {
-        vec![OsString::new()]
-    } else {
-        extension
-            .split(';')
-            .filter(|value| {
-                ["com", "exe", "bat", "cmd", "ps1"].iter().any(|known| {
-                    value
-                        .trim()
-                        .trim_start_matches('.')
-                        .eq_ignore_ascii_case(known)
-                })
-            })
-            .map(|value| OsString::from(value.trim().trim_start_matches('.')))
-            .collect()
-    };
-    let path = env::var_os("PATH").ok_or_else(|| CliError::ShimTargetNotFound {
-        target: command.to_owned(),
-    })?;
-    for directory in env::split_paths(&path) {
-        if !directory.is_absolute() {
-            continue;
-        }
-        for extension in &extensions {
-            let candidate = if extension.is_empty() {
-                directory.join(name)
-            } else {
-                directory.join(name).with_extension(extension)
-            };
-            if candidate.is_file() {
-                return regular_target(&candidate);
-            }
-        }
-    }
-    Err(CliError::ShimTargetNotFound {
-        target: command.to_owned(),
-    })
-}
-
-fn script_interpreter(target: &Path) -> Result<Option<PathBuf>, CliError> {
-    let extension = target
-        .extension()
-        .and_then(OsStr::to_str)
-        .unwrap_or_default();
-    if extension.eq_ignore_ascii_case("ps1") {
-        return find_on_path(OsStr::new("powershell.exe")).map(Some);
-    }
-    if ["bat", "cmd"]
-        .iter()
-        .any(|known| extension.eq_ignore_ascii_case(known))
-    {
-        if let Some(comspec) = env::var_os("COMSPEC") {
-            return regular_target(Path::new(&comspec)).map(Some);
-        }
-        return find_on_path(OsStr::new("cmd.exe")).map(Some);
-    }
-    Ok(None)
-}
-
-/// Quote fixed argument tokens using the Windows process command-line rules.
-fn fixed_arguments(arguments: &[OsString]) -> Result<Option<String>, CliError> {
-    let mut quoted = Vec::with_capacity(arguments.len());
-    for argument in arguments {
-        let argument = argument.to_str().ok_or(CliError::InvalidShimArgument)?;
-        if argument.contains(['\0', '\r', '\n']) {
-            return Err(CliError::InvalidShimArgument);
-        }
-        quoted.push(quote_windows_argument(argument));
-    }
-    Ok((!quoted.is_empty()).then(|| quoted.join(" ")))
-}
-
-fn quote_windows_argument(argument: &str) -> String {
-    let mut output = String::from("\"");
-    let mut slashes = 0;
-    for character in argument.chars() {
-        match character {
-            '\\' => slashes += 1,
-            '"' => {
-                output.push_str(&"\\".repeat(slashes * 2 + 1));
-                output.push('"');
-                slashes = 0;
-            }
-            _ => {
-                output.push_str(&"\\".repeat(slashes));
-                output.push(character);
-                slashes = 0;
-            }
-        }
-    }
-    output.push_str(&"\\".repeat(slashes * 2));
-    output.push('"');
-    output
-}
-
-fn package_shims(package: &InstalledPackage) -> impl Iterator<Item = ShimInfo> + '_ {
-    package
-        .record
-        .shims
-        .iter()
-        .map(|record| shim_info(package, record))
-}
-
-fn shim_info(package: &InstalledPackage, record: &InstalledShim) -> ShimInfo {
-    let target = if record.external {
-        record.target.clone()
-    } else {
-        package.prefix.join(&record.target)
-    };
-    let kind = match target.extension().and_then(|value| value.to_str()) {
-        Some(ext)
-            if ["cmd", "bat", "ps1"]
-                .iter()
-                .any(|known| ext.eq_ignore_ascii_case(known)) =>
-        {
-            "ExternalScript"
-        }
-        _ => "Application",
-    };
-    let path = package.shims_directory.join(format!("{}.exe", record.name));
-    ShimInfo {
-        name: record.name.clone(),
-        path,
-        hidden: is_hidden(&record.name, &package.shims_directory),
-        target,
-        source: if record.external {
-            "External".to_owned()
-        } else {
-            package.record.name.clone()
-        },
-        kind,
-    }
-}
-
-/// Compare PATH resolution order against this shim without invoking a shell.
-fn is_hidden(name: &str, shim_directory: &Path) -> bool {
-    let Some(path) = env::var_os("PATH") else {
-        return true;
-    };
-    let extensions = env::var_os("PATHEXT")
-        .and_then(|value| value.into_string().ok())
-        .unwrap_or_else(|| ".COM;.EXE;.BAT;.CMD".to_owned());
-    let candidates = extensions
-        .split(';')
-        .map(|extension| {
-            shim_directory.join(format!(
-                "{name}.{}",
-                extension.trim().trim_start_matches('.')
-            ))
-        })
-        .collect::<Vec<_>>();
-    for directory in env::split_paths(&path) {
-        if same_path(&directory, shim_directory) {
-            return false;
-        }
-        if candidates.iter().any(|candidate| {
-            candidate
-                .file_name()
-                .is_some_and(|file| directory.join(file).is_file())
-        }) {
-            return true;
-        }
-    }
-    true
-}
-
-fn same_path(left: &Path, right: &Path) -> bool {
-    let left = fs::canonicalize(left).unwrap_or_else(|_| left.to_owned());
-    let right = fs::canonicalize(right).unwrap_or_else(|_| right.to_owned());
-    left.to_string_lossy()
-        .eq_ignore_ascii_case(&right.to_string_lossy())
 }

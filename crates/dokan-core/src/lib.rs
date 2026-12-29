@@ -52,10 +52,11 @@ pub use install::{
     InstallPhase, InstallPhaseObserver, InstallRecipe, InstallRequest, InstallScope, InstallStore,
     InstalledModule, InstalledPackage, InstalledRecord, InstalledShim, InstalledShortcut,
     IntegrationTargets, PackageInstallResult, PersistKind, PersistMapping, PortableInstaller,
-    SHIM_CONFIG_LIMIT, SHIM_LAUNCHER_FILE, StateError, UninstallBatchReport,
-    UninstallPackageResult, UpdateAvailability, UpdateBatchReport, UpdateOptions,
-    UpdatePackageOutcome, UpdatePackageResult, UpdateRequest, UpdateSkipReason,
-    check_available_updates,
+    SHIM_CONFIG_LIMIT, SHIM_LAUNCHER_FILE, ShimInfo, ShimKind, ShimLookup, ShimTargetError,
+    StateError, UninstallBatchReport, UninstallPackageResult, UpdateAvailability,
+    UpdateBatchReport, UpdateOptions, UpdatePackageOutcome, UpdatePackageResult, UpdateRequest,
+    UpdateSkipReason, check_available_updates, find_shim_readonly, list_shims_readonly,
+    quote_shim_arguments, resolve_script_interpreter, resolve_shim_target,
 };
 #[cfg(windows)]
 pub use install::{

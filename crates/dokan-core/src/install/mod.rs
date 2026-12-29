@@ -12,6 +12,7 @@ mod integrations;
 mod lifecycle;
 mod persist;
 mod progress;
+mod shim_query;
 mod shim_wrappers;
 mod shims;
 mod state;
@@ -181,6 +182,10 @@ pub use integrations::{
 pub use persist::{PersistKind, PersistMapping};
 pub use progress::{
     InstallPackageEvent, InstallPackageObserver, InstallPhase, InstallPhaseObserver,
+};
+pub use shim_query::{
+    ShimInfo, ShimKind, ShimLookup, ShimTargetError, find_shim_readonly, list_shims_readonly,
+    quote_shim_arguments, resolve_script_interpreter, resolve_shim_target,
 };
 pub use shims::{InstalledShim, SHIM_CONFIG_LIMIT, SHIM_LAUNCHER_FILE};
 pub use state::{InstallStore, InstalledPackage, InstalledRecord};
