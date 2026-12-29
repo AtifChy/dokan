@@ -4056,3 +4056,130 @@ fn committed_fetch_bucket_and_install_rows_share_columns() {
         "{dl_line:?}"
     );
 }
+
+/// Active install, update and removal rows show a live 0.1s timer aligned with the rail.
+#[test]
+fn live_install_rows_tick_elapsed_time_at_tenth_second_precision() {
+    let (progress, term) = progress_with_size(24, 120);
+    let session = progress.session();
+    let packages = progress.package_observer().unwrap();
+    packages(InstallPackageEvent::Updating {
+        name: "zed",
+        previous: "1.33.0",
+        version: "1.33.0",
+    });
+    let bar = rows(&progress).live[&live::LiveId::Named("zed".to_owned())]
+        .bar
+        .clone();
+    bar.set_elapsed(Duration::from_millis(2_300));
+    bar.force_draw();
+    let first_text = term.contents();
+    let first_line = term_line(&first_text, "zed");
+    assert!(first_line.contains("2.3s"), "{first_line:?}");
+    assert_eq!(
+        console::measure_text_width(&first_line[..first_line.find("2.3s").unwrap() + 4]),
+        columns::COMMITTED_WIDTH,
+        "{first_line:?}"
+    );
+
+    bar.set_elapsed(Duration::from_millis(11_800));
+    bar.force_draw();
+    let second_text = term.contents();
+    let second_line = term_line(&second_text, "zed");
+    assert!(second_line.contains("11.8s"), "{second_line:?}");
+    assert_eq!(
+        console::measure_text_width(&second_line[..second_line.find("11.8s").unwrap() + 5]),
+        columns::COMMITTED_WIDTH,
+        "{second_line:?}"
+    );
+
+    packages(InstallPackageEvent::Installed { name: "zed" });
+    let committed_text = term.contents();
+    let committed_line = term_line(&committed_text, "reinstalled");
+    assert_eq!(
+        committed_line.matches("11.8s").count(),
+        1,
+        "{committed_line:?}"
+    );
+    assert_eq!(
+        console::measure_text_width(&committed_line[..committed_line.find("11.8s").unwrap() + 5]),
+        columns::COMMITTED_WIDTH,
+        "{committed_line:?}"
+    );
+
+    // Wide hook status hides the live timer so the active row never overflows the rail.
+    packages(InstallPackageEvent::Removing { name: "tool" });
+    let tool_bar = rows(&progress).live[&live::LiveId::Named("tool".to_owned())]
+        .bar
+        .clone();
+    tool_bar.set_elapsed(Duration::from_millis(4_500));
+    packages(InstallPackageEvent::Hook {
+        name: "tool",
+        phase: dokan_core::HookPhase::PostUninstall,
+        running: true,
+    });
+    tool_bar.force_draw();
+    let hook_text = term.contents();
+    let hook_line = term_line(&hook_text, "post_uninstall");
+    assert!(!hook_line.contains("4.5s"), "{hook_line:?}");
+    assert!(
+        console::measure_text_width(hook_line) <= columns::COMMITTED_WIDTH,
+        "{hook_line:?}"
+    );
+    packages(InstallPackageEvent::Hook {
+        name: "tool",
+        phase: dokan_core::HookPhase::PostUninstall,
+        running: false,
+    });
+    tool_bar.force_draw();
+    let resumed_text = term.contents();
+    let resumed_line = term_line(&resumed_text, "removing");
+    assert!(resumed_line.contains("4.5s"), "{resumed_line:?}");
+    assert_eq!(
+        console::measure_text_width(&resumed_line[..resumed_line.find("4.5s").unwrap() + 4]),
+        columns::COMMITTED_WIDTH,
+        "{resumed_line:?}"
+    );
+    drop(session);
+
+    // Narrow terminals omit the live timer and stay within the viewport width.
+    let (narrow, narrow_term) = progress_with_size(24, 40);
+    let session = narrow.session();
+    narrow.package_observer().unwrap()(InstallPackageEvent::Installing { name: "bat" });
+    let narrow_bar = rows(&narrow).live[&live::LiveId::Named("bat".to_owned())]
+        .bar
+        .clone();
+    narrow_bar.set_elapsed(Duration::from_millis(3_400));
+    narrow_bar.force_draw();
+    let narrow_text = narrow_term.contents();
+    let narrow_line = term_line(&narrow_text, "bat");
+    assert!(!narrow_line.contains("3.4s"), "{narrow_line:?}");
+    assert!(
+        console::measure_text_width(narrow_line) <= 40,
+        "{narrow_line:?}"
+    );
+    drop(session);
+
+    // Color terminals dim the live elapsed timer using ANSI attributes.
+    let color_term = InMemoryTerm::new(24, 120);
+    let colored = Progress::with_flags(
+        {
+            let term = color_term.clone();
+            move || ProgressDrawTarget::term_like(Box::new(term.clone()))
+        },
+        true,
+        true,
+        || (24, 120),
+    )
+    .unwrap();
+    let session = colored.session();
+    colored.package_observer().unwrap()(InstallPackageEvent::Installing { name: "rg" });
+    let color_bar = rows(&colored).live[&live::LiveId::Named("rg".to_owned())]
+        .bar
+        .clone();
+    color_bar.set_elapsed(Duration::from_millis(1_200));
+    color_bar.force_draw();
+    let formatted = String::from_utf8(color_term.contents_formatted()).unwrap();
+    assert!(formatted.contains("\x1b[2m1.2s\x1b[m"), "{formatted:?}");
+    drop(session);
+}

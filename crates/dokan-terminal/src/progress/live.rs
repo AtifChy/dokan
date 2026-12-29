@@ -56,6 +56,7 @@ pub(super) struct LiveRow {
     pub(super) completion_detail: Option<String>,
     pub(super) action: Option<PackageAction>,
     format: LiveFormat,
+    timed: bool,
 }
 
 impl Progress {
@@ -134,6 +135,7 @@ impl Progress {
             completion_detail: None,
             action: None,
             format,
+            timed: false,
         });
         self.draw_live(row, max_label, install_cols, status, None);
     }
@@ -153,17 +155,18 @@ impl Progress {
         if !self.enabled() {
             return;
         }
-        let rows = self
+        let mut rows = self
             .inner
             .rows
             .lock()
             .unwrap_or_else(|error| error.into_inner());
+        let bucket_max_label = rows.bucket_max_label;
         let install_cols = self
             .layout(rows.name_max)
             .install_columns(rows.name_max, rows.version_max);
-        for (id, row) in &rows.live {
+        for (id, row) in &mut rows.live {
             if matches!(id, LiveId::Batch(_)) {
-                self.draw_live(row, rows.bucket_max_label, install_cols, "cancelling", None);
+                self.draw_live(row, bucket_max_label, install_cols, "cancelling", None);
             }
         }
     }
@@ -173,30 +176,32 @@ impl Progress {
         if !self.enabled() {
             return;
         }
-        let rows = self
+        let mut rows = self
             .inner
             .rows
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        self.live_update_locked(&rows, id, status, counts);
+        self.live_update_locked(&mut rows, id, status, counts);
     }
 
     /// Update one row while its owner already holds the row lock.
     pub(super) fn live_update_locked(
         &self,
-        rows: &Rows,
+        rows: &mut Rows,
         id: &LiveId,
         status: &str,
         counts: Option<(u64, u64)>,
     ) {
-        if let Some(row) = rows.live.get(id) {
+        let name_max = rows.name_max;
+        let version_max = rows.version_max;
+        let bucket_max_label = rows.bucket_max_label;
+        let standard_max_label = rows.max_label;
+        let install_cols = self.layout(name_max).install_columns(name_max, version_max);
+        if let Some(row) = rows.live.get_mut(id) {
             let max_label = match row.format {
-                LiveFormat::BucketBatch => rows.bucket_max_label,
-                LiveFormat::PackageBatch | LiveFormat::Standard => rows.max_label,
+                LiveFormat::BucketBatch => bucket_max_label,
+                LiveFormat::PackageBatch | LiveFormat::Standard => standard_max_label,
             };
-            let install_cols = self
-                .layout(rows.name_max)
-                .install_columns(rows.name_max, rows.version_max);
             self.draw_live(row, max_label, install_cols, status, counts);
         }
     }
@@ -366,7 +371,7 @@ impl Progress {
     /// Draw the latest status for this row using the shared terminal layout.
     fn draw_live(
         &self,
-        row: &LiveRow,
+        row: &mut LiveRow,
         max_label: usize,
         install_cols: InstallColumns,
         status: &str,
@@ -374,8 +379,8 @@ impl Progress {
     ) {
         let palette = self.inner.palette;
         let layout = self.layout(max_label);
-        let line = if row.format == LiveFormat::PackageBatch {
-            layout.install_line(
+        if row.format == LiveFormat::PackageBatch {
+            let (line, timed) = layout.install_live_line(
                 palette,
                 install_cols,
                 InstallRow {
@@ -385,10 +390,22 @@ impl Progress {
                     status_red: false,
                     elapsed: None,
                 },
-            )
+            );
+            if row.timed != timed {
+                if timed {
+                    row.bar.set_message(line);
+                    row.bar.set_style(self.inner.timed_active_style.clone());
+                } else {
+                    row.bar.set_style(self.inner.active_style.clone());
+                    row.bar.set_message(line);
+                }
+                row.timed = timed;
+            } else {
+                row.bar.set_message(line);
+            }
         } else {
             let detail = palette.wrap(Style::new().dim(), &sanitize(status));
-            if matches!(row.format, LiveFormat::BucketBatch | LiveFormat::Standard) {
+            let line = if matches!(row.format, LiveFormat::BucketBatch | LiveFormat::Standard) {
                 layout.bucket_live_line(palette, &row.label, max_label, counts, &detail)
             } else {
                 layout.batch_line(
@@ -399,9 +416,9 @@ impl Progress {
                     counts,
                     &detail,
                 )
-            }
-        };
-        row.bar.set_message(line);
+            };
+            row.bar.set_message(line);
+        }
     }
 
     /// Stop all redraws for a row before releasing its handle.

@@ -402,6 +402,33 @@ impl RowLayout {
         line
     }
 
+    /// Format an active install row and report whether a trailing live timer slot fits.
+    pub fn install_live_line(
+        self,
+        palette: Palette,
+        cols: InstallColumns,
+        row: InstallRow<'_>,
+    ) -> (String, bool) {
+        let mut line = self.install_line(palette, cols, row);
+        if !cols.show_time {
+            return (line, false);
+        }
+        let current = line.rsplit('\n').next().map_or(0, |tail| {
+            if line.contains('\n') {
+                console::measure_text_width(tail)
+            } else {
+                INDENT + console::measure_text_width(tail)
+            }
+        });
+        let slot_start = cols.width.saturating_sub(2 + INSTALL_TIME_WIDTH);
+        if current <= slot_start {
+            line.push_str(&" ".repeat(slot_start - current));
+            (line, true)
+        } else {
+            (line, false)
+        }
+    }
+
     /// Render an indented multi-artifact child row aligned with its parent gauge column.
     pub fn batch_child_line(
         self,

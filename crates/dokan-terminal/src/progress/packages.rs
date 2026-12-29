@@ -1019,7 +1019,7 @@ impl Progress {
             }
             InstallPackageEvent::Extracting { name } => {
                 let id = super::live::LiveId::Named(sanitize(name));
-                self.live_update_locked(&rows, &id, "extracting", None);
+                self.live_update_locked(&mut rows, &id, "extracting", None);
             }
             InstallPackageEvent::Activating { name } => {
                 let id = super::live::LiveId::Named(sanitize(name));
@@ -1028,11 +1028,11 @@ impl Progress {
                     .get(&id)
                     .and_then(|row| row.action)
                     .map_or("installing", PackageAction::in_progress);
-                self.live_update_locked(&rows, &id, status, None);
+                self.live_update_locked(&mut rows, &id, status, None);
             }
             InstallPackageEvent::Linking { name } => {
                 let id = super::live::LiveId::Named(sanitize(name));
-                self.live_update_locked(&rows, &id, "linking", None);
+                self.live_update_locked(&mut rows, &id, "linking", None);
             }
             InstallPackageEvent::Hook {
                 name,
@@ -1083,7 +1083,7 @@ impl Progress {
                         .and_then(|row| row.action)
                         .map_or(fallback, PackageAction::in_progress)
                 };
-                self.live_update_locked(&rows, &id, status, None);
+                self.live_update_locked(&mut rows, &id, status, None);
             }
             InstallPackageEvent::HookOutput {
                 name,

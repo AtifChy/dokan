@@ -27,7 +27,7 @@ use dokan_core::{
     BucketEvent, BucketObserver, DownloadEvent, DownloadObserver, DownloadState,
     InstallPackageEvent, InstallPackageObserver, InstallPhase, InstallPhaseObserver,
 };
-use indicatif::{MultiProgress, ProgressBar, ProgressDrawTarget, ProgressStyle};
+use indicatif::{MultiProgress, ProgressBar, ProgressDrawTarget, ProgressState, ProgressStyle};
 use layout::RowLayout;
 use packages::FetchRow;
 pub use summary::{
@@ -40,6 +40,7 @@ const REFRESH_HZ: u8 = 10;
 const TICK_INTERVAL: Duration = Duration::from_millis(100);
 const TICK_CHARS: &str = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏ ";
 const SPINNER_TEMPLATE: &str = "  {spinner:.cyan} {msg}";
+const TIMED_SPINNER_TEMPLATE: &str = "  {spinner:.cyan} {msg}{elapsed_col}";
 const WAITING_TEMPLATE: &str = "    {msg}";
 const COMMIT_TEMPLATE: &str = "{msg}";
 /// Template constants for live and committed progress rows.
@@ -59,6 +60,7 @@ struct Inner {
     enabled: bool,
     palette: Palette,
     active_style: ProgressStyle,
+    timed_active_style: ProgressStyle,
     waiting_style: ProgressStyle,
     committed_style: ProgressStyle,
 }
@@ -861,6 +863,20 @@ impl Progress {
         colors: bool,
         size: impl Fn() -> (usize, usize) + Send + Sync + 'static,
     ) -> Result<Self, indicatif::style::TemplateError> {
+        let palette = Palette { colors };
+        let timed_active_style = ProgressStyle::with_template(TIMED_SPINNER_TEMPLATE)?
+            .tick_chars(TICK_CHARS)
+            .with_key(
+                "elapsed_col",
+                move |state: &ProgressState, w: &mut dyn std::fmt::Write| {
+                    let text = summary::elapsed_text(state.elapsed());
+                    let slot = 2 + layout::INSTALL_TIME_WIDTH;
+                    let lead = slot
+                        .saturating_sub(console::measure_text_width(&text))
+                        .max(1);
+                    let _ = write!(w, "{}{}", " ".repeat(lead), palette.dim(&text));
+                },
+            );
         Ok(Self {
             inner: Arc::new(Inner {
                 multi: MultiProgress::with_draw_target(target()),
@@ -870,9 +886,10 @@ impl Progress {
                 size: Box::new(size),
                 verbose: AtomicBool::new(false),
                 enabled,
-                palette: Palette { colors },
+                palette,
                 active_style: ProgressStyle::with_template(SPINNER_TEMPLATE)?
                     .tick_chars(TICK_CHARS),
+                timed_active_style,
                 waiting_style: ProgressStyle::with_template(WAITING_TEMPLATE)?,
                 committed_style: ProgressStyle::with_template(COMMIT_TEMPLATE)?,
             }),
