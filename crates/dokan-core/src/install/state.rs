@@ -752,9 +752,19 @@ impl InstallStore {
     fn activations(&self) -> PathBuf {
         self.state().join(ACTIVATIONS_DIR)
     }
+    /// Return whether the root appears to hold initialized install state directories.
+    pub fn has_install_state(path: &Path) -> bool {
+        path.join(APPS_DIR).is_dir() && path.join(STATE_DIR).join(INSTALL_STATE_DIR).is_dir()
+    }
+
+    /// Return the command-shim directory path under an explicit root without creating it.
+    pub fn shims_dir(root: &Path) -> PathBuf {
+        root.join(super::shims::SHIMS_DIR)
+    }
+
     /// Return the owned command directory that callers can add to PATH.
     pub fn shims(&self) -> PathBuf {
-        self.path.join(super::shims::SHIMS_DIR)
+        Self::shims_dir(&self.path)
     }
     /// Keep disposable installation work on the selected root's filesystem.
     pub(super) fn work(&self) -> PathBuf {

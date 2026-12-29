@@ -106,7 +106,7 @@ fn list(root: Option<PathBuf>, global: bool, patterns: &[String]) -> Result<(), 
     let root_path = crate::root::path(root)?;
     let packages = InstallStore::list_readonly(&root_path)?;
     let customs = InstallStore::custom_shims_readonly(&root_path)?;
-    let shim_directory = root_path.join("shims");
+    let shim_directory = InstallStore::shims_dir(&root_path);
     let shims = packages
         .iter()
         .flat_map(package_shims)
@@ -145,7 +145,7 @@ fn info(root: Option<PathBuf>, global: bool, name: &str) -> Result<(), CliError>
     let root_path = crate::root::path(root)?;
     let packages = InstallStore::list_readonly(&root_path)?;
     let customs = InstallStore::custom_shims_readonly(&root_path)?;
-    let shim_directory = root_path.join("shims");
+    let shim_directory = InstallStore::shims_dir(&root_path);
     let mut providers = packages
         .iter()
         .flat_map(package_shims)
@@ -322,7 +322,7 @@ fn resolve_target(store: Option<&InstallStore>, command: &OsStr) -> Result<PathB
     }
 
     if let Ok(global_path) = crate::root::global_path()
-        && global_path.join("state/install").is_dir()
+        && InstallStore::has_install_state(&global_path)
         && let Some(target) = resolve_in_root(&global_path, name)?
     {
         return Ok(target);
@@ -339,7 +339,7 @@ fn resolve_in_root(root: &Path, name: &str) -> Result<Option<PathBuf>, CliError>
     {
         return regular_target(&record.target).map(Some);
     }
-    if !root.join("apps").is_dir() {
+    if !InstallStore::has_install_state(root) {
         return Ok(None);
     }
     let selected = InstallStore::selected_shim_provider_readonly(root, name)?;
