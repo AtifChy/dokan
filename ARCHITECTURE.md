@@ -29,7 +29,7 @@ The workspace has four crates:
 | Crate | Responsibility |
 | --- | --- |
 | `dokan-cli` | Clap commands, root/config selection, runtime setup, logging, terminal event adaptation, and exit/output policy |
-| `dokan-core` | Manifest and bucket APIs, source refresh orchestration, search, dependency resolution, downloads, verification, cache, extraction, process/PowerShell execution, installation, updates, and recovery |
+| `dokan-core` | Manifest and bucket APIs, source refresh orchestration, search, dependency resolution, downloads, verification, cache, extraction, process/PowerShell execution, installation, updates, available-update checks, shim inspection and resolution, Scoopfile export/import planning, and recovery |
 | `dokan-terminal` | Progress display, captured output, summaries, and coordinated tracing output |
 | `dokan-shim` | Small Windows command launcher and its shared sidecar format |
 
@@ -102,16 +102,21 @@ Installation storage is initialized on demand. A missing root or one containing
 only bootstrap files or bucket data has an empty local inventory. The core
 checks for conflicting package paths before reporting an absent store.
 `InstallStore::open_if_initialized` validates an existing layout without
-creating directories. Operations such as `list` still lock and recover an
-established store. Read-only inventory queries skip recovery and take shared
-locks when present. The CLI combines local and global results before deciding
-whether to report an empty inventory.
+creating directories. `InstallStore::has_install_state` and
+`InstallStore::shims_dir` let callers check or locate package namespaces without
+hardcoding layout directory names. Operations such as `list` still lock and
+recover an established store. Read-only inventory queries skip recovery and take
+shared locks when present. The CLI combines local and global results before
+deciding whether to report an empty inventory.
 
 Each package has generations under `apps/<name>`. A verified `current` link
 selects the active payload. Installed records retain the validated recipe,
 source, architecture, dependency identities, and owned integrations. Shims,
 environment changes, persistence links, shortcuts, and PowerShell modules are
-published with ownership checks.
+published with ownership checks. `install::shim_query` owns read-only shim
+inspection, target and script-interpreter resolution, and Windows argument
+quoting. `dokan_core::scoopfile` owns Scoopfile JSON models, bounded
+UTF-8/UTF-16 decoding, export building, and import batch planning.
 
 Mutations record intent before changing active state. Recovery resumes or rolls
 back recorded filesystem and integration work without rerunning recipe scripts.
@@ -120,10 +125,12 @@ state publication. Recovery cannot reverse arbitrary external effects made by a
 script, and power-loss durability is not guaranteed.
 
 Updates prepare a replacement generation while the old one remains available.
-The operation revalidates installed state and owned integrations before running
-hooks and publishing the replacement. Inactive generations can be removed with
-`cleanup`. Historical downloads can be read from bounded registered Git history,
-but installing a remote historical version is not supported.
+`check_available_updates` owns read-only version comparison, held-package
+reporting, and nightly/stable channel rules. The operation revalidates installed
+state and owned integrations before running hooks and publishing the
+replacement. Inactive generations can be removed with `cleanup`. Historical
+downloads can be read from bounded registered Git history, but installing a
+remote historical version is not supported.
 
 ### Global scope
 
@@ -155,7 +162,11 @@ compatibility. See [PowerShell execution](docs/powershell.md) and
 
 `run_process` supervises explicit Windows executables with bounded output,
 timeouts, cancellation, and Job Object cleanup. Process execution and PowerShell
-sessions use explicit executable paths and caller-supplied environments.
+sessions use explicit executable paths and caller-supplied environments. The
+core also exposes explicit opt-in discovery helpers
+(`resolve_user_integration_targets`, `resolve_global_integration_targets`, and
+`select_powershell_executable`) that callers may invoke directly without
+making core stores or sessions read environment variables implicitly.
 
 ## Diagnostics and documentation
 
