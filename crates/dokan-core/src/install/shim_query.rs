@@ -1,6 +1,7 @@
 //! Read-only shim inspection, target and interpreter resolution, and argument quoting.
 
 use std::{
+    collections::HashSet,
     env,
     ffi::{OsStr, OsString},
     fs,
@@ -68,14 +69,27 @@ pub fn list_shims_readonly(
 ) -> Result<Vec<ShimInfo>, StateError> {
     let packages = InstallStore::list_readonly(root)?;
     let customs = InstallStore::custom_shims_readonly(root)?;
+    let total = packages
+        .iter()
+        .map(|package| package.record.shims.len())
+        .sum::<usize>()
+        + customs.len();
+    if total == 0 {
+        return Ok(Vec::new());
+    }
     let shim_directory = InstallStore::shims_dir(root);
+    let shadow = if total == 1 {
+        ShadowIndex::for_one(&shim_directory, path_env, pathext)
+    } else {
+        ShadowIndex::for_many(&shim_directory, path_env, pathext)
+    };
     Ok(packages
         .iter()
-        .flat_map(|package| package_shims(package, path_env, pathext))
+        .flat_map(|package| package_shims(package, &shadow))
         .chain(
             customs
                 .iter()
-                .map(|record| custom_info(record, &shim_directory, path_env, pathext)),
+                .map(|record| custom_info(record, &shim_directory, &shadow)),
         )
         .collect())
 }
@@ -92,8 +106,14 @@ pub fn find_shim_readonly(
     let shim_directory = InstallStore::shims_dir(root);
     let mut providers = packages
         .iter()
-        .flat_map(|package| package_shims(package, path_env, pathext))
-        .filter(|shim| shim.name.eq_ignore_ascii_case(name))
+        .flat_map(|package| {
+            package
+                .record
+                .shims
+                .iter()
+                .filter(|record| record.name.eq_ignore_ascii_case(name))
+                .map(move |record| (package, record))
+        })
         .collect::<Vec<_>>();
     let selected = if providers.len() > 1 {
         InstallStore::selected_shim_provider_readonly(root, name)?
@@ -102,21 +122,30 @@ pub fn find_shim_readonly(
     };
     let alternatives = providers
         .iter()
-        .map(|shim| shim.source.clone())
+        .map(|(package, record)| shim_source(package, record).to_owned())
         .collect::<Vec<_>>();
-    let selected_index = selected
-        .as_ref()
-        .and_then(|selected| providers.iter().position(|shim| &shim.source == selected));
-    let shim = selected_index
+    let selected_index = selected.as_ref().and_then(|selected| {
+        providers
+            .iter()
+            .position(|(package, record)| shim_source(package, record) == selected.as_str())
+    });
+    if let Some((package, record)) = selected_index
         .map(|index| providers.remove(index))
         .or_else(|| (!providers.is_empty()).then(|| providers.remove(0)))
-        .or_else(|| {
-            customs
-                .iter()
-                .map(|record| custom_info(record, &shim_directory, path_env, pathext))
-                .find(|shim| shim.name.eq_ignore_ascii_case(name))
-        });
-    Ok(shim.map(|shim| ShimLookup { shim, alternatives }))
+    {
+        let shadow = ShadowIndex::for_one(&shim_directory, path_env, pathext);
+        let shim = shim_info(package, record, &shadow);
+        return Ok(Some(ShimLookup { shim, alternatives }));
+    }
+    if let Some(record) = customs
+        .iter()
+        .find(|record| record.name.eq_ignore_ascii_case(name))
+    {
+        let shadow = ShadowIndex::for_one(&shim_directory, path_env, pathext);
+        let shim = custom_info(record, &shim_directory, &shadow);
+        return Ok(Some(ShimLookup { shim, alternatives }));
+    }
+    Ok(None)
 }
 
 /// Resolve an explicit path, a shim in the supplied roots, or an executable on `path_env`.
@@ -183,59 +212,161 @@ pub fn quote_shim_arguments(arguments: &[OsString]) -> Result<Option<String>, Sh
     Ok((!quoted.is_empty()).then(|| quoted.join(" ")))
 }
 
+/// Precomputed PATH shadowing state for one shim directory.
+enum ShadowIndex {
+    AllHidden,
+    NoneHidden,
+    Names(HashSet<String>),
+    Preceding {
+        directories: Vec<PathBuf>,
+        extensions: Vec<String>,
+    },
+}
+
+impl ShadowIndex {
+    /// Index executable stems from PATH entries preceding `shim_directory` once.
+    fn for_many(shim_directory: &Path, path_env: Option<&OsStr>, pathext: Option<&OsStr>) -> Self {
+        let Some(directories) = preceding_path_dirs(shim_directory, path_env) else {
+            return Self::AllHidden;
+        };
+        if directories.is_empty() {
+            return Self::NoneHidden;
+        }
+        let extensions: HashSet<String> = parse_pathext(pathext).into_iter().collect();
+        if extensions.is_empty() {
+            return Self::NoneHidden;
+        }
+        let mut shadowed = HashSet::new();
+        for directory in directories {
+            let Ok(entries) = fs::read_dir(&directory) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let file_name = entry.file_name();
+                let Some(name) = file_name.to_str() else {
+                    continue;
+                };
+                let Some((stem, ext)) = name.rsplit_once('.') else {
+                    continue;
+                };
+                if stem.is_empty() || !extensions.contains(&ext.to_ascii_lowercase()) {
+                    continue;
+                }
+                let Ok(file_type) = entry.file_type() else {
+                    continue;
+                };
+                let is_regular =
+                    file_type.is_file() || (file_type.is_symlink() && entry.path().is_file());
+                if is_regular {
+                    shadowed.insert(stem.to_lowercase());
+                }
+            }
+        }
+        Self::Names(shadowed)
+    }
+
+    /// Capture preceding PATH entries for a single shim without scanning directories.
+    fn for_one(shim_directory: &Path, path_env: Option<&OsStr>, pathext: Option<&OsStr>) -> Self {
+        let Some(directories) = preceding_path_dirs(shim_directory, path_env) else {
+            return Self::AllHidden;
+        };
+        if directories.is_empty() {
+            return Self::NoneHidden;
+        }
+        let extensions = parse_pathext(pathext);
+        if extensions.is_empty() {
+            return Self::NoneHidden;
+        }
+        Self::Preceding {
+            directories,
+            extensions,
+        }
+    }
+
+    /// Report whether an earlier PATH entry shadows `name`.
+    fn is_hidden(&self, name: &str) -> bool {
+        match self {
+            Self::AllHidden => true,
+            Self::NoneHidden => false,
+            Self::Names(shadowed) => shadowed.contains(&name.to_lowercase()),
+            Self::Preceding {
+                directories,
+                extensions,
+            } => directories.iter().any(|directory| {
+                extensions
+                    .iter()
+                    .any(|extension| directory.join(format!("{name}.{extension}")).is_file())
+            }),
+        }
+    }
+}
+
+/// Parse PATHEXT entries into deduplicated lowercase extensions without leading dots.
+fn parse_pathext(pathext: Option<&OsStr>) -> Vec<String> {
+    let raw = pathext.and_then(OsStr::to_str).unwrap_or(DEFAULT_PATHEXT);
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for part in raw.split(';') {
+        let ext = part.trim().trim_start_matches('.').to_ascii_lowercase();
+        if !ext.is_empty() && seen.insert(ext.clone()) {
+            out.push(ext);
+        }
+    }
+    out
+}
+
+/// Return deduplicated canonical PATH directories appearing before `shim_directory`.
+/// Returns `None` when `path_env` is absent or never contains `shim_directory`.
+fn preceding_path_dirs(shim_directory: &Path, path_env: Option<&OsStr>) -> Option<Vec<PathBuf>> {
+    let path = path_env?;
+    let target = fs::canonicalize(shim_directory).unwrap_or_else(|_| shim_directory.to_owned());
+    let target_key = target.to_string_lossy().to_lowercase();
+    let mut seen = HashSet::new();
+    let mut preceding = Vec::new();
+    for directory in env::split_paths(path) {
+        let canonical = fs::canonicalize(&directory).unwrap_or(directory);
+        let key = canonical.to_string_lossy().to_lowercase();
+        if key == target_key {
+            return Some(preceding);
+        }
+        if seen.insert(key) {
+            preceding.push(canonical);
+        }
+    }
+    None
+}
+
 /// Report whether an earlier directory on `path_env` shadows this shim executable.
+#[cfg(test)]
 fn is_hidden(
     name: &str,
     shim_directory: &Path,
     path_env: Option<&OsStr>,
     pathext: Option<&OsStr>,
 ) -> bool {
-    let Some(path) = path_env else {
-        return true;
-    };
-    let extensions = pathext.and_then(OsStr::to_str).unwrap_or(DEFAULT_PATHEXT);
-    let candidates = extensions
-        .split(';')
-        .map(|extension| {
-            shim_directory.join(format!(
-                "{name}.{}",
-                extension.trim().trim_start_matches('.')
-            ))
-        })
-        .collect::<Vec<_>>();
-    for directory in env::split_paths(path) {
-        if same_path(&directory, shim_directory) {
-            return false;
-        }
-        if candidates.iter().any(|candidate| {
-            candidate
-                .file_name()
-                .is_some_and(|file| directory.join(file).is_file())
-        }) {
-            return true;
-        }
+    ShadowIndex::for_one(shim_directory, path_env, pathext).is_hidden(name)
+}
+
+fn shim_source<'a>(package: &'a InstalledPackage, record: &InstalledShim) -> &'a str {
+    if record.external {
+        "External"
+    } else {
+        package.record.name.as_str()
     }
-    true
 }
 
 fn package_shims<'a>(
     package: &'a InstalledPackage,
-    path_env: Option<&'a OsStr>,
-    pathext: Option<&'a OsStr>,
+    shadow: &'a ShadowIndex,
 ) -> impl Iterator<Item = ShimInfo> + 'a {
     package
         .record
         .shims
         .iter()
-        .map(move |record| shim_info(package, record, path_env, pathext))
+        .map(move |record| shim_info(package, record, shadow))
 }
 
-fn shim_info(
-    package: &InstalledPackage,
-    record: &InstalledShim,
-    path_env: Option<&OsStr>,
-    pathext: Option<&OsStr>,
-) -> ShimInfo {
+fn shim_info(package: &InstalledPackage, record: &InstalledShim, shadow: &ShadowIndex) -> ShimInfo {
     let target = if record.external {
         record.target.clone()
     } else {
@@ -255,30 +386,21 @@ fn shim_info(
     ShimInfo {
         name: record.name.clone(),
         path,
-        hidden: is_hidden(&record.name, &package.shims_directory, path_env, pathext),
+        hidden: shadow.is_hidden(&record.name),
         target,
-        source: if record.external {
-            "External".to_owned()
-        } else {
-            package.record.name.clone()
-        },
+        source: shim_source(package, record).to_owned(),
         kind,
     }
 }
 
-fn custom_info(
-    record: &CustomShim,
-    shim_directory: &Path,
-    path_env: Option<&OsStr>,
-    pathext: Option<&OsStr>,
-) -> ShimInfo {
+fn custom_info(record: &CustomShim, shim_directory: &Path, shadow: &ShadowIndex) -> ShimInfo {
     ShimInfo {
         name: record.name.clone(),
         path: shim_directory.join(format!("{}.exe", record.name)),
         target: record.target.clone(),
         source: "External".to_owned(),
         kind: ShimKind::Application,
-        hidden: is_hidden(&record.name, shim_directory, path_env, pathext),
+        hidden: shadow.is_hidden(&record.name),
     }
 }
 
@@ -411,13 +533,6 @@ fn quote_windows_argument(argument: &str) -> String {
     output
 }
 
-fn same_path(left: &Path, right: &Path) -> bool {
-    let left = fs::canonicalize(left).unwrap_or_else(|_| left.to_owned());
-    let right = fs::canonicalize(right).unwrap_or_else(|_| right.to_owned());
-    left.to_string_lossy()
-        .eq_ignore_ascii_case(&right.to_string_lossy())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -509,5 +624,64 @@ mod tests {
             Some(pathext)
         ));
         assert!(is_hidden("tool", &shims, None, Some(pathext)));
+    }
+
+    #[test]
+    fn shadow_index_matches_single_lookup_across_edge_cases() {
+        let dir = tempfile::tempdir().unwrap();
+        let shims = dir.path().join("shims");
+        let early = dir.path().join("early");
+        let late = dir.path().join("late");
+        let missing = dir.path().join("does-not-exist");
+        fs::create_dir_all(&shims).unwrap();
+        fs::create_dir_all(&early).unwrap();
+        fs::create_dir_all(&late).unwrap();
+        fs::write(early.join("TOOL.EXE"), b"fixture").unwrap();
+        fs::write(early.join("helper.cmd"), b"fixture").unwrap();
+        fs::write(early.join("python3.11.exe"), b"fixture").unwrap();
+        fs::write(early.join("note.txt"), b"fixture").unwrap();
+        fs::create_dir_all(early.join("folder.exe")).unwrap();
+        fs::write(late.join("after.exe"), b"fixture").unwrap();
+
+        let pathext = OsStr::new(".EXE;.CMD;.exe; ;.");
+        let search = env::join_paths([
+            missing,
+            early.clone(),
+            early.clone(),
+            shims.clone(),
+            late.clone(),
+        ])
+        .unwrap();
+        let many = ShadowIndex::for_many(&shims, Some(&search), Some(pathext));
+        let one = ShadowIndex::for_one(&shims, Some(&search), Some(pathext));
+        for (name, expected) in [
+            ("tool", true),
+            ("TOOL", true),
+            ("helper", true),
+            ("python3.11", true),
+            ("note", false),
+            ("folder", false),
+            ("after", false),
+            ("absent", false),
+        ] {
+            assert_eq!(many.is_hidden(name), expected, "for_many({name})");
+            assert_eq!(one.is_hidden(name), expected, "for_one({name})");
+        }
+
+        let shims_first = env::join_paths([shims.clone(), early.clone()]).unwrap();
+        assert!(
+            !ShadowIndex::for_many(&shims, Some(&shims_first), Some(pathext)).is_hidden("tool")
+        );
+        assert!(!ShadowIndex::for_one(&shims, Some(&shims_first), Some(pathext)).is_hidden("tool"));
+
+        let without_shims = env::join_paths([early, late]).unwrap();
+        assert!(
+            ShadowIndex::for_many(&shims, Some(&without_shims), Some(pathext)).is_hidden("absent")
+        );
+        assert!(
+            ShadowIndex::for_one(&shims, Some(&without_shims), Some(pathext)).is_hidden("absent")
+        );
+        assert!(ShadowIndex::for_many(&shims, None, Some(pathext)).is_hidden("absent"));
+        assert!(ShadowIndex::for_one(&shims, None, Some(pathext)).is_hidden("absent"));
     }
 }
