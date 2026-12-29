@@ -16,6 +16,7 @@ mod process;
 mod repository;
 mod resolve;
 mod root;
+pub mod scoopfile;
 pub mod self_update;
 mod staging;
 mod stream_verification;
