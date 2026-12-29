@@ -4183,3 +4183,143 @@ fn live_install_rows_tick_elapsed_time_at_tenth_second_precision() {
     assert!(formatted.contains("\x1b[2m1.2s\x1b[m"), "{formatted:?}");
     drop(session);
 }
+
+/// Bucket sync, search-index, clone/checkout and transient rows share the live 0.1s timer.
+#[test]
+fn live_timers_render_across_bucket_standard_clone_and_transient_rows() {
+    let (progress, term) = progress_with_size(30, 120);
+    let session = progress.session();
+    progress.register_bucket_labels(["main"]);
+    progress.heading("Syncing buckets");
+    progress.live_start(0, "main", "connecting");
+    let sync_bar = rows(&progress).live[&live::LiveId::Batch(0)].bar.clone();
+    sync_bar.set_elapsed(Duration::from_millis(1_400));
+    sync_bar.force_draw();
+    let sync_text = term.contents();
+    let sync_line = term_line(&sync_text, "connecting");
+    assert!(sync_line.contains("1.4s"), "{sync_line:?}");
+    assert_eq!(
+        console::measure_text_width(&sync_line[..sync_line.find("1.4s").unwrap() + 4]),
+        columns::COMMITTED_WIDTH,
+        "{sync_line:?}"
+    );
+
+    // Wide counters hide the live timer to avoid colliding with the right edge.
+    progress.live_update(0, "receiving 940/940", Some((940, 940)));
+    sync_bar.force_draw();
+    let wide_text = term.contents();
+    let wide_line = term_line(&wide_text, "receiving 940/940");
+    assert!(!wide_line.contains("1.4s"), "{wide_line:?}");
+    assert!(
+        console::measure_text_width(wide_line) <= columns::COMMITTED_WIDTH,
+        "{wide_line:?}"
+    );
+
+    // Returning to a short status restores the live timer flush-right on the rail.
+    progress.live_update(0, "cancelling", None);
+    sync_bar.force_draw();
+    let cancel_text = term.contents();
+    let cancel_line = term_line(&cancel_text, "cancelling");
+    assert!(cancel_line.contains("1.4s"), "{cancel_line:?}");
+    assert_eq!(
+        console::measure_text_width(&cancel_line[..cancel_line.find("1.4s").unwrap() + 4]),
+        columns::COMMITTED_WIDTH,
+        "{cancel_line:?}"
+    );
+    progress.live_remove(0);
+
+    // Standard named rows such as search indexing also render the live timer.
+    progress.heading("Updating search index");
+    progress.live_start_named("search-index", "main", "", "indexing");
+    let index_bar = rows(&progress).live[&live::LiveId::Named("search-index".to_owned())]
+        .bar
+        .clone();
+    index_bar.set_elapsed(Duration::from_millis(2_600));
+    index_bar.force_draw();
+    let index_text = term.contents();
+    let index_line = term_line(&index_text, "indexing");
+    assert!(index_line.contains("2.6s"), "{index_line:?}");
+    assert_eq!(
+        console::measure_text_width(&index_line[..index_line.find("2.6s").unwrap() + 4]),
+        columns::COMMITTED_WIDTH,
+        "{index_line:?}"
+    );
+    progress.live_remove_named("search-index");
+
+    // Bucket clone rows show the live timer on short phases and hide it on wide counters.
+    let observe = progress.bucket_observer("extras").unwrap();
+    observe(BucketEvent::Connecting);
+    let clone_bar = rows(&progress).bucket["extras"].bar.clone();
+    clone_bar.set_elapsed(Duration::from_millis(3_100));
+    clone_bar.force_draw();
+    let conn_text = term.contents();
+    let conn_line = term_line(&conn_text, "connecting");
+    assert!(conn_line.contains("3.1s"), "{conn_line:?}");
+    assert_eq!(
+        console::measure_text_width(&conn_line[..conn_line.find("3.1s").unwrap() + 4]),
+        columns::COMMITTED_WIDTH,
+        "{conn_line:?}"
+    );
+
+    observe(BucketEvent::Receiving {
+        received: 100,
+        total: 2000,
+        bytes: 4096,
+    });
+    clone_bar.force_draw();
+    let recv_text = term.contents();
+    let recv_line = term_line(&recv_text, "receiving 100/2000");
+    assert!(!recv_line.contains("3.1s"), "{recv_line:?}");
+    assert!(
+        console::measure_text_width(recv_line) <= columns::COMMITTED_WIDTH,
+        "{recv_line:?}"
+    );
+
+    observe(BucketEvent::Checkout {
+        completed: 3,
+        total: 7,
+    });
+    let checkout_bar = rows(&progress).bucket["extras"].bar.clone();
+    checkout_bar.set_elapsed(Duration::from_millis(4_200));
+    checkout_bar.force_draw();
+    let checkout_text = term.contents();
+    let checkout_line = term_line(&checkout_text, "checkout 3/7");
+    assert!(checkout_line.contains("4.2s"), "{checkout_line:?}");
+    assert_eq!(
+        console::measure_text_width(&checkout_line[..checkout_line.find("4.2s").unwrap() + 4]),
+        columns::COMMITTED_WIDTH,
+        "{checkout_line:?}"
+    );
+    progress.finish_bucket("extras", true);
+
+    // Transient phase spinners render the live timer on wide terminals.
+    progress.transient_phase("Checking for updates");
+    let transient_bar = rows(&progress).transient.clone().unwrap();
+    transient_bar.set_elapsed(Duration::from_millis(5_700));
+    transient_bar.force_draw();
+    let transient_text = term.contents();
+    let transient_line = term_line(&transient_text, "Checking for updates");
+    assert!(transient_line.contains("5.7s"), "{transient_line:?}");
+    assert_eq!(
+        console::measure_text_width(&transient_line[..transient_line.find("5.7s").unwrap() + 4]),
+        columns::COMMITTED_WIDTH,
+        "{transient_line:?}"
+    );
+    drop(session);
+
+    // Narrow terminals omit the live timer on transient phase spinners.
+    let (narrow, narrow_term) = progress_with_size(24, 40);
+    let session = narrow.session();
+    narrow.transient_phase("Checking for updates");
+    let narrow_bar = rows(&narrow).transient.clone().unwrap();
+    narrow_bar.set_elapsed(Duration::from_millis(6_800));
+    narrow_bar.force_draw();
+    let narrow_text = narrow_term.contents();
+    let narrow_line = term_line(&narrow_text, "Checking for updates");
+    assert!(!narrow_line.contains("6.8s"), "{narrow_line:?}");
+    assert!(
+        console::measure_text_width(narrow_line) <= 40,
+        "{narrow_line:?}"
+    );
+    drop(session);
+}

@@ -391,18 +391,7 @@ impl Progress {
                     elapsed: None,
                 },
             );
-            if row.timed != timed {
-                if timed {
-                    row.bar.set_message(line);
-                    row.bar.set_style(self.inner.timed_active_style.clone());
-                } else {
-                    row.bar.set_style(self.inner.active_style.clone());
-                    row.bar.set_message(line);
-                }
-                row.timed = timed;
-            } else {
-                row.bar.set_message(line);
-            }
+            self.set_live_bar(&row.bar, &mut row.timed, line, timed);
         } else {
             let detail = palette.wrap(Style::new().dim(), &sanitize(status));
             let line = if matches!(row.format, LiveFormat::BucketBatch | LiveFormat::Standard) {
@@ -417,7 +406,8 @@ impl Progress {
                     &detail,
                 )
             };
-            row.bar.set_message(line);
+            let (line, timed) = layout.reserve_live_timer(line);
+            self.set_live_bar(&row.bar, &mut row.timed, line, timed);
         }
     }
 

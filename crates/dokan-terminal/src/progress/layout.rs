@@ -402,15 +402,10 @@ impl RowLayout {
         line
     }
 
-    /// Format an active install row and report whether a trailing live timer slot fits.
-    pub fn install_live_line(
-        self,
-        palette: Palette,
-        cols: InstallColumns,
-        row: InstallRow<'_>,
-    ) -> (String, bool) {
-        let mut line = self.install_line(palette, cols, row);
-        if !cols.show_time {
+    /// Pad an active line to the trailing live timer slot when it fits on the rail.
+    pub fn reserve_live_timer(self, mut line: String) -> (String, bool) {
+        let rail = self.committed_width();
+        if rail < 50 {
             return (line, false);
         }
         let current = line.rsplit('\n').next().map_or(0, |tail| {
@@ -420,13 +415,27 @@ impl RowLayout {
                 INDENT + console::measure_text_width(tail)
             }
         });
-        let slot_start = cols.width.saturating_sub(2 + INSTALL_TIME_WIDTH);
+        let slot_start = rail.saturating_sub(2 + INSTALL_TIME_WIDTH);
         if current <= slot_start {
             line.push_str(&" ".repeat(slot_start - current));
             (line, true)
         } else {
             (line, false)
         }
+    }
+
+    /// Format an active install row and report whether a trailing live timer slot fits.
+    pub fn install_live_line(
+        self,
+        palette: Palette,
+        cols: InstallColumns,
+        row: InstallRow<'_>,
+    ) -> (String, bool) {
+        let line = self.install_line(palette, cols, row);
+        if !cols.show_time {
+            return (line, false);
+        }
+        self.reserve_live_timer(line)
     }
 
     /// Render an indented multi-artifact child row aligned with its parent gauge column.

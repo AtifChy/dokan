@@ -22,6 +22,8 @@ pub(super) struct BucketRow {
     pub(super) files: usize,
     /// Phase this row's gauge currently renders.
     pub(super) phase: BucketPhase,
+    /// Whether this row currently uses the live elapsed timer template.
+    pub(super) timed: bool,
 }
 
 impl Progress {
@@ -98,6 +100,7 @@ impl Progress {
                             checkout_step: true,
                             files: 0,
                             phase: BucketPhase::Checkout,
+                            timed: false,
                         },
                     );
                     let width = console::measure_text_width(name);
@@ -143,6 +146,7 @@ impl Progress {
                         checkout_step: false,
                         files: 0,
                         phase,
+                        timed: false,
                     });
                 }
                 _ => {}
@@ -153,21 +157,29 @@ impl Progress {
                     existing.files = total;
                 }
                 let width = console::measure_text_width(name);
+                let layout = self.layout(width);
                 let gauge = (total > 0).then_some((worked as u64, total as u64));
-                let line = self.layout(width).bucket_live_line(
+                let line = layout.bucket_live_line(
                     self.inner.palette,
                     name,
                     width,
                     gauge,
                     &self.inner.palette.dim(&text),
                 );
+                let (line, timed) = layout.reserve_live_timer(line);
                 // A new checkout row attaches below its heading before this
                 // callback returns, even if no further callback arrives.
                 if !existing.attached && heading.is_none() {
                     self.clear_transient_locked(&mut rows);
+                    existing.timed = timed;
+                    existing.bar.set_message(line);
                     self.attach_bucket_bar(existing);
+                } else if !existing.attached {
+                    existing.timed = timed;
+                    existing.bar.set_message(line);
+                } else {
+                    self.set_live_bar(&existing.bar, &mut existing.timed, line, timed);
                 }
-                existing.bar.set_message(line);
             }
             rows.bucket
                 .insert(name.to_owned(), row.expect("row exists"));
@@ -189,7 +201,12 @@ impl Progress {
     }
     /// Attach the existing row without discarding its prepared phase message.
     pub(super) fn attach_bucket_bar(&self, row: &mut BucketRow) {
-        row.bar.set_style(self.inner.active_style.clone());
+        let style = if row.timed {
+            &self.inner.timed_active_style
+        } else {
+            &self.inner.active_style
+        };
+        row.bar.set_style(style.clone());
         row.bar = self.inner.multi.add(row.bar.clone());
         row.bar.enable_steady_tick(TICK_INTERVAL);
         row.bar.force_draw();

@@ -996,7 +996,11 @@ impl Progress {
         self.preserve_finished(&mut rows);
         self.clear_transient_locked(&mut rows);
         let bar = self.new_bar();
-        bar.set_message(self.inner.palette.dim(&format!("{label}…")));
+        let (line, timed) = self
+            .layout(0)
+            .reserve_live_timer(self.inner.palette.dim(&format!("{label}…")));
+        let mut state = false;
+        self.set_live_bar(&bar, &mut state, line, timed);
         rows.transient = Some(bar);
     }
 
@@ -1219,6 +1223,28 @@ impl Progress {
         bar.set_style(self.inner.active_style.clone());
         bar.enable_steady_tick(TICK_INTERVAL);
         bar
+    }
+
+    /// Update a live bar's message and toggle its timer style only when the slot changes.
+    pub(super) fn set_live_bar(
+        &self,
+        bar: &ProgressBar,
+        timed_state: &mut bool,
+        line: String,
+        timed: bool,
+    ) {
+        if *timed_state != timed {
+            if timed {
+                bar.set_message(line);
+                bar.set_style(self.inner.timed_active_style.clone());
+            } else {
+                bar.set_style(self.inner.active_style.clone());
+                bar.set_message(line);
+            }
+            *timed_state = timed;
+        } else {
+            bar.set_message(line);
+        }
     }
 
     /// Leave indicatif's finished drawing in history before later headings or raw output.
