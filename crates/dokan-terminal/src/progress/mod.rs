@@ -335,59 +335,100 @@ fn batch_active_line(
     )
 }
 
-/// Align a committed success row onto the shared right rail with size and elapsed time.
+/// Compute committed row columns covering both batch maxima and this row's text.
+fn row_columns(
+    layout: RowLayout,
+    name_max: usize,
+    version_max: usize,
+    name: &str,
+    version: &str,
+) -> layout::InstallColumns {
+    let name_need = name_max.max(console::measure_text_width(name));
+    let version_need = if version_max == 0 && version.is_empty() {
+        0
+    } else {
+        version_max.max(console::measure_text_width(version))
+    };
+    layout.install_columns(name_need, version_need)
+}
+
+/// Align a committed success row onto the shared column grid or compact fallback.
 fn batch_success_line(
     palette: Palette,
     layout: RowLayout,
+    cols: layout::InstallColumns,
     name: &str,
     version: &str,
     detail: Option<&str>,
     elapsed: Option<Duration>,
 ) -> String {
-    let mut left = palette.bold(name);
-    if !version.is_empty() {
-        left.push_str(&palette.dim(&format!(" {version}")));
-    }
-    let mut right_text = detail.unwrap_or_default().to_owned();
-    if let Some(elapsed) = elapsed {
-        if !right_text.is_empty() {
-            right_text.push_str(" · ");
-        }
-        right_text.push_str(&summary::elapsed_text(elapsed));
-    }
-    let right = if right_text.is_empty() {
-        String::new()
+    let body = if cols.show_action {
+        layout.install_line(
+            palette,
+            cols,
+            layout::InstallRow {
+                name,
+                version,
+                status: detail.unwrap_or_default(),
+                status_red: false,
+                elapsed,
+            },
+        )
     } else {
-        palette.dim(&right_text)
-    };
-    format!(
-        "  {} {}",
-        palette.wrap(Style::new().green(), "✔"),
+        let mut left = palette.bold(name);
+        if !version.is_empty() {
+            left.push_str(&palette.dim(&format!(" {version}")));
+        }
+        let mut right_text = detail.unwrap_or_default().to_owned();
+        if let Some(elapsed) = elapsed {
+            if !right_text.is_empty() {
+                right_text.push_str("  ");
+            }
+            right_text.push_str(&summary::elapsed_text(elapsed));
+        }
+        let right = if right_text.is_empty() {
+            String::new()
+        } else {
+            palette.dim(&right_text)
+        };
         layout.committed_line(&left, &right)
-    )
+    };
+    format!("  {} {body}", palette.wrap(Style::new().green(), "✔"))
 }
 
-/// Align a committed failure row onto the shared right rail with an optional reason.
+/// Align a committed failure row onto the shared column grid or compact fallback.
 fn batch_failure_line(
     palette: Palette,
     layout: RowLayout,
+    cols: layout::InstallColumns,
     name: &str,
     version: &str,
     reason: Option<&str>,
 ) -> String {
-    let mut left = palette.bold(name);
-    if !version.is_empty() {
-        left.push_str(&palette.dim(&format!(" {version}")));
-    }
-    let right = match reason {
-        Some(text) if !text.is_empty() => palette.wrap(Style::new().red(), text),
-        _ => String::new(),
-    };
-    format!(
-        "  {} {}",
-        palette.wrap(Style::new().red(), "✘"),
+    let body = if cols.show_action {
+        layout.install_line(
+            palette,
+            cols,
+            layout::InstallRow {
+                name,
+                version,
+                status: reason.unwrap_or_default(),
+                status_red: true,
+                elapsed: None,
+            },
+        )
+    } else {
+        let mut left = palette.bold(name);
+        if !version.is_empty() {
+            left.push_str(&palette.dim(&format!(" {version}")));
+        }
+        let right = match reason {
+            Some(text) if !text.is_empty() => palette.wrap(Style::new().red(), text),
+            _ => String::new(),
+        };
         layout.committed_line(&left, &right)
-    )
+    };
+    format!("  {} {body}", palette.wrap(Style::new().red(), "✘"))
 }
 
 impl Progress {
@@ -901,17 +942,20 @@ impl Progress {
         } else {
             size_text(row.bytes)
         };
+        let layout = self.layout(width);
+        let cols = layout.install_columns(width, 0);
         let line = if ok {
             batch_success_line(
                 self.inner.palette,
-                self.layout(width),
+                layout,
+                cols,
                 name,
                 "",
                 Some(&size),
                 Some(row.started.elapsed()),
             )
         } else {
-            batch_failure_line(self.inner.palette, self.layout(width), name, "", None)
+            batch_failure_line(self.inner.palette, layout, cols, name, "", None)
         };
         row.bar.disable_steady_tick();
         row.bar.set_style(self.inner.committed_style.clone());
@@ -1018,6 +1062,9 @@ impl Progress {
         self.prepare_fetch(&mut rows);
         let palette = self.inner.palette;
         let max_label = rows.max_label;
+        let name_max = rows.name_max;
+        let version_max = rows.version_max;
+        let layout = self.layout(max_label);
         if rows.dashboard.mode == packages::FetchMode::Dashboard {
             rows.dashboard.collapsed = true;
             self.clear_dashboard_bars(&mut rows);
@@ -1029,10 +1076,12 @@ impl Progress {
                 if let Some(row) = rows.fetch.get_mut(&name)
                     && !row.committed
                 {
+                    let cols = row_columns(layout, name_max, version_max, &row.label, &row.version);
                     let line = if row.downloads == 0 && row.cached > 0 {
                         batch_success_line(
                             palette,
-                            self.layout(max_label),
+                            layout,
+                            cols,
                             &row.label,
                             &row.version,
                             Some("cached"),
@@ -1041,7 +1090,8 @@ impl Progress {
                     } else {
                         batch_failure_line(
                             palette,
-                            self.layout(max_label),
+                            layout,
+                            cols,
                             &row.label,
                             &row.version,
                             Some("cancelled"),
@@ -1053,10 +1103,12 @@ impl Progress {
             }
             for (key, row) in rows.fetch.iter_mut() {
                 if !seen.contains(key) && !row.committed {
+                    let cols = row_columns(layout, name_max, version_max, &row.label, &row.version);
                     let line = if row.downloads == 0 && row.cached > 0 {
                         batch_success_line(
                             palette,
-                            self.layout(max_label),
+                            layout,
+                            cols,
                             &row.label,
                             &row.version,
                             Some("cached"),
@@ -1065,7 +1117,8 @@ impl Progress {
                     } else {
                         batch_failure_line(
                             palette,
-                            self.layout(max_label),
+                            layout,
+                            cols,
                             &row.label,
                             &row.version,
                             Some("cancelled"),
@@ -1084,10 +1137,12 @@ impl Progress {
         }
         let mut committed = Vec::new();
         for row in rows.fetch.values_mut().filter(|row| !row.committed) {
+            let cols = row_columns(layout, name_max, version_max, &row.label, &row.version);
             let line = if row.downloads == 0 && row.cached > 0 {
                 batch_success_line(
                     palette,
-                    self.layout(max_label),
+                    layout,
+                    cols,
                     &row.label,
                     &row.version,
                     (row.cached > 0).then_some("cached"),
@@ -1096,7 +1151,8 @@ impl Progress {
             } else {
                 batch_failure_line(
                     palette,
-                    self.layout(max_label),
+                    layout,
+                    cols,
                     &row.label,
                     &row.version,
                     Some("cancelled"),

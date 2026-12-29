@@ -111,6 +111,20 @@ pub(super) fn transfer_stats(
     total: Option<u64>,
     rate: Option<f64>,
 ) -> String {
+    let remaining = total
+        .zip(rate)
+        .and_then(|(total, rate)| eta(total.saturating_sub(bytes), rate));
+    stats_with_eta(stats, bytes, total, rate, remaining)
+}
+
+/// Use the same transfer columns for individual and parallel download estimates.
+pub(super) fn stats_with_eta(
+    stats: Stats,
+    bytes: u64,
+    total: Option<u64>,
+    rate: Option<f64>,
+    remaining: Option<Duration>,
+) -> String {
     let known_total = total.filter(|total| *total > 0);
     let pct = match known_total {
         Some(total) => format!("{:>3}%", ((bytes as u128 * 100) / total as u128).min(100)),
@@ -121,12 +135,10 @@ pub(super) fn transfer_stats(
         None => received_text(bytes),
     };
     let speed = rate.map(speed_text).unwrap_or_default();
-    let eta_text = match (known_total, rate) {
-        (Some(total), Some(rate)) => eta(total.saturating_sub(bytes), rate)
-            .map(duration_text)
-            .unwrap_or_default(),
-        _ => String::new(),
-    };
+    let eta_text = known_total
+        .and(remaining)
+        .map(duration_text)
+        .unwrap_or_default();
     let raw = match stats {
         Stats::Full => format!("{pct}  {amount:>17}  {speed:>11}  {eta_text:>7}"),
         Stats::NoEta => format!("{pct}  {amount:>17}  {speed:>11}"),

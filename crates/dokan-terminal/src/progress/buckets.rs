@@ -101,9 +101,12 @@ impl Progress {
                         },
                     );
                     let width = console::measure_text_width(name);
+                    let layout = self.layout(width);
+                    let cols = layout.install_columns(width, 0);
                     let line = batch_success_line(
                         self.inner.palette,
-                        self.layout(width),
+                        layout,
+                        cols,
                         name,
                         "",
                         Some(&size_text(finished.bytes)),

@@ -121,9 +121,11 @@ fn batch_live_rows_use_a_fixed_gauge_and_status_column() {
                     "{message:?}"
                 );
             }
+            let layout = RowLayout::new(rows.bucket_max_label, usize::from(width));
             let completed = batch_success_line(
                 Palette { colors: false },
-                RowLayout::new(rows.bucket_max_label, usize::from(width)),
+                layout,
+                layout.install_columns(rows.bucket_max_label, 0),
                 "main",
                 "",
                 None,
@@ -1099,11 +1101,25 @@ fn row_layout_preserves_columns_at_terminal_width_boundaries() {
         let completed = batch_success_line(
             palette,
             layout,
+            layout.install_columns(11, 0),
             "alpha",
             "",
             Some("cached"),
             Some(Duration::from_secs(2)),
         );
+        assert!(!completed.contains(" · "), "width {width}: {completed:?}");
+        if width >= 50 {
+            assert_eq!(
+                console::measure_text_width(&completed[..completed.find("cached").unwrap()]),
+                width.saturating_sub(columns::STATUS_WIDTH),
+                "width {width}: {completed:?}"
+            );
+            assert_eq!(
+                console::measure_text_width(&completed[..completed.find("2.0s").unwrap() + 4]),
+                width,
+                "width {width}: {completed:?}"
+            );
+        }
         assert_eq!(
             active.contains('━'),
             gauge_visible,
@@ -1149,9 +1165,11 @@ fn active_checkout_reuses_elapsed_space_with_fixed_gauge_start() {
         total: 1,
         bytes: 4096,
     });
+    let layout = RowLayout::new(6, 80);
     let completed = batch_success_line(
         Palette { colors: false },
-        RowLayout::new(6, 80),
+        layout,
+        layout.install_columns(6, 0),
         "extras",
         "",
         Some("2.55 MiB"),
@@ -1199,9 +1217,11 @@ fn compact_rows_preserve_unicode_and_move_long_details_below_the_label() {
     let name = "工具-alpha";
     let version = "构建版2026";
     let reason = "connection refused by remote host";
+    let layout = RowLayout::new(label_width(name, version), 40);
     let message = batch_failure_line(
         palette,
-        RowLayout::new(label_width(name, version), 40),
+        layout,
+        row_columns(layout, 0, 0, name, version),
         name,
         version,
         Some(reason),
@@ -1678,7 +1698,10 @@ fn committed_phases_share_right_rail_and_unified_gutters() {
     });
     drop(session);
     let single_text = single_term.contents();
-    let bun_fetch = term_line(&single_text, "✔ bun 1.5.0");
+    let bun_fetch = term_line(&single_text, "✔ bun");
+    assert!(bun_fetch.contains("1.5.0"), "{bun_fetch:?}");
+    assert!(bun_fetch.contains("2.00 KiB"), "{bun_fetch:?}");
+    assert!(!bun_fetch.contains(" · "), "{bun_fetch:?}");
     assert_eq!(
         console::measure_text_width(bun_fetch),
         columns::COMMITTED_WIDTH,
@@ -2087,6 +2110,99 @@ fn active_fetch_rows_show_percentage_and_reserve_speed_columns() {
     }
 }
 
+/// Parallel rates add together while the slowest remaining transfer determines the ETA.
+#[test]
+fn dashboard_combines_rates_and_waits_for_known_sizes() {
+    let mut dashboard = packages::Dashboard {
+        total: 3,
+        ..Default::default()
+    };
+    let transfers = [
+        rate::Transfer {
+            bytes: 1024,
+            total: Some(1024 * 101),
+            rate: Some(1024.0),
+        },
+        rate::Transfer {
+            bytes: 1024 * 9,
+            total: Some(1024 * 11),
+            rate: Some(2048.0),
+        },
+    ];
+    let (queued, eta) = dashboard.aggregate(transfers.into_iter());
+    assert_eq!((queued.total, eta), (None, None));
+    dashboard.completed = 1;
+    dashboard.completed_bytes = 1024 * 8;
+    let (combined, eta) = dashboard.aggregate(transfers.into_iter());
+    assert_eq!(combined.bytes, 1024 * 18);
+    assert_eq!(combined.total, Some(1024 * 120));
+    assert_eq!(combined.rate, Some(3072.0));
+    assert_eq!(eta, Some(Duration::from_secs(100)));
+}
+
+/// Keep hidden and finished downloads in the byte totals without double counting them.
+#[test]
+fn dashboard_total_tracks_bytes_across_promotion() {
+    let (progress, term) = progress_with_size(8, 120);
+    let _session = progress.session();
+    let packages = progress.package_observer().unwrap();
+    let observe = progress.observer().unwrap();
+    for name in ["small", "large"] {
+        packages(InstallPackageEvent::Fetched {
+            name,
+            version: "1",
+            cached: 0,
+            downloads: 1,
+        });
+    }
+    let event = |index, state| DownloadEvent {
+        index,
+        filename: "pkg.zip",
+        package: Some(["small", "large"][index]),
+        state,
+    };
+    for index in 0..2 {
+        observe(event(index, DownloadState::Started));
+        observe(event(
+            index,
+            DownloadState::Receiving {
+                bytes: 1024,
+                total: Some([2048, 8192][index]),
+            },
+        ));
+    }
+    let footer = rows(&progress).dashboard.footer.clone().unwrap();
+    footer.force_draw();
+    let screen = term.contents();
+    let lines: Vec<_> = screen.lines().collect();
+    let total = lines
+        .iter()
+        .position(|line| line.contains("Total (0/2)"))
+        .unwrap();
+    assert!(lines[total - 1].trim().is_empty(), "{screen}");
+    assert!(
+        lines[total].contains("20%") && lines[total].contains("2.0/10.0 KiB"),
+        "{screen}"
+    );
+    for marker in ['━', '%'] {
+        let column = |line: &str| console::measure_text_width(line.split_once(marker).unwrap().0);
+        assert_eq!(column(lines[total]), column(lines[total - 2]), "{screen}");
+    }
+    observe(event(
+        0,
+        DownloadState::Receiving {
+            bytes: 2048,
+            total: Some(2048),
+        },
+    ));
+    observe(event(0, DownloadState::Complete));
+    let message = footer.message();
+    assert!(
+        message.contains("Total (1/2)") && message.contains("30%"),
+        "{message}"
+    );
+}
+
 /// Dashboard caps visible active rows to viewport height minus overhead and promotes hidden ones.
 #[test]
 fn dashboard_caps_visible_rows_by_terminal_height_and_promotes_hidden() {
@@ -2115,11 +2231,11 @@ fn dashboard_caps_visible_rows_by_terminal_height_and_promotes_hidden() {
         let rows = rows(&progress);
         assert_eq!(rows.dashboard.mode, packages::FetchMode::Dashboard);
         assert!(
-            rows.dashboard.visible.len() <= 6,
+            rows.dashboard.visible.len() <= 5,
             "{:?}",
             rows.dashboard.visible
         );
-        assert_eq!(rows.dashboard.hidden.len(), 4);
+        assert_eq!(rows.dashboard.hidden.len(), 5);
         rows.dashboard
             .footer
             .as_ref()
@@ -2127,9 +2243,14 @@ fn dashboard_caps_visible_rows_by_terminal_height_and_promotes_hidden() {
             .message()
             .to_string()
     };
-    assert!(footer.contains("0 of 10 done"), "{footer:?}");
-    assert!(footer.contains("10 active"), "{footer:?}");
-    assert!(footer.contains("+4 more active"), "{footer:?}");
+    assert!(
+        footer.starts_with("\n    Total (0/10) +5 more"),
+        "{footer:?}"
+    );
+    assert!(
+        !footer.contains("active") && !footer.contains('%'),
+        "{footer:?}"
+    );
 
     let first_visible = rows(&progress).dashboard.visible[0].clone();
     let first_index = names.iter().position(|n| n == &first_visible).unwrap();
@@ -2141,8 +2262,8 @@ fn dashboard_caps_visible_rows_by_terminal_height_and_promotes_hidden() {
     });
     let footer = {
         let rows = rows(&progress);
-        assert_eq!(rows.dashboard.visible.len(), 6);
-        assert_eq!(rows.dashboard.hidden.len(), 3);
+        assert_eq!(rows.dashboard.visible.len(), 5);
+        assert_eq!(rows.dashboard.hidden.len(), 4);
         rows.dashboard
             .footer
             .as_ref()
@@ -2150,8 +2271,7 @@ fn dashboard_caps_visible_rows_by_terminal_height_and_promotes_hidden() {
             .message()
             .to_string()
     };
-    assert!(footer.contains("1 of 10 done"), "{footer:?}");
-    assert!(footer.contains("9 active"), "{footer:?}");
+    assert!(footer.contains("Total (1/10) +4 more"), "{footer:?}");
     let _ = term.contents();
     drop(session);
 }
@@ -2472,7 +2592,8 @@ fn single_package_multi_file_renders_aligned_tree_children() {
         state: DownloadState::Complete,
     });
     let committed = term.contents();
-    let bun_line = term_line(&committed, "✔ bun 1.5.0");
+    let bun_line = term_line(&committed, "✔ bun");
+    assert!(bun_line.contains("1.5.0"), "{committed}");
     assert!(
         !bun_line.contains("├─") && !bun_line.contains("└─"),
         "{committed}"
@@ -3311,10 +3432,27 @@ fn completed_packages_commit_single_lines_with_sizes_and_times() {
     });
     let text = term.contents();
     assert!(text.contains("Installed 1 package in "), "{text}");
-    assert!(text.contains("4.00 KiB ·"), "{text}");
-    assert!(text.contains("installed"), "{text}");
+    let fetch_line = term_line(&text, "4.00 KiB");
+    let installed_line = term_line(&text, "installed");
+    assert!(!fetch_line.contains(" · "), "{fetch_line:?}");
+    assert_eq!(
+        console::measure_text_width(&fetch_line[..fetch_line.find("0.26.1").unwrap()]),
+        console::measure_text_width(&installed_line[..installed_line.find("0.26.1").unwrap()]),
+        "version column mismatch: {fetch_line:?} vs {installed_line:?}"
+    );
+    assert_eq!(
+        console::measure_text_width(&fetch_line[..fetch_line.find("4.00 KiB").unwrap()]),
+        console::measure_text_width(&installed_line[..installed_line.find("installed").unwrap()]),
+        "detail/action column mismatch: {fetch_line:?} vs {installed_line:?}"
+    );
+    assert_eq!(
+        console::measure_text_width(fetch_line),
+        console::measure_text_width(installed_line),
+        "right rail mismatch: {fetch_line:?} vs {installed_line:?}"
+    );
     assert!(text.contains("✔"), "{text}");
-    assert!(text.contains("bat 0.26.1"), "{text}");
+    assert!(fetch_line.contains("bat"), "{fetch_line:?}");
+    assert!(installed_line.contains("bat"), "{installed_line:?}");
     assert_eq!(text.matches("0.26.1").count(), 2, "{text}");
 }
 
@@ -3417,16 +3555,32 @@ fn cached_packages_commit_early_and_install_rows_align() {
         failed: 1,
     });
     let text = term.contents();
-    assert!(text.contains("cached 2"), "{text}");
+    let cached_fetch = term_line(&text, "✔ cached");
+    assert!(cached_fetch.contains('2'), "{cached_fetch:?}");
+    assert!(cached_fetch.contains("cached"), "{cached_fetch:?}");
     assert!(text.contains("hash mismatch"), "{text}");
     assert!(text.contains("Installed 1 of 2 packages in "), "{text}");
-    // Install rows share aligned name, version and action columns across outcomes.
+    // Fetch and install rows share aligned name, version and action columns across outcomes.
     let installed_line = term_line(&text, "  installed");
     let failed_line = term_line(&text, "hash mismatch");
+    let cached_version_col =
+        console::measure_text_width(&cached_fetch[..cached_fetch.find('2').unwrap()]);
+    let installed_version_col =
+        console::measure_text_width(&installed_line[..installed_line.find('2').unwrap()]);
+    assert_eq!(
+        cached_version_col, installed_version_col,
+        "version columns align: {cached_fetch:?} vs {installed_line:?}"
+    );
+    let cached_field =
+        console::measure_text_width(&cached_fetch[..cached_fetch.rfind("cached").unwrap()]);
     let installed_field =
         console::measure_text_width(&installed_line[..installed_line.find("installed").unwrap()]);
     let failed_field =
         console::measure_text_width(&failed_line[..failed_line.find("hash").unwrap()]);
+    assert_eq!(
+        cached_field, installed_field,
+        "columns align: {cached_fetch:?} vs {installed_line:?}"
+    );
     assert_eq!(
         installed_field, failed_field,
         "columns align: {installed_line:?} vs {failed_line:?}"
@@ -3434,7 +3588,7 @@ fn cached_packages_commit_early_and_install_rows_align() {
     let mut previous = 0;
     for marker in [
         ":: Fetching packages",
-        "cached 2",
+        "✔ cached",
         ":: Installing packages",
         "Installed 1 of 2 packages in ",
     ] {
@@ -3518,7 +3672,11 @@ fn queued_cached_and_between_transfer_rows_do_not_animate() {
     event.index = 1;
     observe(send(&mut event, DownloadState::Started));
     observe(send(&mut event, DownloadState::Complete));
-    assert!(bar.message().contains("✔ active 1"), "{}", bar.message());
+    let committed = bar.message();
+    assert!(
+        committed.contains("✔ active") && committed.contains('1'),
+        "{committed}"
+    );
     drop(session);
 }
 
@@ -3635,4 +3793,266 @@ fn colored_outcomes_wrap_lines_with_ansi_attributes() {
     assert!(formatted.contains("[2m"), "{formatted:?}");
     assert!(!formatted.contains("script output:"), "{formatted:?}");
     assert!(formatted.contains("configured"), "{formatted:?}");
+}
+
+/// Fetch, install and bucket committed rows share one column grid without middots.
+#[test]
+fn committed_fetch_bucket_and_install_rows_share_columns() {
+    let status_col = columns::COMMITTED_WIDTH - columns::STATUS_WIDTH;
+
+    // Single-package update aligns bucket sync, fetch and install rows on the same columns.
+    let (progress, term) = progress_with_size(40, 120);
+    let session = progress.session();
+    progress.register_bucket_labels(["main", "nerd-fonts"]);
+    progress.heading("Syncing buckets");
+    progress.live_start(0, "main", "updating");
+    rows(&progress).live[&live::LiveId::Batch(0)]
+        .bar
+        .set_elapsed(Duration::from_millis(500));
+    progress.live_finish(0, "main", Ok(()));
+    let phase = progress.phase_observer().unwrap();
+    let packages = progress.package_observer().unwrap();
+    let observe = progress.observer().unwrap();
+    phase(InstallPhase::Fetching);
+    packages(InstallPackageEvent::Fetched {
+        name: "zed",
+        version: "1.33.0",
+        cached: 0,
+        downloads: 1,
+    });
+    observe(DownloadEvent {
+        index: 0,
+        filename: "zed.exe",
+        package: Some("zed"),
+        state: DownloadState::Started,
+    });
+    observe(DownloadEvent {
+        index: 0,
+        filename: "zed.exe",
+        package: Some("zed"),
+        state: DownloadState::Receiving {
+            bytes: 71_219_281,
+            total: Some(71_219_281),
+        },
+    });
+    observe(DownloadEvent {
+        index: 0,
+        filename: "zed.exe",
+        package: Some("zed"),
+        state: DownloadState::Complete,
+    });
+    phase(InstallPhase::Installing);
+    packages(InstallPackageEvent::Updating {
+        name: "zed",
+        previous: "1.33.0",
+        version: "1.33.0",
+    });
+    rows(&progress).live[&live::LiveId::Named("zed".to_owned())]
+        .bar
+        .set_elapsed(Duration::from_millis(11_800));
+    packages(InstallPackageEvent::Installed { name: "zed" });
+    drop(session);
+
+    let text = term.contents();
+    let bucket_line = term_line(&text, "✔ main");
+    let fetch_line = term_line(&text, "67.92 MiB");
+    let install_line = term_line(&text, "reinstalled");
+    for line in [bucket_line, fetch_line, install_line] {
+        assert!(!line.contains(" · "), "{line:?}");
+        assert_eq!(
+            console::measure_text_width(line),
+            columns::COMMITTED_WIDTH,
+            "{line:?}"
+        );
+    }
+    assert_eq!(
+        console::measure_text_width(&fetch_line[..fetch_line.find("1.33.0").unwrap()]),
+        console::measure_text_width(&install_line[..install_line.find("1.33.0").unwrap()]),
+        "{fetch_line:?} vs {install_line:?}"
+    );
+    assert_eq!(
+        console::measure_text_width(&fetch_line[..fetch_line.find("67.92 MiB").unwrap()]),
+        status_col,
+        "{fetch_line:?}"
+    );
+    assert_eq!(
+        console::measure_text_width(&install_line[..install_line.find("reinstalled").unwrap()]),
+        status_col,
+        "{install_line:?}"
+    );
+
+    // Multi-package verbose fetch keeps version, detail and elapsed aligned with install rows.
+    let (multi, multi_term) = progress_with_size(40, 120);
+    multi.set_verbose(true);
+    let session = multi.session();
+    let phase = multi.phase_observer().unwrap();
+    let packages = multi.package_observer().unwrap();
+    let observe = multi.observer().unwrap();
+    phase(InstallPhase::Fetching);
+    for (name, version) in [("bun", "1.5.0"), ("ripgrep", "14.1.1")] {
+        packages(InstallPackageEvent::Fetched {
+            name,
+            version,
+            cached: 0,
+            downloads: 1,
+        });
+    }
+    for (index, name) in ["bun", "ripgrep"].into_iter().enumerate() {
+        observe(DownloadEvent {
+            index,
+            filename: "pkg.zip",
+            package: Some(name),
+            state: DownloadState::Started,
+        });
+        observe(DownloadEvent {
+            index,
+            filename: "pkg.zip",
+            package: Some(name),
+            state: DownloadState::Receiving {
+                bytes: 2 * 1024 * 1024,
+                total: Some(2 * 1024 * 1024),
+            },
+        });
+        observe(DownloadEvent {
+            index,
+            filename: "pkg.zip",
+            package: Some(name),
+            state: DownloadState::Complete,
+        });
+    }
+    phase(InstallPhase::Installing);
+    packages(InstallPackageEvent::Updating {
+        name: "bun",
+        previous: "1.5.0",
+        version: "1.5.0",
+    });
+    packages(InstallPackageEvent::Installed { name: "bun" });
+    packages(InstallPackageEvent::Updating {
+        name: "ripgrep",
+        previous: "14.1.1",
+        version: "14.1.1",
+    });
+    packages(InstallPackageEvent::Installed { name: "ripgrep" });
+    drop(session);
+
+    let multi_text = multi_term.contents();
+    let fetch_lines: Vec<&str> = multi_text
+        .lines()
+        .filter(|line| line.contains("2.00 MiB"))
+        .collect();
+    let install_lines: Vec<&str> = multi_text
+        .lines()
+        .filter(|line| line.contains("reinstalled"))
+        .collect();
+    assert_eq!(fetch_lines.len(), 2, "{multi_text}");
+    assert_eq!(install_lines.len(), 2, "{multi_text}");
+    let expected_ver_col =
+        console::measure_text_width(&install_lines[0][..install_lines[0].find("1.5.0").unwrap()]);
+    for line in fetch_lines.iter().chain(install_lines.iter()) {
+        assert!(!line.contains(" · "), "{line:?}");
+        assert_eq!(
+            console::measure_text_width(line),
+            columns::COMMITTED_WIDTH,
+            "{line:?}"
+        );
+    }
+    let bun_fetch = fetch_lines.iter().find(|l| l.contains("bun")).unwrap();
+    let rg_fetch = fetch_lines.iter().find(|l| l.contains("ripgrep")).unwrap();
+    assert_eq!(
+        console::measure_text_width(&bun_fetch[..bun_fetch.find("1.5.0").unwrap()]),
+        expected_ver_col,
+        "{multi_text}"
+    );
+    assert_eq!(
+        console::measure_text_width(&rg_fetch[..rg_fetch.find("14.1.1").unwrap()]),
+        expected_ver_col,
+        "{multi_text}"
+    );
+    assert_eq!(
+        console::measure_text_width(&bun_fetch[..bun_fetch.find("2.00 MiB").unwrap()]),
+        status_col,
+        "{multi_text}"
+    );
+    assert_eq!(
+        console::measure_text_width(&rg_fetch[..rg_fetch.find("2.00 MiB").unwrap()]),
+        status_col,
+        "{multi_text}"
+    );
+
+    // Bucket clone and checkout rows place size and file count at the shared status column.
+    let (bucket, bucket_term) = progress_with_size(24, 120);
+    let session = bucket.session();
+    let bucket_obs = bucket.bucket_observer("extras").unwrap();
+    bucket_obs(BucketEvent::Receiving {
+        received: 10,
+        total: 10,
+        bytes: 2 * 1024 * 1024,
+    });
+    bucket_obs(BucketEvent::Checkout {
+        completed: 42,
+        total: 42,
+    });
+    bucket.finish_bucket("extras", true);
+    drop(session);
+
+    let bucket_text = bucket_term.contents();
+    let clone_row = term_line(&bucket_text, "2.00 MiB");
+    let checkout_row = term_line(&bucket_text, "42 files");
+    for (row, marker) in [(clone_row, "2.00 MiB"), (checkout_row, "42 files")] {
+        assert!(!row.contains(" · "), "{row:?}");
+        assert_eq!(
+            console::measure_text_width(&row[..row.find(marker).unwrap()]),
+            status_col,
+            "{row:?}"
+        );
+        assert_eq!(
+            console::measure_text_width(row),
+            columns::COMMITTED_WIDTH,
+            "{row:?}"
+        );
+    }
+
+    // Long single-column filenames stay on one line when they fit before the status column.
+    let long_name = "my-very-long-archive-name-x64.tar.z";
+    assert_eq!(long_name.len(), 35);
+    let (dl, dl_term) = progress_with_size(24, 120);
+    let session = dl.session();
+    let observe = dl.observer().unwrap();
+    observe(DownloadEvent {
+        index: 0,
+        filename: long_name,
+        package: None,
+        state: DownloadState::Started,
+    });
+    observe(DownloadEvent {
+        index: 0,
+        filename: long_name,
+        package: None,
+        state: DownloadState::Receiving {
+            bytes: 4096,
+            total: Some(4096),
+        },
+    });
+    observe(DownloadEvent {
+        index: 0,
+        filename: long_name,
+        package: None,
+        state: DownloadState::Complete,
+    });
+    drop(session);
+
+    let dl_text = dl_term.contents();
+    let dl_line = term_line(&dl_text, long_name);
+    assert!(!dl_line.contains('\n'), "{dl_line:?}");
+    assert!(!dl_line.contains(" · "), "{dl_line:?}");
+    assert_eq!(
+        console::measure_text_width(&dl_line[..dl_line.find("4.00 KiB").unwrap()]),
+        status_col,
+        "{dl_line:?}"
+    );
+    assert_eq!(
+        console::measure_text_width(dl_line),
+        columns::COMMITTED_WIDTH,
+        "{dl_line:?}"
+    );
 }

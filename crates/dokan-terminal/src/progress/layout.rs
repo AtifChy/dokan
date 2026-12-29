@@ -292,11 +292,26 @@ impl RowLayout {
         cols: InstallColumns,
         row: InstallRow<'_>,
     ) -> String {
+        let time_reserve = if cols.show_time {
+            2 + INSTALL_TIME_WIDTH
+        } else {
+            0
+        };
+        let action_col = cols.width.saturating_sub(ACTION_WIDTH + time_reserve);
         let name_width = console::measure_text_width(row.name);
+        let single_line_long_name = cols.version.is_none()
+            && ((cols.show_action && INDENT + name_width + 2 <= action_col)
+                || (!cols.show_action
+                    && row.status.is_empty()
+                    && cols.show_time
+                    && INDENT + name_width + 2 + INSTALL_TIME_WIDTH <= cols.width)
+                || (row.status.is_empty() && row.elapsed.is_none()));
         let mut line = if name_width <= cols.name {
             let mut text = palette.bold(row.name);
             text.push_str(&" ".repeat(cols.name - name_width));
             text
+        } else if single_line_long_name {
+            palette.bold(row.name)
         } else {
             let mut text = palette.bold(row.name);
             text.push_str("\n    ");
@@ -312,23 +327,26 @@ impl RowLayout {
             line.push_str(&" ".repeat(version_width.saturating_sub(short_width)));
         }
 
-        let time_reserve = if cols.show_time {
-            2 + INSTALL_TIME_WIDTH
-        } else {
-            0
-        };
-        let styled_status = if row.status_red {
+        let styled_status = if row.status.is_empty() {
+            String::new()
+        } else if row.status_red {
             palette.wrap(console::Style::new().red(), row.status)
         } else {
             palette.dim(row.status)
         };
         let status_width = console::measure_text_width(row.status);
         if cols.show_action {
-            let action_col = cols.width - ACTION_WIDTH - time_reserve;
             if cols.version.is_some() {
                 line.push_str("  ");
             } else {
-                line.push_str(&" ".repeat(action_col.saturating_sub(INDENT + cols.name).max(2)));
+                let current = line.rsplit('\n').next().map_or(0, |tail| {
+                    if line.contains('\n') {
+                        console::measure_text_width(tail)
+                    } else {
+                        INDENT + console::measure_text_width(tail)
+                    }
+                });
+                line.push_str(&" ".repeat(action_col.saturating_sub(current).max(2)));
             }
             if action_col + status_width <= self.terminal.min(columns::MAX_CONTENT) {
                 line.push_str(&styled_status);

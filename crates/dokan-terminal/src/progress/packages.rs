@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, VecDeque};
 use dokan_core::DownloadSegments;
 
 use super::{
-    columns::{Columns, DETAIL_GAP, LABEL_GAP, Stats},
+    columns::{Columns, Stats},
     layout::{BatchGauge, INSTALL_TIME_WIDTH, InstallRow},
     live::PackageAction,
     rate::Rate,
@@ -30,6 +30,45 @@ pub(super) struct Dashboard {
     pub(super) hidden: VecDeque<String>,
     pub(super) footer: Option<ProgressBar>,
     pub(super) collapsed: bool,
+}
+
+impl Dashboard {
+    /// Combine completed and live bytes. Parallel transfers finish at the slowest ETA.
+    /// Queued packages and unknown sizes prevent a reliable batch percentage.
+    pub(super) fn aggregate(
+        &self,
+        active: impl Iterator<Item = rate::Transfer>,
+    ) -> (rate::Transfer, Option<Duration>) {
+        let mut bytes = self.completed_bytes;
+        let mut total = Some(bytes);
+        let mut speed = 0.0;
+        let mut longest = None;
+        let mut accounted = self.completed + self.failed;
+        for transfer in active {
+            accounted += 1;
+            bytes = bytes.saturating_add(transfer.bytes);
+            total = total
+                .zip(transfer.total)
+                .and_then(|(sum, size)| sum.checked_add(size));
+            if let Some(rate) = transfer.rate {
+                speed += rate;
+                if let Some(size) = transfer.total
+                    && let Some(eta) = rate::eta(size.saturating_sub(transfer.bytes), rate)
+                {
+                    longest = longest.max(Some(eta));
+                }
+            }
+        }
+        let total = total.filter(|size| *size > 0 && accounted == self.total);
+        (
+            rate::Transfer {
+                bytes,
+                total,
+                rate: (speed > 0.0).then_some(speed),
+            },
+            total.and(longest),
+        )
+    }
 }
 
 pub(super) struct ArtifactState {
@@ -287,7 +326,7 @@ impl Progress {
 
     /// Cap live dashboard rows so redraws stay within the terminal viewport.
     fn dashboard_row_budget(&self) -> usize {
-        self.height().saturating_sub(6).max(1)
+        self.height().saturating_sub(7).max(1)
     }
 
     /// Sum viewport lines used by currently visible dashboard package rows.
@@ -403,98 +442,52 @@ impl Progress {
         }
     }
 
-    /// Redraw the single-line package-count footer pinned below active rows.
+    /// Align the byte-weighted total with package rows and separate it with a blank line.
     fn draw_dashboard_footer(&self, rows: &Rows) {
         let Some(footer) = &rows.dashboard.footer else {
             return;
         };
         let palette = self.inner.palette;
-        let settled = rows.dashboard.completed + rows.dashboard.failed;
-        let total = rows.dashboard.total;
-        let active = rows.dashboard.visible.len() + rows.dashboard.hidden.len();
-        let hidden_count = rows.dashboard.hidden.len();
-        let pending = total.saturating_sub(settled + active);
-        let mut speed_sum = 0.0f64;
-        let mut has_speed = false;
-        for key in rows
-            .dashboard
-            .visible
-            .iter()
-            .chain(rows.dashboard.hidden.iter())
-        {
-            if let Some(rate) = rows.fetch.get(key).and_then(|row| row.rate.per_second()) {
-                speed_sum += rate;
-                has_speed = true;
+        let dashboard = &rows.dashboard;
+        let layout = self.layout(rows.max_label);
+        let cols = layout.columns(rows.max_label);
+        let mut label = format!("Total ({}/{})", dashboard.completed, dashboard.total);
+        let hidden = dashboard.hidden.len();
+        if hidden > 0 {
+            let extra = format!(" +{hidden} more");
+            if label.len() + extra.len() <= cols.label {
+                label.push_str(&extra);
             }
         }
-        let agg_speed = (has_speed && speed_sum > 0.0).then_some(speed_sum);
-        let cols = self.layout(rows.max_label).columns(rows.max_label);
-        let label = format!("{settled} of {total} done");
-        let line = if let Some(bar_width) = cols.bar {
-            let mut line = format!("  {}", palette.dim(&label));
-            let label_pad = (cols.label + 2).saturating_sub(console::measure_text_width(&label));
-            line.push_str(&" ".repeat(label_pad));
-            line.push_str(&" ".repeat(LABEL_GAP));
-            line.push_str(&bar_text(palette, settled as u64, total as u64, bar_width));
-            line.push_str(&" ".repeat(DETAIL_GAP));
-            let pct = (settled * 100)
-                .checked_div(total)
-                .map_or(0, |value| value.min(100));
-            line.push_str(&palette.dim(&format!("{pct:>3}%")));
-            let mut used = console::measure_text_width(&line);
-            let mut parts = Vec::new();
-            if active > 0 {
-                parts.push(format!("{active} active"));
-            }
-            if hidden_count > 0 {
-                parts.push(format!("+{hidden_count} more active"));
-            }
-            if pending > 0 {
-                parts.push(format!("{pending} pending"));
-            }
-            if let Some(speed) = agg_speed {
-                parts.push(rate::speed_text(speed));
-            }
-            let mut kept = String::new();
-            for part in parts {
-                let candidate = if kept.is_empty() {
-                    format!("  {part}")
-                } else {
-                    format!(" · {part}")
-                };
-                let candidate_width = console::measure_text_width(&candidate);
-                if used + candidate_width <= cols.width {
-                    kept.push_str(&candidate);
-                    used += candidate_width;
-                } else {
-                    break;
-                }
-            }
-            if !kept.is_empty() {
-                line.push_str(&palette.dim(&kept));
-            }
-            line
-        } else {
-            let mut text = format!("  {label}");
-            let mut used = console::measure_text_width(&text);
-            if active > 0 {
-                let part = format!(" · {active} active");
-                let w = console::measure_text_width(&part);
-                if used + w <= cols.width {
-                    text.push_str(&part);
-                    used += w;
-                }
-            }
-            if hidden_count > 0 {
-                let part = format!(" · +{hidden_count} more");
-                let w = console::measure_text_width(&part);
-                if used + w <= cols.width {
-                    text.push_str(&part);
-                }
-            }
-            palette.dim(&text)
-        };
-        footer.set_message(line);
+        let active = dashboard
+            .visible
+            .iter()
+            .chain(&dashboard.hidden)
+            .filter_map(|key| {
+                let row = rows.fetch.get(key)?;
+                Some(rate::Transfer {
+                    bytes: row.bytes,
+                    total: row.total,
+                    rate: row.rate.per_second(),
+                })
+            });
+        let (transfer, eta) = dashboard.aggregate(active);
+        let detail = rate::stats_with_eta(
+            cols.stats,
+            transfer.bytes,
+            transfer.total,
+            transfer.rate,
+            eta,
+        );
+        let line = layout.batch_line(
+            palette,
+            &label,
+            "",
+            rows.max_label,
+            transfer.total.map(|total| (transfer.bytes, total)),
+            &palette.dim(&detail),
+        );
+        footer.set_message(format!("\n    {line}"));
     }
 
     /// Render package-keyed absolute snapshots so concurrent transfers never mix counters.
@@ -516,10 +509,17 @@ impl Progress {
         match event.state {
             DownloadState::Started => {
                 if dashboard {
+                    let created_label = if !rows.fetch.contains_key(&key) {
+                        let label = sanitize(event.filename);
+                        rows.name_max = rows.name_max.max(console::measure_text_width(&label));
+                        Some(label)
+                    } else {
+                        None
+                    };
                     let row = rows.fetch.entry(key.clone()).or_insert_with(|| {
                         FetchRow::new(
                             ProgressBar::hidden(),
-                            sanitize(event.filename),
+                            created_label.unwrap_or_else(|| sanitize(event.filename)),
                             String::new(),
                             0,
                             usize::MAX,
@@ -574,10 +574,17 @@ impl Progress {
                     }
                     self.draw_dashboard_footer(&rows);
                 } else {
+                    let created_label = if !rows.fetch.contains_key(&key) {
+                        let label = sanitize(event.filename);
+                        rows.name_max = rows.name_max.max(console::measure_text_width(&label));
+                        Some(label)
+                    } else {
+                        None
+                    };
                     let row = rows.fetch.entry(key).or_insert_with(|| {
                         FetchRow::new(
                             self.inner.multi.add(ProgressBar::new_spinner()),
-                            sanitize(event.filename),
+                            created_label.unwrap_or_else(|| sanitize(event.filename)),
                             String::new(),
                             0,
                             usize::MAX,
@@ -706,35 +713,44 @@ impl Progress {
                         self.promote_hidden(&mut rows);
                     }
                     self.draw_dashboard_footer(&rows);
-                } else if let Some(row) = rows.fetch.get_mut(&key)
-                    && !row.committed
-                {
-                    row.segments.remove(&event.index);
-                    if row.settled(event.index) {
-                        let size = size_text(row.bytes);
-                        let line = batch_success_line(
-                            palette,
-                            self.layout(max_label),
-                            &row.label,
-                            &row.version,
-                            Some(&size),
-                            row.started.map(|started| started.elapsed()),
-                        );
-                        self.commit_fetch(&mut rows, &key, line);
-                    } else {
-                        let paused = row.artifacts.values().all(|artifact| artifact.done);
-                        if paused {
-                            row.bar.disable_steady_tick();
-                            row.bar.set_style(self.inner.waiting_style.clone());
-                        }
-                        row.bar.set_message(row.active_line(
-                            palette,
-                            self.layout(max_label),
-                            max_label,
-                            false,
-                        ));
-                        if paused {
-                            row.bar.force_draw();
+                } else {
+                    let name_max = rows.name_max;
+                    let version_max = rows.version_max;
+                    let layout = self.layout(max_label);
+                    if let Some(row) = rows.fetch.get_mut(&key)
+                        && !row.committed
+                    {
+                        row.segments.remove(&event.index);
+                        if row.settled(event.index) {
+                            let size = size_text(row.bytes);
+                            let cols = row_columns(
+                                layout,
+                                name_max,
+                                version_max,
+                                &row.label,
+                                &row.version,
+                            );
+                            let line = batch_success_line(
+                                palette,
+                                layout,
+                                cols,
+                                &row.label,
+                                &row.version,
+                                Some(&size),
+                                row.started.map(|started| started.elapsed()),
+                            );
+                            self.commit_fetch(&mut rows, &key, line);
+                        } else {
+                            let paused = row.artifacts.values().all(|artifact| artifact.done);
+                            if paused {
+                                row.bar.disable_steady_tick();
+                                row.bar.set_style(self.inner.waiting_style.clone());
+                            }
+                            row.bar
+                                .set_message(row.active_line(palette, layout, max_label, false));
+                            if paused {
+                                row.bar.force_draw();
+                            }
                         }
                     }
                 }
@@ -744,14 +760,20 @@ impl Progress {
                     DownloadState::Failed { reason } => Some(sanitize(reason)),
                     _ => Some("cancelled".to_owned()),
                 };
+                let name_max = rows.name_max;
+                let version_max = rows.version_max;
+                let layout = self.layout(max_label);
                 if dashboard {
                     let line = if let Some(row) = rows.fetch.get_mut(&key)
                         && !row.committed
                     {
                         row.committed = true;
+                        let cols =
+                            row_columns(layout, name_max, version_max, &row.label, &row.version);
                         Some(batch_failure_line(
                             palette,
-                            self.layout(max_label),
+                            layout,
+                            cols,
                             &row.label,
                             &row.version,
                             reason.as_deref(),
@@ -769,9 +791,11 @@ impl Progress {
                 } else if let Some(row) = rows.fetch.get_mut(&key)
                     && !row.committed
                 {
+                    let cols = row_columns(layout, name_max, version_max, &row.label, &row.version);
                     let line = batch_failure_line(
                         palette,
-                        self.layout(max_label),
+                        layout,
+                        cols,
                         &row.label,
                         &row.version,
                         reason.as_deref(),
@@ -839,15 +863,20 @@ impl Progress {
             }
             return;
         }
+        let name_max = rows.name_max;
+        let version_max = rows.version_max;
+        let layout = self.layout(max_label);
         let mut committed = Vec::new();
         for row in rows
             .fetch
             .values_mut()
             .filter(|row| row.downloads == 0 && !row.committed)
         {
+            let cols = row_columns(layout, name_max, version_max, &row.label, &row.version);
             let line = batch_success_line(
                 palette,
-                self.layout(max_label),
+                layout,
+                cols,
                 &row.label,
                 &row.version,
                 (row.cached > 0).then_some("cached"),

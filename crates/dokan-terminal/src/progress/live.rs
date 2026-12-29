@@ -3,7 +3,7 @@
 use super::{
     Progress, ProgressBar, Rows, Style, batch_failure_line, batch_success_line, label_width,
     layout::{InstallColumns, InstallRow},
-    output, sanitize,
+    output, row_columns, sanitize,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -257,14 +257,24 @@ impl Progress {
         };
         self.remove_live_bar(&row.bar);
         let layout = self.layout(rows.bucket_max_label);
-        let line = format!(
-            "  {} {}",
-            self.inner.palette.dim("−"),
-            layout.committed_line(
-                &self.inner.palette.bold(&row.label),
-                &self.inner.palette.dim("cancelled"),
+        let cols = layout.install_columns(rows.bucket_max_label, 0);
+        let palette = self.inner.palette;
+        let body = if cols.show_action {
+            layout.install_line(
+                palette,
+                cols,
+                InstallRow {
+                    name: &row.label,
+                    version: "",
+                    status: "cancelled",
+                    status_red: false,
+                    elapsed: None,
+                },
             )
-        );
+        } else {
+            layout.committed_line(&palette.bold(&row.label), &palette.dim("cancelled"))
+        };
+        let line = format!("  {} {body}", palette.dim("−"));
         drop(rows);
         self.message(&line);
     }
@@ -318,16 +328,23 @@ impl Progress {
             LiveFormat::PackageBatch | LiveFormat::Standard => rows.max_label,
         };
         let layout = self.layout(max_label);
+        let cols = match format {
+            LiveFormat::BucketBatch => layout.install_columns(max_label, 0),
+            LiveFormat::PackageBatch | LiveFormat::Standard => {
+                row_columns(layout, rows.name_max, rows.version_max, &label, &version)
+            }
+        };
         let mut line = match result {
             Ok(()) => batch_success_line(
                 palette,
                 layout,
+                cols,
                 &label,
                 &version,
                 completion_detail.as_deref(),
                 elapsed,
             ),
-            Err(_) => batch_failure_line(palette, layout, &label, &version, None),
+            Err(_) => batch_failure_line(palette, layout, cols, &label, &version, None),
         };
         if let Err(Some(detail)) = result
             && !detail.is_empty()
