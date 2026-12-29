@@ -43,6 +43,10 @@ pub struct BucketUpdateResult {
 /// Live events identify the input index even when workers complete out of order.
 #[derive(Debug)]
 pub enum BucketBatchEvent<'a> {
+    /// Target indices scheduled for concurrent synchronization in request order.
+    Queued {
+        indices: &'a [usize],
+    },
     Started {
         index: usize,
         name: &'a str,
@@ -153,6 +157,9 @@ impl BucketStore {
         }
         if to_sync.is_empty() {
             return Ok(results.into_iter().flatten().collect());
+        }
+        if let Some(notify) = &notify {
+            notify(BucketBatchEvent::Queued { indices: &to_sync });
         }
         let worker_count = options.max_parallel_buckets.get().min(to_sync.len());
         let dispatch = tracing::dispatcher::get_default(Clone::clone);

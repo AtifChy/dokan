@@ -11,7 +11,7 @@ mod tests;
 mod writer;
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeSet, HashMap, HashSet},
     io::{self, IsTerminal},
     path::{Path, PathBuf},
     sync::{
@@ -82,6 +82,8 @@ struct Rows {
     warned_names: Vec<String>,
     /// Compact label column shared only by bucket refresh rows.
     bucket_max_label: usize,
+    /// Scheduled bucket batch indices not yet started or settled.
+    batch_pending: BTreeSet<usize>,
     /// Waiting rows are formatted once after the complete announcement pass.
     fetch_ready: bool,
     fetch: HashMap<String, FetchRow>,
@@ -710,11 +712,25 @@ impl Progress {
             .lock()
             .unwrap_or_else(|error| error.into_inner());
         rows.bucket_max_label = 0;
+        rows.batch_pending.clear();
         for name in names {
             rows.bucket_max_label = rows
                 .bucket_max_label
                 .max(console::measure_text_width(&sanitize(name)));
         }
+    }
+
+    /// Record scheduled bucket sync indices so completions flush in request order.
+    pub fn register_bucket_batch(&self, indices: impl IntoIterator<Item = usize>) {
+        if !self.inner.enabled {
+            return;
+        }
+        let mut rows = self
+            .inner
+            .rows
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        rows.batch_pending = indices.into_iter().collect();
     }
 
     /// Commit a preflight install failure row before placing its diagnostic beneath it.
@@ -1269,9 +1285,17 @@ impl Progress {
             .rows
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        for (_, row) in rows.live.drain() {
+        let mut settled_batches = Vec::new();
+        for (id, mut row) in rows.live.drain() {
+            if let live::LiveId::Batch(batch_id) = id
+                && let Some(line) = row.settled.take()
+            {
+                settled_batches.push((batch_id, line));
+            }
             self.remove_live_bar(&row.bar);
         }
+        settled_batches.sort_by_key(|(batch_id, _)| *batch_id);
+        let flush_lines: Vec<String> = settled_batches.into_iter().map(|(_, line)| line).collect();
         self.clear_dashboard_bars(&mut rows);
         for (_, row) in rows.fetch.drain() {
             if !row.committed {
@@ -1292,6 +1316,8 @@ impl Progress {
         rows.max_label = 0;
         rows.name_max = 0;
         rows.version_max = 0;
+        rows.bucket_max_label = 0;
+        rows.batch_pending.clear();
         rows.failed_names.clear();
         rows.warned_names.clear();
         rows.fetch_ready = false;
@@ -1303,6 +1329,10 @@ impl Progress {
         rows.suggestions.clear();
         rows.footer_suggestions.clear();
         rows.footer_notes.clear();
+        drop(rows);
+        for line in flush_lines {
+            self.message(&line);
+        }
     }
 }
 

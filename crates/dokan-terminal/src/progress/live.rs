@@ -1,7 +1,8 @@
 //! Transient rows and append-only results for observed work.
 
 use super::{
-    Progress, ProgressBar, Rows, Style, batch_failure_line, batch_success_line, label_width,
+    Progress, ProgressBar, Rows, Style, TICK_INTERVAL, batch_failure_line, batch_success_line,
+    label_width,
     layout::{InstallColumns, InstallRow},
     output, row_columns, sanitize,
 };
@@ -57,6 +58,15 @@ pub(super) struct LiveRow {
     pub(super) action: Option<PackageAction>,
     format: LiveFormat,
     timed: bool,
+    pub(super) settled: Option<String>,
+}
+
+/// Report whether any earlier bucket batch index is still queued or actively running.
+fn has_earlier_unsettled(rows: &Rows, id: usize) -> bool {
+    rows.batch_pending.iter().any(|&other| other < id)
+        || rows.live.iter().any(|(key, row)| {
+            matches!(key, LiveId::Batch(other) if *other < id) && row.settled.is_none()
+        })
 }
 
 impl Progress {
@@ -128,16 +138,93 @@ impl Progress {
         let install_cols = self
             .layout(rows.name_max)
             .install_columns(rows.name_max, rows.version_max);
-        let row = rows.live.entry(id).or_insert_with(|| LiveRow {
-            bar: self.new_bar(),
-            label,
-            version: sanitize(version),
-            completion_detail: None,
-            action: None,
-            format,
-            timed: false,
-        });
-        self.draw_live(row, max_label, install_cols, status, None);
+        if !rows.live.contains_key(&id) {
+            let bar = match id {
+                LiveId::Batch(batch_id) => self.new_batch_bar(rows, batch_id),
+                LiveId::Named(_) => self.new_bar(),
+            };
+            rows.live.insert(
+                id.clone(),
+                LiveRow {
+                    bar,
+                    label,
+                    version: sanitize(version),
+                    completion_detail: None,
+                    action: None,
+                    format,
+                    timed: false,
+                    settled: None,
+                },
+            );
+        }
+        if let Some(row) = rows.live.get_mut(&id)
+            && row.settled.is_none()
+        {
+            self.draw_live(row, max_label, install_cols, status, None);
+        }
+    }
+
+    /// Insert a batch bar before the smallest higher batch index already attached.
+    fn insert_batch_bar(&self, rows: &Rows, id: usize) -> ProgressBar {
+        let next = rows
+            .live
+            .iter()
+            .filter_map(|(key, row)| match key {
+                LiveId::Batch(other) if *other > id => Some((*other, &row.bar)),
+                _ => None,
+            })
+            .min_by_key(|(other, _)| *other)
+            .map(|(_, bar)| bar);
+        match next {
+            Some(before) => self
+                .inner
+                .multi
+                .insert_before(before, ProgressBar::new_spinner()),
+            None => self.inner.multi.add(ProgressBar::new_spinner()),
+        }
+    }
+
+    /// Create an active ticking bar positioned in ascending bucket batch order.
+    fn new_batch_bar(&self, rows: &Rows, id: usize) -> ProgressBar {
+        let bar = self.insert_batch_bar(rows, id);
+        bar.set_style(self.inner.active_style.clone());
+        bar.enable_steady_tick(TICK_INTERVAL);
+        bar
+    }
+
+    /// Create a frozen settled bar positioned in ascending bucket batch order.
+    fn new_settled_batch_bar(&self, rows: &Rows, id: usize, line: &str) -> ProgressBar {
+        let bar = self.insert_batch_bar(rows, id);
+        bar.set_style(self.inner.committed_style.clone());
+        bar.set_message(line.to_owned());
+        bar.force_draw();
+        bar
+    }
+
+    /// Drain contiguous settled batch rows that are no longer blocked by earlier indices.
+    fn drain_ready_settled_batches(&self, rows: &mut Rows) -> Vec<String> {
+        let mut ids: Vec<usize> = rows
+            .live
+            .iter()
+            .filter_map(|(key, row)| match key {
+                LiveId::Batch(id) if row.settled.is_some() => Some(*id),
+                _ => None,
+            })
+            .collect();
+        ids.sort_unstable();
+        let mut lines = Vec::new();
+        for id in ids {
+            if has_earlier_unsettled(rows, id) {
+                break;
+            }
+            if let Some(mut row) = rows.live.remove(&LiveId::Batch(id)) {
+                self.remove_live_bar(&row.bar);
+                if let Some(line) = row.settled.take() {
+                    lines.push(line);
+                }
+            }
+        }
+        lines
     }
 
     /// Update one active row without inferring a total from its status text.
@@ -165,7 +252,7 @@ impl Progress {
             .layout(rows.name_max)
             .install_columns(rows.name_max, rows.version_max);
         for (id, row) in &mut rows.live {
-            if matches!(id, LiveId::Batch(_)) {
+            if matches!(id, LiveId::Batch(_)) && row.settled.is_none() {
                 self.draw_live(row, bucket_max_label, install_cols, "cancelling", None);
             }
         }
@@ -197,7 +284,9 @@ impl Progress {
         let bucket_max_label = rows.bucket_max_label;
         let standard_max_label = rows.max_label;
         let install_cols = self.layout(name_max).install_columns(name_max, version_max);
-        if let Some(row) = rows.live.get_mut(id) {
+        if let Some(row) = rows.live.get_mut(id)
+            && row.settled.is_none()
+        {
             let max_label = match row.format {
                 LiveFormat::BucketBatch => bucket_max_label,
                 LiveFormat::PackageBatch | LiveFormat::Standard => standard_max_label,
@@ -226,8 +315,20 @@ impl Progress {
             .rows
             .lock()
             .unwrap_or_else(|error| error.into_inner());
+        if let LiveId::Batch(batch_id) = id {
+            rows.batch_pending.remove(batch_id);
+        }
         if let Some(row) = rows.live.remove(id) {
             self.remove_live_bar(&row.bar);
+        }
+        let to_flush = if matches!(id, LiveId::Batch(_)) {
+            self.drain_ready_settled_batches(&mut rows)
+        } else {
+            Vec::new()
+        };
+        drop(rows);
+        for line in to_flush {
+            self.message(&line);
         }
     }
 
@@ -257,10 +358,22 @@ impl Progress {
             .rows
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        let Some(row) = rows.live.remove(id) else {
+        if let LiveId::Batch(batch_id) = id {
+            rows.batch_pending.remove(batch_id);
+        }
+        if !rows.live.contains_key(id) {
+            let to_flush = if matches!(id, LiveId::Batch(_)) {
+                self.drain_ready_settled_batches(&mut rows)
+            } else {
+                Vec::new()
+            };
+            drop(rows);
+            for line in to_flush {
+                self.message(&line);
+            }
             return;
-        };
-        self.remove_live_bar(&row.bar);
+        }
+        let label = rows.live[id].label.clone();
         let layout = self.layout(rows.bucket_max_label);
         let cols = layout.install_columns(rows.bucket_max_label, 0);
         let palette = self.inner.palette;
@@ -269,7 +382,7 @@ impl Progress {
                 palette,
                 cols,
                 InstallRow {
-                    name: &row.label,
+                    name: &label,
                     version: "",
                     status: "cancelled",
                     status_red: false,
@@ -277,11 +390,33 @@ impl Progress {
                 },
             )
         } else {
-            layout.committed_line(&palette.bold(&row.label), &palette.dim("cancelled"))
+            layout.committed_line(&palette.bold(&label), &palette.dim("cancelled"))
         };
         let line = format!("  {} {body}", palette.dim("−"));
+        if let LiveId::Batch(batch_id) = *id
+            && has_earlier_unsettled(&rows, batch_id)
+        {
+            if let Some(row) = rows.live.get_mut(id) {
+                row.bar.disable_steady_tick();
+                row.bar.set_style(self.inner.committed_style.clone());
+                row.bar.set_message(line.clone());
+                row.bar.force_draw();
+                row.timed = false;
+                row.settled = Some(line);
+            }
+            return;
+        }
+        if let Some(row) = rows.live.remove(id) {
+            self.remove_live_bar(&row.bar);
+        }
+        let mut to_flush = vec![line];
+        if matches!(id, LiveId::Batch(_)) {
+            to_flush.extend(self.drain_ready_settled_batches(&mut rows));
+        }
         drop(rows);
-        self.message(&line);
+        for line in to_flush {
+            self.message(&line);
+        }
     }
 
     /// Complete one row and append its result record.
@@ -302,29 +437,74 @@ impl Progress {
                 .map(|row| row.format)
                 .unwrap_or(LiveFormat::Standard),
         };
+        if let LiveId::Batch(batch_id) = id {
+            rows.batch_pending.remove(&batch_id);
+            let line = self.format_result_line(&rows, rows.live.get(&id), label, result, format);
+            if has_earlier_unsettled(&rows, batch_id) {
+                if let Some(row) = rows.live.get_mut(&id) {
+                    row.bar.disable_steady_tick();
+                    row.bar.set_style(self.inner.committed_style.clone());
+                    row.bar.set_message(line.clone());
+                    row.bar.force_draw();
+                    row.timed = false;
+                    row.settled = Some(line);
+                } else {
+                    let bar = self.new_settled_batch_bar(&rows, batch_id, &line);
+                    rows.live.insert(
+                        id,
+                        LiveRow {
+                            bar,
+                            label: sanitize(label),
+                            version: String::new(),
+                            completion_detail: None,
+                            action: None,
+                            format,
+                            timed: false,
+                            settled: Some(line),
+                        },
+                    );
+                }
+                return;
+            }
+            if let Some(row) = rows.live.remove(&id) {
+                self.remove_live_bar(&row.bar);
+            }
+            let mut to_flush = vec![line];
+            to_flush.extend(self.drain_ready_settled_batches(&mut rows));
+            drop(rows);
+            for line in to_flush {
+                self.message(&line);
+            }
+            return;
+        }
         let row = rows.live.remove(&id);
-        let line = self.result_line(&mut rows, row, label, result, format);
+        let line = self.format_result_line(&rows, row.as_ref(), label, result, format);
+        if let Some(row) = row {
+            self.remove_live_bar(&row.bar);
+        }
         drop(rows);
         self.message(&line);
     }
 
-    /// Format one result with its row metadata while other live rows stay attached.
-    fn result_line(
+    /// Format one result from its row metadata without detaching its live handle.
+    fn format_result_line(
         &self,
-        rows: &mut Rows,
-        row: Option<LiveRow>,
+        rows: &Rows,
+        row: Option<&LiveRow>,
         label: &str,
         result: Result<(), Option<&str>>,
         format: LiveFormat,
     ) -> String {
-        let elapsed = row.as_ref().map(|row| row.bar.elapsed());
+        let elapsed = row.map(|row| row.bar.elapsed());
         let (label, version, completion_detail) = match row {
-            Some(row) => {
-                self.remove_live_bar(&row.bar);
-                (row.label, row.version, row.completion_detail)
-            }
-            None => (sanitize(label), String::new(), None),
+            Some(row) => (
+                row.label.as_str(),
+                row.version.as_str(),
+                row.completion_detail.as_deref(),
+            ),
+            None => (label, "", None),
         };
+        let label = sanitize(label);
         let palette = self.inner.palette;
         let max_label = match format {
             LiveFormat::BucketBatch => rows
@@ -336,7 +516,7 @@ impl Progress {
         let cols = match format {
             LiveFormat::BucketBatch => layout.install_columns(max_label, 0),
             LiveFormat::PackageBatch | LiveFormat::Standard => {
-                row_columns(layout, rows.name_max, rows.version_max, &label, &version)
+                row_columns(layout, rows.name_max, rows.version_max, &label, version)
             }
         };
         let mut line = match result {
@@ -345,11 +525,11 @@ impl Progress {
                 layout,
                 cols,
                 &label,
-                &version,
-                completion_detail.as_deref(),
+                version,
+                completion_detail,
                 elapsed,
             ),
-            Err(_) => batch_failure_line(palette, layout, cols, &label, &version, None),
+            Err(_) => batch_failure_line(palette, layout, cols, &label, version, None),
         };
         if let Err(Some(detail)) = result
             && !detail.is_empty()

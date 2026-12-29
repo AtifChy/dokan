@@ -110,6 +110,7 @@ fn batch_refresh_bounds_overlap_and_preserves_order_under_one_lease() {
         );
         let root = store.root().to_owned();
         Arc::new(move |event: BucketBatchEvent<'_>| match event {
+            BucketBatchEvent::Queued { .. } => {}
             BucketBatchEvent::Started { .. } => {
                 let count = active.fetch_add(1, Ordering::SeqCst) + 1;
                 peak.fetch_max(count, Ordering::SeqCst);

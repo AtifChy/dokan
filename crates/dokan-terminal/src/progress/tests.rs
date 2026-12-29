@@ -49,10 +49,10 @@ fn live_results_append_while_other_rows_keep_updating() {
         let mut previous = 0;
         for marker in [
             "Syncing buckets",
-            "✘ extras",
-            "error: extras: local changes",
             "sync diagnostic",
             "✔ main",
+            "✘ extras",
+            "error: extras: local changes",
             "Updating search index",
         ] {
             assert_eq!(text.matches(marker).count(), 1, "{text}");
@@ -291,12 +291,14 @@ fn live_rows_taller_than_the_viewport_preserve_all_final_rows() {
     let text = term.contents();
     assert_eq!(text.matches("Syncing buckets").count(), 1, "{text}");
     assert_eq!(text.matches("Checking for updates").count(), 1, "{text}");
+    let mut previous = 0;
     for index in 0..10 {
-        assert_eq!(
-            text.matches(&format!("✔ bucket-{index} ")).count(),
-            1,
-            "{text}"
-        );
+        let marker = format!("✔ bucket-{index} ");
+        assert_eq!(text.matches(&marker).count(), 1, "{text}");
+        let position = text[previous..]
+            .find(&marker)
+            .unwrap_or_else(|| panic!("out of order {marker}: {text}"));
+        previous += position + marker.len();
     }
 }
 
@@ -4322,4 +4324,104 @@ fn live_timers_render_across_bucket_standard_clone_and_transient_rows() {
         "{narrow_line:?}"
     );
     drop(session);
+}
+
+/// Concurrent bucket sync keeps live and committed rows in registered request order.
+#[test]
+fn bucket_sync_preserves_order_across_concurrent_starts_completions_and_cancellations() {
+    // Out-of-order starts render active rows in ascending bucket index order.
+    let (progress, term) = progress_with_size(30, 120);
+    let session = progress.session();
+    progress.register_bucket_labels(["alpha", "beta", "gamma", "delta"]);
+    progress.heading("Syncing buckets");
+    for (index, name) in [(2, "gamma"), (0, "alpha"), (3, "delta"), (1, "beta")] {
+        progress.live_start(index, name, "connecting");
+    }
+    let active_text = term.contents();
+    let mut previous = 0;
+    for name in ["alpha", "beta", "gamma", "delta"] {
+        let pos = active_text[previous..]
+            .find(name)
+            .unwrap_or_else(|| panic!("out of order {name}: {active_text}"));
+        previous += pos + name.len();
+    }
+    drop(session);
+
+    // A later bucket finishing before an earlier scheduled bucket flushes in order with its own time.
+    let (progress, term) = progress_with_size(30, 120);
+    let session = progress.session();
+    progress.register_bucket_labels(["skip-0", "first", "skip-2", "middle", "last"]);
+    progress.register_bucket_batch([1, 3, 4]);
+    progress.heading("Syncing buckets");
+    progress.live_start(3, "middle", "updating");
+    rows(&progress).live[&live::LiveId::Batch(3)]
+        .bar
+        .set_elapsed(Duration::from_millis(400));
+    progress.live_finish(3, "middle", Ok(()));
+    assert!(
+        rows(&progress).live[&live::LiveId::Batch(3)]
+            .settled
+            .is_some()
+    );
+
+    progress.live_start(1, "first", "updating");
+    rows(&progress).live[&live::LiveId::Batch(1)]
+        .bar
+        .set_elapsed(Duration::from_millis(1_200));
+    progress.live_start(4, "last", "updating");
+    rows(&progress).live[&live::LiveId::Batch(4)]
+        .bar
+        .set_elapsed(Duration::from_millis(2_300));
+    progress.live_finish(1, "first", Ok(()));
+    progress.live_finish(4, "last", Ok(()));
+    drop(session);
+
+    let text = term.contents();
+    let mut previous = 0;
+    for marker in ["✔ first", "✔ middle", "✔ last"] {
+        let pos = text[previous..]
+            .find(marker)
+            .unwrap_or_else(|| panic!("out of order {marker}: {text}"));
+        previous += pos + marker.len();
+    }
+    assert!(term_line(&text, "✔ first").contains("1.2s"), "{text}");
+    assert!(term_line(&text, "✔ middle").contains("0.4s"), "{text}");
+    assert!(term_line(&text, "✔ last").contains("2.3s"), "{text}");
+    assert!(!text.contains("skip-0"), "{text}");
+    assert!(!text.contains("skip-2"), "{text}");
+
+    // Settled rows stay intact on cancellation while unstarted indices emit no row.
+    let (progress, term) = progress_with_size(30, 120);
+    let session = progress.session();
+    progress.register_bucket_labels(["one", "two", "three"]);
+    progress.register_bucket_batch([0, 1, 2]);
+    progress.heading("Syncing buckets");
+    progress.live_start(1, "two", "updating");
+    rows(&progress).live[&live::LiveId::Batch(1)]
+        .bar
+        .set_elapsed(Duration::from_millis(500));
+    progress.live_finish(1, "two", Ok(()));
+    progress.live_start(0, "one", "updating");
+    progress.live_mark_batches_cancelling();
+    assert!(
+        rows(&progress).live[&live::LiveId::Batch(0)]
+            .bar
+            .message()
+            .contains("cancelling")
+    );
+    assert!(
+        rows(&progress).live[&live::LiveId::Batch(1)]
+            .bar
+            .message()
+            .contains("✔ two")
+    );
+    progress.live_cancelled(0);
+    progress.live_cancelled(2);
+    drop(session);
+
+    let text = term.contents();
+    let cancel_pos = text.find("− one").unwrap_or_else(|| panic!("{text}"));
+    let done_pos = text.find("✔ two").unwrap_or_else(|| panic!("{text}"));
+    assert!(cancel_pos < done_pos, "{text}");
+    assert!(!text.contains("three"), "{text}");
 }

@@ -70,6 +70,9 @@ fn refresh_observer(progress: &Progress) -> SourceRefreshObserver {
             progress.register_bucket_labels(names.iter().map(String::as_str));
         }
         SourceRefreshEvent::Bucket(event) if progress.enabled() => match event {
+            BucketBatchEvent::Queued { indices } => {
+                progress.register_bucket_batch(indices.iter().copied());
+            }
             BucketBatchEvent::Started { index, name } => {
                 if !sync_heading_shown.swap(true, Ordering::SeqCst) {
                     progress.heading("Syncing buckets");
