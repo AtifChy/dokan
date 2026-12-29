@@ -58,7 +58,11 @@ pub use install::{
     check_available_updates,
 };
 #[cfg(windows)]
-pub use install::{process_is_elevated, secure_global_root, verify_global_root};
+pub use install::{
+    process_is_elevated, resolve_global_integration_targets,
+    resolve_global_integration_targets_from, resolve_user_integration_targets,
+    resolve_user_integration_targets_from, secure_global_root, verify_global_root,
+};
 pub use manifest::{
     Architecture, DownloadInfo, InstallationInfo, LoadedManifest, MAX_MANIFEST_BYTES, Manifest,
     ManifestInfo, RemoteManifestError, load_remote,
@@ -75,7 +79,7 @@ pub use powershell::{
     PowerShellEventKind, PowerShellEventStats, PowerShellExecutionPolicy, PowerShellHelperAction,
     PowerShellHelperCall, PowerShellHelperError, PowerShellHelperFuture, PowerShellHelperHandler,
     PowerShellHelperResult, PowerShellMessageLevel, PowerShellPosition, PowerShellScript,
-    lifecycle_helper_handler, process_helper_handler, run_powershell,
+    lifecycle_helper_handler, process_helper_handler, run_powershell, select_powershell_executable,
 };
 pub use process::{
     CapturedOutput, ProcessCommand, ProcessError, ProcessFailure, ProcessLimits, ProcessOutput,

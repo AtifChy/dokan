@@ -34,6 +34,62 @@ pub struct InstalledShortcut {
     pub sha256: String,
 }
 
+#[cfg(windows)]
+const SHORTCUT_DIRECTORY: &str = r"Microsoft\Windows\Start Menu\Programs\dokan Apps";
+#[cfg(windows)]
+const USER_MODULE_DIRECTORY: &str = r"dokan\modules";
+#[cfg(windows)]
+const GLOBAL_MODULE_DIRECTORY: &str = "modules";
+
+/// Explicit opt-in per-user integration destinations. Core installers never call this implicitly.
+#[cfg(windows)]
+pub fn resolve_user_integration_targets() -> IntegrationTargets {
+    resolve_user_integration_targets_from(
+        std::env::var_os("APPDATA").as_deref(),
+        std::env::var_os("LOCALAPPDATA").as_deref(),
+    )
+}
+
+/// Build per-user integration destinations from explicit profile directories.
+#[cfg(windows)]
+pub fn resolve_user_integration_targets_from(
+    roaming: Option<&std::ffi::OsStr>,
+    local: Option<&std::ffi::OsStr>,
+) -> IntegrationTargets {
+    let absolute = |value: Option<&std::ffi::OsStr>, child| {
+        value
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+            .map(|path| path.join(child))
+    };
+    IntegrationTargets {
+        shortcuts: absolute(roaming, SHORTCUT_DIRECTORY),
+        modules: absolute(local, USER_MODULE_DIRECTORY),
+    }
+}
+
+/// Explicit opt-in machine-wide destinations under ProgramData and the global root.
+#[cfg(windows)]
+pub fn resolve_global_integration_targets(global_root: &Path) -> IntegrationTargets {
+    resolve_global_integration_targets_from(std::env::var_os("ProgramData").as_deref(), global_root)
+}
+
+/// Build machine-wide integration destinations from explicit directories.
+#[cfg(windows)]
+pub fn resolve_global_integration_targets_from(
+    program_data: Option<&std::ffi::OsStr>,
+    global_root: &Path,
+) -> IntegrationTargets {
+    let shortcuts = program_data
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .map(|path| path.join(SHORTCUT_DIRECTORY));
+    let modules = global_root
+        .is_absolute()
+        .then(|| global_root.join(GLOBAL_MODULE_DIRECTORY));
+    IntegrationTargets { shortcuts, modules }
+}
+
 /// Validate queued helper requests, stage links in the candidate, and extend durable ownership.
 #[cfg(windows)]
 pub(super) fn prepare_late_shortcuts(
@@ -829,5 +885,51 @@ mod tests {
         junction::create(outside.path(), &redirected).unwrap();
         assert!(ensure_destination(&redirected.join("new")).is_err());
         assert!(!outside.path().join("new").exists());
+    }
+
+    /// Preserve user profile spellings and leave unavailable capabilities explicit.
+    #[cfg(windows)]
+    #[test]
+    fn user_destinations_are_explicit_absolute_and_separate_from_scoop() {
+        let result = resolve_user_integration_targets_from(
+            Some(std::ffi::OsStr::new(r"C:\Users\Example\Roaming")),
+            Some(std::ffi::OsStr::new(r"C:\Users\Example\Local")),
+        );
+        assert_eq!(
+            result.shortcuts.unwrap(),
+            PathBuf::from(
+                r"C:\Users\Example\Roaming\Microsoft\Windows\Start Menu\Programs\dokan Apps"
+            )
+        );
+        assert_eq!(
+            result.modules.unwrap(),
+            PathBuf::from(r"C:\Users\Example\Local\dokan\modules")
+        );
+        let result =
+            resolve_user_integration_targets_from(Some(std::ffi::OsStr::new("relative")), None);
+        assert!(result.shortcuts.is_none() && result.modules.is_none());
+    }
+
+    /// Global destinations use ProgramData Start Menu and the global root modules directory.
+    #[cfg(windows)]
+    #[test]
+    fn global_destinations_are_explicit_and_under_program_data() {
+        let result = resolve_global_integration_targets_from(
+            Some(std::ffi::OsStr::new(r"C:\ProgramData")),
+            Path::new(r"C:\ProgramData\dokan"),
+        );
+        assert_eq!(
+            result.shortcuts.unwrap(),
+            PathBuf::from(r"C:\ProgramData\Microsoft\Windows\Start Menu\Programs\dokan Apps")
+        );
+        assert_eq!(
+            result.modules.unwrap(),
+            PathBuf::from(r"C:\ProgramData\dokan\modules")
+        );
+        let result = resolve_global_integration_targets_from(
+            Some(std::ffi::OsStr::new("relative")),
+            Path::new("rel"),
+        );
+        assert!(result.shortcuts.is_none() && result.modules.is_none());
     }
 }

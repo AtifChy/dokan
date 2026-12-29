@@ -97,6 +97,44 @@ impl PowerShellScript {
     }
 }
 
+/// Explicitly discover a PowerShell executable without calling this implicitly from sessions.
+/// Prefers `pwsh.exe` over `powershell.exe` when `requested` is omitted, never falling back on explicit requests.
+pub fn select_powershell_executable(
+    requested: Option<&std::path::Path>,
+    search_path: Option<&std::ffi::OsStr>,
+) -> Result<Option<PathBuf>, std::io::Error> {
+    let find = |name: &std::ffi::OsStr| {
+        search_path.and_then(|path| {
+            std::env::split_paths(path)
+                .map(|directory| directory.join(name))
+                .find(|candidate| candidate.is_absolute() && candidate.is_file())
+        })
+    };
+    let Some(requested) = requested else {
+        return Ok(["pwsh.exe", "powershell.exe"]
+            .into_iter()
+            .find_map(|name| find(std::ffi::OsStr::new(name))));
+    };
+    let selected = if requested.file_name() == Some(requested.as_os_str()) {
+        find(requested.as_os_str()).ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "executable was not found on PATH",
+            )
+        })?
+    } else {
+        requested.to_owned()
+    };
+    let selected = std::fs::canonicalize(&selected)?;
+    if !std::fs::metadata(&selected)?.is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "expected an executable file",
+        ));
+    }
+    Ok(Some(selected))
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum PowerShellError {
     #[error("PowerShell script must be an absolute .ps1 path: '{}'", dunce::simplified(path).display())]
@@ -163,5 +201,41 @@ mod tests {
                 Err(PowerShellError::ScriptPath { .. }),
             ));
         }
+    }
+
+    /// Engine preference is independent of PATH directory order and uses only absolute search entries.
+    #[test]
+    fn defaults_prefer_pwsh_and_explicit_selection_never_falls_back() {
+        let root = tempfile::tempdir().unwrap();
+        let first = root.path().join("first");
+        let second = root.path().join("second");
+        std::fs::create_dir(&first).unwrap();
+        std::fs::create_dir(&second).unwrap();
+        std::fs::write(first.join("powershell.exe"), b"fixture").unwrap();
+        std::fs::write(second.join("pwsh.exe"), b"fixture").unwrap();
+        let search = std::env::join_paths([first.clone(), second.clone()]).unwrap();
+        assert_eq!(
+            select_powershell_executable(None, Some(&search)).unwrap(),
+            Some(second.join("pwsh.exe"))
+        );
+        assert_eq!(
+            select_powershell_executable(
+                Some(std::path::Path::new("powershell.exe")),
+                Some(&search)
+            )
+            .unwrap(),
+            Some(std::fs::canonicalize(first.join("powershell.exe")).unwrap())
+        );
+        assert!(
+            select_powershell_executable(Some(&root.path().join("missing.exe")), Some(&search))
+                .is_err()
+        );
+        assert!(select_powershell_executable(Some(&first), Some(&search)).is_err());
+        assert!(select_powershell_executable(None, None).unwrap().is_none());
+        assert!(
+            select_powershell_executable(None, Some(std::ffi::OsStr::new("relative")))
+                .unwrap()
+                .is_none()
+        );
     }
 }

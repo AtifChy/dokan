@@ -173,6 +173,11 @@ pub use engine::{
 pub use environment::{EnvironmentChange, EnvironmentScope, EnvironmentTarget};
 pub use graph::{InstallBatchReport, InstallPackageOutcome, InstallPackageResult, InstallRequest};
 pub use integrations::{InstalledModule, InstalledShortcut, IntegrationTargets};
+#[cfg(windows)]
+pub use integrations::{
+    resolve_global_integration_targets, resolve_global_integration_targets_from,
+    resolve_user_integration_targets, resolve_user_integration_targets_from,
+};
 pub use persist::{PersistKind, PersistMapping};
 pub use progress::{
     InstallPackageEvent, InstallPackageObserver, InstallPhase, InstallPhaseObserver,
