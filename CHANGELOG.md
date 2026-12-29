@@ -1,5 +1,30 @@
 # Changelog
 
+## v0.1.0-rc3
+
+### Features
+
+- Align committed fetch rows and byte-weighted dashboard totals
+- Show live 0.1s elapsed timer on active package rows
+- Extend live 0.1s timer across bucket and phase spinners
+- Add source refresh workflow to BucketStore
+- Add explicit opt-in default root resolvers
+- Preserve bucket order during concurrent bucket sync
+- Move available-update checking into dokan-core
+- Add explicit opt-in integration target and PowerShell discovery helpers
+- Move shim inspection, resolution, and argument quoting into dokan-core
+- Move Scoopfile parsing, export, and import planning into dokan-core
+
+### Fixes
+
+- Report outdated buckets as normal status output
+- Keep successful status summaries green
+
+### Performance
+
+- Stream cabinet folders in a single pass
+- Index preceding PATH entries once for shim listing
+
 ## v0.1.0-rc2
 
 ### Features
