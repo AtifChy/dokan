@@ -1,14 +1,13 @@
 //! Refresh explicit source availability before asking the core to update installed closures.
 use std::{
-    cmp::Ordering,
     io::{self, Write},
     path::PathBuf,
 };
 
 use dokan_core::{
-    Architecture, CacheMode, CancellationToken, InstallStore, InstalledPackage, LoadedManifest,
-    LocalRepository, PackageSpec, PortableInstaller, SourceRefreshEntry, UpdateBatchReport,
-    UpdateOptions, UpdatePackageOutcome, UpdateRequest, VerificationPolicy, compare_versions,
+    Architecture, CacheMode, CancellationToken, InstallStore, InstalledPackage, LocalRepository,
+    PortableInstaller, SourceRefreshEntry, UpdateAvailability, UpdateBatchReport, UpdateOptions,
+    UpdatePackageOutcome, UpdateRequest, VerificationPolicy,
 };
 
 use super::sources::{entry_warnings, sync_error};
@@ -514,11 +513,64 @@ fn write_refresh_diagnostics(
     Ok(())
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum CandidateVersion {
-    Newer,
-    Current,
-    Unknown,
+/// Compare a previously read package inventory, labeling global rows when requested.
+pub(super) fn installed_updates_scoped(
+    packages: Vec<InstalledPackage>,
+    repository: &LocalRepository,
+    global: bool,
+    progress: &Progress,
+    stderr: &mut impl Write,
+) -> Result<AvailableUpdateRows, CliError> {
+    let mut checked = AvailableUpdateRows::default();
+
+    for entry in dokan_core::check_available_updates(&packages, repository) {
+        let display_name = if global {
+            format!("{} (global)", entry.name)
+        } else {
+            entry.name.clone()
+        };
+        let source = entry.bucket.unwrap_or_else(|| "local".to_owned());
+        match entry.availability {
+            UpdateAvailability::Held { available } => {
+                let status = if available.is_some() {
+                    "Held (update available)"
+                } else {
+                    "Held"
+                };
+                checked.held.push([
+                    display_name,
+                    entry.installed,
+                    available.unwrap_or_default(),
+                    source,
+                    status.to_owned(),
+                ]);
+            }
+            UpdateAvailability::UpdateAvailable { candidate } => checked.rows.push([
+                display_name,
+                entry.installed,
+                candidate,
+                source,
+                "Update available".to_owned(),
+            ]),
+            UpdateAvailability::Current => {}
+            UpdateAvailability::Unknown { candidate } => checked.unknown.push([
+                display_name,
+                entry.installed,
+                candidate,
+                source,
+                "Freshness unknown".to_owned(),
+            ]),
+            UpdateAvailability::BucketUnavailable => {
+                checked.skipped += 1;
+            }
+            UpdateAvailability::Failed(error) => {
+                checked.failed += 1;
+                write_check_error(progress, stderr, &entry.name, &error)?;
+            }
+        }
+    }
+
+    Ok(checked)
 }
 
 #[derive(Default)]
@@ -607,129 +659,6 @@ pub(super) fn installed_updates_for_scopes(
         }
     }
     Ok(combined)
-}
-
-/// Compare a previously read package inventory, labeling global rows when requested.
-pub(super) fn installed_updates_scoped(
-    packages: Vec<InstalledPackage>,
-    repository: &LocalRepository,
-    global: bool,
-    progress: &Progress,
-    stderr: &mut impl Write,
-) -> Result<AvailableUpdateRows, CliError> {
-    let mut checked = AvailableUpdateRows::default();
-
-    for package in packages {
-        let name = package.record.name;
-        let display_name = if global {
-            format!("{name} (global)")
-        } else {
-            name.clone()
-        };
-        let held = package.record.held;
-        let source = package
-            .record
-            .bucket
-            .as_deref()
-            .unwrap_or("local")
-            .to_owned();
-        let current = &package.record.version;
-        if held {
-            let candidate = if let Some(bucket) = package.record.bucket.as_deref() {
-                let spec: PackageSpec = format!("{bucket}/{name}").parse()?;
-                repository
-                    .load(&spec)
-                    .map(|loaded| loaded.manifest().manifest().version.clone())
-            } else {
-                LoadedManifest::from_path(&package.record.source_manifest)
-                    .map(|manifest| manifest.manifest().version.clone())
-            }
-            .ok();
-            let available = candidate.as_deref().is_some_and(|candidate| {
-                check_candidate_version(current, candidate)
-                    .is_ok_and(|candidate| candidate == CandidateVersion::Newer)
-            });
-            checked.held.push([
-                display_name,
-                current.clone(),
-                if available {
-                    candidate.unwrap_or_default()
-                } else {
-                    String::new()
-                },
-                source,
-                if available {
-                    "Held (update available)".to_owned()
-                } else {
-                    "Held".to_owned()
-                },
-            ]);
-            continue;
-        }
-        let candidate = if let Some(bucket) = package.record.bucket.as_deref() {
-            let spec: PackageSpec = format!("{bucket}/{name}").parse()?;
-            repository
-                .load(&spec)
-                .map(|loaded| loaded.manifest().manifest().version.clone())
-        } else {
-            LoadedManifest::from_path(&package.record.source_manifest)
-                .map(|manifest| manifest.manifest().version.clone())
-        };
-        let candidate = match candidate {
-            Ok(version) => version,
-            Err(dokan_core::Error::BucketUnavailable { .. }) => {
-                checked.skipped += 1;
-                continue;
-            }
-            Err(error) => {
-                checked.failed += 1;
-                write_check_error(progress, stderr, &name, &error.to_string())?;
-                continue;
-            }
-        };
-        match check_candidate_version(current, &candidate) {
-            Ok(CandidateVersion::Newer) => checked.rows.push([
-                display_name,
-                current.clone(),
-                candidate,
-                source,
-                "Update available".to_owned(),
-            ]),
-            Ok(CandidateVersion::Current) => {}
-            Ok(CandidateVersion::Unknown) => checked.unknown.push([
-                display_name,
-                current.clone(),
-                candidate,
-                source,
-                "Freshness unknown".to_owned(),
-            ]),
-            Err(error) => {
-                checked.failed += 1;
-                write_check_error(progress, stderr, &name, &error)?;
-            }
-        }
-    }
-
-    Ok(checked)
-}
-
-/// Apply the updater's ordering contract while keeping nightly freshness explicit.
-fn check_candidate_version(installed: &str, candidate: &str) -> Result<CandidateVersion, String> {
-    if installed.eq_ignore_ascii_case("nightly") && candidate.eq_ignore_ascii_case("nightly") {
-        return Ok(CandidateVersion::Unknown);
-    }
-    if installed.eq_ignore_ascii_case("nightly") || candidate.eq_ignore_ascii_case("nightly") {
-        return Err("stable/nightly channel transitions cannot be checked".to_owned());
-    }
-    compare_versions(installed, candidate)
-        .map(|ordering| {
-            if ordering == Ordering::Greater {
-                CandidateVersion::Newer
-            } else {
-                CandidateVersion::Current
-            }
-        })
-        .map_err(|error| error.to_string())
 }
 
 /// Route per-package inspection errors through the terminal coordinator when active.
@@ -949,27 +878,5 @@ mod tests {
         assert!(counts.cancelled);
         assert!(counts.package_phase);
         assert_eq!(counts.wording(), "Failed to update 1 package");
-    }
-
-    /// Candidate checks follow the same reverse ordering used by package updates.
-    #[test]
-    fn candidate_version_check_distinguishes_newer_equal_older_and_nightly() {
-        assert_eq!(
-            check_candidate_version("1", "2"),
-            Ok(CandidateVersion::Newer)
-        );
-        assert_eq!(
-            check_candidate_version("2", "1"),
-            Ok(CandidateVersion::Current)
-        );
-        assert_eq!(
-            check_candidate_version("1", "1"),
-            Ok(CandidateVersion::Current)
-        );
-        assert_eq!(
-            check_candidate_version("nightly", "nightly"),
-            Ok(CandidateVersion::Unknown)
-        );
-        assert!(check_candidate_version("1", "nightly").is_err());
     }
 }

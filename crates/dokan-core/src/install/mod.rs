@@ -181,8 +181,9 @@ pub use shims::{InstalledShim, SHIM_CONFIG_LIMIT, SHIM_LAUNCHER_FILE};
 pub use state::{InstallStore, InstalledPackage, InstalledRecord};
 pub use uninstall::{UninstallBatchReport, UninstallPackageResult};
 pub use update::{
-    CleanupPackageResult, CleanupReport, UpdateBatchReport, UpdateOptions, UpdatePackageOutcome,
-    UpdatePackageResult, UpdateRequest, UpdateSkipReason,
+    AvailableUpdate, CleanupPackageResult, CleanupReport, UpdateAvailability, UpdateBatchReport,
+    UpdateOptions, UpdatePackageOutcome, UpdatePackageResult, UpdateRequest, UpdateSkipReason,
+    check_available_updates,
 };
 
 /// Audience served by an installation store. Callers select matching native targets.

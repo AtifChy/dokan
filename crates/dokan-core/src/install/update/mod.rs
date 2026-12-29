@@ -1,7 +1,10 @@
 //! Explicit package-update planning and journaled generation replacement.
+mod check;
 mod lifecycle;
 mod resolve;
 mod state;
+
+pub use check::{AvailableUpdate, UpdateAvailability, check_available_updates};
 
 use super::{InstallError, InstallStore, InstalledPackage, PortableInstaller};
 use crate::{CancellationToken, LocalRepository, PackageSpec, ResolutionLimits};
