@@ -14,20 +14,13 @@ use git2::{Repository, RepositoryInitOptions, Signature};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 
-/// Move recorded bucket sync times outside the CLI rest period for explicit refresh tests.
-fn expire_bucket_sync(root: &Path) {
-    let registry_path = root.join("state/buckets.json");
-    let mut registry: serde_json::Value =
-        serde_json::from_slice(&fs::read(&registry_path).unwrap()).unwrap();
-    if let Some(buckets) = registry["buckets"].as_array_mut() {
-        for bucket in buckets {
-            if bucket["source"]["kind"] == "git" {
-                bucket["synced_at"] = json!("2020-01-01T00:00:00Z");
-            }
-        }
-    }
-    fs::write(&registry_path, serde_json::to_vec(&registry).unwrap()).unwrap();
-}
+#[path = "support/bucket_sync.rs"]
+mod support_bucket_sync;
+#[path = "support/output.rs"]
+mod support_output;
+
+use support_bucket_sync::expire_bucket_sync;
+use support_output::success;
 
 /// Run the active binary with isolated root and child-only networking inputs.
 fn cli(root: &Path, args: &[&OsStr]) -> Output {
@@ -44,15 +37,7 @@ fn cli(root: &Path, args: &[&OsStr]) -> Output {
         .output()
         .unwrap()
 }
-/// Keep error details visible when an expected command succeeds.
-fn success(output: Output) -> String {
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    String::from_utf8(output.stdout).unwrap()
-}
+
 /// Match a rendered cache row without depending on table column padding.
 fn has_cache_row(text: &str, app: &str, version: &str, size: &str) -> bool {
     text.lines().any(|line| {

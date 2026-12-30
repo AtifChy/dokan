@@ -1,10 +1,6 @@
 #![cfg(windows)]
 
-use std::{
-    env, fs,
-    path::{Path, PathBuf},
-    time::Duration,
-};
+use std::{env, fs, path::Path, time::Duration};
 
 use dokan_core::{
     CancellationToken, PowerShellError, PowerShellExecutionPolicy, PowerShellScript,
@@ -16,25 +12,10 @@ use tokio::{io::AsyncReadExt, net::TcpListener};
 const SCRIPT_FILE: &str = "fixture with spaces 日本語.ps1";
 const UTF8_BOM: &[u8] = &[0xef, 0xbb, 0xbf];
 
-fn engines() -> Vec<PathBuf> {
-    let path = env::var_os("PATH").expect("PowerShell tests require PATH");
-    let engines: Vec<_> = ["powershell.exe", "pwsh.exe"]
-        .into_iter()
-        .filter_map(|name| {
-            env::split_paths(&path)
-                .map(|directory| directory.join(name))
-                .find(|candidate| candidate.is_file())
-                .map(|candidate| {
-                    fs::canonicalize(candidate).expect("resolve PowerShell executable")
-                })
-        })
-        .collect();
-    assert!(
-        !engines.is_empty(),
-        "PowerShell tests require powershell.exe or pwsh.exe on PATH"
-    );
-    engines
-}
+#[path = "support/powershell_engines.rs"]
+mod powershell_engines;
+
+use powershell_engines::engines;
 
 fn script(engine: &Path, root: &Path, source: &str) -> PowerShellScript {
     let path = root.join(SCRIPT_FILE);

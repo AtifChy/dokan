@@ -43,24 +43,13 @@ fn cli(root: &std::path::Path, args: &[&std::ffi::OsStr]) -> std::process::Outpu
         .unwrap()
 }
 
-/// Require success while retaining stderr for actionable integration failures.
-fn success(output: std::process::Output) -> String {
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    String::from_utf8(output.stdout).unwrap()
-}
+#[path = "support/output.rs"]
+mod support_output;
+#[path = "support/path.rs"]
+mod support_path;
 
-/// Resolve a fixture path so 8.3 short temp names do not decide the comparison.
-fn resolved(path: &std::path::Path) -> String {
-    let canonical = fs::canonicalize(path).unwrap();
-    let text = canonical.to_string_lossy().into_owned();
-    text.strip_prefix(r"\\?\")
-        .map(str::to_owned)
-        .unwrap_or(text)
-}
+use support_output::success;
+use support_path::resolved;
 
 /// Locate the two-byte subsystem field in a known Windows test executable.
 fn subsystem_field(bytes: &[u8]) -> std::ops::Range<usize> {

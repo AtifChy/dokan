@@ -200,7 +200,7 @@ async fn malformed_ranges_and_cancellation_leave_no_segmented_files() {
 
 #[tokio::test]
 async fn segmented_failures_keep_independent_results_and_respect_the_shared_budget() {
-    let payload_size = download_server::large_payload().len() as u64;
+    let payload_size = download_server::LARGE_BYTES as u64;
     for budget in [payload_size, payload_size + 3] {
         let server = Server::start().await;
         let root = tempfile::tempdir().unwrap();

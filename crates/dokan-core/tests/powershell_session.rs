@@ -3,12 +3,7 @@
 #[path = "support/cabinet.rs"]
 mod support_cabinet;
 
-use std::{
-    collections::BTreeMap,
-    env, fs,
-    path::{Path, PathBuf},
-    time::Duration,
-};
+use std::{collections::BTreeMap, env, fs, path::Path, time::Duration};
 
 use dokan_core::{
     Architecture, CancellationToken, HookContext, HookOperation, HookPhase, LoadedManifest,
@@ -22,23 +17,10 @@ use tokio::{
     net::TcpListener,
 };
 
-fn engines() -> Vec<PathBuf> {
-    let path = env::var_os("PATH").expect("PowerShell tests require PATH");
-    let engines: Vec<_> = ["powershell.exe", "pwsh.exe"]
-        .into_iter()
-        .filter_map(|name| {
-            env::split_paths(&path)
-                .map(|directory| directory.join(name))
-                .find(|path| path.is_file())
-                .map(|path| fs::canonicalize(path).unwrap())
-        })
-        .collect();
-    assert!(
-        !engines.is_empty(),
-        "PowerShell tests require powershell.exe or pwsh.exe on PATH"
-    );
-    engines
-}
+#[path = "support/powershell_engines.rs"]
+mod powershell_engines;
+
+use powershell_engines::engines;
 
 fn burn_bundle() -> Vec<u8> {
     let manifest = br#"<BurnManifest xmlns="http://schemas.microsoft.com/wix/2008/Burn"><UX><Payload SourcePath="u1" FilePath="named\tool.exe" /></UX><Payload SourcePath="a1" FilePath="packages\setup.msi" Packaging="embedded" /><Payload SourcePath="external" FilePath="external.msi" Packaging="external" /></BurnManifest>"#;

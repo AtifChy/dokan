@@ -9,19 +9,19 @@ use git2::{IndexAddOption, Repository, RepositoryInitOptions, Signature};
 use serde_json::Value;
 use tempfile::TempDir;
 
-/// Move recorded bucket sync times outside the CLI rest period for explicit refresh tests.
-fn expire_bucket_sync(root: &Path) {
-    let registry_path = root.join("state/buckets.json");
-    let mut registry: Value = serde_json::from_slice(&fs::read(&registry_path).unwrap()).unwrap();
-    if let Some(buckets) = registry["buckets"].as_array_mut() {
-        for bucket in buckets {
-            if bucket["source"]["kind"] == "git" {
-                bucket["synced_at"] = serde_json::json!("2020-01-01T00:00:00Z");
-            }
-        }
-    }
-    fs::write(&registry_path, serde_json::to_vec(&registry).unwrap()).unwrap();
-}
+#[path = "support/bucket_sync.rs"]
+mod support_bucket_sync;
+#[path = "support/output.rs"]
+mod support_output;
+#[path = "support/path.rs"]
+mod support_path;
+#[path = "support/table.rs"]
+mod support_table;
+
+use support_bucket_sync::expire_bucket_sync;
+use support_output::success;
+use support_path::resolved;
+use support_table::table_rows;
 
 fn run(root: &Path, args: &[&OsStr]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_dokan"))
@@ -42,15 +42,6 @@ fn cli(root: &Path, args: &[&str]) -> Output {
     run(root, &args)
 }
 
-/// Resolve a fixture path so 8.3 short temp names do not decide the comparison.
-fn resolved(path: &Path) -> String {
-    let canonical = fs::canonicalize(path).unwrap();
-    let text = canonical.to_string_lossy().into_owned();
-    text.strip_prefix(r"\\?\")
-        .map(str::to_owned)
-        .unwrap_or(text)
-}
-
 fn closed_stdout(root: &Path, args: &[&str]) -> Output {
     let mut child = Command::new(env!("CARGO_BIN_EXE_dokan"))
         .arg("--root")
@@ -63,25 +54,6 @@ fn closed_stdout(root: &Path, args: &[&str]) -> Output {
         .unwrap();
     drop(child.stdout.take());
     child.wait_with_output().unwrap()
-}
-
-fn success(output: Output) -> String {
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    String::from_utf8(output.stdout).unwrap()
-}
-
-/// Read fixture table cells without depending on column padding or border lengths.
-fn table_rows(output: &str) -> Vec<Vec<&str>> {
-    assert!(output.starts_with('+') && !output.contains('\x1b') && !output.contains('\t'));
-    output
-        .lines()
-        .filter(|line| line.starts_with('|'))
-        .map(|line| line.trim_matches('|').split('|').map(str::trim).collect())
-        .collect()
 }
 
 /// Keep Windows paths readable in text/errors without rewriting stored or recipe data.

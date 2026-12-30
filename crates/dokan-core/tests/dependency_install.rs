@@ -1,114 +1,19 @@
 use std::{
-    collections::HashMap,
     fs,
     sync::{Arc, Mutex},
 };
 
 use dokan_core::{
     Architecture, CancellationToken, InstallOptions, InstallPackageOutcome, InstallRequest,
-    InstallStore, LocalRepository, PortableInstaller, ProxyPolicy,
+    InstallStore, PortableInstaller, ProxyPolicy,
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-struct Fixture {
-    directory: tempfile::TempDir,
-    root: InstallStore,
-    url: String,
-    requests: Arc<Mutex<Vec<String>>>,
-    bodies: Arc<Mutex<HashMap<String, Vec<u8>>>>,
-    server: tokio::task::JoinHandle<()>,
-}
+#[path = "support/install_fixture.rs"]
+mod install_fixture;
 
-impl Fixture {
-    /// Serve controlled artifacts and own every installation path used by the test.
-    async fn new() -> Self {
-        let directory = tempfile::tempdir().unwrap();
-        let root = InstallStore::initialize(&directory.path().join("root")).unwrap();
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("http://{}", listener.local_addr().unwrap());
-        let requests = Arc::new(Mutex::new(Vec::new()));
-        let seen = requests.clone();
-        let bodies = Arc::new(Mutex::new(HashMap::<String, Vec<u8>>::new()));
-        let served = bodies.clone();
-        let router = axum::Router::new().fallback(move |request: axum::extract::Request| {
-            let path = request.uri().path().to_owned();
-            seen.lock().unwrap().push(path.clone());
-            let body = served.lock().unwrap().get(&path).cloned();
-            async move {
-                if let Some(body) = body {
-                    body
-                } else if path.contains("bad") {
-                    b"bad".to_vec()
-                } else {
-                    b"abc".to_vec()
-                }
-            }
-        });
-        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-        Self {
-            directory,
-            root,
-            url,
-            requests,
-            bodies,
-            server,
-        }
-    }
-
-    /// Build a recipe whose checked artifact comes only from the loopback fixture.
-    fn write(&self, bucket: &str, name: &str, depends: Value) {
-        let path = self.directory.path().join(bucket);
-        fs::create_dir_all(&path).unwrap();
-        let mut value = json!({"version":"upstream-build", "url":format!("{}/{name}.txt", self.url),
-            "hash":hex::encode(Sha256::digest(b"abc"))});
-        if !depends.is_null() {
-            value["depends"] = depends;
-        }
-        fs::write(
-            path.join(format!("{name}.json")),
-            serde_json::to_vec(&value).unwrap(),
-        )
-        .unwrap();
-    }
-
-    /// Preserve explicit bucket ordering without reading the user's registrations.
-    fn repository(&self, buckets: &[&str]) -> LocalRepository {
-        let mut repository = LocalRepository::new();
-        for bucket in buckets {
-            repository
-                .add_bucket(bucket, self.directory.path().join(bucket))
-                .unwrap();
-        }
-        repository
-    }
-
-    /// Disable proxies and caching unless the test specifically exercises cache reuse.
-    fn installer(&self) -> PortableInstaller {
-        let mut options = InstallOptions::new(Architecture::X64);
-        options.downloads.proxy = ProxyPolicy::Disabled;
-        options.cache = dokan_core::CacheMode::Bypass;
-        PortableInstaller::new(options).unwrap()
-    }
-
-    /// Change one fixture property without reconstructing its other execution inputs.
-    fn edit(&self, bucket: &str, name: &str, field: &str, value: Value) {
-        let path = self
-            .directory
-            .path()
-            .join(bucket)
-            .join(format!("{name}.json"));
-        let mut document: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-        document[field] = value;
-        fs::write(path, serde_json::to_vec(&document).unwrap()).unwrap();
-    }
-}
-
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        self.server.abort();
-    }
-}
+use install_fixture::Fixture;
 
 /// Parse the same validated package operands accepted by the public source API.
 fn request(name: &str) -> InstallRequest {
@@ -117,7 +22,7 @@ fn request(name: &str) -> InstallRequest {
 
 #[tokio::test]
 async fn diamond_installs_dependencies_once_and_protects_removal() {
-    let fixture = Fixture::new().await;
+    let fixture = Fixture::new("upstream-build").await;
     fixture.write("main", "shared", Value::Null);
     fixture.write("main", "left", json!("shared"));
     fixture.write("main", "right", json!("main/shared"));
@@ -153,7 +58,7 @@ async fn diamond_installs_dependencies_once_and_protects_removal() {
 
 #[tokio::test]
 async fn installed_dependency_uses_its_retained_version_and_edges() {
-    let fixture = Fixture::new().await;
+    let fixture = Fixture::new("upstream-build").await;
     fixture.write("main", "dependency", Value::Null);
     fixture.write("main", "app", json!("dependency"));
     let first = fixture
@@ -216,7 +121,7 @@ async fn installed_dependency_uses_its_retained_version_and_edges() {
 
 #[tokio::test]
 async fn failed_root_does_not_activate_unused_dependencies_and_independent_work_continues() {
-    let fixture = Fixture::new().await;
+    let fixture = Fixture::new("upstream-build").await;
     fixture.write("main", "dependency", Value::Null);
     fixture.write("main", "bad", json!("dependency"));
     fixture.write("main", "good", Value::Null);
@@ -240,7 +145,7 @@ async fn failed_root_does_not_activate_unused_dependencies_and_independent_work_
 /// Cycles and missing sources block only the roots that require them.
 #[tokio::test]
 async fn resolution_failures_preserve_disjoint_roots_without_fetching_blocked_closures() {
-    let fixture = Fixture::new().await;
+    let fixture = Fixture::new("upstream-build").await;
     fixture.write("main", "cycle-a", json!("cycle-b"));
     fixture.write("main", "cycle-b", json!("cycle-a"));
     fixture.write("main", "missing-parent", json!("not-present"));
@@ -273,7 +178,7 @@ async fn resolution_failures_preserve_disjoint_roots_without_fetching_blocked_cl
 /// Conflicting installation names reject both requesting closures, regardless of encounter order.
 #[tokio::test]
 async fn source_conflicts_reject_every_affected_root_before_transfers() {
-    let fixture = Fixture::new().await;
+    let fixture = Fixture::new("upstream-build").await;
     fixture.write("main", "tool", Value::Null);
     fixture.write("extras", "tool", Value::Null);
     fixture.write("main", "left", json!("main/tool"));
@@ -297,7 +202,7 @@ async fn source_conflicts_reject_every_affected_root_before_transfers() {
 /// Local and captured roots share their registered dependencies without rereading captured contents.
 #[tokio::test]
 async fn local_and_captured_roots_share_a_chain_and_preserve_captured_content() {
-    let fixture = Fixture::new().await;
+    let fixture = Fixture::new("upstream-build").await;
     fixture.write("main", "leaf", Value::Null);
     fixture.write("main", "dependency", json!("leaf"));
     fixture.write("local", "local", json!("main/dependency"));
@@ -345,7 +250,7 @@ async fn local_and_captured_roots_share_a_chain_and_preserve_captured_content() 
 /// Reused transitive edges remain independent of deleted or edited bucket recipes.
 #[tokio::test]
 async fn reused_transitive_closure_comes_from_installed_records() {
-    let fixture = Fixture::new().await;
+    let fixture = Fixture::new("upstream-build").await;
     fixture.write("main", "leaf", Value::Null);
     fixture.write("main", "dependency", json!("leaf"));
     fixture.write("main", "app", json!("dependency"));
@@ -391,7 +296,7 @@ async fn reused_transitive_closure_comes_from_installed_records() {
 #[tokio::test]
 async fn source_and_architecture_mismatches_leave_existing_installations_intact() {
     for mismatch in ["source", "architecture"] {
-        let fixture = Fixture::new().await;
+        let fixture = Fixture::new("upstream-build").await;
         fixture.write("main", "dependency", Value::Null);
         fixture.write("extras", "dependency", Value::Null);
         fixture.write(
@@ -449,7 +354,7 @@ async fn source_and_architecture_mismatches_leave_existing_installations_intact(
 /// The expanded graph is bounded before any network requests are dispatched.
 #[tokio::test]
 async fn graph_package_budget_applies_to_dependencies() {
-    let fixture = Fixture::new().await;
+    let fixture = Fixture::new("upstream-build").await;
     fixture.write("main", "leaf", Value::Null);
     fixture.write("main", "dependency", json!("leaf"));
     fixture.write("main", "app", json!("dependency"));
@@ -474,7 +379,7 @@ async fn graph_package_budget_applies_to_dependencies() {
 /// Repeated references consume the edge budget even though their package is loaded only once.
 #[tokio::test]
 async fn graph_edge_budget_is_distinct_from_unique_package_count() {
-    let fixture = Fixture::new().await;
+    let fixture = Fixture::new("upstream-build").await;
     fixture.write("main", "dependency", Value::Null);
     fixture.write(
         "main",
@@ -507,7 +412,7 @@ async fn graph_edge_budget_is_distinct_from_unique_package_count() {
 /// Failed staging blocks dependent execution without rolling back unrelated committed packages.
 #[tokio::test]
 async fn staging_failure_blocks_dependents_and_preserves_independent_work() {
-    let fixture = Fixture::new().await;
+    let fixture = Fixture::new("upstream-build").await;
     fixture.write("main", "dependency", Value::Null);
     fixture.edit(
         "main",
@@ -544,7 +449,7 @@ async fn staging_failure_blocks_dependents_and_preserves_independent_work() {
 /// Revalidate dependency snapshots after external removal and before a dependent's activation.
 #[tokio::test]
 async fn dependency_removed_between_preparation_and_activation_blocks_its_parent() {
-    let fixture = Fixture::new().await;
+    let fixture = Fixture::new("upstream-build").await;
     fixture.write("main", "dependency", Value::Null);
     fixture.write("main", "app", json!("dependency"));
     let root = fixture.root.clone();
@@ -585,7 +490,7 @@ async fn dependency_removed_between_preparation_and_activation_blocks_its_parent
 /// Cancellation retains successful prerequisites and prevents later dependent activation.
 #[tokio::test]
 async fn cancellation_preserves_already_installed_dependencies() {
-    let fixture = Fixture::new().await;
+    let fixture = Fixture::new("upstream-build").await;
     fixture.write("main", "dependency", Value::Null);
     fixture.write("main", "app", json!("dependency"));
     let cancel = CancellationToken::new();
@@ -617,7 +522,7 @@ async fn cancellation_preserves_already_installed_dependencies() {
 /// Checked cached files support a full dependency reinstall after the server has stopped.
 #[tokio::test]
 async fn dependency_graph_reinstalls_offline_from_checked_cache() {
-    let fixture = Fixture::new().await;
+    let fixture = Fixture::new("upstream-build").await;
     fixture.write("main", "dependency", Value::Null);
     fixture.write("main", "app", json!("dependency"));
     let mut options = InstallOptions::new(Architecture::X64);
@@ -659,7 +564,7 @@ async fn dependency_graph_reinstalls_offline_from_checked_cache() {
 /// Missing dependency fields in older dependency-free records stay compatible, while forged edges fail closed.
 #[tokio::test]
 async fn dependency_records_are_validated_and_legacy_source_paths_can_be_reused() {
-    let fixture = Fixture::new().await;
+    let fixture = Fixture::new("upstream-build").await;
     fixture.write("main", "dependency", Value::Null);
     fixture.write("main", "app", json!("dependency"));
     fixture
@@ -726,7 +631,7 @@ async fn dependency_records_are_validated_and_legacy_source_paths_can_be_reused(
 /// A failed shared prerequisite is reported once and blocks every dependent root.
 #[tokio::test]
 async fn a_failed_shared_dependency_blocks_both_roots() {
-    let fixture = Fixture::new().await;
+    let fixture = Fixture::new("upstream-build").await;
     fixture.write("main", "bad-dependency", Value::Null);
     fixture.write("main", "left", json!("bad-dependency"));
     fixture.write("main", "right", json!("bad-dependency"));
@@ -797,7 +702,7 @@ async fn dependency_hooks_use_owned_commands_and_environment_and_cannot_change_e
         .collect();
     assert!(!engines.is_empty());
     for engine in engines {
-        let fixture = Fixture::new().await;
+        let fixture = Fixture::new("upstream-build").await;
         let executable = std::env::current_exe().unwrap();
         let launcher = executable
             .ancestors()
@@ -991,7 +896,7 @@ async fn batch_uninstall_orders_diamond_and_shares_inventory_and_lease() {
     use tracing::instrument::WithSubscriber;
     use tracing_subscriber::prelude::*;
     enable_debug_callsites();
-    let fixture = Fixture::new().await;
+    let fixture = Fixture::new("upstream-build").await;
     for (name, dependencies) in [
         ("shared", Value::Null),
         ("left", json!("shared")),
@@ -1047,7 +952,7 @@ async fn batch_uninstall_orders_diamond_and_shares_inventory_and_lease() {
 
 #[tokio::test]
 async fn batch_uninstall_keeps_external_dependents_and_reports_duplicate_and_missing_targets() {
-    let fixture = Fixture::new().await;
+    let fixture = Fixture::new("upstream-build").await;
     fixture.write("main", "dependency", Value::Null);
     fixture.write("main", "keeper", json!("dependency"));
     fixture.write("main", "independent", Value::Null);
@@ -1089,7 +994,7 @@ async fn batch_uninstall_keeps_external_dependents_and_reports_duplicate_and_mis
 
 #[tokio::test]
 async fn batch_uninstall_cancellation_preserves_unstarted_dependencies() {
-    let fixture = Fixture::new().await;
+    let fixture = Fixture::new("upstream-build").await;
     fixture.write("main", "dependency", Value::Null);
     fixture.write("main", "app", json!("dependency"));
     let mut installer = fixture.installer();
@@ -1170,7 +1075,7 @@ async fn batch_uninstall_hook_failure_keeps_dependency_and_allows_independent_re
         .collect();
     assert!(!engines.is_empty());
     for engine in engines {
-        let fixture = Fixture::new().await;
+        let fixture = Fixture::new("upstream-build").await;
         fixture.write("main", "dependency", Value::Null);
         fixture.write("main", "app", json!("dependency"));
         fixture.write("main", "independent", Value::Null);
@@ -1238,7 +1143,7 @@ async fn batch_uninstall_hook_failure_keeps_dependency_and_allows_independent_re
 
 #[tokio::test]
 async fn batch_uninstall_fails_closed_after_inventory_corruption() {
-    let fixture = Fixture::new().await;
+    let fixture = Fixture::new("upstream-build").await;
     for name in ["first", "broken", "last"] {
         fixture.write("main", name, Value::Null);
     }
@@ -1295,7 +1200,7 @@ async fn batch_uninstall_fails_closed_after_inventory_corruption() {
 async fn batch_uninstall_continues_after_locked_package_and_keeps_its_dependencies() {
     use std::os::windows::fs::OpenOptionsExt;
 
-    let fixture = Fixture::new().await;
+    let fixture = Fixture::new("upstream-build").await;
     fixture.write("main", "base", Value::Null);
     fixture.write("main", "locked", json!("base"));
     fixture.write("main", "independent", Value::Null);
@@ -1370,7 +1275,7 @@ async fn batch_uninstall_continues_after_locked_package_and_keeps_its_dependenci
 
 #[tokio::test]
 async fn batch_uninstall_revalidates_target_metadata_before_removal() {
-    let fixture = Fixture::new().await;
+    let fixture = Fixture::new("upstream-build").await;
     for name in ["changed", "independent"] {
         fixture.write("main", name, Value::Null);
     }
@@ -1424,7 +1329,7 @@ async fn batch_uninstall_revalidates_target_metadata_before_removal() {
 
 #[tokio::test]
 async fn batch_uninstall_rejects_selected_cycles_without_blocking_disjoint_packages() {
-    let fixture = Fixture::new().await;
+    let fixture = Fixture::new("upstream-build").await;
     for name in ["left", "right", "independent"] {
         fixture.write("main", name, Value::Null);
     }
@@ -1480,7 +1385,7 @@ async fn batch_uninstall_rejects_selected_cycles_without_blocking_disjoint_packa
 #[ignore = "local release batch uninstall benchmark"]
 async fn batch_uninstall_benchmark() {
     for batch in [false, true] {
-        let fixture = Fixture::new().await;
+        let fixture = Fixture::new("upstream-build").await;
         let names: Vec<_> = (0..64).map(|index| format!("app{index:03}")).collect();
         for name in &names {
             fixture.write("main", name, Value::Null);
@@ -1523,7 +1428,7 @@ async fn batch_uninstall_benchmark() {
 #[tokio::test]
 async fn batch_uninstall_does_not_reopen_unrelated_records_between_hook_free_removals() {
     use std::os::windows::fs::OpenOptionsExt;
-    let fixture = Fixture::new().await;
+    let fixture = Fixture::new("upstream-build").await;
     for name in ["first", "second", "unrelated"] {
         fixture.write("main", name, Value::Null);
     }

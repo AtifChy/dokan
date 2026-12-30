@@ -1,5 +1,10 @@
 use dokan_core::{CancellationToken, RemoteManifestError, load_remote};
 
+#[path = "support/loopback.rs"]
+mod loopback;
+
+use loopback::LoopbackServer;
+
 #[tokio::test]
 async fn remote_manifest_is_bounded_named_and_parsed_from_loopback() {
     let app = axum::Router::new()
@@ -18,19 +23,17 @@ async fn remote_manifest_is_bounded_named_and_parsed_from_loopback() {
                 r#"{"version":"1.0","url":"https://example.invalid/app.zip"}"#
             }),
         );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let server = LoopbackServer::start(app).await;
 
     let manifest = load_remote(
-        &format!("http://{address}/Remote.App.JSON?fixture=1"),
+        &server.url("/Remote.App.JSON?fixture=1"),
         &CancellationToken::new(),
     )
     .await
     .unwrap();
     assert_eq!(manifest.name(), "remote.app");
     assert_eq!(manifest.manifest().version, "1.0");
-    server.abort();
+    server.stop();
 }
 
 #[tokio::test]
@@ -41,19 +44,13 @@ async fn remote_manifest_bounds_redirects_and_response_size() {
             axum::body::Body::from(vec![b' '; dokan_core::MAX_MANIFEST_BYTES as usize + 1])
         }),
     );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let server = LoopbackServer::start(app).await;
 
     assert!(matches!(
-        load_remote(
-            &format!("http://{address}/manifest.json"),
-            &CancellationToken::new()
-        )
-        .await,
+        load_remote(&server.url("/manifest.json"), &CancellationToken::new()).await,
         Err(RemoteManifestError::TooLarge { .. })
     ));
-    server.abort();
+    server.stop();
 }
 
 #[tokio::test]
@@ -89,35 +86,21 @@ async fn remote_manifest_rejects_redirect_loops_and_unsafe_targets() {
                 )
             }),
         );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let server = LoopbackServer::start(app).await;
 
     assert!(matches!(
-        load_remote(
-            &format!("http://{address}/loop.json"),
-            &CancellationToken::new()
-        )
-        .await,
+        load_remote(&server.url("/loop.json"), &CancellationToken::new()).await,
         Err(RemoteManifestError::RedirectLimit { .. })
     ));
     assert!(matches!(
-        load_remote(
-            &format!("http://{address}/bad.json"),
-            &CancellationToken::new()
-        )
-        .await,
+        load_remote(&server.url("/bad.json"), &CancellationToken::new()).await,
         Err(RemoteManifestError::InvalidRedirect)
     ));
     assert!(matches!(
-        load_remote(
-            &format!("http://{address}/credentials.json"),
-            &CancellationToken::new()
-        )
-        .await,
+        load_remote(&server.url("/credentials.json"), &CancellationToken::new()).await,
         Err(RemoteManifestError::CredentialsNotSupported)
     ));
-    server.abort();
+    server.stop();
 }
 
 #[tokio::test]

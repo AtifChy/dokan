@@ -7,9 +7,12 @@ use std::{
 };
 
 use dokan_core::{BucketSource, BucketStore, BucketUpdateOptions, CancellationToken};
-use git2::{IndexAddOption, Repository, RepositoryInitOptions, Signature};
+use git2::{Repository, RepositoryInitOptions};
 use tempfile::TempDir;
 use tracing_subscriber::prelude::*;
+
+#[path = "support/git_fixture.rs"]
+mod git_fixture;
 
 #[derive(Clone, Default)]
 struct Messages(Arc<Mutex<Vec<String>>>);
@@ -48,23 +51,7 @@ fn commit(repo: &Repository, version: usize) -> String {
         format!(r#"{{"version":"{version}"}}"#),
     )
     .unwrap();
-    let mut index = repo.index().unwrap();
-    index.add_all(["*"], IndexAddOption::DEFAULT, None).unwrap();
-    index.update_all(["*"], None).unwrap();
-    index.write().unwrap();
-    let tree = repo.find_tree(index.write_tree().unwrap()).unwrap();
-    let parent = repo.head().ok().map(|head| head.peel_to_commit().unwrap());
-    let signature = Signature::now("fixture", "fixture@example.invalid").unwrap();
-    repo.commit(
-        Some("HEAD"),
-        &signature,
-        &signature,
-        "fixture",
-        &tree,
-        &parent.iter().collect::<Vec<_>>(),
-    )
-    .unwrap()
-    .to_string()
+    git_fixture::commit_all(repo, "fixture", "fixture")
 }
 
 /// Create only owned local repositories, keeping network and user buckets out of tests.

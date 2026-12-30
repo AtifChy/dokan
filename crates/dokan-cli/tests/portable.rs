@@ -12,6 +12,17 @@ use std::{
 use serde_json::json;
 use sha2::Digest;
 
+#[path = "support/output.rs"]
+mod support_output;
+#[path = "support/path.rs"]
+mod support_path;
+#[path = "support/table.rs"]
+mod support_table;
+
+use support_output::success;
+use support_path::resolved;
+use support_table::table_rows;
+
 fn cli(args: &[&std::ffi::OsStr]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_dokan"))
         .args(args)
@@ -29,23 +40,6 @@ fn cli(args: &[&std::ffi::OsStr]) -> Output {
         .env("TZ", "UTC")
         .output()
         .unwrap()
-}
-fn success(output: Output) -> String {
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    String::from_utf8(output.stdout).unwrap()
-}
-
-/// Resolve a fixture path so 8.3 short temp names do not decide the comparison.
-fn resolved(path: &Path) -> String {
-    let canonical = fs::canonicalize(path).unwrap();
-    let text = canonical.to_string_lossy().into_owned();
-    text.strip_prefix(r"\\?\")
-        .map(str::to_owned)
-        .unwrap_or(text)
 }
 
 /// Redirect CLI profile destinations into an owned fixture and exercise supported recipe fields end to end.
@@ -389,15 +383,6 @@ async fn cli_download_accepts_bucket_app_at_version() {
     server.abort();
 }
 
-/// Read fixture table cells without depending on column padding or border lengths.
-fn table_rows(output: &str) -> Vec<Vec<&str>> {
-    assert!(output.starts_with('+') && !output.contains('\x1b') && !output.contains('\t'));
-    output
-        .lines()
-        .filter(|line| line.starts_with('|'))
-        .map(|line| line.trim_matches('|').split('|').map(str::trim).collect())
-        .collect()
-}
 fn source(parent: &Path, name: &str, doc: serde_json::Value) -> PathBuf {
     let path = parent.join(format!("{name}.json"));
     fs::write(&path, serde_json::to_vec(&doc).unwrap()).unwrap();

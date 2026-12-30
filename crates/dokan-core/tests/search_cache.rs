@@ -5,7 +5,7 @@ use std::{
 };
 
 use dokan_core::{BucketSource, BucketStore, CatalogLimits, Error};
-use git2::{IndexAddOption, Repository, RepositoryInitOptions, Signature};
+use git2::{Repository, RepositoryInitOptions};
 
 const INDEX_MAGIC: &[u8; 8] = b"DOKANIDX";
 const INDEX_FORMAT_VERSION: u32 = 1;
@@ -338,25 +338,11 @@ fn indexed_state(store: &BucketStore) -> Vec<u8> {
     let header_len = u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize;
     bytes[16..16 + header_len].to_vec()
 }
+#[path = "support/git_fixture.rs"]
+mod git_fixture;
+
 fn commit(repo: &Repository) -> String {
-    let mut index = repo.index().unwrap();
-    index.add_all(["*"], IndexAddOption::DEFAULT, None).unwrap();
-    index.update_all(["*"], None).unwrap();
-    index.write().unwrap();
-    let tree = repo.find_tree(index.write_tree().unwrap()).unwrap();
-    let parent = repo.head().ok().map(|head| head.peel_to_commit().unwrap());
-    let parents: Vec<_> = parent.iter().collect();
-    let signature = Signature::now("Cache fixture", "fixture@example.invalid").unwrap();
-    repo.commit(
-        Some("HEAD"),
-        &signature,
-        &signature,
-        "fixture",
-        &tree,
-        &parents,
-    )
-    .unwrap()
-    .to_string()
+    git_fixture::commit_all(repo, "Cache fixture", "fixture")
 }
 fn git(parent: &Path) -> (BucketStore, Repository, PathBuf) {
     git_layout(parent, "bucket")

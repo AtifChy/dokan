@@ -20,13 +20,18 @@ use tokio::{
     task::JoinHandle,
 };
 
-const LARGE_BYTES: usize = 10 * 1024 * 1024 + 1;
+pub const LARGE_BYTES: usize = 10 * 1024 * 1024 + 1;
 
-/// Provide distinct halves so assembly order is observable in the manifest hash.
-pub fn large_payload() -> Vec<u8> {
-    let mut bytes = vec![b'a'; LARGE_BYTES];
-    bytes[LARGE_BYTES / 2..].fill(b'b');
-    bytes
+/// Share one large range body across ordinary probes and concurrent downloads.
+pub fn large_payload() -> Bytes {
+    static PAYLOAD: OnceLock<Bytes> = OnceLock::new();
+    PAYLOAD
+        .get_or_init(|| {
+            let mut bytes = vec![b'a'; LARGE_BYTES];
+            bytes[LARGE_BYTES / 2..].fill(b'b');
+            bytes.into()
+        })
+        .clone()
 }
 
 /// Share one large fixture across the probe and all five in-flight responses.
@@ -77,10 +82,7 @@ impl Server {
     pub async fn start() -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
-        let state = Arc::new(ServerState {
-            gate: Semaphore::new(0),
-            ..Default::default()
-        });
+        let state = Arc::new(ServerState::default());
         let app = Router::new().fallback(reply).with_state(Arc::clone(&state));
         let task = tokio::spawn(async move {
             axum::serve(listener, app).await.unwrap();
@@ -225,8 +227,8 @@ async fn reply(State(state): State<Arc<ServerState>>, request: Request) -> Respo
 async fn large_reply(path: &str, headers: &HeaderMap, state: &ServerState) -> Response<Body> {
     let payload = match path {
         "/large-five" => largest_payload(),
-        "/large-threshold" => Bytes::from(large_payload()).slice(..LARGE_BYTES - 1),
-        _ => Bytes::from(large_payload()),
+        "/large-threshold" => large_payload().slice(..LARGE_BYTES - 1),
+        _ => large_payload(),
     };
     let size = payload.len();
     let mut response = Response::builder().header("etag", "\"fixture\"");

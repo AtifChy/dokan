@@ -1,125 +1,30 @@
 use std::{
-    collections::HashMap,
     fs,
     sync::{Arc, Mutex},
 };
 
 use dokan_core::{
     Architecture, CancellationToken, InstallOptions, InstallPackageEvent, InstallPhase,
-    InstallRequest, InstallStore, LocalRepository, PortableInstaller, ProxyPolicy, UpdateOptions,
+    InstallRequest, LocalRepository, PortableInstaller, ProxyPolicy, UpdateOptions,
     UpdatePackageOutcome, UpdateRequest,
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-struct Fixture {
-    directory: tempfile::TempDir,
-    root: InstallStore,
-    url: String,
-    requests: Arc<Mutex<Vec<String>>>,
-    bodies: Arc<Mutex<HashMap<String, Vec<u8>>>>,
-    server: tokio::task::JoinHandle<()>,
-}
+#[path = "support/install_fixture.rs"]
+mod install_fixture;
 
-impl Fixture {
-    /// Serve controlled artifacts and own every installation path used by the test.
-    async fn new() -> Self {
-        let directory = tempfile::tempdir().unwrap();
-        let root = InstallStore::initialize(&directory.path().join("root")).unwrap();
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("http://{}", listener.local_addr().unwrap());
-        let requests = Arc::new(Mutex::new(Vec::new()));
-        let seen = requests.clone();
-        let bodies = Arc::new(Mutex::new(HashMap::<String, Vec<u8>>::new()));
-        let served = bodies.clone();
-        let router = axum::Router::new().fallback(move |request: axum::extract::Request| {
-            let path = request.uri().path().to_owned();
-            seen.lock().unwrap().push(path.clone());
-            let body = served.lock().unwrap().get(&path).cloned();
-            async move {
-                if let Some(body) = body {
-                    body
-                } else if path.contains("bad") {
-                    b"bad".to_vec()
-                } else {
-                    b"abc".to_vec()
-                }
-            }
-        });
-        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-        Self {
-            directory,
-            root,
-            url,
-            requests,
-            bodies,
-            server,
-        }
-    }
+use install_fixture::Fixture;
 
-    /// Build a recipe whose checked artifact comes only from the loopback fixture.
-    fn write(&self, bucket: &str, name: &str, depends: Value) {
-        let path = self.directory.path().join(bucket);
-        fs::create_dir_all(&path).unwrap();
-        let mut value = json!({"version":"1.0", "url":format!("{}/{name}.txt", self.url),
-            "hash":hex::encode(Sha256::digest(b"abc"))});
-        if !depends.is_null() {
-            value["depends"] = depends;
-        }
-        fs::write(
-            path.join(format!("{name}.json")),
-            serde_json::to_vec(&value).unwrap(),
-        )
-        .unwrap();
-    }
-
-    /// Preserve explicit bucket ordering without reading the user's registrations.
-    fn repository(&self, buckets: &[&str]) -> LocalRepository {
-        let mut repository = LocalRepository::new();
-        for bucket in buckets {
-            repository
-                .add_bucket(bucket, self.directory.path().join(bucket))
-                .unwrap();
-        }
-        repository
-    }
-
-    /// Disable proxies and caching unless the test specifically exercises cache reuse.
-    fn installer(&self) -> PortableInstaller {
-        let mut options = InstallOptions::new(Architecture::X64);
-        options.downloads.proxy = ProxyPolicy::Disabled;
-        options.cache = dokan_core::CacheMode::Bypass;
-        PortableInstaller::new(options).unwrap()
-    }
-
-    #[cfg(windows)]
-    fn installer_with_shims(&self) -> PortableInstaller {
-        let launcher = self.directory.path().join("launcher.exe");
-        fs::write(&launcher, b"MZ fixture launcher").unwrap();
-        let mut options = InstallOptions::new(Architecture::X64);
-        options.downloads.proxy = ProxyPolicy::Disabled;
-        options.cache = dokan_core::CacheMode::Bypass;
-        options.shim_launcher = Some(launcher);
-        PortableInstaller::new(options).unwrap()
-    }
-
-    /// Change one fixture property without reconstructing its other execution inputs.
-    fn edit(&self, bucket: &str, name: &str, field: &str, value: Value) {
-        let path = self
-            .directory
-            .path()
-            .join(bucket)
-            .join(format!("{name}.json"));
-        let mut document: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-        document[field] = value;
-        fs::write(path, serde_json::to_vec(&document).unwrap()).unwrap();
-    }
-}
-
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        self.server.abort();
-    }
+#[cfg(windows)]
+fn installer_with_shims(fixture: &Fixture) -> PortableInstaller {
+    let launcher = fixture.directory.path().join("launcher.exe");
+    fs::write(&launcher, b"MZ fixture launcher").unwrap();
+    let mut options = InstallOptions::new(Architecture::X64);
+    options.downloads.proxy = ProxyPolicy::Disabled;
+    options.cache = dokan_core::CacheMode::Bypass;
+    options.shim_launcher = Some(launcher);
+    PortableInstaller::new(options).unwrap()
 }
 
 /// Install fixture roots before exercising update-only admission.
@@ -143,7 +48,7 @@ async fn install(f: &Fixture, names: &[&str]) {
 #[cfg(windows)]
 #[tokio::test]
 async fn updates_preserve_selected_shim_providers_and_promote_on_alias_removal() {
-    let f = Fixture::new().await;
+    let f = Fixture::new("1.0").await;
     f.write("main", "app", Value::Null);
     f.write("main", "alt", Value::Null);
     for name in ["app", "alt"] {
@@ -155,7 +60,7 @@ async fn updates_preserve_selected_shim_providers_and_promote_on_alias_removal()
             json!([[format!("{name}.exe"), "shared"]]),
         );
     }
-    let mut installer = f.installer_with_shims();
+    let mut installer = installer_with_shims(&f);
     let report = installer
         .install_requests(
             &f.root,
@@ -253,11 +158,11 @@ async fn updates_preserve_selected_shim_providers_and_promote_on_alias_removal()
 #[cfg(windows)]
 #[tokio::test]
 async fn selecting_a_retained_generation_restores_its_owned_command_provider() {
-    let f = Fixture::new().await;
+    let f = Fixture::new("1.0").await;
     f.write("main", "app", Value::Null);
     f.edit("main", "app", "url", json!(format!("{}/app.exe", f.url)));
     f.edit("main", "app", "bin", json!([["app.exe", "app-command"]]));
-    let mut installer = f.installer_with_shims();
+    let mut installer = installer_with_shims(&f);
     let report = installer
         .install_requests(
             &f.root,
@@ -317,7 +222,7 @@ async fn selecting_a_retained_generation_restores_its_owned_command_provider() {
 #[tokio::test]
 async fn unchanged_and_rejected_updates_emit_no_work_phases_but_changed_updates_do() {
     use dokan_core::InstallPhase;
-    let f = Fixture::new().await;
+    let f = Fixture::new("1.0").await;
     f.write("main", "app", Value::Null);
     install(&f, &["app"]).await;
     let initial = f.root.find("app").unwrap().unwrap();
@@ -387,7 +292,7 @@ async fn unchanged_and_rejected_updates_emit_no_work_phases_but_changed_updates_
 
 #[tokio::test]
 async fn held_packages_skip_named_all_and_forced_updates_until_unheld() {
-    let f = Fixture::new().await;
+    let f = Fixture::new("1.0").await;
     f.write("main", "app", Value::Null);
     install(&f, &["app"]).await;
     let original = f.root.find("app").unwrap().unwrap();
@@ -452,7 +357,7 @@ async fn held_packages_skip_named_all_and_forced_updates_until_unheld() {
 /// Both roots share the installed held dependency even after its recipe disappears.
 #[tokio::test]
 async fn shared_held_dependency_is_reported_once_without_a_live_manifest() {
-    let f = Fixture::new().await;
+    let f = Fixture::new("1.0").await;
     f.write("main", "dep", Value::Null);
     f.write("main", "a", json!("dep"));
     f.write("main", "b", json!("dep"));
@@ -477,7 +382,7 @@ async fn shared_held_dependency_is_reported_once_without_a_live_manifest() {
 /// A held dependency still consumes a slot in the update graph.
 #[tokio::test]
 async fn held_dependency_cannot_exceed_the_package_limit() {
-    let f = Fixture::new().await;
+    let f = Fixture::new("1.0").await;
     f.write("main", "dep", Value::Null);
     f.write("main", "app", json!("dep"));
     install(&f, &["app"]).await;
@@ -509,7 +414,7 @@ async fn held_dependency_cannot_exceed_the_package_limit() {
 /// Conflicting bucket qualifications fail both requests against the same held node.
 #[tokio::test]
 async fn conflicting_held_requests_fail_in_either_order() {
-    let f = Fixture::new().await;
+    let f = Fixture::new("1.0").await;
     f.write("main", "app", Value::Null);
     install(&f, &["app"]).await;
     f.root.set_held("app", true).unwrap();
@@ -549,7 +454,7 @@ async fn update(f: &Fixture, names: &[&str], force: bool) -> dokan_core::UpdateB
 
 #[tokio::test]
 async fn newer_versions_replace_and_retain_one_previous_generation() {
-    let f = Fixture::new().await;
+    let f = Fixture::new("1.0").await;
     f.write("main", "app", Value::Null);
     install(&f, &["app"]).await;
     let initial = f.root.find("app").unwrap().unwrap();
@@ -592,7 +497,7 @@ async fn newer_versions_replace_and_retain_one_previous_generation() {
 
 #[tokio::test]
 async fn selecting_a_retained_generation_restores_its_version_and_saved_data() {
-    let f = Fixture::new().await;
+    let f = Fixture::new("1.0").await;
     f.write("main", "app", Value::Null);
     f.edit("main", "app", "persist", json!("app.txt"));
     install(&f, &["app"]).await;
@@ -610,7 +515,7 @@ async fn selecting_a_retained_generation_restores_its_version_and_saved_data() {
 
 #[tokio::test]
 async fn cleanup_removes_inactive_generations_and_preserves_current_generation() {
-    let f = Fixture::new().await;
+    let f = Fixture::new("1.0").await;
     f.write("main", "app", Value::Null);
     f.edit("main", "app", "persist", json!("app.txt"));
     install(&f, &["app"]).await;
@@ -645,7 +550,7 @@ async fn cleanup_removes_inactive_generations_and_preserves_current_generation()
 
 #[tokio::test]
 async fn unchanged_roots_check_retained_edges_and_shared_updates_are_deduplicated() {
-    let f = Fixture::new().await;
+    let f = Fixture::new("1.0").await;
     f.write("main", "dep", Value::Null);
     f.write("main", "a", json!("dep"));
     f.write("main", "b", json!("dep"));
@@ -663,7 +568,7 @@ async fn unchanged_roots_check_retained_edges_and_shared_updates_are_deduplicate
 
 #[tokio::test]
 async fn force_never_downgrades_and_changed_roots_install_new_dependencies() {
-    let f = Fixture::new().await;
+    let f = Fixture::new("1.0").await;
     f.write("main", "app", Value::Null);
     install(&f, &["app"]).await;
     assert_eq!(update(&f, &["app"], false).await.unchanged_count(), 1);
@@ -683,7 +588,7 @@ async fn force_never_downgrades_and_changed_roots_install_new_dependencies() {
 #[tokio::test]
 async fn root_transfer_failure_prevents_unused_dependency_updates_and_continues_independent_roots()
 {
-    let f = Fixture::new().await;
+    let f = Fixture::new("1.0").await;
     f.write("main", "dep", Value::Null);
     f.write("main", "app", json!("dep"));
     f.write("main", "good", Value::Null);
@@ -705,7 +610,7 @@ async fn root_transfer_failure_prevents_unused_dependency_updates_and_continues_
 
 #[tokio::test]
 async fn update_all_exceeds_install_batch_size_and_keeps_disjoint_architectures() {
-    let f = Fixture::new().await;
+    let f = Fixture::new("1.0").await;
     let packages = [
         ("first", Architecture::X64),
         ("second", Architecture::X64),
@@ -757,7 +662,7 @@ async fn update_all_exceeds_install_batch_size_and_keeps_disjoint_architectures(
 
 #[tokio::test]
 async fn local_sources_nightly_and_opaque_extension_data_survive_updates() {
-    let f = Fixture::new().await;
+    let f = Fixture::new("1.0").await;
     f.write("main", "app", Value::Null);
     let path = f.directory.path().join("main/app.json");
     let report = f
@@ -814,7 +719,7 @@ async fn local_sources_nightly_and_opaque_extension_data_survive_updates() {
 
 #[tokio::test]
 async fn unavailable_sources_cannot_fall_back_and_limits_are_operation_wide() {
-    let f = Fixture::new().await;
+    let f = Fixture::new("1.0").await;
     f.write("main", "dep", Value::Null);
     f.write("main", "app", json!("dep"));
     install(&f, &["app"]).await;
@@ -867,7 +772,7 @@ async fn unavailable_sources_cannot_fall_back_and_limits_are_operation_wide() {
 
 #[tokio::test]
 async fn cycles_conflicting_new_sources_and_removed_dependencies_keep_independent_work() {
-    let f = Fixture::new().await;
+    let f = Fixture::new("1.0").await;
     for name in ["left", "right", "good"] {
         f.write("main", name, Value::Null);
     }
@@ -909,7 +814,7 @@ async fn cycles_conflicting_new_sources_and_removed_dependencies_keep_independen
 
 #[tokio::test]
 async fn cancellation_keeps_completed_dependency_updates_and_cached_inputs() {
-    let f = Fixture::new().await;
+    let f = Fixture::new("1.0").await;
     f.write("main", "dep", Value::Null);
     f.write("main", "app", json!("dep"));
     install(&f, &["app"]).await;
@@ -963,7 +868,7 @@ async fn cancellation_keeps_completed_dependency_updates_and_cached_inputs() {
 
 #[tokio::test]
 async fn cancellation_during_fetch_does_not_report_unchanged_dependencies_as_blocked() {
-    let f = Fixture::new().await;
+    let f = Fixture::new("1.0").await;
     f.write("main", "lua", Value::Null);
     f.write("main", "luarocks", json!("lua"));
     install(&f, &["luarocks"]).await;
@@ -1035,7 +940,7 @@ async fn cancellation_during_fetch_does_not_report_unchanged_dependencies_as_blo
 
 #[tokio::test]
 async fn staging_failure_keeps_old_generation_and_blocks_dependents() {
-    let f = Fixture::new().await;
+    let f = Fixture::new("1.0").await;
     f.write("main", "dep", Value::Null);
     f.write("main", "app", json!("dep"));
     install(&f, &["app"]).await;
@@ -1065,7 +970,7 @@ async fn staging_failure_keeps_old_generation_and_blocks_dependents() {
 #[tokio::test]
 async fn locked_older_generation_defers_cleanup_without_blocking_reads_or_unbounded_updates() {
     use std::os::windows::fs::OpenOptionsExt;
-    let f = Fixture::new().await;
+    let f = Fixture::new("1.0").await;
     f.write("main", "app", Value::Null);
     install(&f, &["app"]).await;
     let first = f.root.find("app").unwrap().unwrap();
@@ -1103,7 +1008,7 @@ struct Registry(String);
 /// Updating a root can add a closure larger than one legacy installation batch.
 #[tokio::test]
 async fn one_update_root_can_own_more_than_sixty_four_new_dependencies() {
-    let f = Fixture::new().await;
+    let f = Fixture::new("1.0").await;
     f.write("main", "app", Value::Null);
     install(&f, &["app"]).await;
     let names = (0..70).map(|i| format!("dep{i}")).collect::<Vec<_>>();
@@ -1151,7 +1056,7 @@ async fn updated_dependency_commands_and_environment_precede_dependent_hooks() {
         })
         .collect();
     for engine in engines {
-        let f = Fixture::new().await;
+        let f = Fixture::new("1.0").await;
         let utility = std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap())
             .join("System32/where.exe");
         let body = fs::read(utility).unwrap();
@@ -1303,7 +1208,7 @@ async fn removed_dependency_environment_is_patched_into_later_hook_sessions() {
         .find(|p| p.is_absolute() && p.is_file())
         .unwrap();
     for foreign in [false, true] {
-        let f = Fixture::new().await;
+        let f = Fixture::new("1.0").await;
         let registry = Registry(format!(
             r"Software\dokan\Tests\{}",
             f.directory.path().file_name().unwrap().to_string_lossy()
@@ -1380,7 +1285,7 @@ async fn foreign_environment_edits_are_preserved_and_block_replacement() {
         .flat_map(|p| [p.join("pwsh.exe"), p.join("powershell.exe")])
         .find(|p| p.is_absolute() && p.is_file())
         .unwrap();
-    let f = Fixture::new().await;
+    let f = Fixture::new("1.0").await;
     let registry = Registry(format!(
         r"Software\dokan\Tests\{}",
         f.directory.path().file_name().unwrap().to_string_lossy()
@@ -1485,7 +1390,7 @@ async fn hook_order_rollback_persistence_and_original_environment_restoration() 
         .collect();
     assert!(!engines.is_empty());
     for engine in engines {
-        let f = Fixture::new().await;
+        let f = Fixture::new("1.0").await;
         let registry = Registry(format!(
             r"Software\dokan\Tests\{}",
             f.directory.path().file_name().unwrap().to_string_lossy()
@@ -1660,7 +1565,7 @@ async fn installer_files_run_in_old_and_new_update_generations() {
         .collect();
     assert!(!engines.is_empty());
     for engine in engines {
-        let f = Fixture::new().await;
+        let f = Fixture::new("1.0").await;
         f.write("main", "app", Value::Null);
         let report = f.directory.path().join("files.txt");
         let literal = report.to_string_lossy().replace('\'', "''");
