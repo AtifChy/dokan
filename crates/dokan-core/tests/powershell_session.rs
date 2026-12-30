@@ -504,6 +504,70 @@ async fn hook_output_observer_receives_bounded_script_text() {
     }
 }
 
+/// Notes and captured output must keep surrogate pairs intact at both UTF-16 limits.
+#[tokio::test]
+async fn notes_and_hook_output_truncate_before_split_surrogate_pairs() {
+    use std::sync::{Arc, Mutex};
+
+    let manifest = LoadedManifest::from_slice(
+        "fixture",
+        br#"{
+            "version": "1",
+            "notes": "$('x' * 8191)$([char]::ConvertFromUtf32(0x1F600))",
+            "pre_install": [
+                "$pair = [char]::ConvertFromUtf32(0x1F600)",
+                "('x' * 8191) + $pair",
+                "1..6 | ForEach-Object { 'y' * 8192 }",
+                "'x' * 8191",
+                "'a' + $pair",
+                "'b'",
+                "'exhausted'"
+            ]
+        }"#,
+    )
+    .unwrap();
+    let prefix = "x".repeat(8191);
+    for engine in engines() {
+        let root = TempDir::new().unwrap();
+        let mut session = PowerShellSession::start(
+            options(&engine, root.path()),
+            context(root.path(), Architecture::X64, false),
+            &manifest,
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        let observed = Arc::new(Mutex::new(Vec::new()));
+        session.set_hook_output_observer(Some({
+            let observed = observed.clone();
+            Arc::new(move |_, text, truncated| {
+                observed.lock().unwrap().push((text.to_owned(), truncated));
+            })
+        }));
+        session
+            .run(HookPhase::PreInstall, phase(root.path()))
+            .await
+            .unwrap();
+        let notes = session.notes(phase(root.path())).await.unwrap();
+        session.shutdown().await.unwrap();
+        assert_eq!(
+            notes,
+            Some(format!("{prefix}\nwarning: expanded notes were truncated"))
+        );
+
+        let mut expected = vec![(prefix.clone(), true)];
+        expected.extend(vec![("y".repeat(8192), false); 6]);
+        expected.push((prefix.clone(), false));
+        // Two units remain. Dropping the pair after 'a' leaves room for 'b'.
+        expected.extend([
+            ("a".into(), true),
+            ("b".into(), false),
+            (String::new(), true),
+        ]);
+        assert_eq!(*observed.lock().unwrap(), expected);
+    }
+}
+
 fn context(root: &Path, architecture: Architecture, global: bool) -> HookContext {
     HookContext {
         app: "fixture".into(),

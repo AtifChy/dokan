@@ -326,6 +326,7 @@ work. it is not implied by the parsing checkboxes above.
 - [x] Preserve Scoop helper console output and information-stream behavior alongside structured metadata.
 - [x] Test abort console output and exit codes when the metadata queue is full.
 - [x] Bound diagnostic text and test Unicode truncation, queue overflow, malformed frames and early error preservation.
+- [x] Preserve UTF-16 surrogate pairs when truncating expanded notes and captured hook output at line and session limits.
 - [ ] Expose live raw stdout/stderr events alongside the existing final captures.
 - [x] Implement the private control pipe, bridge handshake and bounded context/manifest exchange.
 - [x] Reuse one PowerShell process across explicit hook phases with cancellation, timeout and failed-session handling.

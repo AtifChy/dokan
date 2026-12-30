@@ -142,20 +142,15 @@ function Invoke-HookScript {
         if ($script:DokanCaptureHookOutput) {
             $DokanOutput = @(Invoke-Command ([scriptblock]::Create($script -join "`r`n")) 6>&1)
             foreach ($DokanLine in $DokanOutput) {
-                $DokanText = [string] $DokanLine
-                $DokanTruncated = $DokanText.Length -gt 8192
-                if ($DokanTruncated) { $DokanText = $DokanText.Substring(0, 8192) }
-                $DokanRemaining = 65536 - $script:DokanHookOutputBytes
-                if ($DokanText.Length -gt $DokanRemaining) {
-                    $DokanText = if ($DokanRemaining -gt 0) { $DokanText.Substring(0, $DokanRemaining) } else { '' }
-                    $DokanTruncated = $true
-                }
-                $script:DokanHookOutputBytes += $DokanText.Length
+                $script:DokanTextTruncated = $false
+                $DokanLimit = [Math]::Min(8192, 65536 - $script:DokanHookOutputUnits)
+                $DokanText = Limit-DokanText ([string] $DokanLine) $DokanLimit
+                $script:DokanHookOutputUnits += $DokanText.Length
                 Write-DokanFrame @{
                     type = 'hook_output'
                     id = $script:DokanActiveId
                     text = $DokanText
-                    truncated = $DokanTruncated
+                    truncated = $script:DokanTextTruncated
                 }
             }
         } else {

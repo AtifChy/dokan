@@ -11,7 +11,7 @@ $DokanBootstrap = [IO.File]::ReadAllText($BootstrapPath, $DokanUtf8) | ConvertFr
 . (Join-Path $PSScriptRoot 'compat.ps1')
 $script:DokanShowHookStatus = [bool] $DokanBootstrap.show_hook_status
 $script:DokanCaptureHookOutput = $false
-$script:DokanHookOutputBytes = 0
+$script:DokanHookOutputUnits = 0
 
 # Hook status stays on the control pipe, separate from captured recipe output.
 function Write-DokanHookStatus([bool] $Running) {
@@ -48,9 +48,11 @@ function Invoke-DokanHelper($Action) {
 }
 
 # Limits leave room for worst-case JSON escaping inside a 64 KiB frame.
+# Keep complete UTF-16 pairs and latch truncation across fields of one frame.
 function Limit-DokanText([string] $DokanText, [int] $DokanLimit) {
     if ($DokanText.Length -le $DokanLimit) { return $DokanText }
     $script:DokanTextTruncated = $true
+    if ($DokanLimit -le 0) { return '' }
     $DokanEnd = $DokanLimit
     if ([char]::IsHighSurrogate($DokanText[$DokanEnd - 1])) { $DokanEnd-- }
     return $DokanText.Substring(0, $DokanEnd)
@@ -155,13 +157,13 @@ function Invoke-DokanOperation($DokanContext, $DokanSource) {
                 if ($manifest.notes) {
                     $DokanNotes = $ExecutionContext.InvokeCommand.ExpandString(($manifest.notes -join "`r`n"))
                 }
-                $DokanTruncated = $DokanNotes.Length -gt 8192
-                if ($DokanTruncated) { $DokanNotes = $DokanNotes.Substring(0, 8192) }
+                $script:DokanTextTruncated = $false
+                $DokanNotes = Limit-DokanText $DokanNotes 8192
                 Write-DokanFrame @{
                     type = 'notes'
                     id = $DokanRequest.id
                     text = $DokanNotes
-                    truncated = $DokanTruncated
+                    truncated = $script:DokanTextTruncated
                 }
                 continue
             }
