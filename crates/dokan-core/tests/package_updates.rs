@@ -449,6 +449,84 @@ async fn held_packages_skip_named_all_and_forced_updates_until_unheld() {
     assert!(!f.root.find("app").unwrap().unwrap().record.held);
 }
 
+/// Both roots share the installed held dependency even after its recipe disappears.
+#[tokio::test]
+async fn shared_held_dependency_is_reported_once_without_a_live_manifest() {
+    let f = Fixture::new().await;
+    f.write("main", "dep", Value::Null);
+    f.write("main", "a", json!("dep"));
+    f.write("main", "b", json!("dep"));
+    install(&f, &["a", "b"]).await;
+    f.root.set_held("dep", true).unwrap();
+    fs::remove_file(f.directory.path().join("main/dep.json")).unwrap();
+
+    let report = update(&f, &["a", "b"], false).await;
+    assert_eq!(report.failed_requests(), 0, "{report:?}");
+    assert_eq!(report.packages.len(), 3);
+    let mut deps = report.packages.iter().filter(|p| p.name == "dep");
+    assert!(matches!(
+        deps.next().map(|p| &p.outcome),
+        Some(UpdatePackageOutcome::Unchanged {
+            reason: dokan_core::UpdateSkipReason::Held,
+            ..
+        })
+    ));
+    assert!(deps.next().is_none());
+}
+
+/// A held dependency still consumes a slot in the update graph.
+#[tokio::test]
+async fn held_dependency_cannot_exceed_the_package_limit() {
+    let f = Fixture::new().await;
+    f.write("main", "dep", Value::Null);
+    f.write("main", "app", json!("dep"));
+    install(&f, &["app"]).await;
+    f.root.set_held("dep", true).unwrap();
+    fs::remove_file(f.directory.path().join("main/dep.json")).unwrap();
+
+    let mut options = UpdateOptions::default();
+    options.limits.max_packages = 1;
+    let report = f
+        .installer()
+        .update_requests(
+            &f.root,
+            f.repository(&["main"]),
+            vec![UpdateRequest::Package("app".parse().unwrap())],
+            options,
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(report.failed_requests(), 1, "{report:?}");
+    assert_eq!(report.packages.len(), 1);
+    assert!(matches!(
+        report.packages[0].outcome.error(),
+        Some(dokan_core::InstallError::Manifest(error))
+            if matches!(error.as_ref(), dokan_core::Error::ResolutionLimit { resource: "packages", limit: 1 })
+    ));
+}
+
+/// Conflicting bucket qualifications fail both requests against the same held node.
+#[tokio::test]
+async fn conflicting_held_requests_fail_in_either_order() {
+    let f = Fixture::new().await;
+    f.write("main", "app", Value::Null);
+    install(&f, &["app"]).await;
+    f.root.set_held("app", true).unwrap();
+    fs::remove_file(f.directory.path().join("main/app.json")).unwrap();
+
+    for names in [["main/app", "other/app"], ["other/app", "main/app"]] {
+        let report = update(&f, &names, false).await;
+        assert_eq!(report.failed_requests(), 2, "{report:?}");
+        assert_eq!(report.packages.len(), 1);
+        assert!(matches!(report.requests.as_slice(), [Ok(0), Ok(0)]));
+        assert!(matches!(
+            report.packages[0].outcome.error(),
+            Some(dokan_core::InstallError::DependencyMismatch { .. })
+        ));
+    }
+}
+
 /// Resolve every operand from the explicit fixture repository.
 async fn update(f: &Fixture, names: &[&str], force: bool) -> dokan_core::UpdateBatchReport {
     f.installer()

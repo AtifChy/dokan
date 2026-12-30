@@ -49,14 +49,14 @@ impl Builder<'_> {
         if self.cancel.is_cancelled() {
             return Err(InstallError::Cancelled);
         }
-        let old = self.installed.get(request.name()).cloned();
-        if let Some(old) = &old
+        let old = self.installed.get(request.name());
+        if let Some(old) = old
             && (inherited.is_some_and(|arch| arch != old.record.architecture)
                 || request.bucket().is_some_and(|bucket| {
                     old.record
                         .bucket
                         .as_deref()
-                        .is_some_and(|saved| saved != bucket)
+                        .map_or(old.record.held, |saved| saved != bucket)
                 }))
         {
             if let Some(&index) = self.names.get(request.name()) {
@@ -73,47 +73,11 @@ impl Builder<'_> {
             });
             return Ok(index);
         }
-        if let Some(old) = &old
-            && old.record.held
-        {
-            if inherited.is_some_and(|arch| arch != old.record.architecture)
-                || request
-                    .bucket()
-                    .is_some_and(|bucket| old.record.bucket.as_deref() != Some(bucket))
-            {
-                let index = self.nodes.len();
-                self.names.insert(request.name().to_owned(), index);
-                self.nodes.push(Node {
-                    name: request.name().to_owned(),
-                    bucket: old.record.bucket.clone(),
-                    path: old.record.source_manifest.clone(),
-                    architecture: old.record.architecture,
-                    old: Some(old.clone()),
-                    manifest: None,
-                    skip: None,
-                    error: Some(InstallError::DependencyMismatch {
-                        name: request.to_string(),
-                    }),
-                    edges: Vec::new(),
-                });
+        if let Some(&index) = self.names.get(request.name()) {
+            // Held packages use only their recorded source, even for shared dependencies.
+            if old.is_some_and(|package| package.record.held) {
                 return Ok(index);
             }
-            let index = self.nodes.len();
-            self.names.insert(request.name().to_owned(), index);
-            self.nodes.push(Node {
-                name: request.name().to_owned(),
-                bucket: old.record.bucket.clone(),
-                path: old.record.source_manifest.clone(),
-                architecture: old.record.architecture,
-                old: Some(old.clone()),
-                manifest: None,
-                skip: Some(UpdateSkipReason::Held),
-                error: None,
-                edges: Vec::new(),
-            });
-            return Ok(index);
-        }
-        if let Some(&index) = self.names.get(request.name()) {
             if old.is_none() {
                 match self.repository.locate(request, &mut self.catalogs) {
                     Ok(location)
@@ -158,19 +122,33 @@ impl Builder<'_> {
                 limit: self.options.limits.max_packages,
             }));
         }
-        let architecture = old
-            .as_ref()
-            .map(|p| p.record.architecture)
-            .or(inherited)
-            .ok_or(InstallError::InputState(
-                "new update root has no installed architecture",
-            ))?;
+        if let Some(package) = old.filter(|package| package.record.held) {
+            let index = self.nodes.len();
+            self.names.insert(request.name().to_owned(), index);
+            self.nodes.push(Node {
+                name: request.name().to_owned(),
+                bucket: package.record.bucket.clone(),
+                path: package.record.source_manifest.clone(),
+                architecture: package.record.architecture,
+                old: Some(package.clone()),
+                manifest: None,
+                skip: Some(UpdateSkipReason::Held),
+                error: None,
+                edges: Vec::new(),
+            });
+            return Ok(index);
+        }
+        let architecture =
+            old.map(|p| p.record.architecture)
+                .or(inherited)
+                .ok_or(InstallError::InputState(
+                    "new update root has no installed architecture",
+                ))?;
         let mut bucket = old
-            .as_ref()
             .and_then(|p| p.record.bucket.clone())
             .or_else(|| request.bucket().map(str::to_owned));
         let loaded = (|| {
-            if let Some(old) = &old
+            if let Some(old) = old
                 && old.record.bucket.is_none()
             {
                 if inherited.is_some() || request.bucket().is_some() {
@@ -208,7 +186,7 @@ impl Builder<'_> {
         let mut skip = None;
         let (path, manifest) = match loaded {
             Ok((path, manifest)) => {
-                if let Some(old) = &old {
+                if let Some(old) = old {
                     let before = &old.record.version;
                     let after = &manifest.manifest().version;
                     let forced = self.options.force && self.roots.contains(request.name());
@@ -246,8 +224,7 @@ impl Builder<'_> {
             Err(e) => {
                 error = Some(e);
                 (
-                    old.as_ref()
-                        .map(|p| p.record.source_manifest.clone())
+                    old.map(|p| p.record.source_manifest.clone())
                         .unwrap_or_default(),
                     None,
                 )
@@ -260,7 +237,7 @@ impl Builder<'_> {
             bucket,
             path,
             architecture,
-            old,
+            old: old.cloned(),
             manifest,
             skip,
             error,
