@@ -21,38 +21,79 @@ jobs:
   check:
     runs-on: windows-2025
     timeout-minutes: 60
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
     env:
       CARGO_INCREMENTAL: "0"
-      RELEASE_PR: >-
-        ${{ github.event_name == 'pull_request' &&
-            github.head_ref == 'release-please--branches--main' &&
-            github.event.pull_request.head.repo.full_name == github.repository }}
     steps:
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 2
+      - name: Select full or lightweight release checks
+        id: mode
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          HEAD_REF: ${{ github.head_ref }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+        run: |
+          $lightweight = 'false'
+          $base = ''
+          if ($env:EVENT_NAME -eq 'pull_request' -and
+              $env:HEAD_REF -eq 'release-please--branches--main' -and
+              $env:HEAD_REPO -eq $env:GITHUB_REPOSITORY) {
+              $lightweight = 'true'
+              $base = $env:PR_BASE
+          } elseif ($env:EVENT_NAME -eq 'push' -and $env:GITHUB_REF -eq 'refs/heads/main') {
+              $pr = gh api "repos/$env:GITHUB_REPOSITORY/commits/$env:GITHUB_SHA/pulls" --jq '
+                  .[] | select(.merged_at and .merge_commit_sha == env.GITHUB_SHA
+                    and .base.ref == "main" and .head.repo.full_name == env.GITHUB_REPOSITORY
+                    and .head.ref == "release-please--branches--main"
+                    and any(.labels[]; .name == "autorelease: pending")) | .number'
+              if ($LASTEXITCODE) { exit $LASTEXITCODE }
+              $pr = "$pr".Trim()
+              if ($pr -match '^\d+$') {
+                  $parent = (git rev-parse HEAD^).Trim()
+                  if ($LASTEXITCODE) { exit $LASTEXITCODE }
+                  if ($parent -eq $env:PUSH_BEFORE) {
+                      $run = gh api "repos/$env:GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?branch=main&event=push&status=success&head_sha=$parent&per_page=1" --jq '.workflow_runs[0].id // empty'
+                      if ($LASTEXITCODE) { exit $LASTEXITCODE }
+                      $run = "$run".Trim()
+                      if ($run -match '^\d+$') {
+                          $lightweight = 'true'
+                          $base = $parent
+                      }
+                  }
+              }
+          }
+          "lightweight=$lightweight" >> $env:GITHUB_OUTPUT
+          "base=$base" >> $env:GITHUB_OUTPUT
       - uses: dtolnay/rust-toolchain@v1
         with:
           toolchain: stable
-          components: ${{ env.RELEASE_PR == 'true' && 'cargo' || 'clippy' }}
+          components: ${{ steps.mode.outputs.lightweight == 'true' && 'cargo' || 'clippy' }}
       - name: Check workspace, lockfile, examples and changelog
         env:
-          RELEASE_BASE: ${{ env.RELEASE_PR == 'true' && github.event.pull_request.base.sha || '' }}
+          RELEASE_BASE: ${{ steps.mode.outputs.base }}
         run: ./scripts/check-release-files.ps1 -Base $env:RELEASE_BASE
       - uses: dtolnay/rust-toolchain@v1
-        if: env.RELEASE_PR != 'true'
+        if: steps.mode.outputs.lightweight != 'true'
         with:
           toolchain: nightly
           components: rustfmt
       - uses: taiki-e/install-action@v2.91.10
-        if: env.RELEASE_PR != 'true'
+        if: steps.mode.outputs.lightweight != 'true'
         with:
           tool: nextest
       - uses: Swatinem/rust-cache@v2.9.3
-        if: env.RELEASE_PR != 'true'
+        if: steps.mode.outputs.lightweight != 'true'
       - name: Format, lint and test
-        if: env.RELEASE_PR != 'true'
+        if: steps.mode.outputs.lightweight != 'true'
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           cargo +nightly fmt --all --check
@@ -60,12 +101,12 @@ jobs:
           cargo +stable nextest run --workspace --locked
           cargo +stable test --workspace --doc --locked
       - name: Test bootstrap installer
-        if: env.RELEASE_PR != 'true'
+        if: steps.mode.outputs.lightweight != 'true'
         run: |
           ./scripts/test-release-versions.ps1
           ./scripts/test-install.ps1
       - name: Share the binaries built by Nextest with the release PR smoke tests
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.mode.outputs.lightweight != 'true'
         uses: actions/upload-artifact@v7.0.2
         with:
           name: windows-test-binaries

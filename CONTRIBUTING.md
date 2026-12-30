@@ -133,9 +133,11 @@ Pushing a tag alone does not start a release.
    The workflow regenerates those files on subsequent runs.
 3. Check the latest PR commit for a passing [CI check](.github/workflows/ci.yml).
    CI skips the initial manifest-only change and cancels superseded PR runs.
-   Only the same-repository release branch uses lightweight checks. These
-   require the six generated files and reject unrelated changes to the Cargo
-   files, installer or README. Ordinary PRs and `main` run the full suite.
+   Only the same-repository release branch and its merged release commit on
+   `main` (when its parent already has a passing `main` CI run) use lightweight
+   checks. These require the six generated files and reject unrelated changes to
+   the Cargo files, installer or README. Ordinary PRs and all other `main`
+   pushes run the full suite.
    Release PR [smoke tests](.github/workflows/smoke.yml) reuse the Nextest
    binaries from the successful `main` push at the PR's exact base commit.
    Those binaries report the previous version. The artifact expires after
