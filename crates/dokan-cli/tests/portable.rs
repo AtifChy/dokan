@@ -793,12 +793,20 @@ async fn cli_install_list_prefix_uninstall_and_offline_reinstall_complete_the_po
     assert_eq!(exported["apps"][0]["Info"], "Held package");
     let scoopfile = fixture.path().join("held-scoopfile.json");
     fs::write(&scoopfile, serde_json::to_vec(&exported).unwrap()).unwrap();
-    success(cli(&[
-        "--root".as_ref(),
-        root.as_os_str(),
-        "import".as_ref(),
-        scoopfile.as_os_str(),
-    ]));
+    let import_held = || {
+        let output = cli(&[
+            "--root".as_ref(),
+            root.as_os_str(),
+            "import".as_ref(),
+            scoopfile.as_os_str(),
+        ]);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!stderr.contains("does not restore holds"), "{stderr}");
+        success(output);
+        assert!(store.find("portable").unwrap().unwrap().record.held);
+    };
+    store.set_held("portable", false).unwrap();
+    import_held();
     assert_eq!(
         table_rows(&success(cli(&[
             "list".as_ref(),
@@ -864,6 +872,13 @@ async fn cli_install_list_prefix_uninstall_and_offline_reinstall_complete_the_po
         "local/portable".as_ref(),
     ]));
     assert_eq!(count.load(Ordering::SeqCst), 1);
+    success(cli(&[
+        "--root".as_ref(),
+        root.as_os_str(),
+        "uninstall".as_ref(),
+        "portable".as_ref(),
+    ]));
+    import_held();
     success(cli(&[
         "--root".as_ref(),
         root.as_os_str(),

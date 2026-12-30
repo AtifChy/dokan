@@ -171,12 +171,7 @@ pub(crate) fn import(
             diagnostic(progress, &format!("error: {}: {error}", app.name))?;
             continue;
         }
-        if has_info_marker(&app.info, "held package") {
-            progress.warning(&format!(
-                "{} is marked held in the Scoopfile; Dokan does not restore holds",
-                app.name
-            ));
-        }
+        let held = has_info_marker(&app.info, "held package");
         if !app.version.is_empty() && matches!(&source, ImportAppSource::Bucket(_)) {
             progress.warning(&format!(
                 "{} requests version {}, but bucket imports install the current version",
@@ -212,7 +207,7 @@ pub(crate) fn import(
                 && requested_architecture
                     .is_none_or(|value| installed_package.record.architecture == value)
             {
-                if has_info_marker(&app.info, "held package") {
+                if held {
                     let opened = if is_global {
                         crate::scope::global_store(false)
                     } else {
@@ -251,27 +246,21 @@ pub(crate) fn import(
             source,
             architecture,
             global: is_global,
-            held: has_info_marker(&app.info, "held package"),
+            held,
         });
     }
 
     for batch in plan_import_batches(pending) {
-        let held: Vec<_> = batch
-            .apps
-            .iter()
-            .filter(|item| item.held)
-            .cloned()
-            .collect();
         let count = batch.apps.len();
         let args = InstallArgs {
             apps: batch
                 .apps
-                .into_iter()
-                .map(|item| match item.source {
+                .iter()
+                .map(|item| match &item.source {
                     ImportAppSource::Bucket(bucket) => {
                         OsString::from(format!("{bucket}/{}", item.name))
                     }
-                    ImportAppSource::Local(path) => path.into_os_string(),
+                    ImportAppSource::Local(path) => path.as_os_str().to_owned(),
                 })
                 .collect(),
             global: batch.global,
@@ -289,6 +278,10 @@ pub(crate) fn import(
                 failures += count;
                 diagnostic(progress, &format!("error: import batch failed: {error}"))?;
             }
+        }
+        let mut held = batch.apps.iter().filter(|item| item.held).peekable();
+        if held.peek().is_none() {
+            continue;
         }
         let store = match if batch.global {
             crate::scope::global_store(false)

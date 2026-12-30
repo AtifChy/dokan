@@ -303,6 +303,7 @@ work. it is not implied by the parsing checkboxes above.
 - [ ] Implement downloading and installing versions that are not locally retained.
 - [x] Persist installed-package holds, exclude held packages from named/all/forced updates, retain held dependencies, and preserve Scoopfile markers. Global holds require an elevated terminal. Self-update holds remain unsupported.
 - [x] Reuse held update nodes by installed identity and count them against the same package limit as other nodes.
+- [x] Restore Scoopfile holds on matching existing and newly installed packages without warning that holds are unsupported.
 - [x] Define global installation/elevation boundaries without silently changing user roots. Global installs use `%ProgramData%\dokan` (overridable via `DOKAN_GLOBAL_ROOT`), require an already-elevated process, keep their own cache, and verify a protected root DACL.
 - [x] Retain unknown installed-record fields and reject unsupported schema versions.
 - [x] Persist validated direct dependency identities with default-empty compatibility for old dependency-free records. Protect both uninstall paths before scripts, deletion and purge.
