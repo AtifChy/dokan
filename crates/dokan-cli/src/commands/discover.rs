@@ -275,11 +275,11 @@ pub(crate) fn info(root: Option<PathBuf>, args: InfoArgs) -> Result<(), CliError
             .transpose()?
             .flatten();
         let (installed, installed_root) = if let Some(package) = user_installed {
-            (Some(package), selected_root.clone())
+            (Some(package), selected_root)
         } else if let Some((global_root, _)) = crate::scope::global_packages_readonly() {
             (installed_package(&global_root, &recipe)?, Some(global_root))
         } else {
-            (None, selected_root.clone())
+            (None, selected_root)
         };
         let cached_bytes = if args.verbose {
             installed_root

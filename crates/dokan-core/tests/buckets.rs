@@ -1877,12 +1877,7 @@ fn refresh_sources_syncs_mixed_buckets_respects_interval_and_emits_events() {
         )
         .unwrap();
     store
-        .add(
-            "local",
-            BucketSource::Local {
-                path: local_dir.clone(),
-            },
-        )
+        .add("local", BucketSource::Local { path: local_dir })
         .unwrap();
     commit(&repo, "2.0");
 

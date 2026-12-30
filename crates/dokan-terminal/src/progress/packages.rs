@@ -568,7 +568,7 @@ impl Progress {
                             if used + need <= budget || rows.dashboard.visible.is_empty() {
                                 self.attach_dashboard_row(&mut rows, &key);
                             } else {
-                                rows.dashboard.hidden.push_back(key.clone());
+                                rows.dashboard.hidden.push_back(key);
                             }
                         }
                     }

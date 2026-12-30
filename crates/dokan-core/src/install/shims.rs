@@ -1270,8 +1270,7 @@ pub(super) fn preflight_update(
                 }
             }
         } else if !old.shims.iter().any(|shim| shim.name == request.name) {
-            let aliases = [request.name.clone()];
-            preflight_install(root, &aliases, providers)?;
+            preflight_install(root, std::slice::from_ref(&request.name), providers)?;
         }
     }
     verify_provider_removal(

@@ -79,12 +79,7 @@ fn batch_live_rows_use_a_fixed_gauge_and_status_column() {
         let rows = rows(&progress);
         assert_eq!(rows.max_label, 0);
         assert_eq!(rows.bucket_max_label, 10);
-        let messages = [0, 1, 2].map(|id| {
-            rows.live[&live::LiveId::Batch(id)]
-                .bar
-                .message()
-                .to_string()
-        });
+        let messages = [0, 1, 2].map(|id| rows.live[&live::LiveId::Batch(id)].bar.message());
         let track_lengths = messages.each_ref().map(|message| {
             message
                 .chars()
@@ -2014,7 +2009,7 @@ fn adaptive_batch_rows_align_gauges_and_wrap_long_labels() {
         for (name, _) in entries {
             let bar = rows(&progress).fetch[name].bar.clone();
             bar.force_draw();
-            messages.push(bar.message().to_string());
+            messages.push(bar.message());
         }
         for (index, message) in messages.iter().enumerate() {
             let (gauge_line, gauge_offset) = if index == 2 {
@@ -2086,7 +2081,7 @@ fn active_fetch_rows_show_percentage_and_reserve_speed_columns() {
         ));
         let bar = rows(&progress).fetch[name].bar.clone();
         bar.force_draw();
-        let message = bar.message().to_string();
+        let message = bar.message();
         let cols = columns::Columns::compute(usize::from(width), label_width(name, version));
         assert!(message.contains("50%"), "width={width} {message:?}");
         if cols.stats == columns::Stats::Received {
@@ -2238,12 +2233,7 @@ fn dashboard_caps_visible_rows_by_terminal_height_and_promotes_hidden() {
             rows.dashboard.visible
         );
         assert_eq!(rows.dashboard.hidden.len(), 5);
-        rows.dashboard
-            .footer
-            .as_ref()
-            .unwrap()
-            .message()
-            .to_string()
+        rows.dashboard.footer.as_ref().unwrap().message()
     };
     assert!(
         footer.starts_with("\n    Total (0/10) +5 more"),
@@ -2266,12 +2256,7 @@ fn dashboard_caps_visible_rows_by_terminal_height_and_promotes_hidden() {
         let rows = rows(&progress);
         assert_eq!(rows.dashboard.visible.len(), 5);
         assert_eq!(rows.dashboard.hidden.len(), 4);
-        rows.dashboard
-            .footer
-            .as_ref()
-            .unwrap()
-            .message()
-            .to_string()
+        rows.dashboard.footer.as_ref().unwrap().message()
     };
     assert!(footer.contains("Total (1/10) +4 more"), "{footer:?}");
     let _ = term.contents();

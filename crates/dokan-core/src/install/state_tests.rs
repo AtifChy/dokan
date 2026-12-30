@@ -658,7 +658,7 @@ fn interrupted_reset_recovers_selected_commands() {
         schema_version: STATE_SCHEMA,
         operation: Operation::Reset,
         name: "tool".to_owned(),
-        generation: package.record.generation.clone(),
+        generation: package.record.generation,
         previous_generation: None,
         selected_shims: None,
         purge: false,
@@ -1423,7 +1423,7 @@ fn recovery_preserves_conflicting_active_and_transaction_paths() {
             previous_generation: None,
             selected_shims: None,
             name: "other".to_owned(),
-            generation: journal.generation.clone(),
+            generation: journal.generation,
         },
         &root.work(),
     )

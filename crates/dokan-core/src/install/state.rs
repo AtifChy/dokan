@@ -1629,7 +1629,7 @@ impl InstallStore {
             schema_version: STATE_SCHEMA,
             operation: Operation::Reset,
             name: package.clone(),
-            generation: installed.record.generation.clone(),
+            generation: installed.record.generation,
             previous_generation: None,
             selected_shims: None,
             purge: false,
@@ -1668,9 +1668,7 @@ impl InstallStore {
         if metadata(&self.activation_journal(&package))?.is_some()
             || self.has_pending_update(&package)?
         {
-            return Err(StateError::RecoveryPending {
-                name: package.clone(),
-            });
+            return Err(StateError::RecoveryPending { name: package });
         }
         if metadata(&active)?.is_none() {
             return Err(StateError::NotInstalled { name: package });
@@ -1753,7 +1751,7 @@ impl InstallStore {
             operation: Operation::SelectGeneration,
             name: package.clone(),
             generation: target.record.generation.clone(),
-            previous_generation: Some(current.record.generation.clone()),
+            previous_generation: Some(current.record.generation),
             selected_shims: Some(selected_shims),
             purge: false,
             hook: None,
@@ -2832,9 +2830,7 @@ impl InstallStore {
         let mut record = prepared.record;
         let target = self.apps().join(&record.name);
         if metadata(&self.activation_journal(&record.name))?.is_some() {
-            return Err(StateError::RecoveryPending {
-                name: record.name.clone(),
-            });
+            return Err(StateError::RecoveryPending { name: record.name });
         }
         if metadata(&target)?.is_some() {
             return Err(StateError::AlreadyInstalled { name: record.name });
@@ -2912,7 +2908,7 @@ impl InstallStore {
         if metadata(&self.journal())?.is_some() {
             let journal: Journal = owned::json(&self.journal(), RECORD_LIMIT)?;
             if Self::is_removal(&journal.operation) {
-                pending_removals.insert(journal.name.clone());
+                pending_removals.insert(journal.name);
             }
         }
         for entry in fs::read_dir(self.removals())

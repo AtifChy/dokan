@@ -792,9 +792,7 @@ impl PowerShellSession {
                             let result = self.queue_user_environment(phase, name, value, global);
                             result
                                 .map(|()| super::PowerShellHelperResult::Value(Value::Null))
-                                .map_err(|error| {
-                                    super::PowerShellHelperError::Rejected(error.to_owned())
-                                })
+                                .map_err(super::PowerShellHelperError::Rejected)
                         }
                         super::PowerShellHelperAction::StartMenuShortcut {
                             target,
@@ -808,9 +806,7 @@ impl PowerShellSession {
                             );
                             result
                                 .map(|()| super::PowerShellHelperResult::Value(Value::Null))
-                                .map_err(|error| {
-                                    super::PowerShellHelperError::Rejected(error.to_owned())
-                                })
+                                .map_err(super::PowerShellHelperError::Rejected)
                         }
                         super::PowerShellHelperAction::Shim {
                             path,
@@ -820,9 +816,7 @@ impl PowerShellSession {
                         } => self
                             .queue_shim(phase, path, name, arguments, global)
                             .map(|()| super::PowerShellHelperResult::Value(Value::Null))
-                            .map_err(|error| {
-                                super::PowerShellHelperError::Rejected(error.to_owned())
-                            }),
+                            .map_err(super::PowerShellHelperError::Rejected),
                         super::PowerShellHelperAction::RemoveOwnedShim { root, app, name } => self
                             .validate_owned_shim_removal(phase, &root, app.as_deref(), &name)
                             .map(|()| super::PowerShellHelperResult::Value(Value::Null))
@@ -839,7 +833,7 @@ impl PowerShellSession {
                             if let Err(reason) =
                                 scope_mismatch(self.is_global, global, "Get-EnvVar")
                             {
-                                Err(super::PowerShellHelperError::Rejected(reason.to_owned()))
+                                Err(super::PowerShellHelperError::Rejected(reason))
                             } else if let Some(value) = self
                                 .user_environment_writes
                                 .get(&name.to_ascii_uppercase())
