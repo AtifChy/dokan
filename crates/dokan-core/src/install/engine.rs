@@ -1175,6 +1175,7 @@ impl PortableInstaller {
                             super::state::InstallContext {
                                 scope: options.scope,
                                 bucket: item.bucket.as_deref(),
+                                bucket_root: options.bucket_root.as_deref(),
                                 dependencies: &dependencies,
                             },
                         )?;

@@ -99,8 +99,15 @@ legacy buckets to their checkout root. The `-Root` switch returns the canonical
 registered checkout root, including for modern buckets whose `scripts` assets
 are outside `bucket/`. It does not fetch, repair, or execute bucket assets.
 Standalone helper sessions reject the request because they have no explicit
-bucket registry. A package needing assets after a refresh or bucket removal
-requires retained snapshots, which are not implemented yet.
+bucket registry. During package installation and candidate update hooks,
+Dokan snapshots the app manifest, direct files in `scripts/`, and any matching
+`scripts/<app>/` directory into `generations/<gen>/bucket-assets/` (up to 256
+files, 16 MiB total, and depth 16, rejecting links/reparse points) and records
+the bucket's `source_identity` (name, source URL/path, Git revision when
+available, and layout) plus SHA-256 digests in `install.json`. Uninstall and
+old-package update hooks verify every retained asset digest and serve
+`Find-BucketDirectory` for that bucket from the retained snapshot, so removal
+keeps working even after the bucket is updated or removed.
 `Set-EnvVar` queues nonempty raw values during `post_install` when an explicit
 environment target is configured and the requested scope matches the active
 operation. `Get-EnvVar` in the same session sees the queued value immediately.

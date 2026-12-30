@@ -420,6 +420,7 @@ fn prepared_dependent(root: &InstallStore, dependency: &InstalledPackage) -> Pre
         InstallContext {
             scope: InstallScope::User,
             bucket: Some("main"),
+            bucket_root: None,
             dependencies: &[DependencySnapshot {
                 id: PackageId {
                     bucket: "main".into(),
@@ -445,6 +446,7 @@ fn dependency_generation_replacement_blocks_prepared_activation() {
         InstallContext {
             scope: InstallScope::User,
             bucket: Some("main"),
+            bucket_root: None,
             dependencies: &[],
         },
     )
@@ -458,6 +460,7 @@ fn dependency_generation_replacement_blocks_prepared_activation() {
         InstallContext {
             scope: InstallScope::User,
             bucket: Some("main"),
+            bucket_root: None,
             dependencies: &[],
         },
     )
@@ -508,6 +511,7 @@ fn dependency_ownership_recovers_after_abrupt_activation_exit() {
             InstallContext {
                 scope: InstallScope::User,
                 bucket: Some("main"),
+                bucket_root: None,
                 dependencies: &[],
             },
         )

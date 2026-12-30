@@ -837,9 +837,6 @@ function startmenu_shortcut {
     if (-not [string]::IsNullOrWhiteSpace($DokanCurrentDirectory) -and
         -not [string]::IsNullOrWhiteSpace($DokanCandidateDirectory)) {
         $File = $File.Replace($DokanCurrentDirectory, $DokanCandidateDirectory)
-        if ($null -ne $Arguments) {
-            $Arguments = $Arguments.Replace($DokanCurrentDirectory, $DokanCandidateDirectory)
-        }
         if ($null -ne $Icon) {
             $Icon = $Icon.Replace($DokanCurrentDirectory, $DokanCandidateDirectory)
         }

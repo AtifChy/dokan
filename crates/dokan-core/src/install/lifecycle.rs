@@ -246,6 +246,14 @@ fn context(
     })
 }
 
+/// Group operation kind, payload directory, and retained-bucket policy for a hook session.
+#[cfg(windows)]
+pub(super) struct SessionTarget {
+    pub cmd: crate::HookOperation,
+    pub payload: PathBuf,
+    pub use_retained_bucket: bool,
+}
+
 /// Start the caller-selected engine, keeping removal working directories outside the deleted payload.
 #[cfg(windows)]
 pub(super) async fn start_session(
@@ -253,10 +261,14 @@ pub(super) async fn start_session(
     manifest: &LoadedManifest,
     record: &InstalledRecord,
     options: &InstallOptions,
-    cmd: crate::HookOperation,
-    payload: PathBuf,
+    target: SessionTarget,
     cancel: &CancellationToken,
 ) -> Result<crate::PowerShellSession, InstallError> {
+    let SessionTarget {
+        cmd,
+        payload,
+        use_retained_bucket,
+    } = target;
     let engine = options.powershell.as_ref().ok_or(InstallError::Options {
         reason: "a PowerShell executable is required for hooks, env_set and notes",
     })?;
@@ -349,6 +361,17 @@ pub(super) async fn start_session(
         .bucket_root
         .clone()
         .unwrap_or_else(|| root.path().to_owned());
+    let retained_bucket =
+        if use_retained_bucket && let Some(assets) = record.retained_bucket_assets.as_ref() {
+            let generation_dir = root.generation_path(&record.name, &record.generation);
+            Some(super::bucket_assets::verify_retained(
+                &generation_dir,
+                assets,
+                &root.work(),
+            )?)
+        } else {
+            None
+        };
     session.set_lifecycle_helper_handler(Some(
         crate::powershell::lifecycle_helper_handler_with_environment(
             options.process_limits,
@@ -361,6 +384,7 @@ pub(super) async fn start_session(
             dunce::simplified(&payload).to_owned(),
             environment_target,
             Some(bucket_root),
+            retained_bucket,
         ),
     ));
     Ok(session)
@@ -493,6 +517,7 @@ pub(super) async fn install(
         super::state::InstallContext {
             scope: options.scope,
             bucket: bucket.as_deref(),
+            bucket_root: options.bucket_root.as_deref(),
             dependencies,
         },
     )?;
@@ -508,8 +533,11 @@ pub(super) async fn install(
                 original,
                 &record,
                 options,
-                crate::HookOperation::Install,
-                payload.clone(),
+                SessionTarget {
+                    cmd: crate::HookOperation::Install,
+                    payload: payload.clone(),
+                    use_retained_bucket: false,
+                },
                 cancel,
             )
             .await?;
@@ -741,8 +769,11 @@ pub(super) async fn uninstall_in_batch(
                 &original,
                 &installed.record,
                 options,
-                crate::HookOperation::Uninstall,
-                payload.clone(),
+                SessionTarget {
+                    cmd: crate::HookOperation::Uninstall,
+                    payload: payload.clone(),
+                    use_retained_bucket: true,
+                },
                 cancel,
             )
             .await?;

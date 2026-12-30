@@ -2918,3 +2918,279 @@ async fn global_scope_install_records_scope_and_uses_bucket_root() {
         assert!(root.list().unwrap().is_empty());
     }
 }
+
+/// Verify late shim and shortcut helpers expand directory placeholders at the right phase.
+#[cfg(windows)]
+#[tokio::test]
+async fn late_shim_and_shortcut_expand_directory_placeholders_and_keep_unknown_literal() {
+    let archive = zip();
+    let server = Server::start(archive.clone()).await;
+    let launcher_dir = tempfile::tempdir().unwrap();
+    let launcher = launcher_dir.path().join("launcher.exe");
+    fs::write(&launcher, pe_header_fixture(3)).unwrap();
+    for engine in powershell_engines() {
+        let fixture = tempfile::tempdir().unwrap();
+        let registry = RegistryFixture::new(fixture.path());
+        let root = InstallStore::initialize(&fixture.path().join("root")).unwrap();
+        let shortcuts = fixture.path().join("shortcuts");
+        let recipe = manifest(
+            fixture.path(),
+            "tpl",
+            json!({
+                "version": "1",
+                "url": server.url("/app.zip"),
+                "hash": hash(&archive),
+                "extract_dir": "release",
+                "post_install": [
+                    "shim \"$dir\\tool.exe\" $false 'late-tpl' '--cur \"$dir\" --orig \"$original_dir\" --save \"$persist_dir\" --lit $unknown'",
+                    "startmenu_shortcut \"$dir\\tool.exe\" 'TplTool' '--cur \"$dir\" --orig \"$original_dir\" --save \"$persist_dir\" --lit $unknown' \"$dir\\tool.exe\""
+                ]
+            }),
+        );
+        let mut options = hook_options(&engine, &registry);
+        options.shim_launcher = Some(launcher.clone());
+        options.integrations.shortcuts = Some(shortcuts.clone());
+        let installed = PortableInstaller::new(options.clone())
+            .unwrap()
+            .install(&root, vec![recipe], &CancellationToken::new())
+            .await
+            .unwrap()
+            .pop()
+            .unwrap()
+            .result
+            .unwrap();
+
+        let current = dunce::simplified(&installed.prefix)
+            .to_string_lossy()
+            .into_owned();
+        let payload = dunce::simplified(&installed.payload)
+            .to_string_lossy()
+            .into_owned();
+        let persist = dunce::simplified(&root.path().join("persist/tpl"))
+            .to_string_lossy()
+            .into_owned();
+        let expected_args =
+            format!("--cur \"{current}\" --orig \"{payload}\" --save \"{persist}\" --lit $unknown");
+        let shim = installed
+            .record
+            .shims
+            .iter()
+            .find(|s| s.name == "late-tpl")
+            .unwrap();
+        assert_eq!(shim.arguments.as_deref(), Some(expected_args.as_str()));
+
+        let link = shortcuts.join("TplTool.lnk");
+        assert!(link.is_file());
+        let script = format!(
+            "$s = (New-Object -ComObject WScript.Shell).CreateShortcut('{}'); Write-Output $s.Arguments",
+            link.to_string_lossy().replace('\'', "''")
+        );
+        let output = std::process::Command::new(&engine)
+            .args(["-NoLogo", "-NoProfile", "-Command", &script])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{:?}", output);
+        let shortcut_args = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+        assert_eq!(shortcut_args, expected_args);
+
+        PortableInstaller::new(options)
+            .unwrap()
+            .uninstall(&root, "tpl", false, &CancellationToken::new())
+            .await
+            .unwrap();
+    }
+}
+
+/// Retain bucket manifests and app/shared scripts across bucket removal, update, and tampering.
+#[cfg(windows)]
+#[tokio::test]
+async fn retained_bucket_assets_survive_removal_update_and_detect_tampering() {
+    use dokan_core::{BucketSource, BucketStore, InstallRecipe, LoadedManifest};
+    let archive = zip();
+    let server = Server::start(archive.clone()).await;
+    for engine in powershell_engines() {
+        let fixture = tempfile::tempdir().unwrap();
+        let registry = RegistryFixture::new(fixture.path());
+        let root = InstallStore::initialize(&fixture.path().join("root")).unwrap();
+        let checkout = fixture.path().join("checkout");
+        let manifests = checkout.join("bucket");
+        fs::create_dir_all(manifests.clone()).unwrap();
+        fs::create_dir_all(checkout.join("scripts/asset-app")).unwrap();
+        fs::create_dir_all(checkout.join("scripts/other-app")).unwrap();
+        fs::write(checkout.join("scripts/shared.txt"), "shared-v1").unwrap();
+        fs::write(checkout.join("scripts/asset-app/ver.txt"), "v1").unwrap();
+        fs::write(checkout.join("scripts/other-app/secret.txt"), "unrelated").unwrap();
+
+        let bucket_store = BucketStore::new(root.path());
+        bucket_store
+            .add(
+                "assets",
+                BucketSource::Local {
+                    path: checkout.clone(),
+                },
+            )
+            .unwrap();
+
+        let marker_dir = fixture.path().join("markers");
+        fs::create_dir_all(&marker_dir).unwrap();
+        let marker_pre = marker_dir.join("pre_uninstall.txt");
+        let marker_post = marker_dir.join("post_uninstall.txt");
+        let marker_new = marker_dir.join("new_pre_install.txt");
+        let make_doc = |version: &str| {
+            json!({
+                "version": version,
+                "url": server.url("/app.zip"),
+                "hash": hash(&archive),
+                "pre_install": format!(
+                    "$r = Find-BucketDirectory -Root -Name $bucket; \
+                     $v = (Get-Content -LiteralPath (Join-Path $r 'scripts/asset-app/ver.txt') -Raw).Trim(); \
+                     [IO.File]::WriteAllText('{}', $v)",
+                    marker_new.to_string_lossy().replace('\'', "''")
+                ),
+                "pre_uninstall": format!(
+                    "$m = Find-BucketDirectory -Name $bucket; \
+                     $r = Find-BucketDirectory -Root -Name $bucket; \
+                     $mv = (Get-Content -LiteralPath (Join-Path $m 'asset-app.json') -Raw | ConvertFrom-Json).version; \
+                     $s = (Get-Content -LiteralPath (Join-Path $r 'scripts/shared.txt') -Raw).Trim(); \
+                     $v = (Get-Content -LiteralPath (Join-Path $r 'scripts/asset-app/ver.txt') -Raw).Trim(); \
+                     [IO.File]::WriteAllText('{}', \"$mv|$s|$v\")",
+                    marker_pre.to_string_lossy().replace('\'', "''")
+                ),
+                "post_uninstall": format!(
+                    "$r = Find-BucketDirectory -Root -Name $bucket; \
+                     $v = (Get-Content -LiteralPath (Join-Path $r 'scripts/asset-app/ver.txt') -Raw).Trim(); \
+                     [IO.File]::WriteAllText('{}', $v)",
+                    marker_post.to_string_lossy().replace('\'', "''")
+                )
+            })
+        };
+        let doc_v1 = make_doc("1");
+        let recipe_path = manifests.join("asset-app.json");
+        fs::write(&recipe_path, serde_json::to_vec(&doc_v1).unwrap()).unwrap();
+        let recipe_v1 = InstallRecipe {
+            path: recipe_path.clone(),
+            manifest: LoadedManifest::from_slice(
+                "asset-app",
+                &serde_json::to_vec(&doc_v1).unwrap(),
+            )
+            .unwrap(),
+            bucket: Some("assets".to_owned()),
+        };
+
+        let mut runner = PortableInstaller::new(hook_options(&engine, &registry)).unwrap();
+        let installed_v1 = runner
+            .install_recipes(&root, vec![recipe_v1], &CancellationToken::new())
+            .await
+            .unwrap()
+            .pop()
+            .unwrap()
+            .result
+            .unwrap();
+        let identity = installed_v1.record.source_identity.as_ref().unwrap();
+        assert_eq!(identity.bucket, "assets");
+        assert!(identity.modern_layout);
+        assert!(identity.revision.is_none());
+        let assets = installed_v1.record.retained_bucket_assets.as_ref().unwrap();
+        assert!(
+            assets
+                .files
+                .contains_key(Path::new("bucket/asset-app.json"))
+        );
+        assert!(assets.files.contains_key(Path::new("scripts/shared.txt")));
+        assert!(
+            assets
+                .files
+                .contains_key(Path::new("scripts/asset-app/ver.txt"))
+        );
+        assert!(
+            !assets
+                .files
+                .contains_key(Path::new("scripts/other-app/secret.txt"))
+        );
+        assert_eq!(fs::read_to_string(&marker_new).unwrap(), "v1");
+
+        // Update bucket to v2: old pre_uninstall must see retained v1 while new pre_install sees live v2.
+        fs::write(checkout.join("scripts/shared.txt"), "shared-v2").unwrap();
+        fs::write(checkout.join("scripts/asset-app/ver.txt"), "v2").unwrap();
+        let doc_v2 = make_doc("2");
+        fs::write(&recipe_path, serde_json::to_vec(&doc_v2).unwrap()).unwrap();
+        let repo = bucket_store.repository().unwrap();
+        let update_report = runner
+            .update_requests(
+                &root,
+                repo,
+                vec![dokan_core::UpdateRequest::All],
+                dokan_core::UpdateOptions::default(),
+                &CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(update_report.failed_requests(), 0, "{update_report:?}");
+        assert_eq!(fs::read_to_string(&marker_pre).unwrap(), "1|shared-v1|v1");
+        assert_eq!(fs::read_to_string(&marker_post).unwrap(), "v1");
+        assert_eq!(fs::read_to_string(&marker_new).unwrap(), "v2");
+
+        // Remove the bucket registration and delete the checkout directory before uninstall.
+        bucket_store.remove("assets").unwrap();
+        fs::remove_dir_all(&checkout).unwrap();
+        runner
+            .uninstall(&root, "asset-app", false, &CancellationToken::new())
+            .await
+            .unwrap();
+        assert_eq!(fs::read_to_string(&marker_pre).unwrap(), "2|shared-v2|v2");
+        assert_eq!(fs::read_to_string(&marker_post).unwrap(), "v2");
+
+        // Reinstall with a live bucket, tamper with a retained asset, and verify uninstall rejects it.
+        fs::create_dir_all(checkout.join("scripts/asset-app")).unwrap();
+        fs::create_dir_all(&manifests).unwrap();
+        fs::write(checkout.join("scripts/shared.txt"), "shared-v3").unwrap();
+        fs::write(checkout.join("scripts/asset-app/ver.txt"), "v3").unwrap();
+        let doc_v3 = make_doc("3");
+        fs::write(&recipe_path, serde_json::to_vec(&doc_v3).unwrap()).unwrap();
+        bucket_store
+            .add(
+                "assets",
+                BucketSource::Local {
+                    path: checkout.clone(),
+                },
+            )
+            .unwrap();
+        let installed_v3 = runner
+            .install_recipes(
+                &root,
+                vec![InstallRecipe {
+                    path: recipe_path,
+                    manifest: LoadedManifest::from_slice(
+                        "asset-app",
+                        &serde_json::to_vec(&doc_v3).unwrap(),
+                    )
+                    .unwrap(),
+                    bucket: Some("assets".to_owned()),
+                }],
+                &CancellationToken::new(),
+            )
+            .await
+            .unwrap()
+            .pop()
+            .unwrap()
+            .result
+            .unwrap();
+        let retained_ver = root
+            .path()
+            .join("apps/asset-app/generations")
+            .join(&installed_v3.record.generation)
+            .join("bucket-assets/scripts/asset-app/ver.txt");
+        fs::write(&retained_ver, "tampered").unwrap();
+        let err = runner
+            .uninstall(&root, "asset-app", false, &CancellationToken::new())
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(
+                err,
+                InstallError::State(dokan_core::StateError::Invalid { .. })
+            ),
+            "{err:?}"
+        );
+    }
+}

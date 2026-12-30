@@ -60,6 +60,8 @@ pub struct InstalledRecord {
     pub integration_targets: super::IntegrationTargets,
     pub shortcuts: Vec<super::InstalledShortcut>,
     pub module: Option<super::InstalledModule>,
+    pub source_identity: Option<super::BucketSourceIdentity>,
+    pub retained_bucket_assets: Option<super::RetainedBucketAssets>,
     pub extensions: BTreeMap<String, serde_json::Value>,
     /// UTC time recorded before successful install/update commit intent. Recovery and reuse preserve it.
     /// Older records and unfinished preparations have no timestamp.
@@ -91,6 +93,12 @@ impl Serialize for InstalledRecord {
         map.serialize_entry("integration_targets", &self.integration_targets)?;
         map.serialize_entry("shortcuts", &self.shortcuts)?;
         map.serialize_entry("module", &self.module)?;
+        if let Some(identity) = &self.source_identity {
+            map.serialize_entry("source_identity", identity)?;
+        }
+        if let Some(assets) = &self.retained_bucket_assets {
+            map.serialize_entry("retained_bucket_assets", assets)?;
+        }
         for (key, value) in &self.extensions {
             map.serialize_entry(key, value)?;
         }
@@ -143,6 +151,8 @@ impl<'de> Deserialize<'de> for InstalledRecord {
                 let mut integration_targets = None;
                 let mut shortcuts = None;
                 let mut module = None;
+                let mut source_identity = None;
+                let mut retained_bucket_assets = None;
                 let mut updated_at = None;
                 let mut extensions = BTreeMap::new();
                 while let Some(key) = map.next_key::<String>()? {
@@ -182,6 +192,16 @@ impl<'de> Deserialize<'de> for InstalledRecord {
                         }
                         "shortcuts" => set(&mut shortcuts, "shortcuts", &mut map)?,
                         "module" => set(&mut module, "module", &mut map)?,
+                        "source_identity" => {
+                            set(&mut source_identity, "source_identity", &mut map)?
+                        }
+                        "retained_bucket_assets" => {
+                            set(
+                                &mut retained_bucket_assets,
+                                "retained_bucket_assets",
+                                &mut map,
+                            )?;
+                        }
                         "updated_at" => set(&mut updated_at, "updated_at", &mut map)?,
                         _ => {
                             extensions.insert(key, map.next_value()?);
@@ -217,6 +237,8 @@ impl<'de> Deserialize<'de> for InstalledRecord {
                     integration_targets: integration_targets.unwrap_or_default(),
                     shortcuts: shortcuts.unwrap_or_default(),
                     module: module.flatten(),
+                    source_identity: source_identity.flatten(),
+                    retained_bucket_assets: retained_bucket_assets.flatten(),
                     extensions,
                     updated_at: updated_at.flatten(),
                 })
@@ -321,6 +343,7 @@ pub(super) struct DependencySnapshot {
 pub(super) struct InstallContext<'a> {
     pub scope: super::InstallScope,
     pub bucket: Option<&'a str>,
+    pub bucket_root: Option<&'a Path>,
     pub dependencies: &'a [DependencySnapshot],
 }
 
@@ -455,6 +478,10 @@ pub(super) fn validate_record(
         || !super::persist::valid(&record.persistence)
         || !super::environment::valid(&record.environment)
         || !super::integrations::valid(record)
+        || record
+            .retained_bucket_assets
+            .as_ref()
+            .is_some_and(|assets| !super::bucket_assets::valid_metadata(assets))
         || record
             .environment_target
             .as_ref()
@@ -2115,6 +2142,18 @@ impl InstallStore {
         prepared.record.persist_permission =
             context.scope == super::InstallScope::Global && !prepared.record.persistence.is_empty();
         prepared.record.bucket = context.bucket.map(str::to_owned);
+        if let Some(bucket_name) = context.bucket {
+            let bucket_root = context.bucket_root.unwrap_or_else(|| self.path());
+            if let Some((identity, assets)) = super::bucket_assets::snapshot_for_generation(
+                bucket_root,
+                bucket_name,
+                &prepared.record.name,
+                prepared.directory.path(),
+            )? {
+                prepared.record.source_identity = Some(identity);
+                prepared.record.retained_bucket_assets = Some(assets);
+            }
+        }
         prepared.record.dependencies = context.dependencies.iter().map(|d| d.id.clone()).collect();
         prepared.dependencies = context.dependencies.to_vec();
         let path = prepared.directory.path().join(RECORD_FILE);
@@ -2181,6 +2220,8 @@ impl InstallStore {
             integration_targets: super::IntegrationTargets::default(),
             shortcuts: Vec::new(),
             module: None,
+            source_identity: None,
+            retained_bucket_assets: None,
             extensions: BTreeMap::new(),
             updated_at: None,
         };
@@ -2578,7 +2619,9 @@ impl InstallStore {
         if persisted != *record {
             return Err(invalid(&path, "candidate record changed before extension"));
         }
-        super::integrations::prepare_late_shortcuts(record, base, requests)?;
+        let current = self.apps().join(&record.name).join(CURRENT_DIR);
+        let persist = self.persist().join(&record.name);
+        super::integrations::prepare_late_shortcuts(record, base, &current, &persist, requests)?;
         super::update::write_record(self, base, record)?;
         super::integrations::publish(record, base)
     }
@@ -2628,7 +2671,20 @@ impl InstallStore {
         }
 
         let payload = base.join(PAYLOAD_DIR);
-        super::shims::prepare_late(base, &payload, inputs, record, requests, &self.shims())?;
+        let current = self.apps().join(&record.name).join(CURRENT_DIR);
+        let persist = self.persist().join(&record.name);
+        super::shims::prepare_late(
+            base,
+            super::shims::LateShimDirs {
+                payload: &payload,
+                current: &current,
+                persist: &persist,
+            },
+            inputs,
+            record,
+            requests,
+            &self.shims(),
+        )?;
         let first_added = persisted.shims.len();
         super::update::write_record(self, base, record)?;
         Ok(first_added)

@@ -208,7 +208,7 @@ work. it is not implied by the parsing checkboxes above.
 - [ ] Produce concrete integration actions and check available execution capabilities.
 - [ ] Reject unsupported required behavior before mutating package state.
 - [x] Capture installed dependency identities/generations and revalidate them under the operation lease before hooks and activation.
-- [ ] Capture immutable source revisions beyond retained recipes and bucket identities.
+- [x] Capture immutable source revisions beyond retained recipes and bucket identities.
 - [x] Keep planning an engine API. do not add a `plan` CLI command.
 
 ## Downloads and integrity
@@ -391,9 +391,9 @@ work. it is not implied by the parsing checkboxes above.
 - [x] Journal reversible install integrations, removal script boundaries and post-uninstall without automatic script replay.
 - [x] Test all hook phases, architecture fallback, retained scope, failure, cancellation, native rollback and abrupt exits on both PowerShell engines.
 - [x] Execute installer/uninstaller files before scripts with scalar/list substitutions, keep and managed native exit handling. Retain PowerShell files in the session and journal execution without recovery replay.
-- [ ] Expand supported template variables at the correct phase.
+- [x] Expand supported template variables at the correct phase.
 - [x] Document recovery limits for hooks that alter external state.
-- [ ] Retain required bucket execution assets and record source identity for uninstall. `Find-BucketDirectory` reads only registered checkouts; retaining snapshots across refresh/removal is separate follow-up work.
+- [x] Retain required bucket execution assets and record source identity for uninstall. `Find-BucketDirectory` reads verified per-generation `bucket-assets/` snapshots during uninstall and old-package update hooks, and live registered checkouts during install.
 - [x] Compare controlled context, hook selection, scope, mutation and output fixtures against pinned Scoop functions on both local PowerShell engines.
 - [ ] Expand compatibility coverage to real installation/uninstall operations before claiming drop-in behavior.
 

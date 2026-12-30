@@ -185,6 +185,8 @@ fn fixture_installed(name: &str, version: &str) -> dokan_core::InstalledPackage 
             integration_targets: dokan_core::IntegrationTargets::default(),
             shortcuts: Vec::new(),
             module: None,
+            source_identity: None,
+            retained_bucket_assets: None,
             extensions: std::collections::BTreeMap::new(),
             updated_at: None,
         },

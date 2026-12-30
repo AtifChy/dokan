@@ -16,6 +16,7 @@ pub use events::{
     HookObserver, HookOutputObserver, HookPhase, PowerShellErrorRecord, PowerShellEvent,
     PowerShellEventKind, PowerShellEventStats, PowerShellMessageLevel, PowerShellPosition,
 };
+pub(crate) use helpers::RetainedBucketDirectory;
 #[cfg(windows)]
 pub(crate) use helpers::lifecycle_helper_handler_with_environment;
 pub use helpers::{

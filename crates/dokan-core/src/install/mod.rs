@@ -1,6 +1,7 @@
 //! Portable installation with explicit dependency graphs and owned native commands.
 #[cfg(windows)]
 mod acl;
+mod bucket_assets;
 mod cookies;
 mod current;
 mod custom_shims;
@@ -16,6 +17,7 @@ mod shim_query;
 mod shim_wrappers;
 mod shims;
 mod state;
+mod templates;
 mod uninstall;
 mod update;
 mod work;
@@ -167,6 +169,7 @@ pub(crate) enum HookArchiveError {
 
 #[cfg(windows)]
 pub use acl::{process_is_elevated, secure_global_root, verify_global_root};
+pub use bucket_assets::{BucketSourceIdentity, RetainedBucketAssets};
 pub use cookies::{CookieError, manifest_cookie_headers};
 pub use custom_shims::CustomShim;
 pub use engine::{

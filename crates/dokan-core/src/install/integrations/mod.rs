@@ -95,6 +95,8 @@ pub fn resolve_global_integration_targets_from(
 pub(super) fn prepare_late_shortcuts(
     record: &mut InstalledRecord,
     base: &Path,
+    current: &Path,
+    persist: &Path,
     requests: Vec<crate::powershell::QueuedShortcut>,
 ) -> Result<(), StateError> {
     if requests.is_empty() {
@@ -154,14 +156,12 @@ pub(super) fn prepare_late_shortcuts(
             .filter(|value| !value.is_empty())
             .map(|value| candidate_shortcut_file(value, &payload))
             .transpose()?;
-        let arguments = request
-            .arguments
-            .unwrap_or_default()
-            .replace(
-                "$original_dir",
-                &dunce::simplified(&payload).to_string_lossy(),
-            )
-            .replace("$dir", &dunce::simplified(&payload).to_string_lossy());
+        let arguments = super::templates::expand_dir_placeholders(
+            &request.arguments.unwrap_or_default(),
+            dunce::simplified(current),
+            dunce::simplified(&payload),
+            dunce::simplified(persist),
+        );
         let staged = base.join(format!("{SHORTCUT_PREFIX}{}.lnk", first + offset));
         windows::create(&staged, &target, &arguments, icon.as_deref())?;
         record.shortcuts.push(InstalledShortcut {
@@ -636,19 +636,12 @@ pub(super) fn prepare(
             if let Some(icon) = &icon {
                 owned::file(&payload.join(icon))?;
             }
-            let arguments = entry
-                .get(2)
-                .cloned()
-                .unwrap_or_default()
-                .replace(
-                    "$original_dir",
-                    &dunce::simplified(&payload).to_string_lossy(),
-                )
-                .replace(
-                    "$persist_dir",
-                    &dunce::simplified(persist).to_string_lossy(),
-                )
-                .replace("$dir", &dunce::simplified(current).to_string_lossy());
+            let arguments = super::templates::expand_dir_placeholders(
+                entry.get(2).map_or("", String::as_str),
+                dunce::simplified(current),
+                dunce::simplified(&payload),
+                dunce::simplified(persist),
+            );
             let staged = base.join(format!("{SHORTCUT_PREFIX}{i}.lnk"));
             #[cfg(windows)]
             windows::create(

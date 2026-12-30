@@ -239,10 +239,20 @@ pub fn lifecycle_helper_handler(
         payload_root,
         None,
         None,
+        None,
     )
 }
 
-/// Dispatch lifecycle helpers against the environment target selected by the caller.
+/// Verified per-generation bucket snapshot served to hooks without reading a live checkout.
+#[derive(Debug, Clone)]
+pub(crate) struct RetainedBucketDirectory {
+    pub bucket: String,
+    pub checkout_root: PathBuf,
+    pub manifest_dir: PathBuf,
+    pub _keepalive: Option<Arc<tempfile::TempDir>>,
+}
+
+/// Dispatch lifecycle helpers against caller-selected environment and optional retained bucket assets.
 pub(crate) fn lifecycle_helper_handler_with_environment(
     limits: ProcessLimits,
     staging_limits: crate::StagingLimits,
@@ -250,6 +260,7 @@ pub(crate) fn lifecycle_helper_handler_with_environment(
     payload_root: PathBuf,
     environment_target: Option<crate::EnvironmentTarget>,
     bucket_root: Option<PathBuf>,
+    retained_bucket: Option<RetainedBucketDirectory>,
 ) -> PowerShellHelperHandler {
     let process_handler = process_helper_handler(limits);
     Arc::new(move |call| match call.action {
@@ -297,15 +308,28 @@ pub(crate) fn lifecycle_helper_handler_with_environment(
         }),
         PowerShellHelperAction::FindBucketDirectory { name, root } => {
             let bucket_root = bucket_root.clone();
+            let retained_bucket = retained_bucket.clone();
             Box::pin(async move {
+                let name = name
+                    .filter(|name| !name.trim().is_empty())
+                    .unwrap_or_else(|| "main".to_owned());
+                if let Some(retained) = retained_bucket
+                    && name.eq_ignore_ascii_case(&retained.bucket)
+                {
+                    let selected = if root {
+                        retained.checkout_root
+                    } else {
+                        retained.manifest_dir
+                    };
+                    return Ok(PowerShellHelperResult::Value(serde_json::Value::String(
+                        dunce::simplified(&selected).to_string_lossy().into_owned(),
+                    )));
+                }
                 let Some(bucket_root) = bucket_root else {
                     return Err(PowerShellHelperError::Rejected(
                         "Find-BucketDirectory requires an explicit bucket registry".to_owned(),
                     ));
                 };
-                let name = name
-                    .filter(|name| !name.trim().is_empty())
-                    .unwrap_or_else(|| "main".to_owned());
                 let result = tokio::task::spawn_blocking(move || {
                     let store = crate::BucketStore::new(bucket_root);
                     let records = store.list()?;
@@ -539,6 +563,7 @@ mod environment_tests {
             PathBuf::new(),
             Some(target),
             None,
+            None,
         );
         let read = |name: &str| PowerShellHelperCall {
             phase: HookPhase::PreInstall,
@@ -616,6 +641,7 @@ mod bucket_directory_tests {
             PathBuf::new(),
             None,
             Some(registry),
+            None,
         );
         let request = |name: Option<&str>, root: bool| PowerShellHelperCall {
             phase: HookPhase::PreInstall,

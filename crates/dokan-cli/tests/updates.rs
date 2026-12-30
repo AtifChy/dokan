@@ -289,7 +289,7 @@ async fn active_cli_refreshes_then_updates_named_all_and_wildcard_with_truthful_
         &["cleanup".as_ref(), "app".as_ref(), "--cache".as_ref()],
     ));
     assert!(
-        cleaned.contains("Removed app:") && cleaned.contains(" B)"),
+        cleaned.contains("Removed app:") && (cleaned.contains(" B)") || cleaned.contains(" KiB)")),
         "{cleaned}"
     );
     assert!(cleaned.contains("outdated cached reference"), "{cleaned}");

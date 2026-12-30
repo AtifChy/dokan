@@ -168,17 +168,29 @@ pub(super) struct LateShimRequest {
     pub arguments: Option<String>,
 }
 
+/// Borrow directory targets expanded into late shim arguments.
+pub(super) struct LateShimDirs<'a> {
+    pub payload: &'a Path,
+    pub current: &'a Path,
+    pub persist: &'a Path,
+}
+
 /// Stage bounded EXE/COM targets for a late helper and extend candidate ownership.
 ///
 /// Other payload formats and alias takeover are deliberately unsupported here.
 pub(super) fn prepare_late(
     generation: &Path,
-    payload: &Path,
+    dirs: LateShimDirs<'_>,
     inputs: Inputs<'_>,
     record: &mut super::InstalledRecord,
     requests: Vec<LateShimRequest>,
     root: &Path,
 ) -> Result<(), StateError> {
+    let LateShimDirs {
+        payload,
+        current,
+        persist,
+    } = dirs;
     if requests.is_empty() {
         return Ok(());
     }
@@ -223,6 +235,9 @@ pub(super) fn prepare_late(
         .collect::<HashSet<_>>();
     let mut prepared = Vec::with_capacity(requests.len());
     let mut gui_hash = None;
+    let simplified_current = dunce::simplified(current);
+    let simplified_payload = dunce::simplified(payload).to_owned();
+    let simplified_persist = dunce::simplified(persist);
     for request in requests {
         let name = request.name.to_ascii_lowercase();
         if !crate::package::valid_component(&name) || !aliases.insert(name.clone()) {
@@ -231,7 +246,15 @@ pub(super) fn prepare_late(
                 "invalid or duplicate bin alias",
             ));
         }
-        if request.arguments.as_ref().is_some_and(|arguments| {
+        let arguments = request.arguments.map(|args| {
+            super::templates::expand_dir_placeholders(
+                &args,
+                simplified_current,
+                &simplified_payload,
+                simplified_persist,
+            )
+        });
+        if arguments.as_ref().is_some_and(|arguments| {
             arguments.contains(['\0', '\r', '\n']) || arguments.encode_utf16().count() > 8192
         }) {
             return Err(invalid(
@@ -239,7 +262,6 @@ pub(super) fn prepare_late(
                 "bin arguments exceed their supported size",
             ));
         }
-        let simplified_payload = dunce::simplified(payload).to_owned();
         let target = if request.target.is_absolute() {
             dunce::simplified(&request.target).to_owned()
         } else {
@@ -265,15 +287,14 @@ pub(super) fn prepare_late(
         let gui_launcher_sha256 = is_gui_target(&target)
             .then(|| stage_gui_launcher(&stage, launcher, &launcher_bytes, &mut gui_hash))
             .transpose()?;
-        let config_bytes =
-            dokan_shim::encode_config(&target, request.arguments.as_deref(), None)
-                .ok_or_else(|| invalid(&stage, "shim config contains NUL or exceeds 64 KiB"))?;
+        let config_bytes = dokan_shim::encode_config(&target, arguments.as_deref(), None)
+            .ok_or_else(|| invalid(&stage, "shim config contains NUL or exceeds 64 KiB"))?;
         let config = stage.join(format!("{name}.shim"));
         owned::write_new(&config, &config_bytes)?;
         prepared.push(InstalledShim {
             name,
             target: relative.to_owned(),
-            arguments: request.arguments,
+            arguments,
             config_sha256: owned::digest(&config_bytes),
             external: false,
             wrappers: BTreeMap::new(),
@@ -687,9 +708,12 @@ pub(super) fn prepare(
                 current
             };
             let arguments = request.arguments.map(|args| {
-                args.replace("$original_dir", &original_arg.to_string_lossy())
-                    .replace("$persist_dir", &persist_arg.to_string_lossy())
-                    .replace("$dir", &current_arg.to_string_lossy())
+                super::templates::expand_dir_placeholders(
+                    &args,
+                    current_arg,
+                    original_arg,
+                    persist_arg,
+                )
             });
             let mut wrappers = BTreeMap::new();
             let extension = absolute

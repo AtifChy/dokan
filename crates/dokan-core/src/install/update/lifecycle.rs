@@ -63,6 +63,7 @@ pub(in crate::install) async fn replace(
         InstallContext {
             scope: options.scope,
             bucket: bucket.as_deref(),
+            bucket_root: options.bucket_root.as_deref(),
             dependencies,
         },
     )?;
@@ -90,8 +91,11 @@ pub(in crate::install) async fn replace(
                 &retained,
                 &old.record,
                 options,
-                HookOperation::Update,
-                payload.clone(),
+                lifecycle::SessionTarget {
+                    cmd: HookOperation::Update,
+                    payload: payload.clone(),
+                    use_retained_bucket: true,
+                },
                 cancel,
             )
             .await?;
@@ -191,8 +195,11 @@ pub(in crate::install) async fn replace(
                 original,
                 &transaction.record,
                 &child_options,
-                HookOperation::Update,
-                payload.clone(),
+                lifecycle::SessionTarget {
+                    cmd: HookOperation::Update,
+                    payload: payload.clone(),
+                    use_retained_bucket: false,
+                },
                 cancel,
             )
             .await?;

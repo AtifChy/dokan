@@ -499,6 +499,8 @@ mod tests {
                     integration_targets: IntegrationTargets::default(),
                     shortcuts: Vec::new(),
                     module: None,
+                    source_identity: None,
+                    retained_bucket_assets: None,
                     extensions: BTreeMap::new(),
                     updated_at: None,
                 },
