@@ -278,7 +278,7 @@ fn ordinary(path: &Path, directory: bool) -> Result<bool, SearchCacheError> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
         Err(error) => return Err(io_error("inspect", path, error)),
     };
-    if super::is_link(&meta)
+    if crate::fs_checks::is_link(&meta)
         || if directory {
             !meta.is_dir()
         } else {
@@ -613,7 +613,7 @@ fn parse(file: &Located, reader: &mut Reader) -> Result<Row, SearchCacheError> {
     };
     let after = fs::symlink_metadata(&file.location.path)
         .map_err(|error| io_error("recheck source", &file.location.path, error))?;
-    if !after.is_file() || super::is_link(&after) || super::stamp(&after) != file.stamp {
+    if !after.is_file() || crate::fs_checks::is_link(&after) || super::stamp(&after) != file.stamp {
         return Err(SearchCacheError::SourceChanged {
             path: file.location.path.clone(),
         });

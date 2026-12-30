@@ -300,7 +300,7 @@ fn optional_hash(path: &Path) -> Result<Option<String>, Error> {
 /// Reject symbolic links and Windows reparse points without following them.
 fn metadata(path: &Path) -> Result<Option<Metadata>, Error> {
     match fs::symlink_metadata(path) {
-        Ok(entry) if crate::catalog::is_link(&entry) => Err(Error::Invalid(
+        Ok(entry) if crate::fs_checks::is_link(&entry) => Err(Error::Invalid(
             "self-update paths must not be reparse points",
         )),
         Ok(entry) => Ok(Some(entry)),

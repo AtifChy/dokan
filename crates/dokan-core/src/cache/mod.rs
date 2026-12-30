@@ -1076,7 +1076,7 @@ fn unverified_key(reference: &CacheReference) -> String {
 fn unverified_directory(directory: &Path, create: bool) -> Result<Option<PathBuf>, CacheError> {
     let path = directory.join(UNVERIFIED_DIR);
     match fs::symlink_metadata(&path) {
-        Ok(metadata) if storage::is_link(&metadata) || !metadata.is_dir() => {
+        Ok(metadata) if crate::fs_checks::is_link(&metadata) || !metadata.is_dir() => {
             Err(CacheError::UnsafePath {
                 path,
                 reason: "expected an ordinary unverified cache directory",
@@ -1183,7 +1183,7 @@ fn write_unverified_index(
 fn index_lock(directory: &Path) -> Result<File, CacheError> {
     let path = directory.join(INDEX_LOCK);
     match fs::symlink_metadata(&path) {
-        Ok(metadata) if storage::is_link(&metadata) || !metadata.is_file() => {
+        Ok(metadata) if crate::fs_checks::is_link(&metadata) || !metadata.is_file() => {
             return Err(CacheError::UnsafePath {
                 path,
                 reason: "expected an ordinary cache index lock",

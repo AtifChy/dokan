@@ -10,6 +10,7 @@ use serde::{Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
 
 use super::StateError;
+use crate::fs_checks::is_link;
 
 const METADATA_PREFIX: &str = "metadata-";
 const METADATA_SUFFIX: &str = ".tmp";
@@ -32,18 +33,6 @@ pub(super) fn invalid(path: &Path, reason: &'static str) -> StateError {
     StateError::Invalid {
         path: path.to_owned(),
         reason,
-    }
-}
-/// Report whether metadata identifies a symlink or Windows reparse point.
-fn is_link(meta: &Metadata) -> bool {
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        meta.file_attributes() & 0x400 != 0
-    }
-    #[cfg(not(windows))]
-    {
-        meta.file_type().is_symlink()
     }
 }
 pub(super) fn metadata(path: &Path) -> Result<Option<Metadata>, StateError> {

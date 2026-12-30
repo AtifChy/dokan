@@ -4,6 +4,7 @@
 use std::{collections::BTreeMap, path::PathBuf};
 
 use super::{StagingError, StagingLimits};
+pub(super) use crate::fs_checks::ordinal_eq as same_name;
 
 /// Reject Windows namespace aliases and paths outside the private output tree.
 pub(super) fn components(
@@ -81,25 +82,6 @@ pub(super) struct Paths {
     nodes: BTreeMap<String, (String, bool)>,
     // Bucket non-ASCII paths by UTF-16 length so ASCII inserts stay O(log N).
     unicode_nodes: BTreeMap<usize, Vec<(String, bool)>>,
-}
-
-/// Compare Unicode aliases using Windows ordinal rules without normalizing the stored name.
-pub(super) fn same_name(left: &str, right: &str) -> bool {
-    if left.is_ascii() && right.is_ascii() {
-        return left.eq_ignore_ascii_case(right);
-    }
-    #[cfg(windows)]
-    {
-        use windows::Win32::Globalization::{CSTR_EQUAL, CompareStringOrdinal};
-        let left: Vec<_> = left.encode_utf16().collect();
-        let right: Vec<_> = right.encode_utf16().collect();
-        // SAFETY: Both slices remain alive for the call and carry their exact lengths.
-        unsafe { CompareStringOrdinal(&left, &right, true) == CSTR_EQUAL }
-    }
-    #[cfg(not(windows))]
-    {
-        left.to_uppercase() == right.to_uppercase()
-    }
 }
 
 impl Paths {

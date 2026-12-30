@@ -36,15 +36,7 @@ impl Default for Registry {
 pub(super) fn metadata(path: &Path) -> Result<Option<fs::Metadata>, BucketError> {
     match fs::symlink_metadata(path) {
         Ok(metadata) => {
-            #[cfg(windows)]
-            let link = {
-                use std::os::windows::fs::MetadataExt;
-                metadata.file_attributes() & 0x400 != 0
-            };
-            #[cfg(not(windows))]
-            let link = metadata.file_type().is_symlink();
-
-            if link {
+            if crate::fs_checks::is_link(&metadata) {
                 return Err(BucketError::UnsafePath {
                     path: path.to_owned(),
                     expected: "file/directory without links or reparse points",

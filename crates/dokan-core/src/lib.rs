@@ -5,6 +5,7 @@ mod digest;
 mod download;
 mod download_source;
 mod error;
+mod fs_checks;
 mod install;
 mod layout;
 pub mod manifest;

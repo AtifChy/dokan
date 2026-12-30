@@ -69,7 +69,7 @@ impl LocalRepository {
 
         let nested = root.join(BUCKET_DIR);
         let directory = match fs::symlink_metadata(&nested) {
-            Ok(metadata) if crate::catalog::is_link(&metadata) => {
+            Ok(metadata) if crate::fs_checks::is_link(&metadata) => {
                 return Err(Error::BucketEntryLink { path: nested });
             }
             Ok(metadata) if metadata.is_dir() => {

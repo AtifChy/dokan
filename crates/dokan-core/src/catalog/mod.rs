@@ -82,18 +82,6 @@ fn stamp(meta: &fs::Metadata) -> Stamp {
     }
 }
 
-pub(crate) fn is_link(meta: &fs::Metadata) -> bool {
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        meta.file_attributes() & 0x400 != 0
-    }
-    #[cfg(not(windows))]
-    {
-        meta.file_type().is_symlink()
-    }
-}
-
 fn limit(resource: &'static str, maximum: u64) -> Error {
     Error::CatalogLimit {
         resource,
@@ -140,7 +128,7 @@ fn scan(
                 path: path.clone(),
                 source,
             })?;
-            if is_link(&meta) {
+            if crate::fs_checks::is_link(&meta) {
                 return Err(Error::BucketEntryLink { path });
             }
             if meta.is_dir() {

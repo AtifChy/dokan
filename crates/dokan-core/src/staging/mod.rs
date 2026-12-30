@@ -234,16 +234,7 @@ fn directory(path: &Path) -> Result<(), StagingError> {
     let metadata = fs::symlink_metadata(path)
         .map_err(|source| output_error("inspect directory", path, source))?;
 
-    #[cfg(windows)]
-    let link = {
-        use std::os::windows::fs::MetadataExt;
-        metadata.file_attributes() & 0x400 != 0
-    };
-
-    #[cfg(not(windows))]
-    let link = metadata.file_type().is_symlink();
-
-    if !metadata.is_dir() || link {
+    if !metadata.is_dir() || crate::fs_checks::is_link(&metadata) {
         return Err(StagingError::UnsafePath {
             name: path.to_string_lossy().into_owned(),
             reason: "expected an ordinary owned directory",

@@ -22,7 +22,7 @@ use super::{
 };
 use crate::{
     Architecture, CancellationToken, LoadedManifest, MAX_MANIFEST_BYTES, ProcessLimits,
-    ProcessOutput,
+    ProcessOutput, fs_checks::ordinal_eq as windows_ordinal_eq,
 };
 
 const WORKSPACE_PREFIX: &str = "dokan-powershell-";
@@ -1392,24 +1392,6 @@ fn same_windows_absolute_path(left: &std::path::Path, right: &std::path::Path) -
     #[cfg(not(windows))]
     {
         left == right
-    }
-}
-
-fn windows_ordinal_eq(left: &str, right: &str) -> bool {
-    if left.is_ascii() && right.is_ascii() {
-        return left.eq_ignore_ascii_case(right);
-    }
-    #[cfg(windows)]
-    {
-        use windows::Win32::Globalization::{CSTR_EQUAL, CompareStringOrdinal};
-        let left: Vec<_> = left.encode_utf16().collect();
-        let right: Vec<_> = right.encode_utf16().collect();
-        // SAFETY: Both strings remain alive for the comparison.
-        unsafe { CompareStringOrdinal(&left, &right, true) == CSTR_EQUAL }
-    }
-    #[cfg(not(windows))]
-    {
-        left.to_uppercase() == right.to_uppercase()
     }
 }
 

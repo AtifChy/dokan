@@ -24,7 +24,7 @@ pub(super) fn io_error(operation: &'static str, path: &Path, source: io::Error) 
 fn metadata(path: &Path) -> Result<Option<Metadata>, CacheError> {
     match fs::symlink_metadata(path) {
         Ok(metadata) => {
-            if is_link(&metadata) {
+            if crate::fs_checks::is_link(&metadata) {
                 return Err(CacheError::UnsafePath {
                     path: path.to_owned(),
                     reason: "links/reparse points are not allowed",
@@ -34,19 +34,6 @@ fn metadata(path: &Path) -> Result<Option<Metadata>, CacheError> {
         }
         Err(source) if source.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(source) => Err(io_error("inspect", path, source)),
-    }
-}
-
-pub(super) fn is_link(metadata: &Metadata) -> bool {
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        // FILE_ATTRIBUTE_REPARSE_POINT, including junctions beyond symlinks.
-        metadata.file_attributes() & 0x400 != 0
-    }
-    #[cfg(not(windows))]
-    {
-        metadata.file_type().is_symlink()
     }
 }
 

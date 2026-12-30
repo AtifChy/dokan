@@ -134,7 +134,7 @@ struct Marker {
 /// Refuse redirection through symlinks, junctions and other Windows reparse points.
 fn ordinary(path: &Path, directory: bool) -> Result<fs::Metadata, Error> {
     let meta = fs::symlink_metadata(path)?;
-    if crate::catalog::is_link(&meta) {
+    if crate::fs_checks::is_link(&meta) {
         return Err(Error::Invalid("refusing a redirected installation path"));
     }
     if (directory && meta.is_dir()) || (!directory && meta.is_file()) {
