@@ -147,12 +147,8 @@ pub fn process_helper_handler(limits: ProcessLimits) -> PowerShellHelperHandler 
         let cancel = call.cancel.clone();
         Box::pin(async move {
             match call.action {
-                PowerShellHelperAction::EnsureDirectory { .. } => {
-                    Err(PowerShellHelperError::Rejected(
-                        "directory helper requires an installation scope".to_owned(),
-                    ))
-                }
-                PowerShellHelperAction::MoveDirectory { .. } => {
+                PowerShellHelperAction::EnsureDirectory { .. }
+                | PowerShellHelperAction::MoveDirectory { .. } => {
                     Err(PowerShellHelperError::Rejected(
                         "directory helper requires an installation scope".to_owned(),
                     ))
@@ -377,17 +373,7 @@ pub(crate) fn lifecycle_helper_handler_with_environment(
                     crate::install::move_hook_directory(&from, &to, &payload_root, &cancel)
                 })
                 .await?
-                .map_err(|error| match error {
-                    crate::install::HookArchiveError::Cancelled => {
-                        PowerShellHelperError::Rejected("directory move was cancelled".to_owned())
-                    }
-                    crate::install::HookArchiveError::State(error) => {
-                        PowerShellHelperError::State(Box::new(error))
-                    }
-                    crate::install::HookArchiveError::Staging(error) => {
-                        PowerShellHelperError::Staging(Box::new(error))
-                    }
-                })?;
+                .map_err(|error| map_hook_archive_error(error, "directory move was cancelled"))?;
                 Ok(PowerShellHelperResult::Value(serde_json::Value::Null))
             })
         }
@@ -483,16 +469,8 @@ pub(crate) fn lifecycle_helper_handler_with_environment(
                     )
                 })
                 .await?
-                .map_err(|error| match error {
-                    crate::install::HookArchiveError::Cancelled => PowerShellHelperError::Rejected(
-                        "archive extraction was cancelled".to_owned(),
-                    ),
-                    crate::install::HookArchiveError::State(error) => {
-                        PowerShellHelperError::State(Box::new(error))
-                    }
-                    crate::install::HookArchiveError::Staging(error) => {
-                        PowerShellHelperError::Staging(Box::new(error))
-                    }
+                .map_err(|error| {
+                    map_hook_archive_error(error, "archive extraction was cancelled")
                 })?;
                 Ok(PowerShellHelperResult::Value(serde_json::Value::Null))
             })
@@ -503,6 +481,25 @@ pub(crate) fn lifecycle_helper_handler_with_environment(
             cancel: call.cancel,
         }),
     })
+}
+
+/// Convert native hook archive and move failures while preserving cancellation context.
+#[cfg(windows)]
+fn map_hook_archive_error(
+    error: crate::install::HookArchiveError,
+    cancelled: &str,
+) -> PowerShellHelperError {
+    match error {
+        crate::install::HookArchiveError::Cancelled => {
+            PowerShellHelperError::Rejected(cancelled.to_owned())
+        }
+        crate::install::HookArchiveError::State(error) => {
+            PowerShellHelperError::State(Box::new(error))
+        }
+        crate::install::HookArchiveError::Staging(error) => {
+            PowerShellHelperError::Staging(Box::new(error))
+        }
+    }
 }
 
 #[cfg(all(test, windows))]

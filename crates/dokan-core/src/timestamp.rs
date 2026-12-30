@@ -33,10 +33,10 @@ impl Timestamp {
 
     /// Construct a UTC timestamp from signed Unix seconds within RFC 3339 bounds.
     pub fn from_second(secs: i64) -> Result<Self, TimestampError> {
-        if !(MIN_SECOND..=MAX_SECOND).contains(&secs) {
-            return Err(TimestampError("seconds out of range"));
-        }
-        Ok(Self { secs, nanos: 0 })
+        Ok(Self {
+            secs: check_bounds(secs)?,
+            nanos: 0,
+        })
     }
 
     /// Return the signed Unix second component of this timestamp.
@@ -129,10 +129,10 @@ impl TryFrom<SystemTime> for Timestamp {
                 }
             }
         };
-        if !(MIN_SECOND..=MAX_SECOND).contains(&secs) {
-            return Err(TimestampError("seconds out of range"));
-        }
-        Ok(Self { secs, nanos })
+        Ok(Self {
+            secs: check_bounds(secs)?,
+            nanos,
+        })
     }
 }
 
@@ -238,11 +238,19 @@ impl FromStr for Timestamp {
             + i64::from(minute) * 60
             + i64::from(second);
         let secs = local_secs - offset_secs;
-        if !(MIN_SECOND..=MAX_SECOND).contains(&secs) {
-            return Err(TimestampError("seconds out of range"));
-        }
-        Ok(Self { secs, nanos })
+        Ok(Self {
+            secs: check_bounds(secs)?,
+            nanos,
+        })
     }
+}
+
+/// Enforce the shared RFC 3339 signed-second bounds across constructors and parsers.
+fn check_bounds(secs: i64) -> Result<i64, TimestampError> {
+    if !(MIN_SECOND..=MAX_SECOND).contains(&secs) {
+        return Err(TimestampError("seconds out of range"));
+    }
+    Ok(secs)
 }
 
 impl Serialize for Timestamp {

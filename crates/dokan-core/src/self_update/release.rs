@@ -78,7 +78,7 @@ fn archive_name(version: Version) -> String {
 }
 
 /// Limit redirects to GitHub's HTTPS download and release asset hosts.
-fn client() -> Result<Client, Error> {
+pub(super) fn client() -> Result<Client, Error> {
     Ok(Client::builder()
         .user_agent(concat!("dokan/", env!("CARGO_PKG_VERSION")))
         .timeout(Duration::from_secs(90))
@@ -143,8 +143,7 @@ async fn metadata(client: &Client, url: &str) -> Result<Vec<u8>, Error> {
 }
 
 /// GitHub's public release redirect and feed require no API credentials or quota.
-pub(super) async fn discover(prerelease: bool) -> Result<Version, Error> {
-    let client = client()?;
+pub(super) async fn discover(client: &Client, prerelease: bool) -> Result<Version, Error> {
     let base = format!("{DOWNLOADS}/{REPOSITORY}/releases");
     let latest = client.head(format!("{base}/latest")).send().await?;
     if !latest.status().is_success() {
@@ -160,7 +159,7 @@ pub(super) async fn discover(prerelease: bool) -> Result<Version, Error> {
         return Err(Error::Invalid("expected a stable GitHub release"));
     }
     if prerelease {
-        return include_candidates(stable, &metadata(&client, &format!("{base}.atom")).await?);
+        return include_candidates(stable, &metadata(client, &format!("{base}.atom")).await?);
     }
     Ok(stable)
 }
@@ -241,12 +240,15 @@ fn extract(archive: impl Read + Seek, directory: &Path, version: Version) -> Res
 }
 
 /// Stream the archive to private storage and verify before opening any ZIP entries.
-pub(super) async fn stage(version: Version, directory: &Path) -> Result<String, Error> {
-    let client = client()?;
+pub(super) async fn stage(
+    client: &Client,
+    version: Version,
+    directory: &Path,
+) -> Result<String, Error> {
     let base = format!("{DOWNLOADS}/{REPOSITORY}/releases/download/v{version}");
     let archive = archive_name(version);
     let expected = expected_hash(
-        &metadata(&client, &format!("{base}/{SUMS}")).await?,
+        &metadata(client, &format!("{base}/{SUMS}")).await?,
         &archive,
     )?;
     let response = client.get(format!("{base}/{archive}")).send().await?;

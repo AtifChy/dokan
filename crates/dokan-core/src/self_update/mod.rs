@@ -146,7 +146,13 @@ fn ordinary(path: &Path, directory: bool) -> Result<fs::Metadata, Error> {
 
 /// Bound reads even if a file grows after the metadata check.
 fn file_hash(path: &Path) -> Result<String, Error> {
-    if ordinary(path, false)?.len() > MAX_FILE {
+    let meta = ordinary(path, false)?;
+    hash_verified_file(path, &meta)
+}
+
+/// Hash an already-validated ordinary file while bounding reads against growth.
+fn hash_verified_file(path: &Path, meta: &fs::Metadata) -> Result<String, Error> {
+    if meta.len() > MAX_FILE {
         return Err(Error::Invalid("installation file is too large"));
     }
     let mut file = File::open(path)?.take(MAX_FILE + 1);
@@ -300,6 +306,7 @@ pub async fn run(executable: &Path, current: &str, options: Options) -> Result<O
     let bin = installation(executable, backup)?.to_owned();
     let directory = bin.clone();
     let (lease, marker) = tokio::task::spawn_blocking(move || {
+        let current_version = installed.to_string();
         let lease = if options.check {
             None
         } else {
@@ -310,16 +317,17 @@ pub async fn run(executable: &Path, current: &str, options: Options) -> Result<O
             {
                 return Err(Error::Invalid("run recovery from the installed dokan.exe"));
             }
-            activation::recover_owned(&directory, &installed.to_string())?;
+            activation::recover_owned(&directory, &current_version)?;
             Some(lease)
         };
-        Ok::<_, Error>((lease, owned(&directory, &installed.to_string())?))
+        Ok::<_, Error>((lease, owned(&directory, &current_version)?))
     })
     .await??;
     if options.recover {
         return Ok(Outcome::Recovered);
     }
-    let release = release::discover(options.prerelease).await?;
+    let client = release::client()?;
+    let release = release::discover(&client, options.prerelease).await?;
     if release < installed || (release == installed && !options.force) {
         return Ok(Outcome::Current);
     }
@@ -328,7 +336,7 @@ pub async fn run(executable: &Path, current: &str, options: Options) -> Result<O
         return Ok(Outcome::Available(version));
     }
     let stage = tempfile::Builder::new().prefix(STAGE).tempdir_in(&bin)?;
-    let commit = release::stage(release, stage.path()).await?;
+    let commit = release::stage(&client, release, stage.path()).await?;
     probe(stage.path(), &version).await?;
     tokio::task::spawn_blocking(move || {
         let _lease = lease;

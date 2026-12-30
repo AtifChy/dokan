@@ -73,6 +73,12 @@ fn update_lease_is_exclusive_and_released_on_close() {
     drop(acquire(&bin).unwrap());
 }
 
+/// Write the two staged release executables into a temporary staging directory.
+fn write_stage_binaries(stage: &Path) {
+    fs::write(stage.join(CLI), b"new cli").unwrap();
+    fs::write(stage.join(SHIM), b"new shim").unwrap();
+}
+
 #[test]
 fn staged_upgrade_preserves_bootstrap_ownership_and_package_data() {
     let (root, bin) = fixture();
@@ -80,8 +86,7 @@ fn staged_upgrade_preserves_bootstrap_ownership_and_package_data() {
     fs::create_dir(&unrelated).unwrap();
     fs::write(unrelated.join("sentinel"), b"keep").unwrap();
     let stage = tempfile::tempdir_in(&bin).unwrap();
-    fs::write(stage.path().join(CLI), b"new cli").unwrap();
-    fs::write(stage.path().join(SHIM), b"new shim").unwrap();
+    write_stage_binaries(stage.path());
     let version = "0.1.0-rc1";
     prepare(
         stage.path(),
@@ -104,8 +109,7 @@ fn staged_upgrade_preserves_bootstrap_ownership_and_package_data() {
 async fn recover_from_the_renamed_cli_when_publication_was_interrupted() {
     let (_root, bin) = fixture();
     let stage = tempfile::tempdir_in(&bin).unwrap();
-    fs::write(stage.path().join(CLI), b"new cli").unwrap();
-    fs::write(stage.path().join(SHIM), b"new shim").unwrap();
+    write_stage_binaries(stage.path());
     prepare(
         stage.path(),
         owned(&bin, "0.0.20").unwrap(),

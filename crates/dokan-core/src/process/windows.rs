@@ -98,26 +98,10 @@ pub(super) async fn run(
                     capture.status = Some(status.map_err(ProcessFailure::Wait)?);
                 }
                 read = read_pipe(&mut stdout, &mut out_buffer[..read_size]), if stdout.is_some() => {
-                    let count = read.map_err(|source| ProcessFailure::Read {
-                        stream: ProcessStream::Stdout,
-                        source,
-                    })?;
-                    if count == 0 {
-                        stdout = None;
-                    } else {
-                        capture.stdout.push(&out_buffer[..count], limits.tail_bytes);
-                    }
+                    record_read(read, &mut stdout, &out_buffer, &mut capture.stdout, limits.tail_bytes, ProcessStream::Stdout)?;
                 }
                 read = read_pipe(&mut stderr, &mut err_buffer[..read_size]), if stderr.is_some() => {
-                    let count = read.map_err(|source| ProcessFailure::Read {
-                        stream: ProcessStream::Stderr,
-                        source,
-                    })?;
-                    if count == 0 {
-                        stderr = None;
-                    } else {
-                        capture.stderr.push(&err_buffer[..count], limits.tail_bytes);
-                    }
+                    record_read(read, &mut stderr, &err_buffer, &mut capture.stderr, limits.tail_bytes, ProcessStream::Stderr)?;
                 }
             }
             if capture.bytes_read() > limits.max_output_bytes {
@@ -188,6 +172,24 @@ pub(super) async fn run(
             output,
         )),
     }
+}
+
+/// Record a completed pipe read or close the stream on EOF.
+fn record_read<T>(
+    read: io::Result<usize>,
+    pipe: &mut Option<T>,
+    buffer: &[u8],
+    tail: &mut Tail,
+    limit: usize,
+    stream: ProcessStream,
+) -> Result<(), ProcessFailure> {
+    let count = read.map_err(|source| ProcessFailure::Read { stream, source })?;
+    if count == 0 {
+        *pipe = None;
+    } else {
+        tail.push(&buffer[..count], limit);
+    }
+    Ok(())
 }
 
 async fn read_pipe<T: AsyncRead + Unpin>(

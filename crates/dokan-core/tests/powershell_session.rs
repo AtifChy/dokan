@@ -568,6 +568,71 @@ async fn notes_and_hook_output_truncate_before_split_surrogate_pairs() {
     }
 }
 
+/// Streaming hook capture must bound empty frames, preserve order and complete trailing side effects.
+#[tokio::test]
+async fn hook_output_streams_with_frame_cap_and_finishes_hook_side_effects() {
+    use std::sync::{Arc, Mutex};
+
+    let manifest = LoadedManifest::from_slice(
+        "fixture",
+        br#"{
+            "version": "1",
+            "pre_install": [
+                "Write-Host 'host-first'",
+                "'stdout-second'",
+                "1..4100 | ForEach-Object { '' }",
+                "Set-Content -LiteralPath (Join-Path $dir 'finished.txt') -Value 'done'"
+            ],
+            "post_install": [
+                "throw 'boom'"
+            ]
+        }"#,
+    )
+    .unwrap();
+    for engine in engines() {
+        let root = TempDir::new().unwrap();
+        let current = phase(root.path()).dir;
+        std::fs::create_dir_all(&current).unwrap();
+        let mut session = PowerShellSession::start(
+            options(&engine, root.path()),
+            context(root.path(), Architecture::X64, false),
+            &manifest,
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        let observed = Arc::new(Mutex::new(Vec::new()));
+        session.set_hook_output_observer(Some({
+            let observed = observed.clone();
+            Arc::new(move |_, text, truncated| {
+                observed.lock().unwrap().push((text.to_owned(), truncated));
+            })
+        }));
+        session
+            .run(HookPhase::PreInstall, phase(root.path()))
+            .await
+            .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(current.join("finished.txt"))
+                .unwrap()
+                .trim(),
+            "done"
+        );
+        let lines = observed.lock().unwrap().clone();
+        assert_eq!(lines[0], ("host-first".into(), false));
+        assert_eq!(lines[1], ("stdout-second".into(), false));
+        // 4096 accepted frames plus one final empty truncation notice.
+        assert_eq!(lines.len(), 4097);
+        assert_eq!(lines.last(), Some(&(String::new(), true)));
+
+        let error = session
+            .run(HookPhase::PostInstall, phase(root.path()))
+            .await
+            .unwrap_err();
+        assert!(matches!(error.failure, SessionFailure::Script(_)));
+    }
+}
+
 fn context(root: &Path, architecture: Architecture, global: bool) -> HookContext {
     HookContext {
         app: "fixture".into(),
@@ -3801,6 +3866,7 @@ async fn diagnostic_frames_reject_wrong_ids_unknown_levels_and_incomplete_error_
             "Write-DokanFrame @{ type = 'message'\n id = 999\n level = 'info'\n text = 'stale'\n truncated = $false }",
             "Write-DokanFrame @{ type = 'message'\n id = 1\n level = 'invalid'\n text = 'bad level'\n truncated = $false }",
             "Write-DokanFrame @{ type = 'failed'\n id = 1\n error = @{ message = 'missing metadata' } }",
+            "Write-DokanFrame @{ type = 'failed'\n id = 999\n error = @{ type = 'RuntimeException'\n message = 'stale failure'\n truncated = $false } }",
         ] {
             let root = TempDir::new().unwrap();
             let manifest = LoadedManifest::from_slice(

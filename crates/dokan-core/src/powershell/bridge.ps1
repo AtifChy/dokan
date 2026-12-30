@@ -12,6 +12,8 @@ $DokanBootstrap = [IO.File]::ReadAllText($BootstrapPath, $DokanUtf8) | ConvertFr
 $script:DokanShowHookStatus = [bool] $DokanBootstrap.show_hook_status
 $script:DokanCaptureHookOutput = $false
 $script:DokanHookOutputUnits = 0
+$script:DokanHookOutputFrames = 0
+$script:DokanHookOutputTruncated = $false
 
 # Hook status stays on the control pipe, separate from captured recipe output.
 function Write-DokanHookStatus([bool] $Running) {

@@ -15,7 +15,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-use super::{CLI, Error, MARKER, SHIM, file_hash};
+use super::{CLI, Error, MARKER, SHIM, hash_verified_file};
 
 pub(super) const JOURNAL: &str = ".dokan-self-update.json";
 pub(super) const CLI_BACKUP: &str = ".dokan-self-update-old.exe";
@@ -291,7 +291,7 @@ fn required_hash(path: &Path) -> Result<String, Error> {
 /// Hash an ordinary file and distinguish a missing slot from a foreign entry.
 fn optional_hash(path: &Path) -> Result<Option<String>, Error> {
     match metadata(path)? {
-        Some(entry) if entry.is_file() => file_hash(path).map(Some),
+        Some(entry) if entry.is_file() => hash_verified_file(path, &entry).map(Some),
         Some(_) => Err(Error::Invalid("expected an ordinary self-update file")),
         None => Ok(None),
     }
@@ -522,8 +522,8 @@ mod tests {
             String::from_utf8_lossy(&output.stdout)
         );
         assert_eq!(
-            file_hash(&bin.path().join(CLI_BACKUP)).unwrap(),
-            file_hash(&test_exe).unwrap()
+            crate::self_update::file_hash(&bin.path().join(CLI_BACKUP)).unwrap(),
+            crate::self_update::file_hash(&test_exe).unwrap()
         );
         recover(bin.path()).unwrap();
         assert!(!bin.path().join(CLI_BACKUP).exists());

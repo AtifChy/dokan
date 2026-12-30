@@ -39,7 +39,6 @@ const BRIDGE_FILE: &str = "bridge.ps1";
 const COMPAT_FILE: &str = "compat.ps1";
 const SNAPSHOT_LIMIT: u64 = MAX_MANIFEST_BYTES;
 const REPARSE_POINT: u32 = 0x400;
-const UTF8_BOM: &[u8] = &[0xef, 0xbb, 0xbf];
 const DEFAULT_EVENT_CAPACITY: usize = 32;
 const MAX_EVENT_CAPACITY: usize = 1024;
 const DEFAULT_EVENT_BYTES: u64 = 8 * 1024 * 1024;
@@ -234,6 +233,7 @@ pub struct PowerShellSession {
     event_stats: PowerShellEventStats,
     max_event_bytes: u64,
     hook_output_bytes: u64,
+    hook_output_truncated: bool,
     is_global: bool,
     user_environment_writes: std::collections::BTreeMap<String, String>,
     allow_user_environment_writes: bool,
@@ -351,6 +351,7 @@ impl PowerShellSession {
             event_stats: PowerShellEventStats::default(),
             max_event_bytes: options.max_event_bytes,
             hook_output_bytes: 0,
+            hook_output_truncated: false,
             is_global: context.global,
             user_environment_writes: std::collections::BTreeMap::new(),
             allow_user_environment_writes: false,
@@ -502,26 +503,18 @@ impl PowerShellSession {
         context: PhaseContext,
         deadline: Instant,
     ) -> Result<HookResult, SessionFailure> {
-        if !context.dir.is_absolute()
-            || context.environment.iter().any(|(key, value)| {
-                key.is_empty()
-                    || key.contains(['=', '\0'])
-                    || value.as_ref().is_some_and(|value| value.contains('\0'))
-            })
-        {
-            return Err(SessionFailure::Options(
-                "phase paths and environment entries are invalid",
-            ));
-        }
+        validate_phase_context(&context, "phase paths and environment entries are invalid")?;
         guarded(&self.cancel, &self.exited, deadline, async {
-            let mut phase_value = serde_json::to_value(&context)?;
-            phase_value
-                .as_object_mut()
-                .expect("phase context serializes as an object")
-                .insert(
-                    "app_file_payloads".to_owned(),
-                    serde_json::to_value(&self.app_file_payloads)?,
-                );
+            #[derive(Serialize)]
+            struct RunPhaseContext<'a> {
+                #[serde(flatten)]
+                context: &'a PhaseContext,
+                app_file_payloads: &'a std::collections::BTreeMap<String, PathBuf>,
+            }
+            let phase_value = RunPhaseContext {
+                context: &context,
+                app_file_payloads: &self.app_file_payloads,
+            };
             write_json(self.workspace.path().join(PHASE_FILE), &phase_value).await?;
             match tokio::fs::remove_file(self.workspace.path().join(EFFECTIVE_FILE)).await {
                 Ok(()) => (),
@@ -643,17 +636,7 @@ impl PowerShellSession {
         let mut cancellation = CancelOnDrop(Some(self.cancel.clone()));
         let deadline = Instant::now() + self.phase_timeout;
         let result = async {
-            if !context.dir.is_absolute()
-                || context.environment.iter().any(|(key, value)| {
-                    key.is_empty()
-                        || key.contains(['=', '\0'])
-                        || value.as_ref().is_some_and(|v| v.contains('\0'))
-                })
-            {
-                return Err(SessionFailure::Options(
-                    "notes paths and environment entries are invalid",
-                ));
-            }
+            validate_phase_context(&context, "notes paths and environment entries are invalid")?;
             write_json(self.workspace.path().join(PHASE_FILE), &context).await?;
             self.id += 1;
             match self
@@ -925,7 +908,10 @@ impl PowerShellSession {
                             observer(phase, &text, truncated);
                         } else {
                             self.hook_output_bytes = self.max_event_bytes;
-                            observer(phase, "", true);
+                            if !self.hook_output_truncated {
+                                self.hook_output_truncated = true;
+                                observer(phase, "", true);
+                            }
                         }
                     }
                     continue;
@@ -950,7 +936,10 @@ impl PowerShellSession {
                         terminating: false,
                     },
                 ),
-                protocol::Response::Failed { id, error } if id == self.id => {
+                protocol::Response::Failed { id, error } => {
+                    if id != self.id {
+                        return Err(SessionFailure::Protocol("unexpected failure request ID"));
+                    }
                     if let Some(phase) = phase {
                         self.record_event(
                             phase,
@@ -1634,21 +1623,36 @@ async fn prepare(
     let bootstrap = serde_json::json!({ "pipe": pipe_name, "nonce": nonce, "context": context, "show_hook_status": options.show_hook_status, "shortcut_folder": shortcut_folder, "lifecycle": lifecycle });
     write_json(workspace.path().join(BOOTSTRAP_FILE), &bootstrap).await?;
     write_json(workspace.path().join(MANIFEST_FILE), manifest.document()).await?;
-    for (name, source) in [
+    for (name, bytes) in [
         (
             BRIDGE_FILE,
-            include_str!(concat!(env!("OUT_DIR"), "/bridge.ps1")),
+            include_bytes!(concat!(env!("OUT_DIR"), "/bridge.ps1")).as_slice(),
         ),
         (
             COMPAT_FILE,
-            include_str!(concat!(env!("OUT_DIR"), "/compat.ps1")),
+            include_bytes!(concat!(env!("OUT_DIR"), "/compat.ps1")).as_slice(),
         ),
     ] {
-        let mut bytes = UTF8_BOM.to_vec();
-        bytes.extend_from_slice(source.as_bytes());
         tokio::fs::write(workspace.path().join(name), bytes).await?;
     }
     Ok((workspace, nonce, pipe))
+}
+
+/// Reject relative phase directories and invalid environment keys or NUL values.
+fn validate_phase_context(
+    context: &PhaseContext,
+    message: &'static str,
+) -> Result<(), SessionFailure> {
+    if !context.dir.is_absolute()
+        || context.environment.iter().any(|(key, value)| {
+            key.is_empty()
+                || key.contains(['=', '\0'])
+                || value.as_ref().is_some_and(|value| value.contains('\0'))
+        })
+    {
+        return Err(SessionFailure::Options(message));
+    }
+    Ok(())
 }
 
 fn validate_options(

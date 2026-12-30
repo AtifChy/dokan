@@ -140,12 +140,27 @@ function Invoke-HookScript {
         if ($DokanHasStatus) { Write-DokanHookStatus $true }
         if ($script:DokanShowHookStatus) { Write-Host "Running $HookType script... " -NoNewline }
         if ($script:DokanCaptureHookOutput) {
-            $DokanOutput = @(Invoke-Command ([scriptblock]::Create($script -join "`r`n")) 6>&1)
-            foreach ($DokanLine in $DokanOutput) {
+            Invoke-Command ([scriptblock]::Create($script -join "`r`n")) 6>&1 | ForEach-Object {
+                if ($script:DokanHookOutputUnits -ge 65536 -or $script:DokanHookOutputFrames -ge 4096) {
+                    if (-not $script:DokanHookOutputTruncated) {
+                        $script:DokanHookOutputTruncated = $true
+                        Write-DokanFrame @{
+                            type = 'hook_output'
+                            id = $script:DokanActiveId
+                            text = ''
+                            truncated = $true
+                        }
+                    }
+                    return
+                }
                 $script:DokanTextTruncated = $false
                 $DokanLimit = [Math]::Min(8192, 65536 - $script:DokanHookOutputUnits)
-                $DokanText = Limit-DokanText ([string] $DokanLine) $DokanLimit
+                $DokanText = Limit-DokanText ([string] $_) $DokanLimit
                 $script:DokanHookOutputUnits += $DokanText.Length
+                $script:DokanHookOutputFrames++
+                if ($script:DokanTextTruncated -and $script:DokanHookOutputUnits -ge 65536) {
+                    $script:DokanHookOutputTruncated = $true
+                }
                 Write-DokanFrame @{
                     type = 'hook_output'
                     id = $script:DokanActiveId
@@ -305,6 +320,17 @@ function persist_permission {
     Test-DokanScopeMatch $IsGlobal 'persist_permission'
 }
 
+# Resolve an archive source path and its default sibling destination for helper calls.
+function Resolve-DokanArchivePaths([string] $Path, [string] $DestinationPath) {
+    $DokanArchivePath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path)
+    $DokanEffectiveDestination = $DestinationPath
+    if ([string]::IsNullOrWhiteSpace($DokanEffectiveDestination)) {
+        $DokanEffectiveDestination = Split-Path -Path $DokanArchivePath -Parent
+    }
+    $DokanDestinationPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($DokanEffectiveDestination)
+    return @{ path = $DokanArchivePath; destination = $DokanDestinationPath }
+}
+
 # Extract one 7z archive into the provisional package payload through bounded native staging.
 function Expand-7zipArchive {
     [CmdletBinding()]
@@ -317,16 +343,11 @@ function Expand-7zipArchive {
         [switch] $Removal
     )
     process {
-        $DokanArchivePath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path)
-        $DokanEffectiveDestination = $DestinationPath
-        if ([string]::IsNullOrWhiteSpace($DokanEffectiveDestination)) {
-            $DokanEffectiveDestination = Split-Path -Path $DokanArchivePath -Parent
-        }
-        $DokanDestinationPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($DokanEffectiveDestination)
+        $DokanPaths = Resolve-DokanArchivePaths $Path $DestinationPath
         [void] (Invoke-DokanHelper @{
             kind = 'expand_7zip_archive'
-            path = $DokanArchivePath
-            destination = $DokanDestinationPath
+            path = $DokanPaths.path
+            destination = $DokanPaths.destination
             extract_dir = $ExtractDir
             removal = [bool] $Removal
         })
@@ -345,16 +366,11 @@ function Expand-ZipArchive {
         [switch] $Removal
     )
     process {
-        $DokanArchivePath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path)
-        $DokanEffectiveDestination = $DestinationPath
-        if ([string]::IsNullOrWhiteSpace($DokanEffectiveDestination)) {
-            $DokanEffectiveDestination = Split-Path -Path $DokanArchivePath -Parent
-        }
-        $DokanDestinationPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($DokanEffectiveDestination)
+        $DokanPaths = Resolve-DokanArchivePaths $Path $DestinationPath
         [void] (Invoke-DokanHelper @{
             kind = 'expand_zip_archive'
-            path = $DokanArchivePath
-            destination = $DokanDestinationPath
+            path = $DokanPaths.path
+            destination = $DokanPaths.destination
             extract_dir = $ExtractDir
             removal = [bool] $Removal
         })
@@ -378,16 +394,11 @@ function Expand-MsiArchive {
         if ($Switches -and $Switches.Count -gt 0) {
             throw 'Expand-MsiArchive does not support -Switches'
         }
-        $DokanArchivePath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path)
-        $DokanEffectiveDestination = $DestinationPath
-        if ([string]::IsNullOrWhiteSpace($DokanEffectiveDestination)) {
-            $DokanEffectiveDestination = Split-Path -Path $DokanArchivePath -Parent
-        }
-        $DokanDestinationPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($DokanEffectiveDestination)
+        $DokanPaths = Resolve-DokanArchivePaths $Path $DestinationPath
         [void] (Invoke-DokanHelper @{
             kind = 'expand_msi_archive'
-            path = $DokanArchivePath
-            destination = $DokanDestinationPath
+            path = $DokanPaths.path
+            destination = $DokanPaths.destination
             extract_dir = $ExtractDir
             removal = [bool] $Removal
         })
@@ -411,16 +422,11 @@ function Expand-InnoArchive {
         if ($Switches -and $Switches.Count -gt 0) {
             throw 'Expand-InnoArchive does not support -Switches'
         }
-        $DokanArchivePath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path)
-        $DokanEffectiveDestination = $DestinationPath
-        if ([string]::IsNullOrWhiteSpace($DokanEffectiveDestination)) {
-            $DokanEffectiveDestination = Split-Path -Path $DokanArchivePath -Parent
-        }
-        $DokanDestinationPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($DokanEffectiveDestination)
+        $DokanPaths = Resolve-DokanArchivePaths $Path $DestinationPath
         [void] (Invoke-DokanHelper @{
             kind = 'expand_inno_archive'
-            path = $DokanArchivePath
-            destination = $DokanDestinationPath
+            path = $DokanPaths.path
+            destination = $DokanPaths.destination
             extract_dir = $ExtractDir
             removal = [bool] $Removal
         })
@@ -443,16 +449,11 @@ function Expand-DarkArchive {
         if ($Switches -and $Switches.Count -gt 0) {
             throw 'Expand-DarkArchive does not support -Switches'
         }
-        $DokanArchivePath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path)
-        $DokanEffectiveDestination = $DestinationPath
-        if ([string]::IsNullOrWhiteSpace($DokanEffectiveDestination)) {
-            $DokanEffectiveDestination = Split-Path -Path $DokanArchivePath -Parent
-        }
-        $DokanDestinationPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($DokanEffectiveDestination)
+        $DokanPaths = Resolve-DokanArchivePaths $Path $DestinationPath
         [void] (Invoke-DokanHelper @{
             kind = 'expand_dark_archive'
-            path = $DokanArchivePath
-            destination = $DokanDestinationPath
+            path = $DokanPaths.path
+            destination = $DokanPaths.destination
             removal = [bool] $Removal
         })
     }
