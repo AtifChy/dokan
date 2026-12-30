@@ -340,7 +340,7 @@ fn export_app(
         markers.push("Global install");
     }
     if Some(record.architecture) != default_architecture {
-        markers.push(architecture_name(record.architecture));
+        markers.push(record.architecture.as_str());
     }
     if record.held {
         markers.push("Held package");
@@ -358,9 +358,10 @@ fn export_app(
     }
 }
 
-fn decode_json_bytes(bytes: &[u8]) -> Result<Vec<u8>, serde_json::Error> {
+fn decode_json_bytes(bytes: &[u8]) -> Result<std::borrow::Cow<'_, [u8]>, serde_json::Error> {
+    use std::borrow::Cow;
     if let Some(bytes) = bytes.strip_prefix(&[0xef, 0xbb, 0xbf]) {
-        return Ok(bytes.to_vec());
+        return Ok(Cow::Borrowed(bytes));
     }
     let (little_endian, bytes) = if let Some(bytes) = bytes.strip_prefix(&[0xff, 0xfe]) {
         (Some(true), bytes)
@@ -370,7 +371,7 @@ fn decode_json_bytes(bytes: &[u8]) -> Result<Vec<u8>, serde_json::Error> {
         (None, bytes)
     };
     let Some(little_endian) = little_endian else {
-        return Ok(bytes.to_vec());
+        return Ok(Cow::Borrowed(bytes));
     };
     if !bytes.len().is_multiple_of(2) {
         return Err(serde_json::Error::io(io::Error::new(
@@ -390,7 +391,7 @@ fn decode_json_bytes(bytes: &[u8]) -> Result<Vec<u8>, serde_json::Error> {
         .map_err(|error| {
             serde_json::Error::io(io::Error::new(io::ErrorKind::InvalidData, error))
         })?;
-    Ok(text.into_bytes())
+    Ok(Cow::Owned(text.into_bytes()))
 }
 
 fn same_path(left: &Path, right: &Path) -> bool {
@@ -399,14 +400,6 @@ fn same_path(left: &Path, right: &Path) -> bool {
         .zip(right.canonicalize().ok())
         .is_some_and(|(left, right)| left == right)
         || left == right
-}
-
-fn architecture_name(architecture: Architecture) -> &'static str {
-    match architecture {
-        Architecture::X86 => "32bit",
-        Architecture::X64 => "64bit",
-        Architecture::Arm64 => "arm64",
-    }
 }
 
 #[cfg(test)]
@@ -420,7 +413,9 @@ mod tests {
     fn scoopfile_reader_decodes_utf8_and_windows_powershell_utf16_boms() {
         let json = r#"{"buckets":[],"apps":[]}"#;
         assert_eq!(
-            decode_json_bytes(&[&[0xef, 0xbb, 0xbf][..], json.as_bytes()].concat()).unwrap(),
+            decode_json_bytes(&[&[0xef, 0xbb, 0xbf][..], json.as_bytes()].concat())
+                .unwrap()
+                .as_ref(),
             json.as_bytes()
         );
         for little_endian in [true, false] {
@@ -436,7 +431,7 @@ mod tests {
                     unit.to_be_bytes()
                 });
             }
-            assert_eq!(decode_json_bytes(&bytes).unwrap(), json.as_bytes());
+            assert_eq!(decode_json_bytes(&bytes).unwrap().as_ref(), json.as_bytes());
         }
     }
 

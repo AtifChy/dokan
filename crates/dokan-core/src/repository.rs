@@ -160,10 +160,13 @@ impl LocalRepository {
                         )?;
                         catalogs.insert(bucket.name.clone(), catalog);
                     }
-                    if let Some(location) = catalogs
-                        .get(&bucket.name)
-                        .and_then(|entries| entries.iter().find(|e| e.id.name() == package.name()))
-                    {
+                    // Catalog entries are emitted in sorted normalized package-name order.
+                    if let Some(location) = catalogs.get(&bucket.name).and_then(|entries| {
+                        entries
+                            .binary_search_by(|e| e.id.name().cmp(package.name()))
+                            .ok()
+                            .map(|idx| &entries[idx])
+                    }) {
                         return Ok(location.clone());
                     }
                     continue;

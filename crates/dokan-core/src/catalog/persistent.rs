@@ -644,7 +644,7 @@ fn rebuild(
             .keep()
             .map_err(|error| io_error("retain quarantine", path, error.error))?;
     }
-    let (previous, previous_rows) = if database_file(path)? {
+    let (previous, mut previous_rows) = if database_file(path)? {
         let (mut file, previous, body_len) = open_header(path)?;
         let compatible = previous.schema == INDEX_SCHEMA
             && snapshot.bucket.directory.to_str() == Some(previous.directory.as_str());
@@ -678,32 +678,18 @@ fn rebuild(
         errors: Vec::new(),
     };
     let mut error_count = 0;
-    let mut parsed_rows = Vec::new();
-    let mut final_entries: Vec<(&str, &[u8])> = Vec::with_capacity(snapshot.files.len());
+    let mut final_rows: Vec<(String, Vec<u8>)> = Vec::with_capacity(snapshot.files.len());
     for (key, file) in &snapshot.files {
-        let reusable = previous_rows.get(key).is_some_and(|(row, _)| {
+        let previous = previous_rows.remove(key);
+        let reusable = previous.as_ref().is_some_and(|(row, _)| {
             row.name == file.location.id.name()
                 && row.stamp == file.stamp
                 && row.stamp.modified.is_some()
         }) && !changed.as_ref().is_some_and(|paths| paths.contains(key))
             && !(revision_changed && changed.is_none());
-        if reusable {
+        let (row, encoded) = if reusable {
             stats.reused += 1;
-            let (row, _) = &previous_rows[key];
-            if let Err(message) = &row.metadata {
-                error_count += 1;
-                report.errors.push(Error::CachedSearchDiagnostic {
-                    package: file.location.id.to_string(),
-                    message: message.clone(),
-                });
-            }
-            if let Some(regex) = regex
-                && let Ok(fields) = &row.metadata
-                && let Some(found) = fields.clone().into_match(&file.location, regex)
-            {
-                report.matches.push(found);
-            }
-            parsed_rows.push((key.as_str(), None));
+            previous.expect("reusable row was removed")
         } else {
             let row = parse(file, reader)?;
             let encoded = postcard::to_allocvec(&row)?;
@@ -711,33 +697,28 @@ fn rebuild(
                 return Err(SearchCacheError::Limit("encoded row bytes"));
             }
             stats.parsed += 1;
-            if let Err(message) = &row.metadata {
-                error_count += 1;
-                report.errors.push(Error::CachedSearchDiagnostic {
-                    package: file.location.id.to_string(),
-                    message: message.clone(),
-                });
-            }
-            if let Some(regex) = regex
-                && let Ok(fields) = row.metadata
-                && let Some(found) = fields.into_match(&file.location, regex)
-            {
-                report.matches.push(found);
-            }
-            parsed_rows.push((key.as_str(), Some(encoded)));
-        }
-    }
-    stats.removed = previous_rows
-        .keys()
-        .filter(|key| !snapshot.files.contains_key(*key))
-        .count();
-    for (key, new_bytes) in &parsed_rows {
-        let bytes = match new_bytes {
-            Some(encoded) => encoded.as_slice(),
-            None => previous_rows[*key].1.as_slice(),
+            (row, encoded)
         };
-        final_entries.push((*key, bytes));
+        if let Err(message) = &row.metadata {
+            error_count += 1;
+            report.errors.push(Error::CachedSearchDiagnostic {
+                package: file.location.id.to_string(),
+                message: message.clone(),
+            });
+        }
+        if let Some(regex) = regex
+            && let Ok(fields) = row.metadata
+            && let Some(found) = fields.into_match(&file.location, regex)
+        {
+            report.matches.push(found);
+        }
+        final_rows.push((key.clone(), encoded));
     }
+    stats.removed = previous_rows.len();
+    let final_entries: Vec<(&str, &[u8])> = final_rows
+        .iter()
+        .map(|(key, bytes)| (key.as_str(), bytes.as_slice()))
+        .collect();
     let mut state = snapshot.state()?;
     state.errors = error_count;
     write_index(path, &state, &final_entries)?;

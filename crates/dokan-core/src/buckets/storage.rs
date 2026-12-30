@@ -237,6 +237,29 @@ pub(super) fn writer(root: &Path) -> Result<Writer, BucketError> {
     }
 }
 
+/// Write, sync, and atomically persist bytes through the private bucket temporary directory.
+pub(super) fn write_atomic(
+    temp_dir: &Path,
+    path: &Path,
+    bytes: &[u8],
+    create_op: &'static str,
+    write_op: &'static str,
+    replace_op: &'static str,
+) -> Result<(), BucketError> {
+    let mut file = tempfile::Builder::new()
+        .prefix(work::REGISTRY_PREFIX)
+        .suffix(work::REGISTRY_SUFFIX)
+        .rand_bytes(work::RANDOM_LENGTH)
+        .tempfile_in(temp_dir)
+        .map_err(|e| io_error(create_op, temp_dir, e))?;
+    file.write_all(bytes)
+        .and_then(|()| file.as_file().sync_all())
+        .map_err(|e| io_error(write_op, path, e))?;
+    file.persist(path)
+        .map_err(|e| io_error(replace_op, path, e.error))?;
+    Ok(())
+}
+
 /// Sync and atomically replace registry metadata from private bucket temporary storage.
 pub(super) fn save(writer: &Writer, registry: &Registry) -> Result<(), BucketError> {
     let path = writer.root.join(STATE_DIR).join(REGISTRY_FILE);
@@ -249,18 +272,12 @@ pub(super) fn save(writer: &Writer, registry: &Registry) -> Result<(), BucketErr
             reason: "exceeds 1 MiB",
         });
     }
-
-    let mut file = tempfile::Builder::new()
-        .prefix(work::REGISTRY_PREFIX)
-        .suffix(work::REGISTRY_SUFFIX)
-        .rand_bytes(work::RANDOM_LENGTH)
-        .tempfile_in(&writer.temp)
-        .map_err(|e| io_error("create registry temporary file", &writer.temp, e))?;
-    file.write_all(&bytes)
-        .and_then(|()| file.as_file().sync_all())
-        .map_err(|e| io_error("write registry", &path, e))?;
-    file.persist(&path)
-        .map_err(|e| io_error("replace registry", &path, e.error))?;
-
-    Ok(())
+    write_atomic(
+        &writer.temp,
+        &path,
+        &bytes,
+        "create registry temporary file",
+        "write registry",
+        "replace registry",
+    )
 }

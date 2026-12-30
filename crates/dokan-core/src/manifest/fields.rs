@@ -406,11 +406,7 @@ where
     T: Deserialize<'de>,
     A: MapAccess<'de>,
 {
-    if slot.is_some() {
-        return Err(de::Error::duplicate_field(field));
-    }
-    *slot = Some(map.next_value()?);
-    Ok(())
+    set_once(slot, field, map)
 }
 
 /// Serialize an optional field only when present.

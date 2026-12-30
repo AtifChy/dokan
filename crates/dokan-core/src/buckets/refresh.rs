@@ -171,15 +171,12 @@ impl BucketStore {
             })
         };
         for entry in &mut entries {
-            if entry.result.is_err() {
-                continue;
-            }
-            if cancel.is_cancelled() {
-                break;
-            }
             let Ok(record) = &entry.result else {
                 continue;
             };
+            if cancel.is_cancelled() {
+                break;
+            }
             let maintenance = if matches!(record.source, BucketSource::Git { .. }) {
                 self.maintain_search_cache_after_update_observed(
                     record,

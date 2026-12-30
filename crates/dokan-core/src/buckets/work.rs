@@ -23,6 +23,7 @@ pub(super) fn recover(root: &Path) -> Result<bool, BucketError> {
         .map_err(|e| io_error("resolve bucket temporary directory", &parent, e))?;
     let mut budget = MAX_CLEANUP_ENTRIES;
     let mut recovered = false;
+    let mut pending_candidates = None;
     for (index, entry) in fs::read_dir(&parent)
         .map_err(|e| io_error("read bucket temporary directory", &parent, e))?
         .enumerate()
@@ -37,8 +38,14 @@ pub(super) fn recover(root: &Path) -> Result<bool, BucketError> {
         let name = entry.file_name();
         let Some(name) = name.to_str() else { continue };
         let directory = owned_name(name, ADD_PREFIX, "");
-        if directory && super::transaction::referenced(root, name)? {
-            continue;
+        if directory {
+            let pending = match &mut pending_candidates {
+                Some(set) => set,
+                None => pending_candidates.insert(super::transaction::pending_candidates(root)?),
+            };
+            if pending.contains(name) {
+                continue;
+            }
         }
         if !directory && !owned_name(name, REGISTRY_PREFIX, REGISTRY_SUFFIX) {
             continue;

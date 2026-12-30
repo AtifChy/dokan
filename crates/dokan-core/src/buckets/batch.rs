@@ -346,9 +346,8 @@ fn publish(
 ) -> Result<BucketRecord, BucketError> {
     let record = prepared.record;
     let index = find(registry, &record.name)?;
-    let previous = registry.buckets[index].clone();
-    if previous != record {
-        registry.buckets[index] = record.clone();
+    if registry.buckets[index] != record {
+        let previous = std::mem::replace(&mut registry.buckets[index], record.clone());
         if let Err(error) = storage::save(lease, registry) {
             registry.buckets[index] = previous;
             return Err(error);

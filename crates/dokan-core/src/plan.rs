@@ -96,9 +96,8 @@ impl LoadedManifest {
         let root = &manifest.installation;
 
         let overrides = manifest.architecture.get(&architecture);
-        let resolve = |select: fn(&InstallFields) -> Option<&StringList>| {
-            overrides.and_then(select).or_else(|| select(root))
-        };
+        let resolve =
+            |select: fn(&InstallFields) -> Option<&StringList>| effective(root, overrides, select);
 
         let urls = values(resolve(|v| v.url.as_ref()));
         if urls.is_empty() {

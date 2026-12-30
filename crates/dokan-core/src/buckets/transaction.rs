@@ -1,7 +1,7 @@
 //! Registry replacement commits checkout transactions. Recovery never fetches or runs Git hooks.
 use std::{
     fs::{self, File},
-    io::{Read, Write},
+    io::Read,
     path::{Path, PathBuf},
     time::Instant,
 };
@@ -194,18 +194,14 @@ fn save(lease: &storage::Writer, path: &Path, intent: &Intent) -> Result<(), Buc
     if bytes.len() as u64 > JOURNAL_LIMIT {
         return Err(failure(path, "transaction metadata limit exceeded"));
     }
-    let mut file = tempfile::Builder::new()
-        .prefix(work::REGISTRY_PREFIX)
-        .suffix(work::REGISTRY_SUFFIX)
-        .rand_bytes(work::RANDOM_LENGTH)
-        .tempfile_in(&lease.temp)
-        .map_err(|e| io_error("prepare bucket journal", path, e))?;
-    file.write_all(&bytes)
-        .and_then(|()| file.as_file().sync_all())
-        .map_err(|e| io_error("write bucket journal", path, e))?;
-    file.persist(path)
-        .map_err(|e| io_error("replace bucket journal", path, e.error))?;
-    Ok(())
+    storage::write_atomic(
+        &lease.temp,
+        path,
+        &bytes,
+        "prepare bucket journal",
+        "write bucket journal",
+        "replace bucket journal",
+    )
 }
 
 /// Validate bounded journal contents before deriving any owned workspace paths.
@@ -565,11 +561,14 @@ pub(super) fn recover(lease: &storage::Writer) -> Result<bool, BucketError> {
     Ok(changed)
 }
 
-/// Preserve staged candidates until their corresponding journal has finished cleanup.
-pub(super) fn referenced(root: &Path, id: &str) -> Result<bool, BucketError> {
+/// Collect staged candidate names still referenced by any pending journal under the writer lease.
+pub(super) fn pending_candidates(
+    root: &Path,
+) -> Result<std::collections::HashSet<String>, BucketError> {
+    let mut pending = std::collections::HashSet::new();
     let directory = parent(root);
     if storage::metadata(&directory)?.is_none() {
-        return Ok(false);
+        return Ok(pending);
     }
     for (index, entry) in fs::read_dir(&directory)
         .map_err(|e| io_error("read bucket transactions", &directory, e))?
@@ -582,12 +581,12 @@ pub(super) fn referenced(root: &Path, id: &str) -> Result<bool, BucketError> {
             .map_err(|e| io_error("read bucket transaction", &directory, e))?
             .path();
         if path.extension().is_some_and(|s| s == "json")
-            && load(&path)?.candidate.as_deref() == Some(id)
+            && let Some(candidate) = load(&path)?.candidate
         {
-            return Ok(true);
+            pending.insert(candidate);
         }
     }
-    Ok(false)
+    Ok(pending)
 }
 
 /// A committed cleanup may coexist with unrelated operations, but never another change to its bucket.

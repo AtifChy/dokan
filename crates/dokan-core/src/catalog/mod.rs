@@ -89,6 +89,7 @@ fn limit(resource: &'static str, maximum: u64) -> Error {
     }
 }
 
+/// Discover ordinary bucket manifests sorted by normalized package name.
 fn scan(
     bucket: &LocalBucket,
     limits: CatalogLimits,
@@ -170,22 +171,24 @@ fn scan(
     }
     let mut result = Vec::new();
     for (name, mut paths) in candidates {
-        paths.sort_by(|a, b| a.0.cmp(&b.0));
-        // Flat manifests win over nested recipes with the same identity.
-        let flat: Vec<_> = paths
-            .iter()
-            .filter(|p| p.0.parent() == Some(bucket.directory.as_path()))
-            .collect();
-        let selected = if flat.len() == 1 {
-            (*flat[0]).clone()
-        } else if paths.len() == 1 {
-            paths.remove(0)
+        let selected = if paths.len() == 1 {
+            paths.pop().expect("single candidate")
         } else {
-            return Err(Error::AmbiguousManifest {
-                package: format!("{}/{name}", bucket.name),
-                first: paths[0].0.clone(),
-                second: paths[1].0.clone(),
-            });
+            paths.sort_by(|a, b| a.0.cmp(&b.0));
+            // Flat manifests win over nested recipes with the same identity.
+            let flat: Vec<_> = paths
+                .iter()
+                .filter(|p| p.0.parent() == Some(bucket.directory.as_path()))
+                .collect();
+            if flat.len() == 1 {
+                (*flat[0]).clone()
+            } else {
+                return Err(Error::AmbiguousManifest {
+                    package: format!("{}/{name}", bucket.name),
+                    first: paths[0].0.clone(),
+                    second: paths[1].0.clone(),
+                });
+            }
         };
         let (selected, stamp) = selected;
         let path = if canonical_paths {

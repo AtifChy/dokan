@@ -350,6 +350,7 @@ impl BucketStore {
                 source,
             })?;
 
+        let mut last_miss = None;
         for (index, oid) in walk.enumerate() {
             let oid = oid.map_err(|source| BucketError::Git {
                 bucket: record.name.clone(),
@@ -372,9 +373,14 @@ impl BucketStore {
                 source,
             })?;
             let Ok(entry) = tree.get_path(relative) else {
+                last_miss = None;
                 continue;
             };
             if entry.kind() != Some(git2::ObjectType::Blob) {
+                last_miss = None;
+                continue;
+            }
+            if last_miss == Some(entry.id()) {
                 continue;
             }
             let (size, kind) = repo
@@ -386,6 +392,7 @@ impl BucketStore {
                     source,
                 })?;
             if kind != git2::ObjectType::Blob || size as u64 > crate::MAX_MANIFEST_BYTES {
+                last_miss = Some(entry.id());
                 continue;
             }
             let blob = repo
@@ -397,11 +404,15 @@ impl BucketStore {
                 })?;
             let manifest = match crate::LoadedManifest::from_slice(package.name(), blob.content()) {
                 Ok(manifest) => manifest,
-                Err(_) => continue,
+                Err(_) => {
+                    last_miss = Some(entry.id());
+                    continue;
+                }
             };
             if manifest.manifest().version == version {
                 return Ok(manifest);
             }
+            last_miss = Some(entry.id());
         }
         Err(BucketError::HistoricalVersionNotFound {
             bucket: record.name.clone(),

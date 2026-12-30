@@ -93,7 +93,6 @@ impl LocalRepository {
             nodes: Vec::new(),
             states: Vec::new(),
             order: Vec::new(),
-            identities: HashMap::new(),
             requests: HashMap::new(),
             names: HashMap::new(),
             dependency_count: 0,
@@ -144,7 +143,6 @@ struct Builder<'a> {
     nodes: Vec<ResolvedPackage>,
     states: Vec<State>,
     order: Vec<usize>,
-    identities: HashMap<PackageId, usize>,
     requests: HashMap<PackageSpec, usize>,
     names: HashMap<String, usize>,
     dependency_count: usize,
@@ -158,11 +156,11 @@ impl Builder<'_> {
         }
 
         let location = self.repository.locate(request, &mut self.catalogs)?;
-        if let Some(&index) = self.identities.get(&location.id) {
-            self.requests.insert(request.clone(), index);
-            return Ok(index);
-        }
         if let Some(&index) = self.names.get(location.id.name()) {
+            if self.nodes[index].id() == &location.id {
+                self.requests.insert(request.clone(), index);
+                return Ok(index);
+            }
             return Err(Error::PackageConflict {
                 name: location.id.name().to_owned(),
                 first: self.nodes[index].id().to_string(),
@@ -179,7 +177,6 @@ impl Builder<'_> {
         let package = location.load()?;
         let index = self.nodes.len();
 
-        self.identities.insert(package.id.clone(), index);
         self.requests.insert(request.clone(), index);
         self.names.insert(package.id.name().to_owned(), index);
         self.nodes.push(ResolvedPackage {

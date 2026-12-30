@@ -453,6 +453,24 @@ fn origin<'repo>(
     Ok(remote)
 }
 
+/// Fetch origin with bounded transfer limits and cancellation-aware error mapping.
+fn fetch_origin(
+    bucket: &str,
+    repo: &Repository,
+    limits: BucketLimits,
+    cancel: &CancellationToken,
+    notify: Option<&BucketObserver>,
+) -> Result<(), BucketError> {
+    let mut remote = origin(bucket, repo)?;
+    remote
+        .fetch(
+            &[] as &[&str],
+            Some(&mut fetch_options(limits, cancel, notify)),
+            None,
+        )
+        .map_err(|source| clone_error(bucket, "fetch", source, cancel))
+}
+
 /// Fetch remote refs and report whether upstream contains commits beyond HEAD.
 pub(super) fn check_remote_status(
     bucket: &str,
@@ -471,14 +489,7 @@ pub(super) fn check_remote_status(
         })?;
 
     check_cancelled(cancel)?;
-    let mut remote = origin(bucket, &repo)?;
-    remote
-        .fetch(
-            &[] as &[&str],
-            Some(&mut fetch_options(limits, cancel, None)),
-            None,
-        )
-        .map_err(|source| clone_error(bucket, "fetch", source, cancel))?;
+    fetch_origin(bucket, &repo, limits, cancel, None)?;
 
     let upstream = upstream_id(bucket, &repo)?;
     let (_, behind) = repo
@@ -508,19 +519,9 @@ pub(super) fn update(
     }
     check_cancelled(cancel)?;
 
-    {
-        let mut remote = origin(bucket, &repo)?;
-
-        tracing::info!("Fetching bucket");
-        remote
-            .fetch(
-                &[] as &[&str],
-                Some(&mut fetch_options(limits, cancel, notify)),
-                None,
-            )
-            .map_err(|source| clone_error(bucket, "fetch", source, cancel))?;
-        tracing::info!("Bucket fetch complete");
-    }
+    tracing::info!("Fetching bucket");
+    fetch_origin(bucket, &repo, limits, cancel, notify)?;
+    tracing::info!("Bucket fetch complete");
 
     // Working-tree scans grow with checkout size, so they follow the transfer phase
     // instead of delaying this bucket's fetch behind other buckets' scans.
