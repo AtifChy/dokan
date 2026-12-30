@@ -209,45 +209,53 @@ pub(super) fn prepare(
     )?;
     remaining.set(u64::MAX);
     let mut sink = cabinet::Sink::new(parent, budget, limits, cancel)?;
+    files.sort_by_key(|(sequence, ..)| *sequence);
     let mut previous = 0;
-    let mut consumed = BTreeSet::new();
+    let mut cursor = 0;
     for (_, last, cabinet) in media {
         if last < previous {
             return Err(invalid("MSI media sequences are not ordered"));
         }
-        let mut names = BTreeMap::new();
-        for (sequence, id, output, name, size) in &files {
-            if *sequence > previous && *sequence <= last {
-                consumed.insert(id.clone());
-                names.insert(id.clone(), (output.clone(), *size));
-                if cabinet.is_none() {
-                    sink.push(
-                        output.clone(),
-                        *size,
-                        &mut external(name, inputs, filenames)?,
-                    )?;
-                }
-            }
+        // Any file before the first medium's lower bound remains unconsumed and fails below.
+        if cursor < files.len() && files[cursor].0 <= previous {
+            return Err(invalid("MSI file has no media record"));
         }
+        let start = cursor;
+        while cursor < files.len() && files[cursor].0 <= last {
+            cursor += 1;
+        }
+        let slice = &files[start..cursor];
         if let Some(cabinet) = cabinet {
+            let names: BTreeMap<_, _> = slice
+                .iter()
+                .map(|(_, id, output, _, size)| (id.clone(), (output.clone(), *size)))
+                .collect();
             if let Some(stream) = cabinet.strip_prefix('#') {
                 cabinet::extract(
                     package.read_stream(stream).map_err(StagingError::Input)?,
                     &mut sink,
-                    Some(&names),
+                    cabinet::NameMap::Msi(&names),
                 )?;
             } else {
                 components(&cabinet, false, limits)?;
                 cabinet::extract(
                     external(&cabinet, inputs, filenames)?,
                     &mut sink,
-                    Some(&names),
+                    cabinet::NameMap::Msi(&names),
+                )?;
+            }
+        } else {
+            for (_, _, output, name, size) in slice {
+                sink.push(
+                    output.clone(),
+                    *size,
+                    &mut external(name, inputs, filenames)?,
                 )?;
             }
         }
         previous = last;
     }
-    if consumed.len() != files.len() {
+    if cursor != files.len() {
         return Err(invalid("MSI file has no media record"));
     }
     Ok(sink.finish())

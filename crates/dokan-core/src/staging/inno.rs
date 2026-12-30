@@ -61,14 +61,10 @@ pub(super) fn prepare(
     let mut count = 0;
     while let Some(entry) = files.next() {
         let (entry, mut input) = entry.map_err(StagingError::Inno)?;
-        let name = entry
-            .file()
-            .destination()
-            .ok_or_else(|| {
-                StagingError::Input(io::Error::other("Inno user file has no destination"))
-            })?
-            .to_owned();
-        let name = map_code_root(&name)?.replace('\\', "/");
+        let destination = entry.file().destination().ok_or_else(|| {
+            StagingError::Input(io::Error::other("Inno user file has no destination"))
+        })?;
+        let name = map_code_root(destination)?.replace('\\', "/");
         sink.push(name, entry.file_location().file().size(), &mut input)?;
         count += 1;
     }

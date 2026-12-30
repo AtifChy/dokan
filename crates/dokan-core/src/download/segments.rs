@@ -349,7 +349,7 @@ fn validate_range(
 }
 
 /// Parse the HTTP decimal grammar without accepting an optional plus sign.
-fn decimal(value: &str) -> Option<u64> {
+pub(super) fn decimal(value: &str) -> Option<u64> {
     value
         .bytes()
         .all(|byte| byte.is_ascii_digit())

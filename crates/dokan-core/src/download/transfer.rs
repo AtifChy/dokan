@@ -123,7 +123,7 @@ impl Downloader {
                 value
                     .to_str()
                     .ok()
-                    .and_then(|s| s.parse::<u64>().ok())
+                    .and_then(super::segments::decimal)
                     .ok_or(DownloadError::Response {
                         reason: "invalid Content-Length",
                     })?,

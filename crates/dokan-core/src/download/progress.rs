@@ -96,6 +96,10 @@ impl DownloadError {
             DownloadError::Http(_) | DownloadError::Worker(_) => "network error",
             DownloadError::Status { .. } => "unexpected status",
             DownloadError::TotalBytes { .. } => "too large",
+            DownloadError::Verification(crate::VerificationError::SizeLimitExceeded { .. }) => {
+                "too large"
+            }
+            DownloadError::Verification(crate::VerificationError::Read { .. }) => "file error",
             DownloadError::Verification(_) => "hash mismatch",
             DownloadError::File { .. } => "file error",
         }

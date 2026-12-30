@@ -107,16 +107,6 @@ impl DownloadedArtifact {
             verification: self.verification,
         })
     }
-    /// Temporarily lend cleanup ownership to the independently verifying cache-copy API.
-    pub(crate) fn cache_copy(path: TempPath, verification: VerificationOutcome) -> Self {
-        Self {
-            path,
-            filename: String::new(),
-            verification,
-            owned_file: None,
-            expected: None,
-        }
-    }
     pub fn path(&self) -> &Path {
         &self.path
     }

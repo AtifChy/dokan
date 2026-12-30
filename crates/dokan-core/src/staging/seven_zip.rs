@@ -219,37 +219,19 @@ fn decode_archive(
             decoded
                 .entries
                 .push((index, entry.name.clone(), entry.is_directory, entry.size));
-            let mut copied = 0u64;
-            let mut buffer = [0; 64 * 1024];
-            loop {
-                check_cancel(cancel)?;
-                let count = input.read(&mut buffer).map_err(StagingError::Input)?;
-                if count == 0 {
-                    break;
-                }
-                copied = copied
-                    .checked_add(count as u64)
-                    .filter(|bytes| *bytes <= entry.size)
-                    .ok_or(StagingError::Limit {
-                        resource: "7z entry bytes",
-                    })?;
-                add(
-                    &mut budget.decoded,
-                    count as u64,
-                    limits.max_total_bytes,
-                    "decoded stream bytes",
-                )?;
-                decoded
-                    .file
-                    .write_all(&buffer[..count])
-                    .map_err(StagingError::Input)?;
-            }
-            if copied != entry.size {
-                return Err(StagingError::Input(io::Error::other(
-                    "7z entry size mismatch",
-                )));
-            }
-            Ok(())
+            output::spool_exact(
+                input,
+                &mut decoded.file,
+                entry.size,
+                &mut budget.decoded,
+                limits.max_total_bytes,
+                cancel,
+                output::SpoolLabels {
+                    limit: "7z entry bytes",
+                    decoded: "decoded stream bytes",
+                    mismatch: "7z entry size mismatch",
+                },
+            )
         })();
         match result {
             Ok(()) => Ok(true),

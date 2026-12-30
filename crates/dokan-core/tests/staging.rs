@@ -2177,3 +2177,133 @@ fn msi_extracts_multi_file_mszip_and_lzx_embedded_cabinets() {
         b"See you later!\r\n"
     );
 }
+
+/// Multi-medium MSI staging sorts file sequences once and rejects zero or uncovered rows.
+#[test]
+fn msi_multi_medium_handles_unordered_tied_empty_and_uncovered_sequences() {
+    use msi::{Column, Insert, Package, PackageType, Value};
+
+    let build = |files: &[(&str, i32, i32)], media: &[(i16, i32, Option<&str>)]| {
+        let mut package = Package::create(PackageType::Installer, Cursor::new(Vec::new())).unwrap();
+        for (name, columns) in [
+            (
+                "Directory",
+                vec![
+                    Column::build("Directory").primary_key().string(72),
+                    Column::build("Directory_Parent").nullable().string(72),
+                    Column::build("DefaultDir").string(255),
+                ],
+            ),
+            (
+                "Component",
+                vec![
+                    Column::build("Component").primary_key().string(72),
+                    Column::build("Directory_").string(72),
+                ],
+            ),
+            (
+                "File",
+                vec![
+                    Column::build("File").primary_key().string(72),
+                    Column::build("Component_").string(72),
+                    Column::build("FileName").string(255),
+                    Column::build("FileSize").int32(),
+                    Column::build("Sequence").int32(),
+                ],
+            ),
+            (
+                "Media",
+                vec![
+                    Column::build("DiskId").primary_key().int16(),
+                    Column::build("LastSequence").int32(),
+                    Column::build("Cabinet").nullable().string(255),
+                ],
+            ),
+        ] {
+            package.create_table(name, columns).unwrap();
+        }
+        package
+            .insert_rows(Insert::into("Directory").row(vec![
+                Value::from("TARGETDIR"),
+                Value::Null,
+                Value::from("SourceDir"),
+            ]))
+            .unwrap();
+        package
+            .insert_rows(
+                Insert::into("Component").row(vec![Value::from("c1"), Value::from("TARGETDIR")]),
+            )
+            .unwrap();
+        let mut file_insert = Insert::into("File");
+        for &(name, size, seq) in files {
+            file_insert = file_insert.row(vec![
+                Value::from(name),
+                Value::from("c1"),
+                Value::from(name),
+                Value::from(size),
+                Value::from(seq),
+            ]);
+        }
+        package.insert_rows(file_insert).unwrap();
+        let mut media_insert = Insert::into("Media");
+        for &(disk, last, cab) in media {
+            media_insert = media_insert.row(vec![
+                Value::from(disk),
+                Value::from(last),
+                cab.map_or(Value::Null, Value::from),
+            ]);
+        }
+        package.insert_rows(media_insert).unwrap();
+        let cab1 = cabinet_bytes(&[("a.txt", b"aaa"), ("b.txt", b"bbb")]);
+        let cab2 = cabinet_bytes(&[("c.txt", b"ccc")]);
+        for (stream, data) in [("cab1.cab", cab1), ("cab2.cab", cab2)] {
+            if media
+                .iter()
+                .any(|(_, _, c)| *c == Some(&format!("#{stream}")))
+            {
+                let mut writer = package.write_stream(stream).unwrap();
+                writer.write_all(&data).unwrap();
+            }
+        }
+        package.into_inner().unwrap().into_inner()
+    };
+
+    let parent = tempfile::tempdir().unwrap();
+    let ok = build(
+        &[("c.txt", 3, 5), ("b.txt", 3, 2), ("a.txt", 3, 2)],
+        &[
+            (1, 0, None),
+            (2, 2, Some("#cab1.cab")),
+            (3, 3, None),
+            (4, 5, Some("#cab2.cab")),
+        ],
+    );
+    let stage = run(
+        document(&["multi.msi"]),
+        &[ok],
+        parent.path(),
+        StagingLimits::default(),
+        &CancellationToken::new(),
+    )
+    .unwrap();
+    for (name, body) in [("a.txt", b"aaa"), ("b.txt", b"bbb"), ("c.txt", b"ccc")] {
+        assert_eq!(&fs::read(stage.path().join(name)).unwrap(), body);
+    }
+
+    for bad_files in [
+        vec![("a.txt", 3, 0), ("b.txt", 3, 2)],
+        vec![("a.txt", 3, 2), ("b.txt", 3, 6)],
+    ] {
+        let bad = build(&bad_files, &[(1, 2, Some("#cab1.cab"))]);
+        assert!(
+            run(
+                document(&["bad.msi"]),
+                &[bad],
+                parent.path(),
+                StagingLimits::default(),
+                &CancellationToken::new(),
+            )
+            .is_err()
+        );
+    }
+}

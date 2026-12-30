@@ -127,37 +127,19 @@ impl<'a> Sink<'a> {
                 .map_err(StagingError::Input)?,
         );
         self.decoded.entries.push((index, name, false, size));
-        let mut copied = 0u64;
-        let mut buffer = [0; STREAM_BUFFER_BYTES];
-        loop {
-            check_cancel(self.cancel)?;
-            let count = input.read(&mut buffer).map_err(StagingError::Input)?;
-            if count == 0 {
-                break;
-            }
-            copied = copied
-                .checked_add(count as u64)
-                .filter(|bytes| *bytes <= size)
-                .ok_or(StagingError::Limit {
-                    resource: "installer member bytes",
-                })?;
-            add(
-                &mut self.budget.decoded,
-                count as u64,
-                self.limits.max_total_bytes,
-                "decoded installer bytes",
-            )?;
-            self.decoded
-                .file
-                .write_all(&buffer[..count])
-                .map_err(StagingError::Input)?;
-        }
-        if copied != size {
-            return Err(StagingError::Input(io::Error::other(
-                "installer member size mismatch",
-            )));
-        }
-        Ok(())
+        output::spool_exact(
+            input,
+            &mut self.decoded.file,
+            size,
+            &mut self.budget.decoded,
+            self.limits.max_total_bytes,
+            self.cancel,
+            output::SpoolLabels {
+                limit: "installer member bytes",
+                decoded: "decoded installer bytes",
+                mismatch: "installer member size mismatch",
+            },
+        )
     }
 
     /// Transfer the private spool after all members have reached their checksum boundaries.
@@ -419,12 +401,18 @@ fn read_name(reader: &mut impl Read) -> io::Result<String> {
     Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
+/// Selects how cabinet member names map onto staged relative paths.
+pub(super) enum NameMap<'a> {
+    Raw,
+    Msi(&'a BTreeMap<String, (String, u64)>),
+    Burn(&'a BTreeMap<String, String>),
+}
+
 /// Parse bounded cabinet headers, folders, and member records without read-ahead buffering.
 fn parse_metadata(
     source: &mut dyn ReadSeek,
     sink: &mut Sink<'_>,
-    names: Option<&BTreeMap<String, (String, u64)>>,
-    paths: Option<&BTreeMap<String, String>>,
+    name_map: NameMap<'_>,
 ) -> Result<(Vec<CabinetFolder>, u8), StagingError> {
     let available = sink
         .limits
@@ -525,24 +513,24 @@ fn parse_metadata(
                 "duplicate cabinet member",
             )));
         }
-        let output = if let Some(names) = names {
-            let (output, expected) = names.get(&name).ok_or_else(|| {
-                StagingError::Input(io::Error::other("cabinet member has no MSI file record"))
-            })?;
-            if *expected != size {
-                return Err(StagingError::Input(io::Error::other(
-                    "MSI and cabinet sizes disagree",
-                )));
+        let output = match name_map {
+            NameMap::Msi(names) => {
+                let (output, expected) = names.get(&name).ok_or_else(|| {
+                    StagingError::Input(io::Error::other("cabinet member has no MSI file record"))
+                })?;
+                if *expected != size {
+                    return Err(StagingError::Input(io::Error::other(
+                        "MSI and cabinet sizes disagree",
+                    )));
+                }
+                output.clone()
             }
-            output.clone()
-        } else if let Some(paths) = paths {
-            paths.get(&name).cloned().ok_or_else(|| {
+            NameMap::Burn(paths) => paths.get(&name).cloned().ok_or_else(|| {
                 StagingError::Input(io::Error::other(
                     "cabinet member has no Burn manifest mapping",
                 ))
-            })?
-        } else {
-            name
+            })?,
+            NameMap::Raw => name,
         };
         components(&output, false, sink.limits)?;
         if size > sink.limits.max_file_bytes {
@@ -572,45 +560,29 @@ fn parse_metadata(
         sink.limits.max_metadata_bytes,
         "cabinet metadata bytes",
     )?;
-    if names.is_some_and(|names| names.len() != seen.len()) {
-        return Err(StagingError::Input(io::Error::other(
-            "MSI file is missing from its cabinet",
-        )));
-    }
-    if paths.is_some_and(|paths| paths.len() != seen.len()) {
-        return Err(StagingError::Input(io::Error::other(
-            "Burn manifest payload is missing from its cabinet",
-        )));
+    match name_map {
+        NameMap::Msi(names) if names.len() != seen.len() => {
+            return Err(StagingError::Input(io::Error::other(
+                "MSI file is missing from its cabinet",
+            )));
+        }
+        NameMap::Burn(paths) if paths.len() != seen.len() => {
+            return Err(StagingError::Input(io::Error::other(
+                "Burn manifest payload is missing from its cabinet",
+            )));
+        }
+        _ => {}
     }
     Ok((folders, data_reserve_size))
 }
 
-/// Decode cabinet members with optional MSI identifiers mapped to their source-tree paths.
+/// Decode cabinet members with raw, MSI, or Burn manifest name mapping.
 pub(super) fn extract<R: Read + Seek>(
     mut source: R,
     sink: &mut Sink<'_>,
-    names: Option<&BTreeMap<String, (String, u64)>>,
+    name_map: NameMap<'_>,
 ) -> Result<(), StagingError> {
-    extract_inner(&mut source, sink, names, None)
-}
-
-/// Extract every cabinet member through a manifest ID-to-output mapping.
-pub(super) fn extract_paths<R: Read + Seek>(
-    mut source: R,
-    sink: &mut Sink<'_>,
-    paths: &BTreeMap<String, String>,
-) -> Result<(), StagingError> {
-    extract_inner(&mut source, sink, None, Some(paths))
-}
-
-/// Decompress each cabinet folder once in sequence and index its members into the shared spool.
-fn extract_inner(
-    source: &mut dyn ReadSeek,
-    sink: &mut Sink<'_>,
-    names: Option<&BTreeMap<String, (String, u64)>>,
-    paths: Option<&BTreeMap<String, String>>,
-) -> Result<(), StagingError> {
-    let (folders, data_reserve_size) = parse_metadata(source, sink, names, paths)?;
+    let (folders, data_reserve_size) = parse_metadata(&mut source, sink, name_map)?;
     let mut spool_pos = sink
         .decoded
         .file
@@ -730,7 +702,7 @@ pub(super) fn prepare(
     cancel: &CancellationToken,
 ) -> Result<native::Decoded, StagingError> {
     let mut sink = Sink::new(parent, budget, limits, cancel)?;
-    extract(file, &mut sink, None)?;
+    extract(file, &mut sink, NameMap::Raw)?;
     Ok(sink.finish())
 }
 
@@ -945,7 +917,7 @@ pub(super) mod tests {
         let mut budget = Budget::default();
         let mut cursor = CountingCursor::new(bytes);
         let mut sink = Sink::new(parent.path(), &mut budget, &limits, cancel)?;
-        extract(&mut cursor, &mut sink, None)?;
+        extract(&mut cursor, &mut sink, NameMap::Raw)?;
         Ok((sink.finish(), cursor.bytes_read))
     }
 

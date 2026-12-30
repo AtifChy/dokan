@@ -58,7 +58,7 @@ pub(super) fn classify(filename: &str) -> Result<Format, StagingError> {
             return Ok(Format::Stream(compression));
         }
     }
-    if [".rar"].iter().any(|suffix| name.ends_with(suffix)) {
+    if name.ends_with(".rar") {
         return Err(StagingError::UnsupportedArchive {
             filename: filename.to_owned(),
         });

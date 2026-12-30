@@ -463,16 +463,14 @@ impl ArtifactCache {
                 if !cross_device {
                     return Err(io_error("publish owned artifact", &self.directory, error));
                 }
-                let download = DownloadedArtifact::cache_copy(
-                    input
-                        .temporary
-                        .take()
-                        .ok_or(CacheError::DownloadProvenance {
-                            reason: "missing temporary artifact",
-                        })?,
-                    input.verification.clone(),
-                );
-                let result = self.publish(artifact, &download, mode);
+                let temporary = input
+                    .temporary
+                    .take()
+                    .ok_or(CacheError::DownloadProvenance {
+                        reason: "missing temporary artifact",
+                    })?;
+                let result =
+                    self.publish_from_path(artifact, &temporary, &input.verification, mode);
                 if matches!(result, Ok(CachePublication::Published)) {
                     tracing::debug!(
                         bytes_copied = input.verification.bytes_processed(),
@@ -480,7 +478,7 @@ impl ArtifactCache {
                         "Owned artifact published by verified copy"
                     );
                 }
-                input.temporary = Some(download.into_temp_path());
+                input.temporary = Some(temporary);
                 result
             }
         }
@@ -496,11 +494,22 @@ impl ArtifactCache {
         download: &DownloadedArtifact,
         mode: CacheMode,
     ) -> Result<CachePublication, CacheError> {
+        self.publish_from_path(artifact, download.path(), download.verification(), mode)
+    }
+
+    /// Copy and verify a borrowed temporary download path without cloning ownership wrappers.
+    fn publish_from_path(
+        &self,
+        artifact: &ArtifactPlan<'_>,
+        source_path: &Path,
+        verification: &VerificationOutcome,
+        mode: CacheMode,
+    ) -> Result<CachePublication, CacheError> {
         let key = match cache_key(artifact, mode) {
             Ok(key) => key,
             Err(reason) => return Ok(CachePublication::Bypassed(reason)),
         };
-        match download.verification() {
+        match verification {
             VerificationOutcome::Verified { algorithm, .. } if *algorithm == key.0.algorithm() => {}
             _ => {
                 return Err(CacheError::DownloadProvenance {
@@ -516,7 +525,7 @@ impl ArtifactCache {
         }
 
         let path = self.directory.join(key.to_string());
-        let mut input = regular_file(download.path())?;
+        let mut input = regular_file(source_path)?;
         let mut temp = tempfile::Builder::new()
             .prefix(PARTIAL_PREFIX)
             .suffix(PARTIAL_SUFFIX)
@@ -534,7 +543,7 @@ impl ArtifactCache {
                 Ok(0) => break,
                 Ok(count) => count,
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-                Err(source) => return Err(io_error("read download", download.path(), source)),
+                Err(source) => return Err(io_error("read download", source_path, source)),
             };
             verifier
                 .update(&buffer[..count])
@@ -549,7 +558,7 @@ impl ArtifactCache {
             key: key.to_string(),
             source,
         })?;
-        if outcome.bytes_processed() != download.verification().bytes_processed() {
+        if outcome.bytes_processed() != verification.bytes_processed() {
             return Err(CacheError::DownloadProvenance {
                 reason: "download size changed after transfer",
             });
@@ -1102,33 +1111,107 @@ fn unverified_directory(directory: &Path, create: bool) -> Result<Option<PathBuf
     }
 }
 
+struct IndexOps {
+    prefix: &'static str,
+    inspect: &'static str,
+    read: &'static str,
+    parse: &'static str,
+    create: &'static str,
+    write: &'static str,
+    publish: &'static str,
+    oversized: &'static str,
+}
+
+const CHECKED_INDEX_OPS: IndexOps = IndexOps {
+    prefix: ".dokan-cache-index-",
+    inspect: "inspect cache index",
+    read: "read cache index",
+    parse: "parse cache index",
+    create: "create cache index",
+    write: "write cache index",
+    publish: "publish cache index",
+    oversized: "cache index exceeds size limit",
+};
+
+const UNVERIFIED_INDEX_OPS: IndexOps = IndexOps {
+    prefix: ".dokan-unverified-index-",
+    inspect: "inspect unverified cache index",
+    read: "read unverified cache index",
+    parse: "parse unverified cache index",
+    create: "create unverified cache index",
+    write: "write unverified cache index",
+    publish: "publish unverified cache index",
+    oversized: "unverified cache index exceeds size limit",
+};
+
+/// Read and decode a bounded JSON index file, returning None when absent.
+fn read_json_index<T: serde::de::DeserializeOwned>(
+    path: &Path,
+    ops: &IndexOps,
+) -> Result<Option<T>, CacheError> {
+    let Some(mut file) = entry_file(path)? else {
+        return Ok(None);
+    };
+    let length = file
+        .metadata()
+        .map_err(|source| io_error(ops.inspect, path, source))?
+        .len();
+    if length > INDEX_LIMIT {
+        return Err(CacheError::UnsafePath {
+            path: path.to_owned(),
+            reason: ops.oversized,
+        });
+    }
+    let mut bytes = Vec::with_capacity(length as usize);
+    file.read_to_end(&mut bytes)
+        .map_err(|source| io_error(ops.read, path, source))?;
+    serde_json::from_slice(&bytes)
+        .map(Some)
+        .map_err(|source| CacheError::Io {
+            operation: ops.parse,
+            path: path.to_owned(),
+            source: io::Error::new(io::ErrorKind::InvalidData, source),
+        })
+}
+
+/// Replace an index file atomically after enforcing the serialized byte limit.
+fn write_json_index(
+    directory: &Path,
+    path: &Path,
+    bytes: &[u8],
+    ops: &IndexOps,
+) -> Result<(), CacheError> {
+    if bytes.len() as u64 > INDEX_LIMIT {
+        return Err(CacheError::UnsafePath {
+            path: path.to_owned(),
+            reason: ops.oversized,
+        });
+    }
+    let mut temporary = tempfile::Builder::new()
+        .prefix(ops.prefix)
+        .suffix(".part")
+        .rand_bytes(RANDOM_LENGTH)
+        .tempfile_in(directory)
+        .map_err(|source| io_error(ops.create, directory, source))?;
+    temporary
+        .write_all(bytes)
+        .and_then(|()| temporary.as_file().sync_all())
+        .map_err(|source| io_error(ops.write, temporary.path(), source))?;
+    temporary
+        .persist(path)
+        .map_err(|error| io_error(ops.publish, path, error.error))?;
+    Ok(())
+}
+
 fn read_unverified_index(directory: &Path) -> Result<UnverifiedCacheIndex, CacheError> {
     let path = directory.join(UNVERIFIED_INDEX_FILE);
-    let Some(mut file) = entry_file(&path)? else {
+    let Some(index): Option<UnverifiedCacheIndex> = read_json_index(&path, &UNVERIFIED_INDEX_OPS)?
+    else {
         return Ok(UnverifiedCacheIndex {
             schema: UNVERIFIED_INDEX_SCHEMA,
             entries: BTreeMap::new(),
         });
     };
-    let length = file
-        .metadata()
-        .map_err(|source| io_error("inspect unverified cache index", &path, source))?
-        .len();
-    if length > INDEX_LIMIT {
-        return Err(CacheError::UnsafePath {
-            path,
-            reason: "unverified cache index exceeds size limit",
-        });
-    }
-    let mut bytes = Vec::with_capacity(length as usize);
-    file.read_to_end(&mut bytes)
-        .map_err(|source| io_error("read unverified cache index", &path, source))?;
-    let index: UnverifiedCacheIndex =
-        serde_json::from_slice(&bytes).map_err(|source| CacheError::Io {
-            operation: "parse unverified cache index",
-            path: path.clone(),
-            source: io::Error::new(io::ErrorKind::InvalidData, source),
-        })?;
     if index.schema != UNVERIFIED_INDEX_SCHEMA
         || index.entries.len() > MAX_INDEX_ENTRIES
         || index.entries.iter().any(|(key, record)| {
@@ -1153,31 +1236,18 @@ fn write_unverified_index(
     index: &UnverifiedCacheIndex,
 ) -> Result<(), CacheError> {
     let path = directory.join(UNVERIFIED_INDEX_FILE);
-    let bytes = serde_json::to_vec(index).map_err(|source| CacheError::Io {
-        operation: "serialize unverified cache index",
-        path: path.clone(),
-        source: io::Error::new(io::ErrorKind::InvalidData, source),
-    })?;
-    if bytes.len() as u64 > INDEX_LIMIT || index.entries.len() > MAX_INDEX_ENTRIES {
+    if index.entries.len() > MAX_INDEX_ENTRIES {
         return Err(CacheError::UnsafePath {
             path,
             reason: "unverified cache index exceeds size limit",
         });
     }
-    let mut temporary = tempfile::Builder::new()
-        .prefix(".dokan-unverified-index-")
-        .suffix(".part")
-        .rand_bytes(RANDOM_LENGTH)
-        .tempfile_in(directory)
-        .map_err(|source| io_error("create unverified cache index", directory, source))?;
-    temporary
-        .write_all(&bytes)
-        .and_then(|()| temporary.as_file().sync_all())
-        .map_err(|source| io_error("write unverified cache index", temporary.path(), source))?;
-    temporary
-        .persist(&path)
-        .map_err(|error| io_error("publish unverified cache index", &path, error.error))?;
-    Ok(())
+    let bytes = serde_json::to_vec(index).map_err(|source| CacheError::Io {
+        operation: "serialize unverified cache index",
+        path: path.clone(),
+        source: io::Error::new(io::ErrorKind::InvalidData, source),
+    })?;
+    write_json_index(directory, &path, &bytes, &UNVERIFIED_INDEX_OPS)
 }
 
 fn index_lock(directory: &Path) -> Result<File, CacheError> {
@@ -1217,30 +1287,12 @@ fn root_missing(root: &Path) -> Result<bool, CacheError> {
 
 fn read_index(directory: &Path) -> Result<CacheIndex, CacheError> {
     let path = directory.join(INDEX_FILE);
-    let Some(mut file) = entry_file(&path)? else {
+    let Some(index): Option<CacheIndex> = read_json_index(&path, &CHECKED_INDEX_OPS)? else {
         return Ok(CacheIndex {
             schema: INDEX_SCHEMA,
             entries: BTreeMap::new(),
         });
     };
-    let length = file
-        .metadata()
-        .map_err(|source| io_error("inspect cache index", &path, source))?
-        .len();
-    if length > INDEX_LIMIT {
-        return Err(CacheError::UnsafePath {
-            path,
-            reason: "cache index exceeds size limit",
-        });
-    }
-    let mut bytes = Vec::with_capacity(length as usize);
-    file.read_to_end(&mut bytes)
-        .map_err(|source| io_error("read cache index", &path, source))?;
-    let index: CacheIndex = serde_json::from_slice(&bytes).map_err(|source| CacheError::Io {
-        operation: "parse cache index",
-        path: path.clone(),
-        source: io::Error::new(io::ErrorKind::InvalidData, source),
-    })?;
     if index.schema != INDEX_SCHEMA
         || !index.within_limits()
         || index.entries.iter().any(|(key, references)| {
@@ -1271,25 +1323,7 @@ fn write_index(directory: &Path, index: &CacheIndex) -> Result<(), CacheError> {
         path: path.clone(),
         source: io::Error::new(io::ErrorKind::InvalidData, source),
     })?;
-    if bytes.len() as u64 > INDEX_LIMIT {
-        return Err(CacheError::UnsafePath {
-            path,
-            reason: "cache index exceeds size limit",
-        });
-    }
-    let mut temporary = tempfile::Builder::new()
-        .prefix(".dokan-cache-index-")
-        .suffix(".part")
-        .tempfile_in(directory)
-        .map_err(|source| io_error("create cache index", directory, source))?;
-    temporary
-        .write_all(&bytes)
-        .and_then(|()| temporary.as_file().sync_all())
-        .map_err(|source| io_error("write cache index", temporary.path(), source))?;
-    temporary
-        .persist(&path)
-        .map_err(|error| io_error("publish cache index", &path, error.error))?;
-    Ok(())
+    write_json_index(directory, &path, &bytes, &CHECKED_INDEX_OPS)
 }
 
 fn valid_cache_key(value: &str) -> bool {
@@ -1297,12 +1331,14 @@ fn valid_cache_key(value: &str) -> bool {
         return false;
     };
     let expected_length = match algorithm {
-        "md5" => 32,
-        "sha1" => 40,
-        "sha256" => 64,
-        "sha512" => 128,
+        "md5" => crate::DigestAlgorithm::Md5,
+        "sha1" => crate::DigestAlgorithm::Sha1,
+        "sha256" => crate::DigestAlgorithm::Sha256,
+        "sha512" => crate::DigestAlgorithm::Sha512,
         _ => return false,
-    };
+    }
+    .byte_len()
+        * 2;
     digest.len() == expected_length
         && digest
             .bytes()

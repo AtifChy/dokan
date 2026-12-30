@@ -68,10 +68,14 @@ pub(super) fn prepare(
         if selected.is_empty() {
             continue;
         }
-        let mut output = prefix.clone();
-        output.extend_from_slice(selected);
-        // Composition can exceed limits even when both inputs individually fit.
-        let output = components(&output.join("/"), false, limits)?;
+        let output = if prefix.is_empty() {
+            selected.to_vec()
+        } else {
+            let mut combined = prefix.clone();
+            combined.extend_from_slice(selected);
+            // Composition can exceed limits even when both inputs individually fit.
+            components(&combined.join("/"), false, limits)?
+        };
         let duplicate = paths.insert(&output, directory, limits)?;
         if size > limits.max_file_bytes {
             return Err(StagingError::Limit {

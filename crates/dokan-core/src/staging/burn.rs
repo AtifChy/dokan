@@ -183,13 +183,25 @@ fn parse_element(
         }
         state.root_seen = true;
     }
+    let ux_payload = name == "Payload" && state.stack.as_slice() == ["BurnManifest", "UX"];
+    let attached_payload = name == "Payload" && state.stack.as_slice() == ["BurnManifest"];
+    let mut source = None;
+    let mut destination = None;
+    let mut packaging = None;
     for attribute in event.attributes() {
         let attribute = attribute.map_err(|error| StagingError::Input(io::Error::other(error)))?;
-        if attribute.key.as_ref().starts_with("xmlns") {
-            let value = attribute
-                .normalized_value(quick_xml::XmlVersion::Implicit1_0)
-                .map_err(|error| StagingError::Input(io::Error::other(error)))?;
-            if attribute.key.as_ref() != "xmlns" || value.as_ref() != BURN_NAMESPACE {
+        let key = attribute.key.as_ref();
+        let is_xmlns = key.starts_with("xmlns");
+        let is_payload_field = (ux_payload || attached_payload)
+            && matches!(key, "SourcePath" | "FilePath" | "Packaging");
+        if !is_xmlns && !is_payload_field {
+            continue;
+        }
+        let value = attribute
+            .normalized_value(quick_xml::XmlVersion::Implicit1_0)
+            .map_err(|error| StagingError::Input(io::Error::other(error)))?;
+        if is_xmlns {
+            if key != "xmlns" || value.as_ref() != BURN_NAMESPACE {
                 return Err(StagingError::Input(io::Error::other(
                     "unsupported Burn XML namespace declaration",
                 )));
@@ -197,28 +209,17 @@ fn parse_element(
             if state.stack.is_empty() {
                 state.namespace_ok = true;
             }
-        }
-    }
-    let ux_payload = name == "Payload" && state.stack.as_slice() == ["BurnManifest", "UX"];
-    let attached_payload = name == "Payload" && state.stack.as_slice() == ["BurnManifest"];
-    if ux_payload || attached_payload {
-        let mut source = None;
-        let mut destination = None;
-        let mut packaging = None;
-        for attribute in event.attributes() {
-            let attribute =
-                attribute.map_err(|error| StagingError::Input(io::Error::other(error)))?;
-            let value = attribute
-                .normalized_value(quick_xml::XmlVersion::Implicit1_0)
-                .map_err(|error| StagingError::Input(io::Error::other(error)))?
-                .into_owned();
-            match attribute.key.as_ref() {
-                "SourcePath" => source = Some(value),
-                "FilePath" => destination = Some(value),
-                "Packaging" => packaging = Some(value),
+        } else {
+            let owned = value.into_owned();
+            match key {
+                "SourcePath" => source = Some(owned),
+                "FilePath" => destination = Some(owned),
+                "Packaging" => packaging = Some(owned),
                 _ => {}
             }
         }
+    }
+    if ux_payload || attached_payload {
         let embedded = if ux_payload {
             true
         } else {
@@ -353,7 +354,7 @@ pub(super) fn prepare(
     }
     let mut ux = RangeReader::new(&file, envelope.ux).map_err(StagingError::Input)?;
     let mut ux_sink = cabinet::Sink::new(parent, budget, limits, cancel)?;
-    cabinet::extract(&mut ux, &mut ux_sink, None)?;
+    cabinet::extract(&mut ux, &mut ux_sink, cabinet::NameMap::Raw)?;
     let mut decoded = ux_sink.finish();
     let manifest = decoded
         .entries
@@ -410,7 +411,11 @@ pub(super) fn prepare(
             .collect::<BTreeMap<_, _>>();
         let mut attached = RangeReader::new(&file, attached).map_err(StagingError::Input)?;
         let mut sink = cabinet::Sink::append(parent, decoded, budget, limits, cancel)?;
-        cabinet::extract_paths(&mut attached, &mut sink, &attached_paths)?;
+        cabinet::extract(
+            &mut attached,
+            &mut sink,
+            cabinet::NameMap::Burn(&attached_paths),
+        )?;
         decoded = sink.finish();
     } else if !mappings.attached.is_empty() {
         return Err(StagingError::Input(io::Error::other(

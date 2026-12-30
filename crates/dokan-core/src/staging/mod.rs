@@ -20,7 +20,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use output::{copy_entry, create_directories, files_equal, read_entry_bounded};
+use output::{copy_entry, create_directories, files_equal};
 pub(crate) use path::windows_component_error;
 use tempfile::TempDir;
 use tokio_util::sync::CancellationToken;
@@ -640,15 +640,23 @@ fn stage_inner(
         file.seek(SeekFrom::Start(0)).map_err(StagingError::Input)?;
         verified.push((file, outcome));
     }
-    let sources = verified
-        .iter()
-        .map(|(file, _)| file.try_clone().map_err(StagingError::Input))
-        .collect::<Result<Vec<_>, _>>()?;
-    let filenames: Vec<_> = plan
-        .downloads
-        .iter()
-        .map(|artifact| artifact.source.filename())
-        .collect();
+    let has_msi = formats.iter().any(|f| matches!(f, format::Format::Msi));
+    let sources = if has_msi {
+        verified
+            .iter()
+            .map(|(file, _)| file.try_clone().map_err(StagingError::Input))
+            .collect::<Result<Vec<_>, _>>()?
+    } else {
+        Vec::new()
+    };
+    let filenames: Vec<_> = if has_msi {
+        plan.downloads
+            .iter()
+            .map(|artifact| artifact.source.filename())
+            .collect()
+    } else {
+        Vec::new()
+    };
     for (index, ((mut file, outcome), &format)) in verified.into_iter().zip(&formats).enumerate() {
         check_cancel(cancel)?;
         file.seek(SeekFrom::Start(0)).map_err(StagingError::Input)?;
@@ -813,7 +821,7 @@ fn write_entry_sync(
             unverified_artifacts: Vec::new(),
             required_capabilities: Vec::new(),
         };
-        read_into_file(
+        read_into_writer(
             content,
             artifact,
             entry,
@@ -841,7 +849,7 @@ fn write_entry_sync(
         .create_new(true)
         .open(destination)
         .map_err(|source| output_error("create file", destination, source))?;
-    read_into_file(
+    read_into_writer(
         content,
         artifact,
         entry,
@@ -856,17 +864,17 @@ fn write_entry_sync(
     Ok(())
 }
 
-/// Stream one prepared entry from its backing reader into the supplied output file.
+/// Stream one prepared entry from its backing reader into any bounded writer.
 #[expect(
     clippy::too_many_arguments,
     reason = "shares entry metadata, staging report, limits, and scratch buffer"
 )]
-fn read_into_file(
+fn read_into_writer(
     content: &mut Content,
     artifact: usize,
     entry: &Entry,
     destination: &Path,
-    output: &mut File,
+    output: &mut impl Write,
     report: &mut StagingReport,
     limits: &StagingLimits,
     cancel: &CancellationToken,
@@ -909,67 +917,6 @@ fn read_into_file(
             copy_entry(
                 &mut input,
                 output,
-                entry,
-                artifact,
-                destination,
-                report,
-                limits,
-                cancel,
-                copy_buffer,
-            )
-        }
-    }
-}
-
-/// Read one prepared small entry into memory for dispatch to bounded write workers.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "shares entry metadata, staging report, limits, and scratch buffer"
-)]
-fn read_prepared_bounded(
-    content: &mut Content,
-    artifact: usize,
-    entry: &Entry,
-    destination: &Path,
-    report: &mut StagingReport,
-    limits: &StagingLimits,
-    cancel: &CancellationToken,
-    copy_buffer: &mut [u8],
-) -> Result<Vec<u8>, StagingError> {
-    match content {
-        Content::File(file) => {
-            file.seek(SeekFrom::Start(0)).map_err(StagingError::Input)?;
-            read_entry_bounded(
-                file,
-                entry,
-                artifact,
-                destination,
-                report,
-                limits,
-                cancel,
-                copy_buffer,
-            )
-        }
-        Content::Indexed { file, offsets } => {
-            file.seek(SeekFrom::Start(offsets[entry.index]))
-                .map_err(StagingError::Input)?;
-            read_entry_bounded(
-                &mut file.take(entry.size),
-                entry,
-                artifact,
-                destination,
-                report,
-                limits,
-                cancel,
-                copy_buffer,
-            )
-        }
-        Content::Zip(archive) => {
-            let mut input = archive
-                .by_index(entry.index)
-                .map_err(|source| StagingError::Zip { artifact, source })?;
-            read_entry_bounded(
-                &mut input,
                 entry,
                 artifact,
                 destination,
@@ -1117,11 +1064,14 @@ fn materialize_prepared(
                             && !duplicate_paths.contains(&entry.relative)
                             && entry.size <= SMALL_FILE_THRESHOLD
                         {
-                            let data = read_prepared_bounded(
+                            let mut data =
+                                Vec::with_capacity(usize::try_from(entry.size).unwrap_or(0));
+                            read_into_writer(
                                 &mut item.content,
                                 item.index,
                                 &entry,
                                 &destination,
+                                &mut data,
                                 &mut report,
                                 &limits,
                                 cancel,
