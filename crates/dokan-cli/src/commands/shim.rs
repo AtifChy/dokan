@@ -148,15 +148,9 @@ fn info(root: Option<PathBuf>, global: bool, name: &str) -> Result<(), CliError>
         ("IsGlobal", global.to_string()),
         ("IsHidden", shim.hidden.to_string()),
     ];
-    let terminal = io::stdout().is_terminal();
-    let columns = if terminal {
-        match usize::from(console::Term::stdout().size().1) {
-            0 => 80,
-            columns => columns,
-        }
-    } else {
-        usize::MAX
-    };
+    let output = crate::table::stdout_output();
+    let terminal = output.is_terminal();
+    let columns = output.summary_width();
     crate::info::render_summary_rows(
         &mut io::stdout().lock(),
         &rows,

@@ -90,18 +90,9 @@ enum CompletionTarget {
     AllShims,
 }
 
-/// Remove the active cursor marker from a list of OS operands.
-fn take_marker(values: &mut Vec<OsString>, marker: &str) -> bool {
-    let Some(position) = values.iter().position(|value| value == marker) else {
-        return false;
-    };
-    values.remove(position);
-    true
-}
-
-/// Remove the active cursor marker from a list of string operands.
-fn take_marker_string(values: &mut Vec<String>, marker: &str) -> bool {
-    let Some(position) = values.iter().position(|value| value == marker) else {
+/// Remove the active cursor marker from a list of string or OS operands.
+fn take_marker<T: AsRef<std::ffi::OsStr>>(values: &mut Vec<T>, marker: &str) -> bool {
+    let Some(position) = values.iter().position(|value| value.as_ref() == marker) else {
         return false;
     };
     values.remove(position);
@@ -285,15 +276,16 @@ fn context(mut request: Request) -> Option<(Option<PathBuf>, CompletionTarget, S
                 package_only: false,
                 previous: Vec::new(),
             },
-            ShimAction::List { mut patterns } => take_marker_string(&mut patterns, &marker)
-                .then_some(CompletionTarget::Shims {
+            ShimAction::List { mut patterns } => {
+                take_marker(&mut patterns, &marker).then_some(CompletionTarget::Shims {
                     global: args.global,
                     custom_only: false,
                     package_only: false,
                     previous: patterns.into_iter().map(OsString::from).collect(),
-                })?,
+                })?
+            }
             ShimAction::Rm { mut names } => {
-                take_marker_string(&mut names, &marker).then_some(CompletionTarget::Shims {
+                take_marker(&mut names, &marker).then_some(CompletionTarget::Shims {
                     global: args.global,
                     custom_only: true,
                     package_only: false,

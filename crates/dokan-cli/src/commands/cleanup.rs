@@ -42,121 +42,7 @@ pub(crate) fn cleanup(
         return Ok(());
     };
 
-    if progress.enabled() {
-        let session = progress.session();
-        let (report, cache_result) = match if args.cache {
-            store.cleanup_with_cache(selected)
-        } else {
-            store
-                .cleanup(selected)
-                .map(|report| (report, Ok(CacheRemoval::default())))
-        } {
-            Ok(result) => result,
-            Err(error) => {
-                if !global
-                    && let dokan_core::StateError::NotInstalled { name } = &error
-                    && let Some(hint) = crate::scope::global_hint(name)
-                {
-                    progress.error(&hint);
-                }
-                progress.error(&format!("error: {error}"));
-                session.finish_with(Outcome::Failed(BatchAction::Clean));
-                let _ = progress.take_output_error();
-                return Err(error.into());
-            }
-        };
-        let mut owned: Vec<(String, String, Option<u64>)> = Vec::new();
-        let mut cleaned_packages = 0usize;
-        let mut total_bytes = 0u64;
-        for package in &report.packages {
-            if package.removed_versions.is_empty() {
-                if !selected_all {
-                    owned.push((package.name.clone(), "already clean".to_owned(), None));
-                }
-            } else {
-                cleaned_packages += 1;
-                total_bytes = total_bytes.saturating_add(package.removed_bytes);
-                let versions = package
-                    .removed_versions
-                    .iter()
-                    .map(|version| sanitize(version))
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                owned.push((
-                    package.name.clone(),
-                    versions,
-                    (package.removed_bytes > 0).then_some(package.removed_bytes),
-                ));
-            }
-        }
-        let cache_removal = match cache_result {
-            Ok(removal) => removal,
-            Err(error) => {
-                if !owned.is_empty() {
-                    progress.heading("Cleaning up packages");
-                    let rows: Vec<ResultRow<'_>> = owned
-                        .iter()
-                        .map(|(name, detail, size)| ResultRow {
-                            name,
-                            detail,
-                            size: *size,
-                        })
-                        .collect();
-                    progress.result_rows(&rows);
-                }
-                progress.error(&format!("error: {error}"));
-                session.finish_with(Outcome::Failed(BatchAction::Clean));
-                let _ = progress.take_output_error();
-                return Err(error.into());
-            }
-        };
-        if args.cache && (cache_removal.files > 0 || cache_removal.references > 0) {
-            total_bytes = total_bytes.saturating_add(cache_removal.bytes);
-            let detail = if cache_removal.files > 0 {
-                format!(
-                    "{} outdated file{}",
-                    cache_removal.files,
-                    if cache_removal.files == 1 { "" } else { "s" }
-                )
-            } else {
-                format!(
-                    "{} outdated reference{}",
-                    cache_removal.references,
-                    if cache_removal.references == 1 {
-                        ""
-                    } else {
-                        "s"
-                    }
-                )
-            };
-            owned.push((
-                "cache".to_owned(),
-                detail,
-                (cache_removal.bytes > 0).then_some(cache_removal.bytes),
-            ));
-        }
-        if !owned.is_empty() {
-            progress.heading("Cleaning up packages");
-            let rows: Vec<ResultRow<'_>> = owned
-                .iter()
-                .map(|(name, detail, size)| ResultRow {
-                    name,
-                    detail,
-                    size: *size,
-                })
-                .collect();
-            progress.result_rows(&rows);
-        }
-        session.finish_with(Outcome::Cleanup {
-            packages: cleaned_packages,
-            cache_files: cache_removal.files,
-            cache_references: cache_removal.references,
-            bytes: total_bytes,
-        });
-        progress.take_output_error().map_or(Ok(()), Err)?;
-        return Ok(());
-    }
-
+    let session = progress.enabled().then(|| progress.session());
     let (report, cache_result) = match if args.cache {
         store.cleanup_with_cache(selected)
     } else {
@@ -170,22 +56,28 @@ pub(crate) fn cleanup(
                 && let dokan_core::StateError::NotInstalled { name } = &error
                 && let Some(hint) = crate::scope::global_hint(name)
             {
-                if progress.enabled() {
+                if session.is_some() {
                     progress.error(&hint);
                 } else {
                     eprintln!("{hint}");
                 }
             }
+            if let Some(session) = session {
+                progress.error(&format!("error: {error}"));
+                session.finish_with(Outcome::Failed(BatchAction::Clean));
+                let _ = progress.take_output_error();
+            }
             return Err(error.into());
         }
     };
+
+    let mut owned: Vec<(String, String, Option<u64>)> = Vec::new();
     let mut cleaned_packages = 0usize;
     let mut total_bytes = 0u64;
-    let mut output = io::stdout().lock();
     for package in &report.packages {
         if package.removed_versions.is_empty() {
             if !selected_all {
-                writeln!(output, "{} is already clean", package.name)?;
+                owned.push((package.name.clone(), "already clean".to_owned(), None));
             }
         } else {
             cleaned_packages += 1;
@@ -196,16 +88,53 @@ pub(crate) fn cleanup(
                 .map(|version| sanitize(version))
                 .collect::<Vec<_>>()
                 .join(", ");
-            if package.removed_bytes > 0 {
-                writeln!(
-                    output,
-                    "Removed {}: {versions} ({})",
-                    package.name,
-                    size_text(package.removed_bytes)
-                )?;
-            } else {
-                writeln!(output, "Removed {}: {versions}", package.name)?;
+            owned.push((
+                package.name.clone(),
+                versions,
+                (package.removed_bytes > 0).then_some(package.removed_bytes),
+            ));
+        }
+    }
+
+    if let Some(session) = session {
+        let cache_removal = match cache_result {
+            Ok(removal) => removal,
+            Err(error) => {
+                emit_result_rows(progress, &owned);
+                progress.error(&format!("error: {error}"));
+                session.finish_with(Outcome::Failed(BatchAction::Clean));
+                let _ = progress.take_output_error();
+                return Err(error.into());
             }
+        };
+        if args.cache && (cache_removal.files > 0 || cache_removal.references > 0) {
+            total_bytes = total_bytes.saturating_add(cache_removal.bytes);
+            let detail = cache_detail(&cache_removal);
+            owned.push((
+                "cache".to_owned(),
+                detail,
+                (cache_removal.bytes > 0).then_some(cache_removal.bytes),
+            ));
+        }
+        emit_result_rows(progress, &owned);
+        session.finish_with(Outcome::Cleanup {
+            packages: cleaned_packages,
+            cache_files: cache_removal.files,
+            cache_references: cache_removal.references,
+            bytes: total_bytes,
+        });
+        progress.take_output_error().map_or(Ok(()), Err)?;
+        return Ok(());
+    }
+
+    let mut output = io::stdout().lock();
+    for (name, detail, size) in &owned {
+        if detail == "already clean" {
+            writeln!(output, "{name} is already clean")?;
+        } else if let Some(bytes) = size {
+            writeln!(output, "Removed {name}: {detail} ({})", size_text(*bytes))?;
+        } else {
+            writeln!(output, "Removed {name}: {detail}")?;
         }
     }
     drop(output);
@@ -246,6 +175,40 @@ pub(crate) fn cleanup(
         )?;
     }
     Ok(())
+}
+
+/// Emit collected cleanup rows beneath their heading when at least one row exists.
+fn emit_result_rows(progress: &Progress, owned: &[(String, String, Option<u64>)]) {
+    if owned.is_empty() {
+        return;
+    }
+    progress.heading("Cleaning up packages");
+    let rows: Vec<ResultRow<'_>> = owned
+        .iter()
+        .map(|(name, detail, size)| ResultRow {
+            name,
+            detail,
+            size: *size,
+        })
+        .collect();
+    progress.result_rows(&rows);
+}
+
+/// Describe removed cache files or dangling references with singular/plural wording.
+fn cache_detail(removal: &CacheRemoval) -> String {
+    if removal.files > 0 {
+        format!(
+            "{} outdated file{}",
+            removal.files,
+            if removal.files == 1 { "" } else { "s" }
+        )
+    } else {
+        format!(
+            "{} outdated reference{}",
+            removal.references,
+            if removal.references == 1 { "" } else { "s" }
+        )
+    }
 }
 
 /// Strip control characters from package versions before printing.

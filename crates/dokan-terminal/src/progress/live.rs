@@ -397,12 +397,7 @@ impl Progress {
             && has_earlier_unsettled(&rows, batch_id)
         {
             if let Some(row) = rows.live.get_mut(id) {
-                row.bar.disable_steady_tick();
-                row.bar.set_style(self.inner.committed_style.clone());
-                row.bar.set_message(line.clone());
-                row.bar.force_draw();
-                row.timed = false;
-                row.settled = Some(line);
+                self.settle_existing_row(row, line);
             }
             return;
         }
@@ -417,6 +412,16 @@ impl Progress {
         for line in to_flush {
             self.message(&line);
         }
+    }
+
+    /// Freeze an existing batch row in place until earlier batch entries settle.
+    fn settle_existing_row(&self, row: &mut LiveRow, line: String) {
+        row.bar.disable_steady_tick();
+        row.bar.set_style(self.inner.committed_style.clone());
+        row.bar.set_message(line.clone());
+        row.bar.force_draw();
+        row.timed = false;
+        row.settled = Some(line);
     }
 
     /// Complete one row and append its result record.
@@ -442,12 +447,7 @@ impl Progress {
             let line = self.format_result_line(&rows, rows.live.get(&id), label, result, format);
             if has_earlier_unsettled(&rows, batch_id) {
                 if let Some(row) = rows.live.get_mut(&id) {
-                    row.bar.disable_steady_tick();
-                    row.bar.set_style(self.inner.committed_style.clone());
-                    row.bar.set_message(line.clone());
-                    row.bar.force_draw();
-                    row.timed = false;
-                    row.settled = Some(line);
+                    self.settle_existing_row(row, line);
                 } else {
                     let bar = self.new_settled_batch_bar(&rows, batch_id, &line);
                     rows.live.insert(

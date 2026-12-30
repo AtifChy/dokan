@@ -10,6 +10,21 @@ pub(crate) enum TableOutput {
     Terminal { columns: usize },
 }
 
+impl TableOutput {
+    /// Return true when stdout is an interactive terminal.
+    pub(crate) fn is_terminal(self) -> bool {
+        matches!(self, Self::Terminal { .. })
+    }
+
+    /// Return terminal column width or unbounded width when stdout is redirected.
+    pub(crate) fn summary_width(self) -> usize {
+        match self {
+            Self::Terminal { columns } => columns,
+            Self::Redirected => usize::MAX,
+        }
+    }
+}
+
 /// Inspect stdout only so redirecting diagnostic does not disable aligned tables.
 pub(crate) fn stdout_output() -> TableOutput {
     if io::stdout().is_terminal() {

@@ -1,5 +1,4 @@
 use std::{
-    env::consts,
     ffi::OsStr,
     fs,
     io::{self, IsTerminal, Write},
@@ -69,7 +68,7 @@ pub(crate) fn lifecycle_options(
             super::powershell::select(powershell.as_deref(), std::env::var_os("PATH").as_deref())?;
         options.environment = std::env::vars_os().collect();
         options.environment_target = Some(dokan_core::EnvironmentTarget::current_user());
-        options.integrations = super::integrations::user_targets();
+        options.integrations = dokan_core::resolve_user_integration_targets();
         options.execution_policy = dokan_core::PowerShellExecutionPolicy::Bypass;
     }
     #[cfg(not(windows))]
@@ -103,19 +102,7 @@ pub(crate) fn install(
     #[cfg(windows)]
     let shims_directory = install_root.join("shims");
     // Default is this binary's target, not a claim of host/emulation detection.
-    let architecture = match args.arch {
-        Some(architecture) => architecture.into(),
-        None => match consts::ARCH {
-            "x86_64" => dokan_core::Architecture::X64,
-            "x86" => dokan_core::Architecture::X86,
-            "aarch64" => dokan_core::Architecture::Arm64,
-            _ => {
-                return Err(CliError::UnsupportedOption(
-                    "automatic architecture. Specify --arch explicitly.",
-                ));
-            }
-        },
-    };
+    let architecture = super::resolve_architecture(args.arch)?;
 
     let mut options = if global {
         crate::scope::global_lifecycle_options(

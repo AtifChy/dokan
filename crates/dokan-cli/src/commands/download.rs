@@ -1,5 +1,4 @@
 use std::{
-    env::consts,
     io::{self, Write},
     path::{Path, PathBuf},
 };
@@ -36,19 +35,7 @@ pub(crate) fn download(
     let downloads_root = work_root.join("downloads");
     super::install::ordinary_root(&downloads_root, true)?;
 
-    let architecture = match args.arch {
-        Some(value) => value.into(),
-        None => match consts::ARCH {
-            "x86_64" => dokan_core::Architecture::X64,
-            "x86" => dokan_core::Architecture::X86,
-            "aarch64" => dokan_core::Architecture::Arm64,
-            _ => {
-                return Err(CliError::UnsupportedOption(
-                    "automatic architecture. Specify --arch explicitly.",
-                ));
-            }
-        },
-    };
+    let architecture = super::resolve_architecture(args.arch)?;
     let policy = if args.skip_hash_check {
         VerificationPolicy::Skip
     } else {

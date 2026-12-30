@@ -296,15 +296,9 @@ pub(crate) fn info(root: Option<PathBuf>, args: InfoArgs) -> Result<(), CliError
             .and_then(|time| dokan_core::Timestamp::try_from(time).ok());
         let manifest_path = fs::canonicalize(&recipe.path).unwrap_or_else(|_| recipe.path.clone());
         let source = recipe.bucket.as_deref().unwrap_or("local manifest");
-        let terminal = io::stdout().is_terminal();
-        let columns = if terminal {
-            match usize::from(console::Term::stdout().size().1) {
-                0 => 80,
-                columns => columns,
-            }
-        } else {
-            usize::MAX
-        };
+        let output = crate::table::stdout_output();
+        let terminal = output.is_terminal();
+        let columns = output.summary_width();
         render_info(
             &mut out,
             &info,

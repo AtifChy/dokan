@@ -5,7 +5,6 @@ mod create;
 mod discover;
 mod download;
 mod install;
-mod integrations;
 #[cfg(windows)]
 mod powershell;
 mod reset;
@@ -23,13 +22,13 @@ pub(crate) use cache::cache;
 pub(crate) use cleanup::cleanup;
 pub(crate) use create::create;
 pub(crate) use discover::{cat, depends, home, info, search};
+#[cfg(windows)]
+pub(crate) use dokan_core::resolve_global_integration_targets as global_targets;
 use dokan_core::{BucketStore, CancellationToken, CatalogLimits};
 pub(crate) use download::download;
 pub(crate) use install::{
     hold, install, lifecycle_options, list, ordinary_root, prefix, uninstall,
 };
-#[cfg(windows)]
-pub(crate) use integrations::global_targets;
 pub(crate) use reset::reset;
 pub(crate) use scoopfile::{export, import};
 pub(crate) use self_update::self_update;
@@ -38,6 +37,23 @@ pub(crate) use status::status;
 pub(crate) use update::update;
 
 use crate::error::CliError;
+
+/// Resolve an explicit architecture flag or fall back to this binary's compile target.
+fn resolve_architecture(
+    selected: Option<crate::cli::Architecture>,
+) -> Result<dokan_core::Architecture, CliError> {
+    match selected {
+        Some(value) => Ok(value.into()),
+        None => match std::env::consts::ARCH {
+            "x86_64" => Ok(dokan_core::Architecture::X64),
+            "x86" => Ok(dokan_core::Architecture::X86),
+            "aarch64" => Ok(dokan_core::Architecture::Arm64),
+            _ => Err(CliError::UnsupportedOption(
+                "automatic architecture. Specify --arch explicitly.",
+            )),
+        },
+    }
+}
 
 fn complete(report: Result<(), CliError>, failure: Option<CliError>) -> Result<(), CliError> {
     if let Err(error) = report

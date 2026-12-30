@@ -1102,87 +1102,16 @@ impl Progress {
         let name_max = rows.name_max;
         let version_max = rows.version_max;
         let layout = self.layout(max_label);
-        if rows.dashboard.mode == packages::FetchMode::Dashboard {
-            rows.dashboard.collapsed = true;
-            self.clear_dashboard_bars(&mut rows);
-            let mut lines = Vec::new();
-            let ordered: Vec<String> = rows.labels.iter().map(|(name, _)| name.clone()).collect();
-            let mut seen = HashSet::new();
-            for name in ordered {
-                seen.insert(name.clone());
-                if let Some(row) = rows.fetch.get_mut(&name)
-                    && !row.committed
-                {
-                    let cols = row_columns(layout, name_max, version_max, &row.label, &row.version);
-                    let line = if row.downloads == 0 && row.cached > 0 {
-                        batch_success_line(
-                            palette,
-                            layout,
-                            cols,
-                            &row.label,
-                            &row.version,
-                            Some("cached"),
-                            None,
-                        )
-                    } else {
-                        batch_failure_line(
-                            palette,
-                            layout,
-                            cols,
-                            &row.label,
-                            &row.version,
-                            Some("cancelled"),
-                        )
-                    };
-                    row.committed = true;
-                    lines.push(line);
-                }
-            }
-            for (key, row) in rows.fetch.iter_mut() {
-                if !seen.contains(key) && !row.committed {
-                    let cols = row_columns(layout, name_max, version_max, &row.label, &row.version);
-                    let line = if row.downloads == 0 && row.cached > 0 {
-                        batch_success_line(
-                            palette,
-                            layout,
-                            cols,
-                            &row.label,
-                            &row.version,
-                            Some("cached"),
-                            None,
-                        )
-                    } else {
-                        batch_failure_line(
-                            palette,
-                            layout,
-                            cols,
-                            &row.label,
-                            &row.version,
-                            Some("cancelled"),
-                        )
-                    };
-                    row.committed = true;
-                    lines.push(line);
-                }
-            }
-            self.preserve_finished(&mut rows);
-            drop(rows);
-            for line in lines {
-                self.message(&line);
-            }
-            return;
-        }
-        let mut committed = Vec::new();
-        for row in rows.fetch.values_mut().filter(|row| !row.committed) {
+        let format_cancelled = |row: &FetchRow| {
             let cols = row_columns(layout, name_max, version_max, &row.label, &row.version);
-            let line = if row.downloads == 0 && row.cached > 0 {
+            if row.downloads == 0 && row.cached > 0 {
                 batch_success_line(
                     palette,
                     layout,
                     cols,
                     &row.label,
                     &row.version,
-                    (row.cached > 0).then_some("cached"),
+                    Some("cached"),
                     None,
                 )
             } else {
@@ -1194,7 +1123,35 @@ impl Progress {
                     &row.version,
                     Some("cancelled"),
                 )
-            };
+            }
+        };
+        if rows.dashboard.mode == packages::FetchMode::Dashboard {
+            rows.dashboard.collapsed = true;
+            self.clear_dashboard_bars(&mut rows);
+            let mut lines = Vec::new();
+            let ordered: Vec<String> = rows.labels.iter().map(|(name, _)| name.clone()).collect();
+            for name in ordered {
+                if let Some(row) = rows.fetch.get_mut(&name)
+                    && !row.committed
+                {
+                    lines.push(format_cancelled(row));
+                    row.committed = true;
+                }
+            }
+            for row in rows.fetch.values_mut().filter(|row| !row.committed) {
+                lines.push(format_cancelled(row));
+                row.committed = true;
+            }
+            self.preserve_finished(&mut rows);
+            drop(rows);
+            for line in lines {
+                self.message(&line);
+            }
+            return;
+        }
+        let mut committed = Vec::new();
+        for row in rows.fetch.values_mut().filter(|row| !row.committed) {
+            let line = format_cancelled(row);
             row.bar.disable_steady_tick();
             row.bar.set_style(self.inner.committed_style.clone());
             row.bar.finish_with_message(line);
