@@ -79,6 +79,21 @@ pub(super) fn diagnostic(progress: &crate::progress::Progress, text: &str) -> io
     }
 }
 
+/// Route bucket and package check errors through the terminal coordinator when active.
+fn write_check_error(
+    progress: &crate::progress::Progress,
+    stderr: &mut impl Write,
+    name: &str,
+    error: &str,
+) -> io::Result<()> {
+    if progress.enabled() {
+        progress.error(&format!("error: {name}: {error}"));
+        Ok(())
+    } else {
+        writeln!(stderr, "error: {name}: {error}")
+    }
+}
+
 /// Report one interruption line when Ctrl-C cancelled work in this run.
 pub(super) fn report_cancelled(
     progress: &crate::progress::Progress,

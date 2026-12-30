@@ -5,6 +5,7 @@ use std::{
 
 use dokan_core::{BucketError, BucketSource, BucketStatusResult, BucketStore};
 
+use super::write_check_error;
 use crate::{
     cli::StatusArgs,
     error::CliError,
@@ -148,19 +149,4 @@ fn check_remote_status(
             .check_remote_status(&cancel)
             .map_err(CliError::from)
     })
-}
-
-/// Route per-bucket check failures through the terminal coordinator when active.
-fn write_check_error(
-    progress: &Progress,
-    stderr: &mut impl Write,
-    name: &str,
-    error: &str,
-) -> io::Result<()> {
-    if progress.enabled() {
-        progress.error(&format!("error: {name}: {error}"));
-        Ok(())
-    } else {
-        writeln!(stderr, "error: {name}: {error}")
-    }
 }

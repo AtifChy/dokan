@@ -162,7 +162,7 @@ pub(crate) fn render_info(
         if let Some(bytes) = details.cached_bytes.filter(|bytes| *bytes > 0) {
             rows.push(Row {
                 label: "Cached downloads",
-                value: human_size(bytes),
+                value: crate::progress::size_text(bytes),
             });
         }
         rows.push(Row {
@@ -524,22 +524,6 @@ fn wrap_value(value: &str, width: usize) -> Vec<String> {
 /// Keep ordinary Windows paths readable without changing the stored path.
 fn display_path(path: &Path) -> String {
     dunce::simplified(path).display().to_string()
-}
-
-/// Format cache bytes with the binary units used by cache listings.
-fn human_size(bytes: u64) -> String {
-    const UNITS: [&str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"];
-    let mut value = bytes as f64;
-    let mut unit = 0;
-    while value >= 1024.0 && unit + 1 < UNITS.len() {
-        value /= 1024.0;
-        unit += 1;
-    }
-    if unit == 0 {
-        format!("{bytes} B")
-    } else {
-        format!("{value:.2} {}", UNITS[unit])
-    }
 }
 
 /// Read-only package summary rendering must preserve literals and wrap values.

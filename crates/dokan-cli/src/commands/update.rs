@@ -10,7 +10,10 @@ use dokan_core::{
     UpdatePackageOutcome, UpdateRequest, VerificationPolicy,
 };
 
-use super::sources::{entry_warnings, sync_error};
+use super::{
+    sources::{entry_warnings, sync_error},
+    write_check_error,
+};
 use crate::{
     cli::UpdateArgs,
     error::CliError,
@@ -659,21 +662,6 @@ pub(super) fn installed_updates_for_scopes(
         }
     }
     Ok(combined)
-}
-
-/// Route per-package inspection errors through the terminal coordinator when active.
-fn write_check_error(
-    progress: &Progress,
-    stderr: &mut impl Write,
-    name: &str,
-    error: &str,
-) -> io::Result<()> {
-    if progress.enabled() {
-        progress.error(&format!("error: {name}: {error}"));
-        Ok(())
-    } else {
-        writeln!(stderr, "error: {name}: {error}")
-    }
 }
 
 /// Split bucket refreshes from package work so each keeps its own noun and count.
