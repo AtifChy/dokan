@@ -91,11 +91,8 @@ fn remove(path: &Path, expected: &Path) -> Result<(), StateError> {
     Ok(())
 }
 
-/// Publish current by rename and reconcile an interrupted temporary link.
-pub(super) fn publish(path: &Path, temporary: &Path, expected: &Path) -> Result<(), StateError> {
-    if exists(path)? {
-        return check(path, expected);
-    }
+/// Create a temporary platform link targeting expected and rename it into place.
+fn stage_and_rename(path: &Path, temporary: &Path, expected: &Path) -> Result<(), StateError> {
     if exists(temporary)? {
         remove(temporary, expected)?;
     }
@@ -106,6 +103,14 @@ pub(super) fn publish(path: &Path, temporary: &Path, expected: &Path) -> Result<
     std::os::unix::fs::symlink(expected, temporary)
         .map_err(|source| error("create current link", temporary, source))?;
     fs::rename(temporary, path).map_err(|source| error("publish current link", path, source))
+}
+
+/// Publish current by rename and reconcile an interrupted temporary link.
+pub(super) fn publish(path: &Path, temporary: &Path, expected: &Path) -> Result<(), StateError> {
+    if exists(path)? {
+        return check(path, expected);
+    }
+    stage_and_rename(path, temporary, expected)
 }
 
 /// Replace a verified current generation and resume if interrupted between unlink and publish.
@@ -128,16 +133,7 @@ pub(super) fn replace(
         }
         remove(path, previous)?;
     }
-    if exists(temporary)? {
-        remove(temporary, expected)?;
-    }
-    #[cfg(windows)]
-    junction::create(expected, temporary)
-        .map_err(|source| error("create current junction", temporary, source))?;
-    #[cfg(unix)]
-    std::os::unix::fs::symlink(expected, temporary)
-        .map_err(|source| error("create current link", temporary, source))?;
-    fs::rename(temporary, path).map_err(|source| error("publish current link", path, source))
+    stage_and_rename(path, temporary, expected)
 }
 
 /// Remove only current links belonging to the journaled generation.

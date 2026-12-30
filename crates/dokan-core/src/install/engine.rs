@@ -797,20 +797,7 @@ impl PortableInstaller {
                     for (index, artifact) in plan.downloads.iter().enumerate() {
                         match cache.lookup_owned(artifact, options.cache) {
                             Ok(CacheLookup::Hit(hit)) => {
-                                if let Some(key) =
-                                    CacheKey::from_requirement(&artifact.verification)
-                                    && let Err(error) = cache.record_usage(
-                                        &key,
-                                        CacheReference {
-                                            app: item.loaded.name().to_ascii_lowercase(),
-                                            version: item.loaded.manifest().version.clone(),
-                                            filename: artifact.source.filename().to_owned(),
-                                        },
-                                    )
-                                {
-                                    item.notices
-                                        .push(format!("cannot record cache ownership: {error}"));
-                                }
+                                record_cache_usage(cache, &item.loaded, &mut item.notices, artifact);
                                 item.inputs[index] = Some(Input::Cached(hit))
                             }
                             Ok(_) => (),
@@ -963,23 +950,7 @@ impl PortableInstaller {
                             let Some(Input::Downloaded(download)) = input.take() else { return Err(InstallError::InputState("missing download")); };
                             let mut owned = download.into_owned().ok_or(InstallError::InputState("missing owned download"))?;
                             match cache.publish_owned(artifact, &mut owned, options.cache) {
-                                Ok(_) => {
-                                    if let Some(key) =
-                                        CacheKey::from_requirement(&artifact.verification)
-                                        && let Err(error) = cache.record_usage(
-                                            &key,
-                                            CacheReference {
-                                                app: item.loaded.name().to_ascii_lowercase(),
-                                                version: item.loaded.manifest().version.clone(),
-                                                filename: artifact.source.filename().to_owned(),
-                                            },
-                                        )
-                                    {
-                                        item.notices.push(format!(
-                                            "cannot record cache ownership: {error}"
-                                        ));
-                                    }
-                                }
+                                Ok(_) => record_cache_usage(cache, &item.loaded, &mut item.notices, artifact),
                                 Err(error) => item.notices.push(format!(
                                     "cache publication failed. Retaining download for staging: {error}"
                                 )),
@@ -998,6 +969,8 @@ impl PortableInstaller {
                     error.is_some() || item.as_ref().is_some_and(|p| p.failure.is_some())
                 })
                 .collect();
+            // Reachability depends only on the fixed edges, requests and failure bits.
+            let mut needed = None;
             for (index, ((path, initial_error), item)) in
                 initial.into_iter().zip(pending).enumerate()
             {
@@ -1050,7 +1023,7 @@ impl PortableInstaller {
                     }
                     let mut dependencies = Vec::new();
                     if let Some(graph) = &graph {
-                        if !graph.needed(&failed)[index] {
+                        if !needed.get_or_insert_with(|| graph.needed(&failed))[index] {
                             return Err(InstallError::Blocked {
                                 package: graph.blocker(index, &failed),
                             });
@@ -1262,7 +1235,10 @@ impl PortableInstaller {
                         }
                     }
                 }
-                failed[index] = result.is_err();
+                if failed[index] != result.is_err() {
+                    failed[index] = result.is_err();
+                    needed = None;
+                }
                 outcomes.push(PackageInstallResult {
                     manifest: path,
                     result,
@@ -1293,6 +1269,27 @@ impl PortableInstaller {
             Ok::<_, InstallError>((outcomes, graph))
         })
         .await?
+    }
+}
+
+/// Record verified cache ownership and keep nonfatal accounting errors as notices.
+fn record_cache_usage(
+    cache: &ArtifactCache,
+    loaded: &LoadedManifest,
+    notices: &mut Vec<String>,
+    artifact: &crate::plan::ArtifactPlan<'_>,
+) {
+    if let Some(key) = CacheKey::from_requirement(&artifact.verification)
+        && let Err(error) = cache.record_usage(
+            &key,
+            CacheReference {
+                app: loaded.name().to_ascii_lowercase(),
+                version: loaded.manifest().version.clone(),
+                filename: artifact.source.filename().to_owned(),
+            },
+        )
+    {
+        notices.push(format!("cannot record cache ownership: {error}"));
     }
 }
 

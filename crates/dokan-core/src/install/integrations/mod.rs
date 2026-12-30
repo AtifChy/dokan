@@ -212,18 +212,11 @@ pub(super) fn relative(value: &str) -> Result<PathBuf, StateError> {
         ));
     }
     for part in value.split(['/', '\\']).filter(|part| *part != ".") {
-        let stem = part
-            .split('.')
-            .next()
-            .unwrap_or_default()
-            .to_ascii_uppercase();
+        let stem = part.split('.').next().unwrap_or_default();
         if part.is_empty()
             || part.ends_with(['.', ' '])
             || part.chars().any(char::is_control)
-            || matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
-            || (stem.len() == 4
-                && (stem.starts_with("COM") || stem.starts_with("LPT"))
-                && matches!(stem.as_bytes()[3], b'1'..=b'9'))
+            || crate::fs_checks::is_windows_device_stem(stem)
         {
             return Err(owned::invalid(&path, "invalid Windows integration path"));
         }

@@ -46,13 +46,8 @@ fn relative(value: &str) -> Result<PathBuf, StateError> {
     }
     for c in path.components() {
         let v = c.as_os_str().to_string_lossy();
-        let stem = v.split('.').next().unwrap_or("").to_ascii_lowercase();
-        if v.ends_with(['.', ' '])
-            || matches!(stem.as_str(), "con" | "prn" | "aux" | "nul")
-            || (stem.len() == 4
-                && (stem.starts_with("com") || stem.starts_with("lpt"))
-                && matches!(stem.as_bytes()[3], b'1'..=b'9'))
-        {
+        let stem = v.split('.').next().unwrap_or("");
+        if v.ends_with(['.', ' ']) || crate::fs_checks::is_windows_device_stem(stem) {
             return Err(invalid(&path, "reserved persist path"));
         }
     }

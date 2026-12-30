@@ -49,24 +49,16 @@ pub(crate) fn windows_component_error(part: &str) -> Option<&'static str> {
     {
         return Some("empty, traversing, absolute, or Windows-invalid component");
     }
-    let stem = part
-        .split('.')
-        .next()
-        .unwrap()
-        .trim_end_matches(' ')
-        .to_ascii_uppercase();
-    let numbered = stem
-        .strip_prefix("COM")
-        .or_else(|| stem.strip_prefix("LPT"));
-    if matches!(
-        stem.as_str(),
-        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
-    ) || numbered.is_some_and(|n| {
-        matches!(
-            n,
-            "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
-        )
-    }) {
+    let stem = part.split('.').next().unwrap().trim_end_matches(' ');
+    let unicode_port = stem.len() > 3
+        && stem.is_char_boundary(3)
+        && (stem[..3].eq_ignore_ascii_case("COM") || stem[..3].eq_ignore_ascii_case("LPT"))
+        && matches!(&stem[3..], "¹" | "²" | "³");
+    if crate::fs_checks::is_windows_device_stem(stem)
+        || stem.eq_ignore_ascii_case("CONIN$")
+        || stem.eq_ignore_ascii_case("CONOUT$")
+        || unicode_port
+    {
         return Some("Windows device names are not allowed");
     }
     None

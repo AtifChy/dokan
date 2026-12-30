@@ -690,6 +690,29 @@ fn reset_rejects_foreign_command_files_before_journaling() {
     assert!(!root.activation_journal("tool").exists());
 }
 
+/// Prepare a lifecycle takeover fixture with an explicit manifest and shim launcher.
+#[cfg(windows)]
+fn lifecycle_takeover_fixture(
+    root: &InstallStore,
+) -> (LoadedManifest, PathBuf, File, InstalledRecord, PathBuf) {
+    let manifest = LoadedManifest::from_slice(
+        "new",
+        br#"{"version":"1","url":"https://example.test/tool.exe","bin":[["tool.exe","tool"]]}"#,
+    )
+    .unwrap();
+    let launcher = root.work().join("lifecycle-launcher.exe");
+    fs::write(&launcher, b"MZ lifecycle fixture").unwrap();
+    let (lease, record, base) = root
+        .begin_lifecycle(
+            lifecycle_stage(root, &manifest),
+            &manifest,
+            PathBuf::from("source.json"),
+            Architecture::X64,
+        )
+        .unwrap();
+    (manifest, launcher, lease, record, base)
+}
+
 /// Recheck lifecycle takeover under the writer lock and leave foreign files untouched.
 #[cfg(windows)]
 #[test]
@@ -698,21 +721,7 @@ fn lifecycle_takeover_revalidates_effective_shims_before_publication() {
     let root = InstallStore::initialize(directory.path()).unwrap();
     root.activate(prepared_commands(&root, "old")).unwrap();
 
-    let manifest = LoadedManifest::from_slice(
-        "new",
-        br#"{"version":"1","url":"https://example.test/tool.exe","bin":[["tool.exe","tool"]]}"#,
-    )
-    .unwrap();
-    let launcher = root.work().join("lifecycle-launcher.exe");
-    fs::write(&launcher, b"MZ lifecycle fixture").unwrap();
-    let (_lease, mut record, base) = root
-        .begin_lifecycle(
-            lifecycle_stage(&root, &manifest),
-            &manifest,
-            PathBuf::from("source.json"),
-            Architecture::X64,
-        )
-        .unwrap();
+    let (manifest, launcher, _lease, mut record, base) = lifecycle_takeover_fixture(&root);
     root.lifecycle_commands(&mut record, &base, &manifest, Some(launcher.as_path()))
         .unwrap();
     root.environment_scope(&record).unwrap();
@@ -744,21 +753,7 @@ fn lifecycle_takeover_revalidates_effective_shims_before_publication() {
 fn lifecycle_takeover_rejects_foreign_shim_files_before_intent() {
     let directory = tempfile::tempdir().unwrap();
     let root = InstallStore::initialize(directory.path()).unwrap();
-    let manifest = LoadedManifest::from_slice(
-        "new",
-        br#"{"version":"1","url":"https://example.test/tool.exe","bin":[["tool.exe","tool"]]}"#,
-    )
-    .unwrap();
-    let launcher = root.work().join("lifecycle-launcher.exe");
-    fs::write(&launcher, b"MZ lifecycle fixture").unwrap();
-    let (_lease, mut record, base) = root
-        .begin_lifecycle(
-            lifecycle_stage(&root, &manifest),
-            &manifest,
-            PathBuf::from("source.json"),
-            Architecture::X64,
-        )
-        .unwrap();
+    let (manifest, launcher, _lease, mut record, base) = lifecycle_takeover_fixture(&root);
     root.lifecycle_commands(&mut record, &base, &manifest, Some(launcher.as_path()))
         .unwrap();
     root.environment_scope(&record).unwrap();
@@ -787,21 +782,7 @@ fn lifecycle_takeover_rejects_foreign_shim_files_before_intent() {
 fn lifecycle_takeover_revalidates_shims_at_final_commit() {
     let directory = tempfile::tempdir().unwrap();
     let root = InstallStore::initialize(directory.path()).unwrap();
-    let manifest = LoadedManifest::from_slice(
-        "new",
-        br#"{"version":"1","url":"https://example.test/tool.exe","bin":[["tool.exe","tool"]]}"#,
-    )
-    .unwrap();
-    let launcher = root.work().join("lifecycle-launcher.exe");
-    fs::write(&launcher, b"MZ lifecycle fixture").unwrap();
-    let (_lease, mut record, base) = root
-        .begin_lifecycle(
-            lifecycle_stage(&root, &manifest),
-            &manifest,
-            PathBuf::from("source.json"),
-            Architecture::X64,
-        )
-        .unwrap();
+    let (manifest, launcher, _lease, mut record, base) = lifecycle_takeover_fixture(&root);
     root.lifecycle_commands(&mut record, &base, &manifest, Some(launcher.as_path()))
         .unwrap();
     root.environment_scope(&record).unwrap();

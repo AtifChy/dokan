@@ -33,3 +33,18 @@ pub(crate) fn ordinal_eq(left: &str, right: &str) -> bool {
         left.to_uppercase() == right.to_uppercase()
     }
 }
+
+/// Check whether a filename stem names a base Windows device without allocating.
+pub(crate) fn is_windows_device_stem(stem: &str) -> bool {
+    if stem.eq_ignore_ascii_case("CON")
+        || stem.eq_ignore_ascii_case("PRN")
+        || stem.eq_ignore_ascii_case("AUX")
+        || stem.eq_ignore_ascii_case("NUL")
+    {
+        return true;
+    }
+    let bytes = stem.as_bytes();
+    bytes.len() == 4
+        && (bytes[..3].eq_ignore_ascii_case(b"COM") || bytes[..3].eq_ignore_ascii_case(b"LPT"))
+        && matches!(bytes[3], b'1'..=b'9')
+}

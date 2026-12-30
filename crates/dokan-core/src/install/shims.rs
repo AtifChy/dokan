@@ -984,6 +984,26 @@ pub(super) fn remove_provider(
     Ok(())
 }
 
+/// Check whether another installed package currently owns the published alias.
+fn owned_by_other_provider(
+    root: &Path,
+    name: &str,
+    providers: &[super::InstalledPackage],
+    exclude: Option<&str>,
+) -> Result<bool, StateError> {
+    for package in providers {
+        if exclude.is_some_and(|excluded| package.record.name == excluded) {
+            continue;
+        }
+        if let Some(shim) = package.record.shims.iter().find(|shim| shim.name == name)
+            && published_matches(root, shim, package.record.shim_launcher_sha256.as_deref())?
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// Undo precommit publication without deleting aliases still owned by an existing provider.
 pub(super) fn remove_install(
     root: &Path,
@@ -996,20 +1016,8 @@ pub(super) fn remove_install(
             remove(root, std::slice::from_ref(record), launcher_hash)?;
             continue;
         }
-        let mut owned_elsewhere = false;
-        for package in providers {
-            if let Some(shim) = package
-                .record
-                .shims
-                .iter()
-                .find(|shim| shim.name == record.name)
-                && published_matches(root, shim, package.record.shim_launcher_sha256.as_deref())?
-            {
-                owned_elsewhere = true;
-                break;
-            }
-        }
-        if !owned_elsewhere && occupied(root, record)? {
+        if !owned_by_other_provider(root, &record.name, providers, None)? && occupied(root, record)?
+        {
             return Err(invalid(
                 &root.join(format!("{}.exe", record.name)),
                 "command ownership changed before installation rollback",
@@ -1039,25 +1047,15 @@ pub(super) fn verify_provider_removal(
     records: &[InstalledShim],
     launcher_hash: Option<&str>,
     providers: &[super::InstalledPackage],
+    exclude: Option<&str>,
 ) -> Result<(), StateError> {
     for record in records {
         if published_matches(root, record, launcher_hash)? {
             continue;
         }
-        let mut owned_elsewhere = false;
-        for package in providers {
-            if let Some(shim) = package
-                .record
-                .shims
-                .iter()
-                .find(|shim| shim.name == record.name)
-                && published_matches(root, shim, package.record.shim_launcher_sha256.as_deref())?
-            {
-                owned_elsewhere = true;
-                break;
-            }
-        }
-        if !owned_elsewhere && occupied(root, record)? {
+        if !owned_by_other_provider(root, &record.name, providers, exclude)?
+            && occupied(root, record)?
+        {
             return Err(invalid(
                 &root.join(format!("{}.exe", record.name)),
                 "command ownership changed before package removal",
@@ -1278,6 +1276,7 @@ pub(super) fn preflight_update(
         &old.shims,
         old.shim_launcher_sha256.as_deref(),
         providers,
+        None,
     )?;
     Ok(())
 }

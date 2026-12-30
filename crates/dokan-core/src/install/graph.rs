@@ -125,8 +125,11 @@ impl ExecutionGraph {
                 if closure[index] {
                     continue;
                 }
+                if failed[index] {
+                    ready = false;
+                    break;
+                }
                 closure[index] = true;
-                ready &= !failed[index];
                 pending.extend(&self.metadata[index].dependencies);
             }
             if ready {
@@ -649,4 +652,86 @@ pub(super) fn resolve(
         graph.errors.push(node.error);
     }
     Ok((sources, graph))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_graph(edges: &[&[usize]], names: &[&str], roots: &[usize]) -> ExecutionGraph {
+        ExecutionGraph {
+            metadata: names
+                .iter()
+                .zip(edges)
+                .map(|(&name, &deps)| Metadata {
+                    name: name.to_owned(),
+                    bucket: Some("main".to_owned()),
+                    path: PathBuf::from(format!("{name}.json")),
+                    dependencies: deps.to_vec(),
+                    architecture: Architecture::X64,
+                    reused: false,
+                })
+                .collect(),
+            requests: roots.iter().map(|&r| Ok(r)).collect(),
+            reused: std::iter::repeat_with(|| None).take(names.len()).collect(),
+            errors: std::iter::repeat_with(|| None).take(names.len()).collect(),
+            update: None,
+        }
+    }
+
+    fn naive_needed(graph: &ExecutionGraph, failed: &[bool]) -> Vec<bool> {
+        let mut needed = vec![false; graph.metadata.len()];
+        for root in graph.requests.iter().filter_map(|r| r.as_ref().ok()) {
+            let mut closure = vec![false; needed.len()];
+            let mut pending = vec![*root];
+            let mut ready = true;
+            while let Some(index) = pending.pop() {
+                if closure[index] {
+                    continue;
+                }
+                closure[index] = true;
+                ready &= !failed[index];
+                pending.extend(&graph.metadata[index].dependencies);
+            }
+            if ready {
+                for (needed, member) in needed.iter_mut().zip(closure) {
+                    *needed |= member;
+                }
+            }
+        }
+        needed
+    }
+
+    #[test]
+    fn needed_matches_full_closure_across_diamonds_and_partial_failures() {
+        // 0: leaf_ok, 1: leaf_bad, 2: mid_a(0,1), 3: mid_b(0), 4: root_a(2,3), 5: root_b(3)
+        let graph = test_graph(
+            &[&[], &[], &[0, 1], &[0], &[2, 3], &[3]],
+            &["leaf_ok", "leaf_bad", "mid_a", "mid_b", "root_a", "root_b"],
+            &[4, 5],
+        );
+        for mask in 0..(1usize << 6) {
+            let failed: Vec<bool> = (0..6).map(|bit| (mask & (1 << bit)) != 0).collect();
+            assert_eq!(
+                graph.needed(&failed),
+                naive_needed(&graph, &failed),
+                "mask {mask:06b}"
+            );
+        }
+        let mut failed = vec![false; 6];
+        failed[1] = true;
+        assert_eq!(
+            graph.needed(&failed),
+            vec![true, false, false, true, false, true]
+        );
+        assert_eq!(graph.blocker(2, &failed), "leaf_bad");
+        failed[4] = true;
+        assert_eq!(graph.blocker(2, &failed), "leaf_bad");
+        let failed_root = vec![false, false, false, false, true, false];
+        assert_eq!(graph.blocker(2, &failed_root), "root_a");
+        assert_eq!(
+            graph.needed(&failed_root),
+            vec![true, false, false, true, false, true]
+        );
+    }
 }

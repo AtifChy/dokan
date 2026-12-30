@@ -22,6 +22,20 @@ pub(super) struct LifecycleOptions<'a> {
     pub dependencies: &'a [super::state::DependencySnapshot],
 }
 
+/// Run one hook phase and map PowerShell session failures into InstallError.
+#[cfg(windows)]
+pub(super) async fn run_phase(
+    session: &mut crate::PowerShellSession,
+    phase: HookPhase,
+    context: crate::PhaseContext,
+) -> Result<LoadedManifest, InstallError> {
+    session
+        .run(phase, context)
+        .await
+        .map(|result| result.manifest)
+        .map_err(|error| InstallError::PowerShell(Box::new(error)))
+}
+
 /// Forward actual PowerShell hook boundaries through the caller's package observer.
 #[cfg(windows)]
 pub(super) fn observe_hooks(
@@ -509,17 +523,15 @@ pub(super) async fn install(
                         phase,
                     ) {
                         root.lifecycle_hook(&record, phase, true)?;
-                        let snapshot = session
-                            .run(
-                                phase,
-                                crate::PhaseContext {
-                                    dir: payload.clone(),
-                                    environment: BTreeMap::new(),
-                                },
-                            )
-                            .await
-                            .map_err(|e| InstallError::PowerShell(Box::new(e)))?
-                            .manifest;
+                        let snapshot = run_phase(
+                            &mut session,
+                            phase,
+                            crate::PhaseContext {
+                                dir: payload.clone(),
+                                environment: BTreeMap::new(),
+                            },
+                        )
+                        .await?;
                         root.lifecycle_hook(&record, phase, false)?;
                         validate_effective(original, &snapshot, options)?;
                         effective = Some(snapshot);
@@ -562,17 +574,15 @@ pub(super) async fn install(
                 )?;
                 if has_phase(manifest, options.architecture, HookPhase::PostInstall) {
                     root.lifecycle_hook(&record, HookPhase::PostInstall, true)?;
-                    let snapshot = session
-                        .run(
-                            HookPhase::PostInstall,
-                            crate::PhaseContext {
-                                dir: current,
-                                environment: module_environment(&record, options),
-                            },
-                        )
-                        .await
-                        .map_err(|e| InstallError::PowerShell(Box::new(e)))?
-                        .manifest;
+                    let snapshot = run_phase(
+                        &mut session,
+                        HookPhase::PostInstall,
+                        crate::PhaseContext {
+                            dir: current,
+                            environment: module_environment(&record, options),
+                        },
+                    )
+                    .await?;
                     root.lifecycle_hook(&record, HookPhase::PostInstall, false)?;
                     validate_integrated(manifest, &snapshot, options)?;
                     effective = Some(snapshot);
@@ -747,17 +757,15 @@ pub(super) async fn uninstall_in_batch(
                         phase,
                     ) {
                         root.lifecycle_hook(&installed.record, phase, true)?;
-                        let snapshot = session
-                            .run(
-                                phase,
-                                crate::PhaseContext {
-                                    dir: payload.clone(),
-                                    environment: std::mem::take(&mut environment),
-                                },
-                            )
-                            .await
-                            .map_err(|e| InstallError::PowerShell(Box::new(e)))?
-                            .manifest;
+                        let snapshot = run_phase(
+                            &mut session,
+                            phase,
+                            crate::PhaseContext {
+                                dir: payload.clone(),
+                                environment: std::mem::take(&mut environment),
+                            },
+                        )
+                        .await?;
                         root.lifecycle_hook(&installed.record, phase, false)?;
                         validate_integrated(&original, &snapshot, options)?;
                         effective = Some(snapshot);
@@ -771,17 +779,15 @@ pub(super) async fn uninstall_in_batch(
                 if has_phase(manifest, options.architecture, HookPhase::PostUninstall) {
                     let environment = removal_environment(root, &installed.record, options)?;
                     root.lifecycle_hook(&installed.record, HookPhase::PostUninstall, true)?;
-                    let snapshot = session
-                        .run(
-                            HookPhase::PostUninstall,
-                            crate::PhaseContext {
-                                dir: payload,
-                                environment,
-                            },
-                        )
-                        .await
-                        .map_err(|e| InstallError::PowerShell(Box::new(e)))?
-                        .manifest;
+                    let snapshot = run_phase(
+                        &mut session,
+                        HookPhase::PostUninstall,
+                        crate::PhaseContext {
+                            dir: payload,
+                            environment,
+                        },
+                    )
+                    .await?;
                     root.lifecycle_hook(&installed.record, HookPhase::PostUninstall, false)?;
                     validate_integrated(manifest, &snapshot, options)?;
                 }

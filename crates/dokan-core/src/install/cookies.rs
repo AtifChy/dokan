@@ -5,9 +5,10 @@ use crate::LoadedManifest;
 
 /// Validate cookie-pairs before transfers and omit cookie contents from errors and diagnostics.
 pub(super) fn headers(manifest: &LoadedManifest) -> Result<HeaderMap, super::InstallError> {
+    const MAX_COOKIE_BYTES: usize = 16 * 1024;
     let mut headers = HeaderMap::new();
     if let Some(cookies) = &manifest.manifest().cookie {
-        let mut pairs = Vec::new();
+        let mut header = String::new();
         for (name, value) in cookies {
             if name.is_empty()
                 || !name
@@ -21,17 +22,23 @@ pub(super) fn headers(manifest: &LoadedManifest) -> Result<HeaderMap, super::Ins
                     reason: "cookie names and values must form valid HTTP cookie-pairs",
                 });
             }
-            pairs.push(format!("{name}={value}"));
+            let separator = if header.is_empty() { 0 } else { 2 };
+            let added = separator + name.len() + 1 + value.len();
+            if header.len().saturating_add(added) > MAX_COOKIE_BYTES {
+                return Err(super::InstallError::Options {
+                    reason: "manifest cookies exceed 16 KiB",
+                });
+            }
+            if separator != 0 {
+                header.push_str("; ");
+            }
+            header.push_str(name);
+            header.push('=');
+            header.push_str(value);
         }
-        let value = pairs.join("; ");
-        if value.len() > 16 * 1024 {
-            return Err(super::InstallError::Options {
-                reason: "manifest cookies exceed 16 KiB",
-            });
-        }
-        if !pairs.is_empty() {
+        if !header.is_empty() {
             let mut value =
-                HeaderValue::from_str(&value).map_err(|_| super::InstallError::Options {
+                HeaderValue::from_str(&header).map_err(|_| super::InstallError::Options {
                     reason: "invalid manifest cookies",
                 })?;
             value.set_sensitive(true);

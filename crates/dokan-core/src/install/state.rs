@@ -2014,15 +2014,18 @@ impl InstallStore {
     }
 
     /// Refuse removal before scripts or native changes when another record needs this name.
-    fn check_dependents(&self, package: &str) -> Result<(), StateError> {
-        let mut dependents: BTreeSet<_> = self
-            .list_locked()?
-            .into_iter()
+    fn check_dependents(
+        &self,
+        package: &str,
+        inventory: &[InstalledPackage],
+    ) -> Result<(), StateError> {
+        let mut dependents: BTreeSet<_> = inventory
+            .iter()
             .filter(|p| {
                 p.record.name != package
                     && p.record.dependencies.iter().any(|id| id.name() == package)
             })
-            .map(|p| p.record.name)
+            .map(|p| p.record.name.clone())
             .collect();
         for record in self.pending_update_records()? {
             if record.name != package
@@ -3004,19 +3007,17 @@ impl InstallStore {
         if expected_scope.is_some_and(|scope| installed.record.scope != scope) {
             return Err(StateError::ScopeMismatch { name: package });
         }
-        let providers = if installed.record.shims.is_empty() {
-            Vec::new()
-        } else {
+        let inventory = if !installed.record.shims.is_empty() || batch.is_none() {
             self.list_locked()?
-                .into_iter()
-                .filter(|provider| provider.record.name != package)
-                .collect::<Vec<_>>()
+        } else {
+            Vec::new()
         };
         super::shims::verify_provider_removal(
             &self.shims(),
             &installed.record.shims,
             installed.record.shim_launcher_sha256.as_deref(),
-            &providers,
+            &inventory,
+            Some(&package),
         )?;
         if let Some(batch) = batch {
             let expected =
@@ -3049,7 +3050,7 @@ impl InstallStore {
                 });
             }
         } else {
-            self.check_dependents(&package)?;
+            self.check_dependents(&package, &inventory)?;
         }
         let manifest = self.installed_manifest(&installed)?;
         tracing::info!(package = %package, "Removing package");
@@ -3153,20 +3154,14 @@ impl InstallStore {
             return Err(StateError::NotInstalled { name: package });
         }
         let installed = self.read_package(&active, &package)?;
-        self.check_dependents(&package)?;
-        let providers = if installed.record.shims.is_empty() {
-            Vec::new()
-        } else {
-            self.list_locked()?
-                .into_iter()
-                .filter(|provider| provider.record.name != package)
-                .collect::<Vec<_>>()
-        };
+        let inventory = self.list_locked()?;
+        self.check_dependents(&package, &inventory)?;
         super::shims::verify_provider_removal(
             &self.shims(),
             &installed.record.shims,
             installed.record.shim_launcher_sha256.as_deref(),
-            &providers,
+            &inventory,
+            Some(&package),
         )?;
         let manifest = self.installed_manifest(&installed)?;
         if super::lifecycle::has_uninstall_hooks(&manifest, installed.record.architecture) {

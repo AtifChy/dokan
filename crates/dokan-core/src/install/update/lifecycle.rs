@@ -106,17 +106,15 @@ pub(in crate::install) async fn replace(
                         phase,
                     ) {
                         transaction.hook(phase, true)?;
-                        let snapshot = session
-                            .run(
-                                phase,
-                                crate::PhaseContext {
-                                    dir: payload.clone(),
-                                    environment: std::mem::take(&mut environment),
-                                },
-                            )
-                            .await
-                            .map_err(|e| InstallError::PowerShell(Box::new(e)))?
-                            .manifest;
+                        let snapshot = lifecycle::run_phase(
+                            &mut session,
+                            phase,
+                            crate::PhaseContext {
+                                dir: payload.clone(),
+                                environment: std::mem::take(&mut environment),
+                            },
+                        )
+                        .await?;
                         transaction.hook(phase, false)?;
                         lifecycle::validate_integrated(&retained, &snapshot, options)?;
                         effective = Some(snapshot);
@@ -130,17 +128,15 @@ pub(in crate::install) async fn replace(
                 if lifecycle::has_phase(manifest, options.architecture, HookPhase::PostUninstall) {
                     transaction.hook(HookPhase::PostUninstall, true)?;
                     let environment = lifecycle::removal_environment(root, &old.record, options)?;
-                    let snapshot = session
-                        .run(
-                            HookPhase::PostUninstall,
-                            crate::PhaseContext {
-                                dir: payload,
-                                environment,
-                            },
-                        )
-                        .await
-                        .map_err(|e| InstallError::PowerShell(Box::new(e)))?
-                        .manifest;
+                    let snapshot = lifecycle::run_phase(
+                        &mut session,
+                        HookPhase::PostUninstall,
+                        crate::PhaseContext {
+                            dir: payload,
+                            environment,
+                        },
+                    )
+                    .await?;
                     transaction.hook(HookPhase::PostUninstall, false)?;
                     lifecycle::validate_integrated(manifest, &snapshot, options)?;
                 }
@@ -210,17 +206,15 @@ pub(in crate::install) async fn replace(
                         phase,
                     ) {
                         transaction.hook(phase, true)?;
-                        let snapshot = session
-                            .run(
-                                phase,
-                                crate::PhaseContext {
-                                    dir: payload.clone(),
-                                    environment: BTreeMap::new(),
-                                },
-                            )
-                            .await
-                            .map_err(|e| InstallError::PowerShell(Box::new(e)))?
-                            .manifest;
+                        let snapshot = lifecycle::run_phase(
+                            &mut session,
+                            phase,
+                            crate::PhaseContext {
+                                dir: payload.clone(),
+                                environment: BTreeMap::new(),
+                            },
+                        )
+                        .await?;
                         transaction.hook(phase, false)?;
                         lifecycle::validate_effective(original, &snapshot, options)?;
                         effective = Some(snapshot);
@@ -274,20 +268,18 @@ pub(in crate::install) async fn replace(
                     && !transaction.record.persistence.is_empty();
                 if lifecycle::has_phase(manifest, options.architecture, HookPhase::PostInstall) {
                     transaction.hook(HookPhase::PostInstall, true)?;
-                    let snapshot = session
-                        .run(
-                            HookPhase::PostInstall,
-                            crate::PhaseContext {
-                                dir: current,
-                                environment: lifecycle::module_environment(
-                                    &transaction.record,
-                                    options,
-                                ),
-                            },
-                        )
-                        .await
-                        .map_err(|e| InstallError::PowerShell(Box::new(e)))?
-                        .manifest;
+                    let snapshot = lifecycle::run_phase(
+                        &mut session,
+                        HookPhase::PostInstall,
+                        crate::PhaseContext {
+                            dir: current,
+                            environment: lifecycle::module_environment(
+                                &transaction.record,
+                                options,
+                            ),
+                        },
+                    )
+                    .await?;
                     transaction.hook(HookPhase::PostInstall, false)?;
                     lifecycle::validate_integrated(manifest, &snapshot, options)?;
                     effective = Some(snapshot);

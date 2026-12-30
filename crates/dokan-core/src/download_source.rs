@@ -121,14 +121,10 @@ fn validate_filename(name: &str) -> Result<(), DownloadSourceError> {
         .split('.')
         .next()
         .unwrap_or_default()
-        .trim_end_matches(' ')
-        .to_ascii_uppercase();
-    if matches!(
-        stem.as_str(),
-        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
-    ) || (stem.len() == 4
-        && (stem.starts_with("COM") || stem.starts_with("LPT"))
-        && matches!(stem.as_bytes()[3], b'1'..=b'9'))
+        .trim_end_matches(' ');
+    if crate::fs_checks::is_windows_device_stem(stem)
+        || stem.eq_ignore_ascii_case("CONIN$")
+        || stem.eq_ignore_ascii_case("CONOUT$")
     {
         return invalid("filename stem is reserved on Windows");
     }

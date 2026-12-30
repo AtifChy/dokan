@@ -432,19 +432,17 @@ impl Transaction {
         }
         root.check_dependencies(context.dependencies, old.record.architecture)?;
         super::super::integrations::verify_owned(&old.record)?;
-        let providers = if old.record.shims.is_empty() {
+        let inventory = if old.record.shims.is_empty() {
             Vec::new()
         } else {
             root.list_locked()?
-                .into_iter()
-                .filter(|package| package.record.name != old.record.name)
-                .collect::<Vec<_>>()
         };
         shims::verify_provider_removal(
             &root.shims(),
             &old.record.shims,
             old.record.shim_launcher_sha256.as_deref(),
-            &providers,
+            &inventory,
+            Some(&old.record.name),
         )?;
         let old_selected_shims = shims::active_aliases(
             &root.shims(),
@@ -1386,6 +1384,48 @@ mod tests {
         assert_eq!(root.selected_shim_provider("unique").unwrap(), None);
     }
 
+    /// Begin a deactivated update transaction for a command fixture and expose its staged payload.
+    #[cfg(windows)]
+    fn begin_command_update(
+        root: &InstallStore,
+        old: &InstalledPackage,
+        launcher: &Path,
+        alias: &str,
+        expose: bool,
+    ) -> (LoadedManifest, Transaction) {
+        let (manifest, stage) = command_candidate_with_alias(root, &old.record.name, "2", alias);
+        let mut transaction = Transaction::begin(
+            root,
+            stage,
+            &manifest,
+            old.record.source_manifest.clone(),
+            old,
+            InstallContext::default(),
+        )
+        .unwrap();
+        transaction.deactivate().unwrap();
+        root.lifecycle_commands(
+            &mut transaction.record,
+            &transaction.base,
+            &manifest,
+            Some(launcher),
+        )
+        .unwrap();
+        if expose {
+            root.prepare_integrations(
+                &mut transaction.record,
+                &transaction.base,
+                &manifest,
+                Some(launcher),
+                None,
+                Default::default(),
+            )
+            .unwrap();
+            transaction.expose().unwrap();
+        }
+        (manifest, transaction)
+    }
+
     #[cfg(windows)]
     #[test]
     fn update_rejects_foreign_effective_alias_before_publication_and_recovers_old_provider() {
@@ -1408,24 +1448,8 @@ mod tests {
             root.activate(prepared).unwrap();
         }
         let old = root.find("alt").unwrap().unwrap();
-        let (manifest, stage) = command_candidate_with_alias(&root, "alt", "2", "unique");
-        let mut transaction = Transaction::begin(
-            &root,
-            stage,
-            &manifest,
-            old.record.source_manifest.clone(),
-            &old,
-            InstallContext::default(),
-        )
-        .unwrap();
-        transaction.deactivate().unwrap();
-        root.lifecycle_commands(
-            &mut transaction.record,
-            &transaction.base,
-            &manifest,
-            Some(launcher.as_path()),
-        )
-        .unwrap();
+        let (_, mut transaction) =
+            begin_command_update(&root, &old, launcher.as_path(), "unique", false);
         let foreign = root.shims().join("unique.cmd");
         fs::write(&foreign, b"foreign command").unwrap();
 
@@ -1463,34 +1487,8 @@ mod tests {
             .unwrap();
         let old = root.activate(old_prepared).unwrap();
 
-        let (manifest, stage) = command_candidate_with_alias(&root, "app", "2", "unique");
-        let mut transaction = Transaction::begin(
-            &root,
-            stage,
-            &manifest,
-            old.record.source_manifest.clone(),
-            &old,
-            InstallContext::default(),
-        )
-        .unwrap();
-        transaction.deactivate().unwrap();
-        root.lifecycle_commands(
-            &mut transaction.record,
-            &transaction.base,
-            &manifest,
-            Some(launcher.as_path()),
-        )
-        .unwrap();
-        root.prepare_integrations(
-            &mut transaction.record,
-            &transaction.base,
-            &manifest,
-            Some(launcher.as_path()),
-            None,
-            Default::default(),
-        )
-        .unwrap();
-        transaction.expose().unwrap();
+        let (_, mut transaction) =
+            begin_command_update(&root, &old, launcher.as_path(), "unique", true);
         transaction
             .add_late_shims(
                 vec![shims::LateShimRequest {
