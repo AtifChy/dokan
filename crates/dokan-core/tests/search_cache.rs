@@ -359,6 +359,11 @@ fn commit(repo: &Repository) -> String {
     .to_string()
 }
 fn git(parent: &Path) -> (BucketStore, Repository, PathBuf) {
+    git_layout(parent, "bucket")
+}
+
+/// Commit manifests under bucket/ or directly in the legacy repository root.
+fn git_layout(parent: &Path, layout: &str) -> (BucketStore, Repository, PathBuf) {
     let source = parent.join("upstream");
     let repo = Repository::init_opts(
         &source,
@@ -371,7 +376,7 @@ fn git(parent: &Path) -> (BucketStore, Repository, PathBuf) {
         .unwrap();
     for name in ["a", "b", "c"] {
         write(
-            &source.join(format!("bucket/{name}.json")),
+            &source.join(layout).join(format!("{name}.json")),
             r#"{"version":"1"}"#,
         );
     }
@@ -386,6 +391,40 @@ fn git(parent: &Path) -> (BucketStore, Repository, PathBuf) {
         )
         .unwrap();
     (store, repo, source)
+}
+
+/// Even one inventory entry would exhaust the scan budget on a warm hit.
+#[test]
+fn clean_git_maintenance_skips_inventory_until_the_revision_changes() {
+    for layout in ["bucket", ""] {
+        let fixture = tempfile::tempdir().unwrap();
+        let (store, repo, source) = git_layout(fixture.path(), layout);
+        let limits = CatalogLimits::default();
+        store.maintain_search_cache("main", limits).unwrap();
+        let no_scan = CatalogLimits {
+            max_entries: 0,
+            ..limits
+        };
+        let unchanged = store.update("main").unwrap();
+        let warm = store
+            .maintain_search_cache_after_update(&unchanged, no_scan)
+            .unwrap();
+        assert_eq!(warm.stats.hits, 1);
+
+        write(&source.join(layout).join("a.json"), r#"{"version":"2"}"#);
+        commit(&repo);
+        let changed = store.update("main").unwrap();
+        assert!(
+            store
+                .maintain_search_cache_after_update(&changed, no_scan)
+                .is_err()
+        );
+        let refreshed = store
+            .maintain_search_cache_after_update(&changed, limits)
+            .unwrap();
+        assert_eq!(refreshed.stats.parsed, 1);
+        assert_eq!(refreshed.stats.reused, 2);
+    }
 }
 
 #[test]

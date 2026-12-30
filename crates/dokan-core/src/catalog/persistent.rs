@@ -815,8 +815,11 @@ fn indexed_revision(store: &BucketStore, record: &BucketRecord) -> Option<Catalo
         return None;
     }
     let revision = record.revision.as_deref()?;
-    let source_directory = store.path(record).canonicalize().ok()?;
-    let indexed_directory = source_directory.to_str()?;
+    // Snapshot identity uses the manifest directory, including a modern bucket/ child.
+    let repository = store
+        .repository_from_records(std::slice::from_ref(record))
+        .ok()?;
+    let indexed_directory = repository.buckets().first()?.directory().to_str()?;
     let cache_directory = directory(store, false).ok()?;
     let path = cache_directory.join(format!("{}.{}", record.name, DATABASE_EXTENSION));
     if !database_file(&path).ok()? {

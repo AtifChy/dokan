@@ -184,6 +184,7 @@ work. it is not implied by the parsing checkboxes above.
 - [x] Test cold/warm parity, locked-source hits, outdated-schema rebuilds, changed/deleted/renamed paths, corruption, limits and junctions.
 - [x] Wire cached CLI search and refresh/cleanup of derived metadata after bucket changes.
 - [x] Share source sync and index maintenance across all update forms. Reuse a clean, error-free managed Git index when its revision is unchanged; reconcile changed, missing, malformed and local indexes normally. Observe actual cache work and expose a conditional indexing phase.
+- [x] Match the canonical manifest directory for both modern and legacy Git buckets when skipping unchanged inventory scans.
 - [x] Restore persistent cached search after the direct-scan experiment, preserving CLI styling. Add inventory/index timings and an opt-in release comparison.
 - [ ] Add cache disk quota/age policy and corrupt-database quarantine cleanup.
 
