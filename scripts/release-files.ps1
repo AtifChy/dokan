@@ -1,5 +1,6 @@
 # Preparation and lightweight PR validation must agree on every generated edit.
-$ReleaseFiles = @('.release-please-manifest.json', 'Cargo.toml', 'Cargo.lock', 'README.md', 'install.ps1', 'CHANGELOG.md')
+$ReleaseEditFiles = @('Cargo.toml', 'Cargo.lock', 'README.md', 'install.ps1')
+$ReleaseFiles = @('.release-please-manifest.json') + $ReleaseEditFiles + @('CHANGELOG.md')
 
 # Accept stable releases and numbered candidates only.
 function Test-ReleaseVersion([string]$Version) {

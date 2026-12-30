@@ -122,16 +122,17 @@ try {
 
     [Console]::Out.WriteLine('release candidate ordering')
     $rcRoot = Join-Path $work 'root-rc'
-    $result = Invoke-Installer @('-Version', '0.3.0-rc2', '-Root', $rcRoot, '-BaseUrl', $releaseRc2, '-NoPath')
-    Assert ($result.Code -eq 0) "rc2 install exited $($result.Code): $($result.Output)"
-    $result = Invoke-Installer @('-Version', '0.3.0-rc10', '-Root', $rcRoot, '-BaseUrl', $releaseRc10, '-NoPath')
-    Assert ($result.Code -eq 0) "rc10 upgrade exited $($result.Code): $($result.Output)"
-    $result = Invoke-Installer @('-Version', '0.3.0-rc2', '-Root', $rcRoot, '-BaseUrl', $releaseRc2, '-NoPath')
-    Assert ($result.Code -eq 1) "rc2 downgrade exited $($result.Code): $($result.Output)"
-    $result = Invoke-Installer @('-Version', '0.3.0', '-Root', $rcRoot, '-BaseUrl', $release030, '-NoPath')
-    Assert ($result.Code -eq 0) "stable upgrade exited $($result.Code): $($result.Output)"
-    $result = Invoke-Installer @('-Version', '0.3.0-rc10', '-Root', $rcRoot, '-BaseUrl', $releaseRc10, '-NoPath')
-    Assert ($result.Code -eq 1) "stable-to-rc downgrade exited $($result.Code): $($result.Output)"
+    $rcSteps = @(
+        @{ Label = 'rc2 install'; Version = '0.3.0-rc2'; Base = $releaseRc2; Code = 0 }
+        @{ Label = 'rc10 upgrade'; Version = '0.3.0-rc10'; Base = $releaseRc10; Code = 0 }
+        @{ Label = 'rc2 downgrade'; Version = '0.3.0-rc2'; Base = $releaseRc2; Code = 1 }
+        @{ Label = 'stable upgrade'; Version = '0.3.0'; Base = $release030; Code = 0 }
+        @{ Label = 'stable-to-rc downgrade'; Version = '0.3.0-rc10'; Base = $releaseRc10; Code = 1 }
+    )
+    foreach ($step in $rcSteps) {
+        $result = Invoke-Installer @('-Version', $step.Version, '-Root', $rcRoot, '-BaseUrl', $step.Base, '-NoPath')
+        Assert ($result.Code -eq $step.Code) "$($step.Label) exited $($result.Code): $($result.Output)"
+    }
 
     [Console]::Out.WriteLine('fresh install')
     $result = Invoke-Installer @('-Version', '0.1.0', '-Root', $root, '-BaseUrl', $release010, '-NoPath')

@@ -42,37 +42,11 @@ jobs:
           PR_BASE: ${{ github.event.pull_request.base.sha }}
           PUSH_BEFORE: ${{ github.event.before }}
         run: |
-          $lightweight = 'false'
-          $base = ''
-          if ($env:EVENT_NAME -eq 'pull_request' -and
-              $env:HEAD_REF -eq 'release-please--branches--main' -and
-              $env:HEAD_REPO -eq $env:GITHUB_REPOSITORY) {
-              $lightweight = 'true'
-              $base = $env:PR_BASE
-          } elseif ($env:EVENT_NAME -eq 'push' -and $env:GITHUB_REF -eq 'refs/heads/main') {
-              $pr = gh api "repos/$env:GITHUB_REPOSITORY/commits/$env:GITHUB_SHA/pulls" --jq '
-                  .[] | select(.merged_at and .merge_commit_sha == env.GITHUB_SHA
-                    and .base.ref == "main" and .head.repo.full_name == env.GITHUB_REPOSITORY
-                    and .head.ref == "release-please--branches--main"
-                    and any(.labels[]; .name == "autorelease: pending")) | .number'
-              if ($LASTEXITCODE) { exit $LASTEXITCODE }
-              $pr = "$pr".Trim()
-              if ($pr -match '^\d+$') {
-                  $parent = (git rev-parse HEAD^).Trim()
-                  if ($LASTEXITCODE) { exit $LASTEXITCODE }
-                  if ($parent -eq $env:PUSH_BEFORE) {
-                      $run = gh api "repos/$env:GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?branch=main&event=push&status=success&head_sha=$parent&per_page=1" --jq '.workflow_runs[0].id // empty'
-                      if ($LASTEXITCODE) { exit $LASTEXITCODE }
-                      $run = "$run".Trim()
-                      if ($run -match '^\d+$') {
-                          $lightweight = 'true'
-                          $base = $parent
-                      }
-                  }
-              }
-          }
-          "lightweight=$lightweight" >> $env:GITHUB_OUTPUT
-          "base=$base" >> $env:GITHUB_OUTPUT
+          $mode = ./scripts/select-ci-mode.ps1 -EventName $env:EVENT_NAME -Repository $env:GITHUB_REPOSITORY `
+            -HeadRef $env:HEAD_REF -HeadRepo $env:HEAD_REPO -PrBase $env:PR_BASE `
+            -GitRef $env:GITHUB_REF -Sha $env:GITHUB_SHA -PushBefore $env:PUSH_BEFORE
+          "lightweight=$($mode.lightweight)" >> $env:GITHUB_OUTPUT
+          "base=$($mode.base)" >> $env:GITHUB_OUTPUT
       - uses: dtolnay/rust-toolchain@v1
         with:
           toolchain: stable

@@ -74,13 +74,22 @@ function Test-Editor([string]$Prefix) {
 if ((Invoke-Dokan list) -ne 'No apps installed') { throw 'Expected empty inventory' }
 $null = Invoke-Dokan bucket add main
 if (Test-Path $globalRoot) { throw 'Bucket registration initialized the global store' }
+$apps = @(
+    @{ Name = '7zip'; Bucket = 'main'; Alias = '7z' }
+    @{ Name = 'git'; Bucket = 'main'; Alias = 'git' }
+    @{ Name = 'ripgrep'; Bucket = 'main'; Alias = 'rg' }
+    @{ Name = 'notepadplusplus'; Bucket = 'extras'; Alias = 'notepad++' }
+)
+$addedBuckets = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+$null = $addedBuckets.Add('main')
 $failed = @()
-foreach ($app in '7zip', 'git', 'ripgrep', 'notepadplusplus') {
+foreach ($spec in $apps) {
+    $app = $spec.Name
+    $bucket = $spec.Bucket
+    $alias = $spec.Alias
     try {
-        $bucket = 'main'
-        if ($app -eq 'notepadplusplus') {
-            $bucket = 'extras'
-            $null = Invoke-Dokan bucket add extras
+        if ($addedBuckets.Add($bucket)) {
+            $null = Invoke-Dokan bucket add $bucket
         }
         $null = Invoke-Dokan install @flags "$bucket/$app"
         if ($Machine -and !(Get-Acl $globalRoot).AreAccessRulesProtected) { throw 'Unprotected global root' }
@@ -115,7 +124,6 @@ foreach ($app in '7zip', 'git', 'ripgrep', 'notepadplusplus') {
         }
         $null = Invoke-Dokan uninstall @flags --purge $app
         if ((Invoke-Dokan list) -match "(?im)^\|\s+$app\s+\|") { throw "$app remained listed" }
-        $alias = @{ '7zip' = '7z'; git = 'git'; ripgrep = 'rg'; notepadplusplus = 'notepad++' }[$app]
         if (Test-Path "$shims\$alias.exe") { throw "Shim remained for $app" }
         if ($app -eq 'notepadplusplus' -and (Test-Path $shortcut)) { throw 'Shortcut remained after removal' }
         if ($app -eq 'git' -and [Environment]::GetEnvironmentVariable('GIT_INSTALL_ROOT', $scope)) {

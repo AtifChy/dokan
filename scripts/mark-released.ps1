@@ -3,7 +3,8 @@ $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 . "$PSScriptRoot/release-files.ps1"
 $merged = gh pr list --base main --head release-please--branches--main --state merged `
-    --limit 100 --json number,isCrossRepository,labels,mergeCommit | ConvertFrom-Json
+    --label 'autorelease: pending' --limit 100 --json number,isCrossRepository,labels,mergeCommit | ConvertFrom-Json
+$ensuredTaggedLabel = $false
 foreach ($pr in $merged) {
     if ($pr.isCrossRepository -or 'autorelease: pending' -notin $pr.labels.name) { continue }
 
@@ -23,9 +24,12 @@ foreach ($pr in $merged) {
         throw "Finish publishing $tag before preparing another release"
     }
 
-    $known = gh label list --search autorelease --json name --jq '.[].name'
-    if ('autorelease: tagged' -notin $known) {
-        gh label create 'autorelease: tagged' --color ededed
+    if (!$ensuredTaggedLabel) {
+        $known = gh label list --search autorelease --json name --jq '.[].name'
+        if ('autorelease: tagged' -notin $known) {
+            gh label create 'autorelease: tagged' --color ededed
+        }
+        $ensuredTaggedLabel = $true
     }
     gh pr edit $pr.number --add-label 'autorelease: tagged' --remove-label 'autorelease: pending'
 }

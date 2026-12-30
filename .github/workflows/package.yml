@@ -2,6 +2,10 @@ name: Package Windows release
 
 on:
   workflow_call:
+    outputs:
+      version:
+        description: Resolved release version packaged by this workflow
+        value: ${{ jobs.package.outputs.version }}
 
 permissions:
   contents: read
@@ -10,6 +14,8 @@ jobs:
   package:
     runs-on: windows-2025
     timeout-minutes: 60
+    outputs:
+      version: ${{ steps.pack.outputs.version }}
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -27,6 +33,7 @@ jobs:
           $env:DOKAN_SHIM_TEST_LAUNCHER = (Resolve-Path target/release/dokan-shim.exe).Path
           cargo +stable nextest run -p dokan-shim --test launcher --locked
       - name: Package and bootstrap the archive
+        id: pack
         run: |
           $metadata = cargo +stable metadata --locked --no-deps --format-version 1 | ConvertFrom-Json
           $version = ($metadata.packages | Where-Object name -eq dokan-cli).version
@@ -38,6 +45,7 @@ jobs:
           $env:DOKAN_GLOBAL_ROOT = Join-Path $env:RUNNER_TEMP 'no-global'
           if ((& $exe --version) -ne "dokan $version") { throw 'Unexpected packaged version' }
           if ((& $exe --root $root list) -ne 'No apps installed') { throw 'Fresh list failed' }
+          "version=$version" >> $env:GITHUB_OUTPUT
       - uses: actions/upload-artifact@v7.0.2
         with:
           name: windows-release

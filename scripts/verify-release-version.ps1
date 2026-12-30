@@ -1,7 +1,7 @@
 [CmdletBinding()]
 param([string]$Tag)
 
-# Fail a release before building when the tag, version and git state disagree.
+# Verify that the annotated release tag, workspace version, and git state agree.
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
 
@@ -28,11 +28,12 @@ try {
     }
     $version = $Tag.Substring(1)
 
-    $kind = (& git cat-file -t $Tag 2>$null)
+    $ref = "refs/tags/$Tag"
+    $kind = (& git cat-file -t $ref 2>$null)
     if ($kind -ne 'tag') {
         Fail "tag '$Tag' must be annotated"
     }
-    if ((git rev-parse "$Tag^{commit}") -ne (git rev-parse HEAD)) {
+    if ((git rev-parse "$ref^{commit}") -ne (git rev-parse HEAD)) {
         Fail "tag '$Tag' does not point at the checked out commit"
     }
 
@@ -41,7 +42,7 @@ try {
         Fail 'the working tree is not clean'
     }
 
-    $metadata = (& cargo metadata --no-deps --format-version 1) | ConvertFrom-Json
+    $metadata = (& cargo metadata --locked --no-deps --format-version 1) | ConvertFrom-Json
     $workspace = @($metadata.packages | Where-Object { $_.name -eq 'dokan-cli' })
     if ($workspace.Count -ne 1) {
         Fail 'could not read the dokan-cli workspace package'

@@ -23,6 +23,77 @@ jobs:
     env:
       DOKAN_ISOLATION: process
     steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Locate tested main binaries for this exact PR base
+        id: source
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          $run = gh api "repos/$env:GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?branch=main&event=push&status=success&head_sha=$env:BASE_SHA&per_page=1" --jq '.workflow_runs[0].id // empty'
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $run = "$run".Trim()
+          if (!$run) { throw "No successful main CI for $env:BASE_SHA" }
+          $artifact = gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/$run/artifacts" --jq '.artifacts[] | select(.name == "windows-test-binaries" and (.expired | not)) | .id'
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $artifact = "$artifact".Trim()
+          "run=$run" >> $env:GITHUB_OUTPUT
+          "has_artifact=$([bool]$artifact)" >> $env:GITHUB_OUTPUT
+      - name: Download binaries tested on main
+        if: github.event_name == 'pull_request' && steps.source.outputs.has_artifact == 'True'
+        uses: actions/download-artifact@v8.0.2
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.source.outputs.run }}
+          name: windows-test-binaries
+          path: target/debug
+      - name: Check out exact PR base when cached binaries are unavailable
+        if: github.event_name == 'pull_request' && steps.source.outputs.has_artifact != 'True'
+        uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: base-source
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@v1
+        if: github.event_name == 'pull_request' && steps.source.outputs.has_artifact != 'True'
+        with:
+          toolchain: stable
+      - name: Rebuild exact PR base binaries
+        if: github.event_name == 'pull_request' && steps.source.outputs.has_artifact != 'True'
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          Push-Location base-source
+          try {
+            cargo +stable build --locked -p dokan-cli -p dokan-shim
+          } finally {
+            Pop-Location
+          }
+          New-Item -ItemType Directory -Force target/debug | Out-Null
+          Copy-Item base-source/target/debug/dokan.exe,base-source/target/debug/dokan-shim.exe target/debug
+      - uses: actions/download-artifact@v8.0.2
+        if: github.event_name != 'pull_request'
+        with:
+          name: windows-release
+          path: dist
+      - name: Verify and unpack the packaged binaries
+        if: github.event_name != 'pull_request'
+        env:
+          PACKAGE_VERSION: ${{ needs.package.outputs.version }}
+        run: |
+          if (!$env:PACKAGE_VERSION) { throw 'Missing packaged version output' }
+          $expected = "dokan-$env:PACKAGE_VERSION-x86_64-pc-windows-msvc.zip"
+          $zips = @(Get-ChildItem dist/*.zip)
+          if ($zips.Count -ne 1 -or $zips[0].Name -cne $expected) {
+            throw "Expected only $expected in dist"
+          }
+          $root = Join-Path $env:RUNNER_TEMP 'dokan-smoke'
+          & pwsh -NoProfile -File ./install.ps1 -Version $env:PACKAGE_VERSION -Root $root -BaseUrl (Resolve-Path dist) -NoPath
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Force target/release | Out-Null
+          Copy-Item "$root/bin/*.exe" target/release
       - name: Start the Windows Docker engine
         id: engine
         timeout-minutes: 2
@@ -35,44 +106,6 @@ jobs:
             $os = docker info --format '{{.OSType}}'
           }
           if ($LASTEXITCODE -or $os -ne 'windows') { throw 'Windows Docker engine required' }
-      - uses: actions/checkout@v7.0.1
-        with:
-          persist-credentials: false
-      - name: Locate successful main CI for this exact PR base
-        id: source
-        if: github.event_name == 'pull_request'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        run: |
-          $run = gh api "repos/$env:GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?branch=main&event=push&status=success&head_sha=$env:BASE_SHA&per_page=1" --jq '.workflow_runs[0].id // empty'
-          if (!$run) { throw "No successful main CI for $env:BASE_SHA" }
-          "run=$run" >> $env:GITHUB_OUTPUT
-      - name: Download binaries tested on main
-        if: github.event_name == 'pull_request'
-        uses: actions/download-artifact@v8.0.2
-        with:
-          github-token: ${{ github.token }}
-          run-id: ${{ steps.source.outputs.run }}
-          name: windows-test-binaries
-          path: target/debug
-      - uses: actions/download-artifact@v8.0.2
-        if: github.event_name != 'pull_request'
-        with:
-          name: windows-release
-          path: dist
-      - name: Verify and unpack the packaged binaries
-        if: github.event_name != 'pull_request'
-        run: |
-          $zip = Get-ChildItem dist/*.zip
-          if ($zip.Count -ne 1 -or $zip.Name -notmatch '^dokan-(\d+\.\d+\.\d+(?:-rc[1-9][0-9]*)?)-x86_64-pc-windows-msvc\.zip$') {
-            throw 'Expected one Windows x64 archive'
-          }
-          $root = Join-Path $env:RUNNER_TEMP 'dokan-smoke'
-          & pwsh -NoProfile -File ./install.ps1 -Version $Matches[1] -Root $root -BaseUrl (Resolve-Path dist) -NoPath
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          New-Item -ItemType Directory -Force target/release | Out-Null
-          Copy-Item "$root/bin/*.exe" target/release
       - name: Build one Windows image for both scopes
         id: image
         env:

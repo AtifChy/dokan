@@ -17,22 +17,22 @@ function Refresh-DokanEnvironment {
         Get-ItemProperty -LiteralPath $userKey
     }
 
-    $processOnlyPath = @($env:PATH -split ';' | Where-Object { $_ })
-    $persistentPath = @()
+    $seen = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    $combined = [System.Collections.Generic.List[string]]::new()
     foreach ($entry in @($machine.PATH -split ';') + @($user.PATH -split ';')) {
         if ($entry) {
             $expanded = [Environment]::ExpandEnvironmentVariables($entry)
-            if (-not ($persistentPath | Where-Object { $_ -ieq $expanded })) {
-                $persistentPath += $expanded
+            if ($seen.Add($expanded)) {
+                $combined.Add($expanded)
             }
         }
     }
-
-    $sessionPath = @($processOnlyPath | Where-Object {
-        $candidate = $_
-        -not ($persistentPath | Where-Object { $_ -ieq $candidate })
-    })
-    $env:PATH = (@($persistentPath) + @($sessionPath)) -join ';'
+    foreach ($entry in @($env:PATH -split ';')) {
+        if ($entry -and $seen.Add($entry)) {
+            $combined.Add($entry)
+        }
+    }
+    $env:PATH = $combined -join ';'
 
     foreach ($source in @($machine, $user)) {
         if ($null -eq $source) {

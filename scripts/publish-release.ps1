@@ -57,8 +57,16 @@ try {
     ./scripts/verify-release-version.ps1 -Tag $tag
     git push origin "refs/tags/$tag"
 
-    $releases = gh release list --limit 100 --json tagName,isDraft | ConvertFrom-Json
-    $existing = $releases | Where-Object tagName -eq $tag
+    $existing = $null
+    $PSNativeCommandUseErrorActionPreference = $false
+    $lookup = gh release view $tag --json isDraft 2>&1
+    $lookupCode = $LASTEXITCODE
+    $PSNativeCommandUseErrorActionPreference = $true
+    if ($lookupCode -eq 0) {
+        $existing = $lookup | ConvertFrom-Json
+    } elseif (($lookup -join "`n") -notmatch 'release not found') {
+        throw "Failed to inspect release $tag`: $($lookup -join "`n")"
+    }
     if ($existing -and !$existing.isDraft) {
         Write-Host "$tag is already published"
         return

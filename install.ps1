@@ -378,6 +378,18 @@ function Remove-UserPath {
     return $true
 }
 
+# Refuse to mutate unmanaged files unless the caller explicitly forces the operation.
+function Assert-ManagedBin {
+    param([string]$Bin, $Marker, [bool]$Force, [string]$Action)
+    $content = @()
+    if (Test-Path -LiteralPath $Bin -PathType Container) {
+        $content = @(Get-ChildItem -LiteralPath $Bin -Force | Where-Object Name -ne $script:UpdateLock)
+    }
+    if ($null -eq $Marker -and $content.Count -gt 0 -and -not $Force) {
+        Fail 4 "refusing to $Action unmanaged files in $Bin. Re-run with -Force."
+    }
+}
+
 # Publish from an invocation-owned directory and undo only completed moves.
 function Invoke-Install {
     param(
@@ -392,13 +404,7 @@ function Invoke-Install {
     $markerPath = Join-Path $bin 'installed.json'
 
     $marker = Read-Marker $markerPath
-    $content = @()
-    if (Test-Path -LiteralPath $bin -PathType Container) {
-        $content = @(Get-ChildItem -LiteralPath $bin -Force | Where-Object Name -ne $script:UpdateLock)
-    }
-    if ($null -eq $marker -and $content.Count -gt 0 -and -not $Force) {
-        Fail 4 "refusing to replace unmanaged files in $bin. Re-run with -Force."
-    }
+    Assert-ManagedBin $bin $marker $Force 'replace'
 
     $version = Resolve-Version $RequestedVersion $Repository $BaseUrl
     if ($null -ne $marker) {
@@ -570,10 +576,7 @@ function Invoke-Uninstall {
 
     $markerPath = Join-Path $bin 'installed.json'
     $marker = Read-Marker $markerPath
-    $content = @(Get-ChildItem -LiteralPath $bin -Force | Where-Object Name -ne $script:UpdateLock)
-    if ($null -eq $marker -and $content.Count -gt 0 -and -not $Force) {
-        Fail 4 "refusing to remove unmanaged files in $bin. Re-run with -Force."
-    }
+    Assert-ManagedBin $bin $marker $Force 'remove'
 
     foreach ($name in @($script:Executables + 'installed.json')) {
         $path = Join-Path $bin $name
