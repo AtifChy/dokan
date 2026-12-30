@@ -1,5 +1,23 @@
 # Changelog
 
+## v0.1.0-rc4
+
+### Fixes
+
+- Preserve untouched files and roll back only completed moves
+- Preserve verified file identity and enforce index limits on publication
+- Reuse held dependencies and enforce the package limit
+- Truncate notes and hook output at complete UTF-16 pairs
+- Report Scoopfile hold restoration accurately and skip empty hold work
+
+### Performance
+
+- Skip unchanged Git inventories for modern bucket layouts
+- Cache graph reachability, reuse removal inventory, and share helpers
+- Stream hook output with frame bounds and simplify runtime helpers
+- Use ordered MSI media pass, unified entry copier, and artifact cleanups
+- Binary-search catalogs, unify cache reporting, and simplify buckets
+
 ## v0.1.0-rc3
 
 ### Features
