@@ -238,6 +238,7 @@ work. it is not implied by the parsing checkboxes above.
 - [x] Identify cache entries by typed algorithm/digest and reverify hits using the same returned read-only handle.
 - [x] Implement core use/refresh/bypass modes, explicit entry eviction, and bounded interrupted-publication cleanup.
 - [x] Attribute checked cache blobs to app/version references. List entries and remove app references without evicting blobs still shared by other packages.
+- [x] Check the reopened file identity after cache moves, enforce index count limits on writes and skip unchanged ownership writes.
 - [x] Bypass unverified artifacts rather than treating nightly/missing/skipped downloads as checked cache hits.
 - [x] Honor core portable-install cache bypass without constructing ArtifactCache.
 - [x] Map CLI no-cache to cache bypass.

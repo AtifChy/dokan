@@ -68,6 +68,43 @@ fn move_publication_retains_reader_and_existing_winner() {
     ));
 }
 
+/// Check each count independently with compact entries below the byte limit.
+#[test]
+fn index_count_limits_preserve_the_last_valid_index() {
+    let root = tempfile::tempdir().unwrap();
+    let directory = root.path();
+    let path = directory.join(INDEX_FILE);
+    let mut index = read_index(directory).unwrap();
+    for i in 0..MAX_INDEX_ENTRIES {
+        index.entries.insert(format!("sha256-{i:064x}"), vec![]);
+    }
+    write_index(directory, &index).unwrap();
+    let prior = std::fs::read(&path).unwrap();
+    let key = format!("sha256-{MAX_INDEX_ENTRIES:064x}");
+    index.entries.insert(key.clone(), vec![]);
+    assert!(write_index(directory, &index).is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), prior);
+
+    index.entries.clear();
+    let reference = |i: usize| CacheReference {
+        app: "app".into(),
+        version: i.to_string(),
+        filename: "app.exe".into(),
+    };
+    index
+        .entries
+        .insert(key.clone(), (0..MAX_INDEX_ENTRIES).map(reference).collect());
+    write_index(directory, &index).unwrap();
+    let prior = std::fs::read(&path).unwrap();
+    index
+        .entries
+        .get_mut(&key)
+        .unwrap()
+        .push(reference(MAX_INDEX_ENTRIES));
+    assert!(write_index(directory, &index).is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), prior);
+}
+
 #[test]
 fn cache_references_preserve_shared_blobs_and_app_removal_is_scoped() {
     let root = tempfile::tempdir().unwrap();
@@ -84,16 +121,16 @@ fn cache_references_preserve_shared_blobs_and_app_removal_is_scoped() {
     ));
     let key = CacheKey::from_requirement(&artifact.verification).unwrap();
     for (app, version) in [("first", "1"), ("second", "2")] {
-        cache
-            .record_usage(
-                &key,
-                CacheReference {
-                    app: app.to_owned(),
-                    version: version.to_owned(),
-                    filename: artifact.source.filename().to_owned(),
-                },
-            )
-            .unwrap();
+        let reference = CacheReference {
+            app: app.to_owned(),
+            version: version.to_owned(),
+            filename: artifact.source.filename().to_owned(),
+        };
+        cache.record_usage(&key, reference.clone()).unwrap();
+        let path = cache.directory.join(INDEX_FILE);
+        let before = File::open(&path).unwrap();
+        cache.record_usage(&key, reference).unwrap();
+        assert!(crate::owned_artifact::same_file(&before, &File::open(path).unwrap()).unwrap());
     }
     drop(owned);
     drop(cache);
@@ -263,6 +300,27 @@ fn owned_publication_benchmark() {
             bytes.len()
         );
     }
+}
+
+/// A successful callback can leave a different file at the destination.
+#[test]
+fn substituted_publication_preserves_the_verified_reader() {
+    let root = tempfile::tempdir().unwrap();
+    let cache = ArtifactCache::open(root.path(), CacheOptions::default()).unwrap();
+    let manifest = manifest();
+    let plan = manifest.plan(Architecture::X64).unwrap();
+    let artifact = &plan.downloads[0];
+    let mut owned = input(root.path(), b"abc", &artifact.verification);
+    let result =
+        cache.publish_owned_using(artifact, &mut owned, CacheMode::Use, |_, destination| {
+            std::fs::write(destination, b"xyz").unwrap();
+            Ok(())
+        });
+    assert!(result.is_err());
+    owned.file.rewind().unwrap();
+    let mut bytes = Vec::new();
+    owned.file.read_to_end(&mut bytes).unwrap();
+    assert_eq!(bytes, b"abc");
 }
 
 #[test]

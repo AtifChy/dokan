@@ -107,6 +107,17 @@ struct CacheIndex {
     entries: BTreeMap<String, Vec<CacheReference>>,
 }
 
+impl CacheIndex {
+    /// Enforce the same cardinality limits before publication and after decoding.
+    fn within_limits(&self) -> bool {
+        self.entries.len() <= MAX_INDEX_ENTRIES
+            && self
+                .entries
+                .values()
+                .all(|refs| refs.len() <= MAX_INDEX_ENTRIES)
+    }
+}
+
 impl fmt::Display for CacheKey {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
@@ -414,15 +425,23 @@ impl ArtifactCache {
                 },
             });
         }
-        match publish(path, &self.directory.join(key.to_string())) {
+        let destination = self.directory.join(key.to_string());
+        match publish(path, &destination) {
             Ok(()) => {
+                let reader = regular_file(&destination)?;
+                if !crate::owned_artifact::same_file(&input.file, &reader)
+                    .map_err(|error| io_error("compare artifact identity", &destination, error))?
+                {
+                    return Err(CacheError::DownloadProvenance {
+                        reason: "published file differs from the verified artifact",
+                    });
+                }
                 // Keep the original write-exclusion handle alive behind independent readers.
-                let reader = regular_file(&self.directory.join(key.to_string()))?;
-                let guard = std::sync::Arc::new(std::mem::replace(&mut input.file, reader));
                 let mut protected = self
                     .protected
                     .lock()
                     .map_err(|_| CacheError::OwnershipUnavailable)?;
+                let guard = std::sync::Arc::new(std::mem::replace(&mut input.file, reader));
                 protected.insert(key.to_string(), std::sync::Arc::downgrade(&guard));
                 input.guard = Some(guard);
                 tracing::debug!(
@@ -789,19 +808,21 @@ impl ArtifactCache {
                 reason: "invalid cache ownership reference",
             });
         }
-        let path = self.directory.join(key.to_string());
+        let key = key.to_string();
+        let path = self.directory.join(&key);
+        let _guard = index_lock(&self.directory)?;
         if entry_file(&path)?.is_none() {
             return Ok(());
         }
-        let _guard = index_lock(&self.directory)?;
         let mut index = read_index(&self.directory)?;
-        let references = index.entries.entry(key.to_string()).or_default();
-        if !references.contains(&reference) {
-            references.push(reference);
-            references.sort_by(|a, b| {
-                (&a.app, &a.version, &a.filename).cmp(&(&b.app, &b.version, &b.filename))
-            });
+        let references = index.entries.entry(key).or_default();
+        if references.contains(&reference) {
+            return Ok(());
         }
+        references.push(reference);
+        references.sort_by(|a, b| {
+            (&a.app, &a.version, &a.filename).cmp(&(&b.app, &b.version, &b.filename))
+        });
         write_index(&self.directory, &index)
     }
 
@@ -1162,7 +1183,7 @@ fn write_unverified_index(
 fn index_lock(directory: &Path) -> Result<File, CacheError> {
     let path = directory.join(INDEX_LOCK);
     match fs::symlink_metadata(&path) {
-        Ok(metadata) if is_link(&metadata) || !metadata.is_file() => {
+        Ok(metadata) if storage::is_link(&metadata) || !metadata.is_file() => {
             return Err(CacheError::UnsafePath {
                 path,
                 reason: "expected an ordinary cache index lock",
@@ -1194,18 +1215,6 @@ fn root_missing(root: &Path) -> Result<bool, CacheError> {
     }
 }
 
-fn is_link(metadata: &std::fs::Metadata) -> bool {
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        metadata.file_attributes() & 0x400 != 0
-    }
-    #[cfg(not(windows))]
-    {
-        metadata.file_type().is_symlink()
-    }
-}
-
 fn read_index(directory: &Path) -> Result<CacheIndex, CacheError> {
     let path = directory.join(INDEX_FILE);
     let Some(mut file) = entry_file(&path)? else {
@@ -1233,10 +1242,9 @@ fn read_index(directory: &Path) -> Result<CacheIndex, CacheError> {
         source: io::Error::new(io::ErrorKind::InvalidData, source),
     })?;
     if index.schema != INDEX_SCHEMA
-        || index.entries.len() > MAX_INDEX_ENTRIES
+        || !index.within_limits()
         || index.entries.iter().any(|(key, references)| {
             !valid_cache_key(key)
-                || references.len() > MAX_INDEX_ENTRIES
                 || references
                     .iter()
                     .any(|reference| !valid_reference(reference))
@@ -1252,6 +1260,12 @@ fn read_index(directory: &Path) -> Result<CacheIndex, CacheError> {
 
 fn write_index(directory: &Path, index: &CacheIndex) -> Result<(), CacheError> {
     let path = directory.join(INDEX_FILE);
+    if !index.within_limits() {
+        return Err(CacheError::UnsafePath {
+            path,
+            reason: "cache index exceeds entry limit",
+        });
+    }
     let bytes = serde_json::to_vec(index).map_err(|source| CacheError::Io {
         operation: "serialize cache index",
         path: path.clone(),
