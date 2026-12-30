@@ -97,8 +97,8 @@ work. it is not implied by the parsing checkboxes above.
 | --- | --- | --- |
 | `version`, `description`, `homepage`, `license` | Typed metadata and bounded update comparison. normalized report | Broader source selection, homepage action |
 | `$schema`, `##`, `_comment` | Typed source data | No execution expected. optional editing/validation tools |
-| `cookie` | String-valued source map and validated cookie-pair request headers | Broader value forms beyond unquoted ASCII cookie-octets |
-| `url`, `hash` | Parsed sources, digests, bounded transfers and checked-only caching | Broader sources/names and CLI transfer execution |
+| `cookie` | String-valued source map and shared RFC 6265 unquoted/quoted cookie-pair request headers | Non-string cookie values remain rejected by design |
+| `url`, `hash` | Parsed sources (including Windows-safe Unicode filenames with ordinal collision checks), digests, bounded transfers and checked-only caching | Broader sources and CLI transfer execution |
 | `architecture` | Typed branches and inspection fallback | Host detection, explicit selection, emulation/fallback policy |
 | `depends`, `suggest` | Install/update closure execution, installed source/architecture reuse and removal protection. Suggestions aggregate after successful installation | Hold reconciliation, implicit helpers |
 | `bin` | Owned native, batch and PowerShell aliases, fixed arguments and external references | Broader compatibility coverage |
@@ -113,21 +113,21 @@ work. it is not implied by the parsing checkboxes above.
 
 ### Remaining schema/conformance decisions
 
-- [ ] Check in the pinned upstream schema and automate comparisons to it. current coverage uses an authored field list and fixture.
-- [ ] Separate tolerant reading from strict schema validation and document when each applies.
-- [ ] Validate version strings against the supported schema/runtime naming rules. do not assume SemVer.
-- [ ] Validate URI forms, accepted schemes, and template restrictions by context.
+- [x] Check in the pinned upstream schema and automate comparisons to it. current coverage uses `fixtures/scoop/schema.json` with provenance and parity assertions in `schema_fields`.
+- [x] Separate tolerant reading from strict schema validation and document when each applies.
+- [x] Validate version strings against the supported schema/runtime naming rules. do not assume SemVer.
+- [x] Validate URI forms, accepted schemes, and template restrictions by context.
 - [x] Parse effective expected digest algorithms and validate encoding/length during planning.
-- [ ] Enforce hash-extraction `mode` and `type` restrictions where appropriate.
-- [ ] Define support for .NET regex, JSONPath, and XPath validation/evaluation.
-- [ ] Audit array minimum lengths, uniqueness, and explicit empty-list behavior.
-- [ ] Audit optional `null` values versus absent properties.
-- [ ] Implement or explicitly document the uninstaller `file`/`script` oneOf rule.
-- [ ] Audit allowed fields in root, architecture, update, and installer contexts.
-- [ ] Keep extension preservation distinct from strict additionalProperties rejection.
-- [ ] Resolve arbitrary object values versus string-only cookie/environment maps.
-- [ ] Reconcile binary/persist tuple limits with schema and actual Scoop behavior.
-- [ ] Add upstream examples and schema-invalid cases beyond synthetic fixtures.
+- [x] Enforce hash-extraction `mode` and `type` restrictions where appropriate.
+- [x] Define support for .NET regex, JSONPath, and XPath validation/evaluation.
+- [x] Audit array minimum lengths, uniqueness, and explicit empty-list behavior.
+- [x] Audit optional `null` values versus absent properties.
+- [x] Implement or explicitly document the uninstaller `file`/`script` oneOf rule.
+- [x] Audit allowed fields in root, architecture, update, and installer contexts.
+- [x] Keep extension preservation distinct from strict additionalProperties rejection.
+- [x] Resolve arbitrary object values versus string-only cookie/environment maps.
+- [x] Reconcile binary/persist tuple limits with schema and actual Scoop behavior.
+- [x] Add upstream examples and schema-invalid cases beyond synthetic fixtures.
 
 ## Configuration and storage
 

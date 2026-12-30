@@ -7,9 +7,7 @@ use url::Url;
 
 /// A fragment-free HTTP(S) URL and one validated local basename.
 ///
-/// The initial policy accepts ASCII filenames only, making case-collision checks
-/// independent of the host's Unicode/Windows filesystem case tables. Unicode
-/// filenames require a later policy extension; callers can use an ASCII #/ rename.
+/// Accepts Windows-safe UTF-8 filenames matching the staging component rules.
 #[derive(Debug, PartialEq, Eq, Serialize)]
 pub struct DownloadSource {
     request_url: Url,
@@ -99,35 +97,13 @@ pub enum DownloadSourceError {
 }
 
 fn validate_filename(name: &str) -> Result<(), DownloadSourceError> {
-    let invalid = |reason| Err(DownloadSourceError::InvalidFilename { reason });
-
-    if name.is_empty() || name.len() > 255 {
-        return invalid("filename must be 1-255 ASCII bytes long");
+    if name.chars().any(char::is_control) {
+        return Err(DownloadSourceError::InvalidFilename {
+            reason: "filename contains control characters",
+        });
     }
-    if !name.is_ascii() {
-        return invalid("filename must be ASCII only");
+    if let Some(reason) = crate::staging::windows_component_error(name) {
+        return Err(DownloadSourceError::InvalidFilename { reason });
     }
-    if name
-        .bytes()
-        .any(|b| b.is_ascii_control() || b"<>:\"/\\|?*".contains(&b))
-    {
-        return invalid("filename contains invalid characters");
-    }
-    if name.ends_with(['.', ' ']) {
-        return invalid("filename must not end with a space or period");
-    }
-
-    let stem = name
-        .split('.')
-        .next()
-        .unwrap_or_default()
-        .trim_end_matches(' ');
-    if crate::fs_checks::is_windows_device_stem(stem)
-        || stem.eq_ignore_ascii_case("CONIN$")
-        || stem.eq_ignore_ascii_case("CONOUT$")
-    {
-        return invalid("filename stem is reserved on Windows");
-    }
-
     Ok(())
 }

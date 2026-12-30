@@ -181,6 +181,7 @@ read-only commands do not display mutation progress.
 | [TODO](TODO.md) | Implemented behavior and remaining work |
 | [PLAN](PLAN.md) | Order and acceptance criteria for remaining work |
 | [Recovery](docs/recovery.md) | Process-crash recovery boundaries |
+| [Manifest schema](docs/manifest-schema.md) | Pinned Scoop schema, tolerant vs strict validation, and field rules |
 | [PowerShell](docs/powershell.md) | Hook sessions and execution behavior |
 | [Recipe integrations](docs/common-recipe-integrations.md) | User-level integration destinations and ownership |
 | [Rust review](RUST_REVIEW.md) | Dated engineering review snapshot |

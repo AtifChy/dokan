@@ -643,3 +643,23 @@ fn skip_still_rejects_invalid_urls_names_and_duplicate_destinations() {
         Err(Error::DownloadFilenameConflict { .. })
     ));
 }
+
+#[test]
+fn unicode_download_filenames_collide_by_windows_ordinal_case() {
+    let loaded = LoadedManifest::from_slice(
+        "app",
+        br#"{
+        "version":"nightly",
+        "url":["https://example.com/caf%C3%A9.zip", "https://example.com/CAF%C3%89.zip"]
+    }"#,
+    )
+    .unwrap();
+    assert!(matches!(
+        loaded.plan(Architecture::X64),
+        Err(Error::DownloadFilenameConflict {
+            first: 0,
+            second: 1,
+            ..
+        })
+    ));
+}

@@ -254,38 +254,5 @@ fn local_manifest_operand(text: &str) -> bool {
 fn cookie_headers(
     manifest: &LoadedManifest,
 ) -> Result<dokan_core::download_headers::HeaderMap, CliError> {
-    use dokan_core::download_headers::{COOKIE, HeaderMap, HeaderValue};
-
-    let mut headers = HeaderMap::new();
-    let Some(cookies) = &manifest.manifest().cookie else {
-        return Ok(headers);
-    };
-    let mut pairs = Vec::new();
-    for (name, value) in cookies {
-        if name.is_empty()
-            || !name
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&byte))
-            || !value.bytes().all(|byte| {
-                matches!(
-                    byte,
-                    0x21 | 0x23..=0x2b | 0x2d..=0x3a | 0x3c..=0x5b | 0x5d..=0x7e
-                )
-            })
-        {
-            return Err(CliError::InvalidDownloadCookie);
-        }
-        pairs.push(format!("{name}={value}"));
-    }
-    let value = pairs.join("; ");
-    if value.len() > 16 * 1024 {
-        return Err(CliError::InvalidDownloadCookie);
-    }
-    if !pairs.is_empty() {
-        let mut value =
-            HeaderValue::from_str(&value).map_err(|_| CliError::InvalidDownloadCookie)?;
-        value.set_sensitive(true);
-        headers.insert(COOKIE, value);
-    }
-    Ok(headers)
+    dokan_core::manifest_cookie_headers(manifest).map_err(|_| CliError::InvalidDownloadCookie)
 }

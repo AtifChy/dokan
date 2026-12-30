@@ -145,6 +145,7 @@ impl LoadedManifest {
 
         let hashes = values(hashes);
         let mut filenames = HashMap::with_capacity(urls.len());
+        let mut unicode_filenames: Vec<(String, usize)> = Vec::new();
         let downloads = urls
             .iter()
             .enumerate()
@@ -155,11 +156,23 @@ impl LoadedManifest {
                         index,
                         source,
                     })?;
-                if let Some(first) = filenames.insert(source.filename().to_ascii_lowercase(), index)
-                {
+                let name = source.filename();
+                let conflict = if name.is_ascii() {
+                    filenames.insert(name.to_ascii_lowercase(), index)
+                } else {
+                    let existing = unicode_filenames
+                        .iter()
+                        .find(|(previous, _)| crate::fs_checks::ordinal_eq(previous, name))
+                        .map(|(_, first)| *first);
+                    if existing.is_none() {
+                        unicode_filenames.push((name.to_owned(), index));
+                    }
+                    existing
+                };
+                if let Some(first) = conflict {
                     return Err(Error::DownloadFilenameConflict {
                         field: field("url"),
-                        filename: source.filename().to_owned(),
+                        filename: name.to_owned(),
                         first,
                         second: index,
                     });

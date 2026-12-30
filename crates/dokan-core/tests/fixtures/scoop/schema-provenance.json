@@ -1,0 +1,7 @@
+{
+  "repository": "https://github.com/ScoopInstaller/Scoop",
+  "revision": "e6aa3b366bdee8ed138c1e0f7b85192ebdd35d0f",
+  "source": "schema.json",
+  "url": "https://raw.githubusercontent.com/ScoopInstaller/Scoop/e6aa3b366bdee8ed138c1e0f7b85192ebdd35d0f/schema.json",
+  "sha256": "64ec829c70758d3fba2c8c168a5901a64408a6493efda25f172b0fe4505caac0"
+}

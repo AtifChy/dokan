@@ -164,19 +164,35 @@ fn supports_one_ascii_filename_up_to_255_bytes() {
 }
 
 #[test]
-fn invalid_utf8_and_currently_unsupported_unicode_filenames_are_distinct() {
+fn unicode_filenames_are_validated_and_distinguished_from_invalid_utf8_and_controls() {
     assert!(matches!(
         DownloadSource::parse("https://example.com/%FF.zip"),
         Err(DownloadSourceError::InvalidFilenameEncoding(_))
     ));
+    assert_eq!(
+        DownloadSource::parse("https://example.com/caf%C3%A9.zip")
+            .unwrap()
+            .filename(),
+        "café.zip"
+    );
+    assert_eq!(
+        DownloadSource::parse("https://example.com/#/工具.zip")
+            .unwrap()
+            .filename(),
+        "工具.zip"
+    );
     for input in [
-        "https://example.com/caf%C3%A9.zip",
-        "https://example.com/#/工具.zip",
+        "https://example.com/%C2%80.zip",
+        "https://example.com/COM%C2%B9.txt",
+        &format!("https://example.com/#/{}.zip", "工".repeat(85)),
     ] {
-        assert!(matches!(
-            DownloadSource::parse(input),
-            Err(DownloadSourceError::InvalidFilename { .. })
-        ));
+        assert!(
+            matches!(
+                DownloadSource::parse(input),
+                Err(DownloadSourceError::InvalidFilename { .. })
+            ),
+            "accepted {input}"
+        );
     }
     let source = DownloadSource::parse("https://bücher.example/工具.zip#/tool.zip").unwrap();
     assert_eq!(

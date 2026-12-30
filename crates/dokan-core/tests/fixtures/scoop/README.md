@@ -44,3 +44,8 @@ the upstream implementation and runs the upstream update function against inert
 fixture integrations to pin old/new phase order. These fixtures make no network
 calls or installed-package changes. Update lifecycle regressions separately
 exercise real dokan hooks and native integrations in temporary roots.
+
+`schema.json` is the verbatim upstream manifest JSON Schema from that same
+revision, with LF line endings. `schema-provenance.json` records its source URL
+and SHA-256 digest. `schema_fields` verifies that digest and compares the
+pinned property sets and enums against `dokan-core`'s strict schema contract.

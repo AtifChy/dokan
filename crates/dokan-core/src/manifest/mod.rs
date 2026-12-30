@@ -1,11 +1,13 @@
 pub mod fields;
 mod remote;
+pub mod schema;
 pub mod updates;
 
 use std::{collections::BTreeMap, fs::File, io::Read, path::Path};
 
 pub use fields::{BinaryInfo, PersistInfo, StringList};
 pub use remote::{RemoteManifestError, load_remote};
+pub use schema::{SchemaRule, SchemaValidationError, SchemaViolation};
 use serde::{
     Deserialize, Deserializer, Serialize, Serializer,
     de::{self, MapAccess, Visitor},
@@ -606,6 +608,12 @@ impl LoadedManifest {
         let manifest = &self.manifest;
         if manifest.version.trim().is_empty() {
             return Err(Error::EmptyVersion);
+        }
+        if schema::has_invalid_tolerant_version_char(&manifest.version) {
+            return Err(Error::InvalidField {
+                field: "version".to_owned(),
+                reason: "version must not contain control characters",
+            });
         }
         if let Some(depends) = &manifest.depends {
             depends.validate("depends")?;

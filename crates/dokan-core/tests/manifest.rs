@@ -91,6 +91,28 @@ fn rejects_empty_versions_and_empty_string_lists() {
         LoadedManifest::from_slice("app", br#"{"version":" "}"#),
         Err(Error::EmptyVersion)
     ));
+    for json in ["{\"version\":\"1\\u00002\"}", "{\"version\":\"1\\n2\"}"] {
+        assert!(
+            matches!(
+                LoadedManifest::from_slice("app", json.as_bytes()),
+                Err(Error::InvalidField { field, .. }) if field == "version"
+            ),
+            "accepted {json}"
+        );
+    }
+    let opaque = LoadedManifest::from_slice(
+        "app",
+        br#"{"version":"release/with:opaque-version","homepage":"https://example.com","license":"MIT","url":"https://example.com/app.zip"}"#,
+    )
+    .unwrap();
+    assert!(
+        opaque
+            .validate_schema()
+            .unwrap_err()
+            .violations()
+            .iter()
+            .any(|v| { v.path == "version" && v.rule == dokan_core::SchemaRule::InvalidVersion })
+    );
     for json in [
         r#"{"version":"1","url":[]}"#,
         r#"{"version":"1","hash":" "}"#,

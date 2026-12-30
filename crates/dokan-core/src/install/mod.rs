@@ -167,6 +167,7 @@ pub(crate) enum HookArchiveError {
 
 #[cfg(windows)]
 pub use acl::{process_is_elevated, secure_global_root, verify_global_root};
+pub use cookies::{CookieError, manifest_cookie_headers};
 pub use custom_shims::CustomShim;
 pub use engine::{
     InstallError, InstallOptions, InstallRecipe, PackageInstallResult, PortableInstaller,
