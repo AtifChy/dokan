@@ -272,32 +272,33 @@ pub(super) fn prepare_late(
             .extension()
             .and_then(|value| value.to_str())
             .unwrap_or_default();
-        if !["exe", "com"]
+        if !["exe", "com", "bat", "cmd", "ps1"]
             .iter()
             .any(|known| extension.eq_ignore_ascii_case(known))
         {
             return Err(invalid(
                 &target,
-                "late shims support only EXE and COM payload targets",
+                "late shims support only EXE, COM, BAT, CMD and PS1 payload targets",
             ));
         }
         let relative = target
             .strip_prefix(&simplified_payload)
             .map_err(|_| invalid(&target, "bin target is outside the candidate payload"))?;
-        let gui_launcher_sha256 = is_gui_target(&target)
-            .then(|| stage_gui_launcher(&stage, launcher, &launcher_bytes, &mut gui_hash))
-            .transpose()?;
-        let config_bytes = dokan_shim::encode_config(&target, arguments.as_deref(), None)
-            .ok_or_else(|| invalid(&stage, "shim config contains NUL or exceeds 64 KiB"))?;
-        let config = stage.join(format!("{name}.shim"));
-        owned::write_new(&config, &config_bytes)?;
+        let gui_launcher_sha256 = (["exe", "com"]
+            .iter()
+            .any(|known| extension.eq_ignore_ascii_case(known))
+            && is_gui_target(&target))
+        .then(|| stage_gui_launcher(&stage, launcher, &launcher_bytes, &mut gui_hash))
+        .transpose()?;
+        let (wrappers, config_bytes) =
+            stage_command_config(&stage, &name, &target, arguments.as_deref(), inputs)?;
         prepared.push(InstalledShim {
             name,
             target: relative.to_owned(),
             arguments,
             config_sha256: owned::digest(&config_bytes),
             external: false,
-            wrappers: BTreeMap::new(),
+            wrappers,
             gui_launcher_sha256,
         });
     }
@@ -312,6 +313,79 @@ pub(super) fn prepare_late(
     record.shims.extend(prepared);
     record.shim_launcher_sha256 = Some(launcher_hash);
     Ok(())
+}
+
+/// Stage script wrappers when needed and write the shim config file for one target.
+fn stage_command_config(
+    stage: &Path,
+    name: &str,
+    absolute: &Path,
+    arguments: Option<&str>,
+    inputs: Inputs<'_>,
+) -> Result<(BTreeMap<String, String>, Vec<u8>), StateError> {
+    let mut wrappers = BTreeMap::new();
+    let extension = absolute
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .unwrap_or_default();
+    let (program, prefix, suffix) = if extension.eq_ignore_ascii_case("ps1") {
+        for (extension, bytes) in super::shim_wrappers::render(name, absolute, arguments)? {
+            if bytes.len() as u64 > SHIM_CONFIG_LIMIT {
+                return Err(invalid(stage, "script command wrapper exceeds 64 KiB"));
+            }
+            owned::write_new(&stage.join(format!("{name}.{extension}")), &bytes)?;
+            wrappers.insert(extension, owned::digest(&bytes));
+        }
+        let engine = inputs
+            .engine
+            .filter(|engine| engine.is_absolute())
+            .ok_or_else(|| {
+                invalid(
+                    absolute,
+                    "an explicit PowerShell engine is required for script command wrappers",
+                )
+            })?;
+        (
+            engine.to_owned(),
+            Some(format!(
+                "-NoLogo -NoProfile -ExecutionPolicy Bypass -File \"{}\" {}",
+                dunce::simplified(absolute).display(),
+                arguments.unwrap_or_default()
+            )),
+            None,
+        )
+    } else if ["cmd", "bat"]
+        .iter()
+        .any(|known| extension.eq_ignore_ascii_case(known))
+    {
+        for (extension, bytes) in super::shim_wrappers::render(name, absolute, arguments)? {
+            if bytes.len() as u64 > SHIM_CONFIG_LIMIT {
+                return Err(invalid(stage, "script command wrapper exceeds 64 KiB"));
+            }
+            owned::write_new(&stage.join(format!("{name}.{extension}")), &bytes)?;
+            wrappers.insert(extension, owned::digest(&bytes));
+        }
+        (
+            command_interpreter(inputs)?,
+            Some(format!(
+                "/d /s /c \"\"{}\" {}",
+                dunce::simplified(absolute).display(),
+                arguments.unwrap_or_default()
+            )),
+            Some("\"".to_owned()),
+        )
+    } else if ["exe", "com"]
+        .iter()
+        .any(|known| extension.eq_ignore_ascii_case(known))
+    {
+        (absolute.to_owned(), arguments.map(str::to_owned), None)
+    } else {
+        return Err(invalid(absolute, "unsupported resolved command extension"));
+    };
+    let config_bytes = dokan_shim::encode_config(&program, prefix.as_deref(), suffix.as_deref())
+        .ok_or_else(|| invalid(stage, "shim config contains NUL or exceeds 64 KiB"))?;
+    owned::write_new(&stage.join(format!("{name}.shim")), &config_bytes)?;
+    Ok((wrappers, config_bytes))
 }
 
 /// Resolve effective bin entries and reject unsupported paths, aliases and arguments.
@@ -715,73 +789,13 @@ pub(super) fn prepare(
                     persist_arg,
                 )
             });
-            let mut wrappers = BTreeMap::new();
-            let extension = absolute
-                .extension()
-                .and_then(|extension| extension.to_str())
-                .unwrap_or_default();
-            let (program, prefix, suffix) = if extension.eq_ignore_ascii_case("ps1") {
-                for (extension, bytes) in
-                    super::shim_wrappers::render(&request.name, &absolute, arguments.as_deref())?
-                {
-                    if bytes.len() as u64 > SHIM_CONFIG_LIMIT {
-                        return Err(invalid(&stage, "script command wrapper exceeds 64 KiB"));
-                    }
-                    owned::write_new(&stage.join(format!("{}.{extension}", request.name)), &bytes)?;
-                    wrappers.insert(extension, owned::digest(&bytes));
-                }
-                let engine = inputs
-                    .engine
-                    .filter(|engine| engine.is_absolute())
-                    .ok_or_else(|| {
-                        invalid(
-                            &absolute,
-                            "an explicit PowerShell engine is required for script command wrappers",
-                        )
-                    })?;
-                (
-                    engine.to_owned(),
-                    Some(format!(
-                        "-NoLogo -NoProfile -ExecutionPolicy Bypass -File \"{}\" {}",
-                        dunce::simplified(&absolute).display(),
-                        arguments.as_deref().unwrap_or_default()
-                    )),
-                    None,
-                )
-            } else if ["cmd", "bat"]
-                .iter()
-                .any(|known| extension.eq_ignore_ascii_case(known))
-            {
-                for (extension, bytes) in
-                    super::shim_wrappers::render(&request.name, &absolute, arguments.as_deref())?
-                {
-                    if bytes.len() as u64 > SHIM_CONFIG_LIMIT {
-                        return Err(invalid(&stage, "script command wrapper exceeds 64 KiB"));
-                    }
-                    owned::write_new(&stage.join(format!("{}.{extension}", request.name)), &bytes)?;
-                    wrappers.insert(extension, owned::digest(&bytes));
-                }
-                (
-                    command_interpreter(inputs)?,
-                    Some(format!(
-                        "/d /s /c \"\"{}\" {}",
-                        dunce::simplified(&absolute).display(),
-                        arguments.as_deref().unwrap_or_default()
-                    )),
-                    Some("\"".to_owned()),
-                )
-            } else if ["exe", "com"]
-                .iter()
-                .any(|known| extension.eq_ignore_ascii_case(known))
-            {
-                (absolute, arguments.clone(), None)
-            } else {
-                return Err(invalid(&absolute, "unsupported resolved command extension"));
-            };
-            let config_bytes =
-                dokan_shim::encode_config(&program, prefix.as_deref(), suffix.as_deref())
-                    .ok_or_else(|| invalid(&stage, "shim config contains NUL or exceeds 64 KiB"))?;
-            owned::write_new(&stage.join(format!("{}.shim", request.name)), &config_bytes)?;
+            let (wrappers, config_bytes) = stage_command_config(
+                &stage,
+                &request.name,
+                &absolute,
+                arguments.as_deref(),
+                inputs,
+            )?;
             records.push(InstalledShim {
                 name: request.name,
                 target,

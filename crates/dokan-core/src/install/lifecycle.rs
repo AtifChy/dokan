@@ -318,6 +318,27 @@ pub(super) async fn start_session(
             dunce::simplified(&root.shims()).to_owned(),
             record.shims.iter().map(|shim| shim.name.clone()).collect(),
         );
+        let shortcut_names = record
+            .integration_targets
+            .shortcuts
+            .as_deref()
+            .map(|parent| {
+                record
+                    .shortcuts
+                    .iter()
+                    .filter_map(|shortcut| {
+                        shortcut.path.strip_prefix(parent).ok().map(|rel| {
+                            let text = rel.to_string_lossy().replace('\\', "/");
+                            text.strip_suffix(".lnk")
+                                .or_else(|| text.strip_suffix(".LNK"))
+                                .unwrap_or(&text)
+                                .to_owned()
+                        })
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        session.allow_owned_shortcut_removal(shortcut_names);
         session.allow_persist_unlink(
             dunce::simplified(&payload).to_owned(),
             record

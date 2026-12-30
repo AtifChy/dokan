@@ -252,13 +252,26 @@ requested scope matches the active operation during `pre_install`, installer,
 and `post_install` hooks. User-scope calls are no-ops matching Scoop. For global
 installations with persistence mappings, native code applies an idempotent
 inheritable Users modify ACE on the package's `persist/<app>` directory.
-`shim $path $global $name $arg` queues a native command alias during
-`post_install` when its requested scope matches the active operation. It
-requires the Dokan launcher and a literal EXE or COM target inside the candidate
-payload. The name defaults to the filename stem. Dokan publishes the alias after
-the hook succeeds and tracks it for update and uninstall. Mismatched scopes,
-external targets, existing aliases, and script wrappers are outside this
-helper's supported subset.
+`shim $path $global $name $arg` queues a command alias during `post_install`
+when its requested scope matches the active operation. It requires the Dokan
+launcher and a literal EXE, COM, BAT, CMD, or PS1 target inside the candidate
+payload. The name defaults to the filename stem. Script targets generate owned
+command wrappers alongside the native shim config. Dokan publishes the alias
+after the hook succeeds and tracks it for update and uninstall. Mismatched
+scopes, external targets, and existing aliases are rejected.
+
+`rm_startmenu_shortcuts $manifest $global $architecture` acknowledges removal
+of owned Start Menu shortcuts during `pre_uninstall`, `uninstaller`, or
+`post_uninstall`. Rust verifies the requested scope matches the operation and
+that every named shortcut is owned by the installed package; native lifecycle
+code performs the actual deletion.
+
+Additional Scoop utility helpers available in `compat.ps1` include `fname`,
+`strip_ext`, `strip_filename`, `strip_fragment`, `sanitary_path`,
+`is_directory`, `Test-CommandAvailable`, `Test-GitAvailable`,
+`Test-HelperInstalled`, `file_path`, `debug`, `run`,
+`Get-DefaultArchitecture`, `Format-ArchitectureString`, and `Out-UTF8File`
+(writing UTF-8 without BOM across Windows PowerShell 5.1 and PowerShell 7).
 
 `ConvertToPrettyJson` is available for recipes that serialize edited manifests.
 It accepts pipeline input, applies Scoop's `normalize_values` rules to writable

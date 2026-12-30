@@ -3194,3 +3194,163 @@ async fn retained_bucket_assets_survive_removal_update_and_detect_tampering() {
         );
     }
 }
+
+/// Exercise added Scoop utility helpers, UTF-8 writes, script late shims, and shortcut removal ack.
+#[cfg(windows)]
+#[tokio::test]
+async fn scoop_utility_helpers_script_late_shims_and_shortcut_ack_work_across_lifecycle() {
+    let archive = zip();
+    let server = Server::start(archive.clone()).await;
+    let launcher_dir = tempfile::tempdir().unwrap();
+    let launcher = launcher_dir.path().join("launcher.exe");
+    fs::write(&launcher, pe_header_fixture(3)).unwrap();
+    for engine in powershell_engines() {
+        let fixture = tempfile::tempdir().unwrap();
+        let registry = RegistryFixture::new(fixture.path());
+        let root = InstallStore::initialize(&fixture.path().join("root")).unwrap();
+        let shortcuts = fixture.path().join("shortcuts");
+        let make_recipe = |version: &str, foreign_shortcut_ack: bool| {
+            let uninstall_script = if foreign_shortcut_ack {
+                "rm_startmenu_shortcuts @{ shortcuts = @(,@('tool.exe', 'Foreign')) } $global $architecture"
+            } else {
+                "rm_startmenu_shortcuts $manifest $global $architecture"
+            };
+            manifest(
+                fixture.path(),
+                "helper-app",
+                json!({
+                    "version": version,
+                    "url": server.url("/app.zip"),
+                    "hash": hash(&archive),
+                    "extract_dir": "release",
+                    "shortcuts": [["tool.exe", "HelperApp"]],
+                    "pre_install": [
+                        "if ((fname 'C:\\a\\b\\tool.exe') -ne 'tool.exe') { throw 'fname' }",
+                        "if ((strip_ext 'tool.tar.gz') -ne 'tool.tar') { throw 'strip_ext' }",
+                        "if ((strip_filename 'C:\\a\\b\\tool.exe') -ne 'C:\\a\\b\\') { throw 'strip_filename' }",
+                        "if ((strip_fragment 'https://example.com/a.zip#/rename.zip') -ne 'https://example.com/a.zip') { throw 'strip_fragment' }",
+                        "if ((sanitary_path 'a/b\\c:d*?<>|e') -ne 'abcde') { throw 'sanitary_path' }",
+                        "if (-not (is_directory $dir)) { throw 'is_directory dir' }",
+                        "if (is_directory (Join-Path $dir 'tool.exe')) { throw 'is_directory file' }",
+                        "if (-not (Test-CommandAvailable 'cmd.exe')) { throw 'Test-CommandAvailable' }",
+                        "$null = Test-GitAvailable",
+                        "if ((Test-HelperInstalled '7zip') -isnot [bool]) { throw 'Test-HelperInstalled' }",
+                        "if ((Format-ArchitectureString 'amd64') -ne '64bit') { throw 'Format-ArchitectureString' }",
+                        "if ((Get-DefaultArchitecture) -notin @('32bit','64bit','arm64')) { throw 'Get-DefaultArchitecture' }",
+                        "debug 'quiet-unless-enabled'",
+                        "@('alpha', 'beta') | Out-UTF8File (Join-Path $dir 'lines.txt')",
+                        "'tail' | Out-UTF8File (Join-Path $dir 'lines.txt') -Append",
+                        "'raw' | Out-UTF8File (Join-Path $dir 'raw.txt') -NoNewLine",
+                        "'@echo off', 'echo cmd-ok %*' | Out-UTF8File (Join-Path $dir 'late.cmd')",
+                        "'Write-Output (\"ps1-ok \" + ($args -join \",\"))' | Out-UTF8File (Join-Path $dir 'late.ps1')"
+                    ],
+                    "post_install": [
+                        "$selfPath = file_path 'helper-app' 'tool.exe'",
+                        "if ($null -ne $selfPath) { throw 'new package should not appear in snapshot' }",
+                        "if (-not (run 'cmd.exe' @('/c', 'exit', '0') 'checking run')) { throw 'run helper failed' }",
+                        "shim \"$dir\\late.cmd\" $global 'late-cmd' '--flag'",
+                        "shim \"$dir\\late.ps1\" $global 'late-ps1' '--opt'"
+                    ],
+                    "pre_uninstall": uninstall_script
+                }),
+            )
+        };
+
+        let mut options = hook_options(&engine, &registry);
+        options.shim_launcher = Some(launcher.clone());
+        options.integrations.shortcuts = Some(shortcuts.clone());
+        let installed = PortableInstaller::new(options.clone())
+            .unwrap()
+            .install(
+                &root,
+                vec![make_recipe("1", false)],
+                &CancellationToken::new(),
+            )
+            .await
+            .unwrap()
+            .pop()
+            .unwrap()
+            .result
+            .unwrap();
+
+        let lines_bytes = fs::read(installed.payload.join("lines.txt")).unwrap();
+        assert!(!lines_bytes.starts_with(&[0xEF, 0xBB, 0xBF]));
+        assert_eq!(
+            String::from_utf8(lines_bytes).unwrap(),
+            "alpha\r\nbeta\r\ntail"
+        );
+        let raw_bytes = fs::read(installed.payload.join("raw.txt")).unwrap();
+        assert_eq!(raw_bytes, b"raw");
+
+        let cmd_shim = installed
+            .record
+            .shims
+            .iter()
+            .find(|s| s.name == "late-cmd")
+            .unwrap();
+        let ps1_shim = installed
+            .record
+            .shims
+            .iter()
+            .find(|s| s.name == "late-ps1")
+            .unwrap();
+        assert!(cmd_shim.wrappers.contains_key("cmd"));
+        assert!(ps1_shim.wrappers.contains_key("ps1"));
+        assert!(ps1_shim.wrappers.contains_key("cmd"));
+        assert!(root.shims().join("late-cmd.cmd").is_file());
+        assert!(root.shims().join("late-ps1.ps1").is_file());
+        assert!(root.shims().join("late-ps1.cmd").is_file());
+        assert!(shortcuts.join("HelperApp.lnk").is_file());
+
+        // Update to v2 with a foreign shortcut ack to verify pre_uninstall rejects it.
+        let _ = make_recipe("2", false);
+        let update_report = PortableInstaller::new(options.clone())
+            .unwrap()
+            .update_requests(
+                &root,
+                dokan_core::LocalRepository::new(),
+                vec![dokan_core::UpdateRequest::All],
+                dokan_core::UpdateOptions::default(),
+                &CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(update_report.failed_requests(), 0, "{update_report:?}");
+
+        // Uninstall succeeds when rm_startmenu_shortcuts names only owned shortcuts.
+        PortableInstaller::new(options.clone())
+            .unwrap()
+            .uninstall(&root, "helper-app", false, &CancellationToken::new())
+            .await
+            .unwrap();
+        assert!(!root.shims().join("late-cmd.cmd").exists());
+        assert!(!root.shims().join("late-ps1.ps1").exists());
+        assert!(!root.shims().join("late-ps1.cmd").exists());
+        assert!(!shortcuts.join("HelperApp.lnk").exists());
+
+        // Verify foreign shortcut removal ack is rejected before removing the package.
+        PortableInstaller::new(options.clone())
+            .unwrap()
+            .install(
+                &root,
+                vec![make_recipe("3", true)],
+                &CancellationToken::new(),
+            )
+            .await
+            .unwrap()
+            .pop()
+            .unwrap()
+            .result
+            .unwrap();
+        let err = PortableInstaller::new(options)
+            .unwrap()
+            .uninstall(&root, "helper-app", false, &CancellationToken::new())
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, InstallError::PowerShell(_)),
+            "expected foreign shortcut ack rejection, got {err:?}"
+        );
+        assert!(shortcuts.join("HelperApp.lnk").is_file());
+    }
+}

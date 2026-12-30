@@ -96,6 +96,10 @@ pub enum PowerShellHelperAction {
         app: Option<String>,
         name: String,
     },
+    RemoveOwnedShortcuts {
+        names: Vec<String>,
+        global: bool,
+    },
     UnlinkPersistData {
         persist: Option<crate::manifest::fields::Entries>,
         dir: PathBuf,
@@ -174,6 +178,11 @@ pub fn process_helper_handler(limits: ProcessLimits) -> PowerShellHelperHandler 
                 PowerShellHelperAction::RemoveOwnedShim { .. } => {
                     Err(PowerShellHelperError::Rejected(
                         "rm_shim requires an installation scope".to_owned(),
+                    ))
+                }
+                PowerShellHelperAction::RemoveOwnedShortcuts { .. } => {
+                    Err(PowerShellHelperError::Rejected(
+                        "rm_startmenu_shortcuts requires an installation scope".to_owned(),
                     ))
                 }
                 PowerShellHelperAction::UnlinkPersistData { .. } => {
@@ -299,6 +308,11 @@ pub(crate) fn lifecycle_helper_handler_with_environment(
         PowerShellHelperAction::RemoveOwnedShim { .. } => Box::pin(async {
             Err(PowerShellHelperError::Rejected(
                 "rm_shim must be validated by the PowerShell session".to_owned(),
+            ))
+        }),
+        PowerShellHelperAction::RemoveOwnedShortcuts { .. } => Box::pin(async {
+            Err(PowerShellHelperError::Rejected(
+                "rm_startmenu_shortcuts must be validated by the PowerShell session".to_owned(),
             ))
         }),
         PowerShellHelperAction::UnlinkPersistData { .. } => Box::pin(async {

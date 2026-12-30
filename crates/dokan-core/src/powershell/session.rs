@@ -242,6 +242,7 @@ pub struct PowerShellSession {
     shims: Vec<(PathBuf, String, Option<String>)>,
     allow_shims: bool,
     removable_shims: Option<(String, PathBuf, Vec<String>)>,
+    removable_shortcuts: Option<Vec<String>>,
     removable_persist: Option<(PathBuf, Vec<(PathBuf, PathBuf)>)>,
 }
 
@@ -360,6 +361,7 @@ impl PowerShellSession {
             shims: Vec::new(),
             allow_shims: false,
             removable_shims: None,
+            removable_shortcuts: None,
             removable_persist: None,
         };
         let result = session.handshake(&nonce, deadline).await;
@@ -434,6 +436,11 @@ impl PowerShellSession {
         names: Vec<String>,
     ) {
         self.removable_shims = Some((app, root, names));
+    }
+
+    /// Scope rm_startmenu_shortcuts acknowledgments to recorded package shortcuts.
+    pub(crate) fn allow_owned_shortcut_removal(&mut self, names: Vec<String>) {
+        self.removable_shortcuts = Some(names);
     }
 
     /// Scope persistence acknowledgments to the old physical payload and recorded mappings.
@@ -806,6 +813,17 @@ impl PowerShellSession {
                             .map_err(|error| {
                                 super::PowerShellHelperError::Rejected(error.to_owned())
                             }),
+                        super::PowerShellHelperAction::RemoveOwnedShortcuts { names, global } => {
+                            validate_owned_shortcut_removal_request(
+                                phase,
+                                self.removable_shortcuts.as_deref(),
+                                self.is_global,
+                                global,
+                                &names,
+                            )
+                            .map(|()| super::PowerShellHelperResult::Value(Value::Null))
+                            .map_err(super::PowerShellHelperError::Rejected)
+                        }
                         super::PowerShellHelperAction::UnlinkPersistData { persist, dir } => self
                             .validate_persist_unlink(phase, persist.as_ref(), &dir)
                             .map(|()| super::PowerShellHelperResult::Value(Value::Null))
@@ -1405,6 +1423,52 @@ fn validate_owned_shim_removal_request(
     Ok(())
 }
 
+/// Acknowledge only owned shortcuts during uninstall hooks matching the operation scope.
+fn validate_owned_shortcut_removal_request(
+    phase: HookPhase,
+    removable: Option<&[String]>,
+    operation_global: bool,
+    requested_global: bool,
+    names: &[String],
+) -> Result<(), String> {
+    if !matches!(
+        phase,
+        HookPhase::PreUninstall | HookPhase::Uninstaller | HookPhase::PostUninstall
+    ) {
+        return Err("rm_startmenu_shortcuts is only supported during uninstall hooks".to_owned());
+    }
+    scope_mismatch(operation_global, requested_global, "rm_startmenu_shortcuts")?;
+    if names.is_empty() {
+        return Ok(());
+    }
+    let owned = removable
+        .ok_or_else(|| "rm_startmenu_shortcuts requires an installed package scope".to_owned())?;
+    for name in names {
+        let normalized = normalize_shortcut_name(name);
+        if normalized.is_empty()
+            || !owned
+                .iter()
+                .any(|entry| windows_ordinal_eq(&normalize_shortcut_name(entry), &normalized))
+        {
+            return Err(
+                "rm_startmenu_shortcuts requested a shortcut not owned by the installed package"
+                    .to_owned(),
+            );
+        }
+    }
+    Ok(())
+}
+
+fn normalize_shortcut_name(name: &str) -> String {
+    let normalized = name.replace('\\', "/");
+    let trimmed = normalized.strip_prefix("./").unwrap_or(&normalized);
+    if trimmed.len() >= 4 && trimmed[trimmed.len() - 4..].eq_ignore_ascii_case(".lnk") {
+        trimmed[..trimmed.len() - 4].to_owned()
+    } else {
+        trimmed.to_owned()
+    }
+}
+
 /// Acknowledge only recorded mappings for this package's old physical payload.
 fn validate_persist_unlink_request(
     phase: HookPhase,
@@ -1944,6 +2008,61 @@ mod tests {
                 Path::new(r"C:\Users\test\dokan\shims\..\foreign"),
                 None,
                 "tool",
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn owned_shortcut_removal_validates_phase_scope_and_normalized_names() {
+        let owned = vec!["App".to_owned(), "Sub/Tool".to_owned()];
+        assert!(
+            validate_owned_shortcut_removal_request(
+                HookPhase::PreUninstall,
+                Some(&owned),
+                false,
+                false,
+                &["app.LNK".to_owned(), "./sub\\tool".to_owned()],
+            )
+            .is_ok()
+        );
+        assert!(
+            validate_owned_shortcut_removal_request(
+                HookPhase::PostUninstall,
+                Some(&owned),
+                false,
+                false,
+                &[],
+            )
+            .is_ok()
+        );
+        assert!(
+            validate_owned_shortcut_removal_request(
+                HookPhase::PostInstall,
+                Some(&owned),
+                false,
+                false,
+                &["App".to_owned()],
+            )
+            .is_err()
+        );
+        assert!(
+            validate_owned_shortcut_removal_request(
+                HookPhase::PreUninstall,
+                Some(&owned),
+                false,
+                true,
+                &["App".to_owned()],
+            )
+            .is_err()
+        );
+        assert!(
+            validate_owned_shortcut_removal_request(
+                HookPhase::PreUninstall,
+                Some(&owned),
+                false,
+                false,
+                &["Foreign".to_owned()],
             )
             .is_err()
         );

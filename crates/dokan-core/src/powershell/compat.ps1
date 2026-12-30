@@ -1067,3 +1067,126 @@ function substitute($entity, [Hashtable] $params, [Bool]$regexEscape = $false) {
     }
     return $newentity
 }
+# Path, string, availability, and architecture utilities adapted from pinned Scoop core.ps1.
+function fname($path) { Split-Path $path -Leaf }
+function strip_ext($fname) { $fname -replace '\.[^\.]*$', '' }
+function strip_filename($path) { $path -replace [regex]::escape((fname $path)) }
+function strip_fragment($url) {
+    $DokanFragment = (New-Object uri $url).fragment
+    if ([string]::IsNullOrEmpty($DokanFragment)) { return $url }
+    return $url -replace [regex]::escape($DokanFragment), ''
+}
+function sanitary_path($path) { return [regex]::replace($path, '[/\\?:*<>|]', '') }
+function is_directory([String] $path) {
+    return (Test-Path -LiteralPath $path) -and ((Get-Item -LiteralPath $path) -is [System.IO.DirectoryInfo])
+}
+function Test-CommandAvailable {
+    param([String] $Name)
+    return [Boolean](Get-Command $Name -ErrorAction Ignore)
+}
+function Test-GitAvailable {
+    return [Boolean](Get-HelperPath -Helper Git)
+}
+function Test-HelperInstalled {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true, Position = 0, ValueFromPipeline = $true)]
+        [ValidateSet('7zip', 'Lessmsi', 'Innounp', 'Dark', 'Aria2')]
+        [String] $Helper
+    )
+    return ![String]::IsNullOrWhiteSpace((Get-HelperPath -Helper $Helper))
+}
+function file_path($app, $file) {
+    return Get-AppFilePath -App $app -File $file
+}
+function debug($obj) {
+    if ((get_config DEBUG $false) -ine 'true' -and $env:SCOOP_DEBUG -ine 'true') {
+        return
+    }
+    Write-Host "DEBUG[$(Get-Date -UFormat %s)] $obj" -ForegroundColor DarkCyan
+}
+function run($exe, $arg, $msg, $continue_exit_codes) {
+    Invoke-ExternalCommand -FilePath $exe -ArgumentList $arg -Activity $msg -ContinueExitCodes $continue_exit_codes
+}
+function Get-DefaultArchitecture {
+    $DokanArch = get_config DEFAULT_ARCHITECTURE
+    $DokanSystem = if (${env:ProgramFiles(Arm)}) {
+        'arm64'
+    } elseif ([System.Environment]::Is64BitOperatingSystem) {
+        '64bit'
+    } else {
+        '32bit'
+    }
+    if ($null -eq $DokanArch) { return $DokanSystem }
+    try { return Format-ArchitectureString $DokanArch } catch { return $DokanSystem }
+}
+function Format-ArchitectureString($Architecture) {
+    if (!$Architecture) { return Get-DefaultArchitecture }
+    switch ($Architecture.ToString().ToLowerInvariant()) {
+        { @('64bit', '64', 'x64', 'amd64', 'x86_64', 'x86-64') -contains $_ } { return '64bit' }
+        { @('32bit', '32', 'x86', 'i386', '386', 'i686') -contains $_ } { return '32bit' }
+        { @('arm64', 'arm', 'aarch64') -contains $_ } { return 'arm64' }
+        default { throw [System.ArgumentException] "Invalid architecture: '$Architecture'" }
+    }
+}
+# Write UTF-8 without BOM consistently across Windows PowerShell 5.1 and PowerShell 7.
+function Out-UTF8File {
+    param(
+        [Parameter(Mandatory = $true, Position = 0)]
+        [Alias('Path')]
+        [String] $FilePath,
+        [Switch] $Append,
+        [Switch] $NoNewLine,
+        [Parameter(ValueFromPipeline = $true)]
+        [AllowNull()]
+        [PSObject] $InputObject
+    )
+    begin {
+        $DokanUtf8NoBom = [System.Text.UTF8Encoding]::new($false)
+        $DokanTarget = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($FilePath)
+        $DokanLines = [System.Collections.Generic.List[string]]::new()
+    }
+    process {
+        if ($null -eq $InputObject) { return }
+        if ($InputObject -is [array]) {
+            foreach ($DokanItem in $InputObject) {
+                $DokanLines.Add([string] $DokanItem)
+            }
+        } else {
+            $DokanLines.Add([string] $InputObject)
+        }
+    }
+    end {
+        if ($Append) {
+            [System.IO.File]::AppendAllText($DokanTarget, ($DokanLines -join ''), $DokanUtf8NoBom)
+        } elseif ($NoNewLine) {
+            [System.IO.File]::WriteAllText($DokanTarget, ($DokanLines -join ''), $DokanUtf8NoBom)
+        } else {
+            [System.IO.File]::WriteAllLines($DokanTarget, $DokanLines.ToArray(), $DokanUtf8NoBom)
+        }
+    }
+}
+# Acknowledge owned shortcut removals; native lifecycle code owns actual deletion.
+function rm_startmenu_shortcuts {
+    param(
+        [Parameter(Mandatory = $true, Position = 0)]
+        [object] $Manifest,
+        [Parameter(Position = 1)]
+        [bool] $Global = $false,
+        [Parameter(Position = 2)]
+        [string] $Arch = $architecture
+    )
+    Test-DokanScopeMatch ([bool] $Global) 'rm_startmenu_shortcuts'
+    $DokanShortcuts = @(arch_specific 'shortcuts' $Manifest $Arch)
+    $DokanNames = @()
+    foreach ($DokanEntry in $DokanShortcuts) {
+        if ($null -ne $DokanEntry -and $DokanEntry.Count -ge 2 -and -not [string]::IsNullOrWhiteSpace([string] $DokanEntry[1])) {
+            $DokanNames += [string] $DokanEntry[1]
+        }
+    }
+    [void] (Invoke-DokanHelper @{
+        kind = 'remove_owned_shortcuts'
+        names = $DokanNames
+        global = [bool] $Global
+    })
+}
