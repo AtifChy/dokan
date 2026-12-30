@@ -2307,3 +2307,110 @@ fn msi_multi_medium_handles_unordered_tied_empty_and_uncovered_sequences() {
         );
     }
 }
+
+#[test]
+fn zip_family_extensions_extract_and_unsupported_archive_extensions_fail_explicitly() {
+    let parent = tempfile::tempdir().unwrap();
+    let archive = archive(&[("bin/tool.txt", b"hello")], CompressionMethod::Stored);
+    for name in ["pkg.msix", "ext.vsix", "bundle.appx"] {
+        let stage = run(
+            document(&[name]),
+            std::slice::from_ref(&archive),
+            parent.path(),
+            StagingLimits::default(),
+            &CancellationToken::new(),
+        )
+        .unwrap();
+        assert_eq!(
+            fs::read(stage.path().join("bin/tool.txt")).unwrap(),
+            b"hello"
+        );
+    }
+    for name in [
+        "disc.iso",
+        "pkg.deb",
+        "pkg.rpm",
+        "old.lzh",
+        "stream.lzma",
+        "part.001",
+        "split.z01",
+    ] {
+        let err = run(
+            document(&[name]),
+            &[b"not plain data".to_vec()],
+            parent.path(),
+            StagingLimits::default(),
+            &CancellationToken::new(),
+        )
+        .unwrap_err();
+        assert!(
+            matches!(err, StagingError::UnsupportedArchive { .. }),
+            "{name}: {err:?}"
+        );
+    }
+}
+
+#[test]
+fn encrypted_zip_entry_reports_explicit_unsupported_error() {
+    // Minimal single-file ZIP with general purpose bit 0 (encrypted) set.
+    let mut data = Vec::new();
+    let name = b"secret.txt";
+    // Local file header
+    data.extend_from_slice(b"PK\x03\x04");
+    data.extend_from_slice(&20u16.to_le_bytes());
+    data.extend_from_slice(&1u16.to_le_bytes());
+    data.extend_from_slice(&0u16.to_le_bytes());
+    data.extend_from_slice(&0u16.to_le_bytes());
+    data.extend_from_slice(&0u16.to_le_bytes());
+    data.extend_from_slice(&0u32.to_le_bytes());
+    data.extend_from_slice(&12u32.to_le_bytes());
+    data.extend_from_slice(&0u32.to_le_bytes());
+    data.extend_from_slice(&(name.len() as u16).to_le_bytes());
+    data.extend_from_slice(&0u16.to_le_bytes());
+    data.extend_from_slice(name);
+    data.extend_from_slice(&[0u8; 12]);
+    let cd_start = data.len() as u32;
+    // Central directory header
+    data.extend_from_slice(b"PK\x01\x02");
+    data.extend_from_slice(&20u16.to_le_bytes());
+    data.extend_from_slice(&20u16.to_le_bytes());
+    data.extend_from_slice(&1u16.to_le_bytes());
+    data.extend_from_slice(&0u16.to_le_bytes());
+    data.extend_from_slice(&0u16.to_le_bytes());
+    data.extend_from_slice(&0u16.to_le_bytes());
+    data.extend_from_slice(&0u32.to_le_bytes());
+    data.extend_from_slice(&12u32.to_le_bytes());
+    data.extend_from_slice(&0u32.to_le_bytes());
+    data.extend_from_slice(&(name.len() as u16).to_le_bytes());
+    data.extend_from_slice(&0u16.to_le_bytes());
+    data.extend_from_slice(&0u16.to_le_bytes());
+    data.extend_from_slice(&0u16.to_le_bytes());
+    data.extend_from_slice(&0u16.to_le_bytes());
+    data.extend_from_slice(&0u32.to_le_bytes());
+    data.extend_from_slice(&0u32.to_le_bytes());
+    data.extend_from_slice(name);
+    let cd_size = data.len() as u32 - cd_start;
+    // EOCD
+    data.extend_from_slice(b"PK\x05\x06");
+    data.extend_from_slice(&0u16.to_le_bytes());
+    data.extend_from_slice(&0u16.to_le_bytes());
+    data.extend_from_slice(&1u16.to_le_bytes());
+    data.extend_from_slice(&1u16.to_le_bytes());
+    data.extend_from_slice(&cd_size.to_le_bytes());
+    data.extend_from_slice(&cd_start.to_le_bytes());
+    data.extend_from_slice(&0u16.to_le_bytes());
+
+    let parent = tempfile::tempdir().unwrap();
+    let err = run(
+        document(&["enc.zip"]),
+        &[data],
+        parent.path(),
+        StagingLimits::default(),
+        &CancellationToken::new(),
+    )
+    .unwrap_err();
+    assert!(
+        matches!(err, StagingError::UnsupportedZip { reason } if reason.contains("encrypted")),
+        "{err:?}"
+    );
+}

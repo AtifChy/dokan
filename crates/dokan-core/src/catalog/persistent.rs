@@ -27,6 +27,7 @@ const SEARCH_DIR: &str = "search";
 const DATABASE_EXTENSION: &str = "idx";
 const LOCK_EXTENSION: &str = "lock";
 const CORRUPT_PREFIX: &str = "corrupt-";
+const MAX_QUARANTINED_DATABASES: usize = 4;
 const TEMP_PREFIX: &str = ".idx-tmp-";
 const MAGIC: &[u8; 8] = b"DOKANIDX";
 const FORMAT_VERSION: u32 = 1;
@@ -643,6 +644,12 @@ fn rebuild(
         quarantine
             .keep()
             .map_err(|error| io_error("retain quarantine", path, error.error))?;
+        let _ = prune_quarantine_in(
+            path.parent().unwrap(),
+            None,
+            MAX_QUARANTINED_DATABASES,
+            std::time::SystemTime::now(),
+        );
     }
     let (previous, mut previous_rows) = if database_file(path)? {
         let (mut file, previous, body_len) = open_header(path)?;
@@ -1031,6 +1038,84 @@ impl BucketStore {
         }
         Ok(())
     }
+
+    /// Prune aged or excess quarantined search-cache files using the current clock.
+    pub fn prune_search_cache_quarantine(
+        &self,
+        max_age: Option<std::time::Duration>,
+        max_files: usize,
+    ) -> Result<usize, SearchCacheError> {
+        self.prune_search_cache_quarantine_at(max_age, max_files, std::time::SystemTime::now())
+    }
+
+    /// Prune aged or excess quarantined search-cache files relative to an explicit timestamp.
+    pub fn prune_search_cache_quarantine_at(
+        &self,
+        max_age: Option<std::time::Duration>,
+        max_files: usize,
+        now: std::time::SystemTime,
+    ) -> Result<usize, SearchCacheError> {
+        if !ordinary(self.root(), true)? {
+            return Ok(0);
+        }
+        let directory = directory(self, false)?;
+        if !ordinary(&directory, true)? {
+            return Ok(0);
+        }
+        prune_quarantine_in(&directory, max_age, max_files, now)
+    }
+}
+
+/// Remove aged and excess `corrupt-*` files without touching live index or lock files.
+fn prune_quarantine_in(
+    directory: &Path,
+    max_age: Option<std::time::Duration>,
+    max_files: usize,
+    now: std::time::SystemTime,
+) -> Result<usize, SearchCacheError> {
+    let mut entries = Vec::new();
+    for entry in fs::read_dir(directory).map_err(|error| io_error("read", directory, error))? {
+        let entry = entry.map_err(|error| io_error("read", directory, error))?;
+        let name = entry.file_name();
+        let Some(text) = name.to_str() else {
+            continue;
+        };
+        if !text.starts_with(CORRUPT_PREFIX) {
+            continue;
+        }
+        let path = entry.path();
+        if !ordinary(&path, false)? {
+            continue;
+        }
+        let modified = fs::symlink_metadata(&path)
+            .ok()
+            .and_then(|meta| meta.modified().ok())
+            .unwrap_or(now);
+        entries.push((text.to_owned(), path, modified));
+    }
+
+    let mut removed = 0usize;
+    let mut retained = Vec::new();
+    for (name, path, modified) in entries {
+        let expired =
+            max_age.is_some_and(|age| now.duration_since(modified).unwrap_or_default() > age);
+        if expired {
+            fs::remove_file(&path).map_err(|error| io_error("remove", &path, error))?;
+            removed += 1;
+        } else {
+            retained.push((name, path, modified));
+        }
+    }
+
+    if retained.len() > max_files {
+        retained.sort_by(|a, b| a.2.cmp(&b.2).then_with(|| a.0.cmp(&b.0)));
+        let drop_count = retained.len() - max_files;
+        for (_, path, _) in retained.into_iter().take(drop_count) {
+            fs::remove_file(&path).map_err(|error| io_error("remove", &path, error))?;
+            removed += 1;
+        }
+    }
+    Ok(removed)
 }
 
 #[cfg(test)]

@@ -213,6 +213,20 @@ impl Default for CacheOptions {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CacheRetentionPolicy {
+    pub max_total_bytes: Option<u64>,
+    pub max_age: Option<std::time::Duration>,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct CachePruneReport {
+    pub scanned: usize,
+    pub removed_files: usize,
+    pub removed_bytes: u64,
+    pub removed_references: usize,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CacheRecovery {
     pub scanned: usize,
@@ -1013,6 +1027,168 @@ impl ArtifactCache {
     /// Recover only reserved partial names, with no active ArtifactCache lease.
     /// Completed entries and unrelated names are left alone. A process crash
     /// releases the OS lease even though its temporary files may remain.
+    /// Evict aged and over-quota cached blobs using the current system clock.
+    pub fn prune(
+        root: &Path,
+        policy: CacheRetentionPolicy,
+    ) -> Result<CachePruneReport, CacheError> {
+        Self::prune_at(root, policy, std::time::SystemTime::now())
+    }
+
+    /// Evict aged blobs first, then oldest remaining blobs until total bytes fit the quota.
+    pub fn prune_at(
+        root: &Path,
+        policy: CacheRetentionPolicy,
+        now: std::time::SystemTime,
+    ) -> Result<CachePruneReport, CacheError> {
+        if root_missing(root)? {
+            return Ok(CachePruneReport::default());
+        }
+        let Some(directory) = storage::layout_if_present(root)? else {
+            return Ok(CachePruneReport::default());
+        };
+        let _guard = lease(&directory, true)?;
+        let _index_guard = index_lock(&directory)?;
+
+        struct Candidate {
+            key: String,
+            unverified: bool,
+            path: PathBuf,
+            bytes: u64,
+            modified: std::time::SystemTime,
+        }
+
+        let mut candidates = Vec::new();
+        let mut scan_dir = |dir: &Path, unverified: bool| -> Result<(), CacheError> {
+            storage::directory(dir)?;
+            for entry in fs::read_dir(dir).map_err(|source| io_error("read cache", dir, source))? {
+                let entry = entry.map_err(|source| io_error("read cache entry", dir, source))?;
+                let file_name = entry.file_name();
+                let Some(key) = file_name.to_str() else {
+                    continue;
+                };
+                if key == INDEX_FILE
+                    || key == INDEX_LOCK
+                    || key == storage::LEASE_FILE
+                    || key == UNVERIFIED_INDEX_FILE
+                    || (!unverified && key == UNVERIFIED_DIR)
+                    || (key.starts_with(PARTIAL_PREFIX) && key.ends_with(PARTIAL_SUFFIX))
+                {
+                    continue;
+                }
+                let path = entry.path();
+                let metadata = fs::symlink_metadata(&path)
+                    .map_err(|source| io_error("inspect cache entry", &path, source))?;
+                if crate::fs_checks::is_link(&metadata) {
+                    return Err(CacheError::UnsafePath {
+                        path,
+                        reason: "expected an ordinary cache file",
+                    });
+                }
+                if !metadata.is_file() {
+                    continue;
+                }
+                let modified = metadata.modified().unwrap_or(now);
+                candidates.push(Candidate {
+                    key: key.to_owned(),
+                    unverified,
+                    path,
+                    bytes: metadata.len(),
+                    modified,
+                });
+            }
+            Ok(())
+        };
+
+        scan_dir(&directory, false)?;
+        let unverified_dir = directory.join(UNVERIFIED_DIR);
+        if fs::symlink_metadata(&unverified_dir).is_ok() {
+            scan_dir(&unverified_dir, true)?;
+        }
+
+        let scanned = candidates.len();
+        let mut evicted = Vec::new();
+        let mut remaining = Vec::new();
+        for candidate in candidates {
+            let expired = policy.max_age.is_some_and(|max_age| {
+                now.duration_since(candidate.modified).unwrap_or_default() > max_age
+            });
+            if expired {
+                evicted.push(candidate);
+            } else {
+                remaining.push(candidate);
+            }
+        }
+
+        if let Some(limit) = policy.max_total_bytes {
+            let mut total: u64 = remaining
+                .iter()
+                .map(|c| c.bytes)
+                .fold(0, u64::saturating_add);
+            if total > limit {
+                remaining.sort_by(|a, b| {
+                    a.modified
+                        .cmp(&b.modified)
+                        .then_with(|| b.unverified.cmp(&a.unverified))
+                        .then_with(|| a.key.cmp(&b.key))
+                });
+                for candidate in remaining {
+                    if total <= limit {
+                        break;
+                    }
+                    total = total.saturating_sub(candidate.bytes);
+                    evicted.push(candidate);
+                }
+            }
+        }
+
+        if evicted.is_empty() {
+            return Ok(CachePruneReport {
+                scanned,
+                ..Default::default()
+            });
+        }
+
+        let mut checked_index = read_index(&directory)?;
+        let mut unverified_index = if unverified_dir.is_dir() {
+            Some(read_unverified_index(&unverified_dir)?)
+        } else {
+            None
+        };
+        let mut checked_dirty = false;
+        let mut unverified_dirty = false;
+        let mut report = CachePruneReport {
+            scanned,
+            ..Default::default()
+        };
+
+        for candidate in evicted {
+            fs::remove_file(&candidate.path)
+                .map_err(|source| io_error("remove cache entry", &candidate.path, source))?;
+            report.removed_files += 1;
+            report.removed_bytes = report.removed_bytes.saturating_add(candidate.bytes);
+            if candidate.unverified {
+                if let Some(index) = unverified_index.as_mut()
+                    && index.entries.remove(&candidate.key).is_some()
+                {
+                    report.removed_references += 1;
+                    unverified_dirty = true;
+                }
+            } else if let Some(refs) = checked_index.entries.remove(&candidate.key) {
+                report.removed_references += refs.len();
+                checked_dirty = true;
+            }
+        }
+
+        if checked_dirty {
+            write_index(&directory, &checked_index)?;
+        }
+        if unverified_dirty && let Some(index) = unverified_index.as_ref() {
+            write_unverified_index(&unverified_dir, index)?;
+        }
+        Ok(report)
+    }
+
     pub fn recover(root: &Path, max_entries: usize) -> Result<CacheRecovery, CacheError> {
         if max_entries == 0 {
             return Err(CacheError::InvalidRecoveryLimit);

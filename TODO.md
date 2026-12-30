@@ -186,7 +186,7 @@ work. it is not implied by the parsing checkboxes above.
 - [x] Share source sync and index maintenance across all update forms. Reuse a clean, error-free managed Git index when its revision is unchanged; reconcile changed, missing, malformed and local indexes normally. Observe actual cache work and expose a conditional indexing phase.
 - [x] Match the canonical manifest directory for both modern and legacy Git buckets when skipping unchanged inventory scans.
 - [x] Restore persistent cached search after the direct-scan experiment, preserving CLI styling. Add inventory/index timings and an opt-in release comparison.
-- [ ] Add cache disk quota/age policy and corrupt-database quarantine cleanup.
+- [x] Add cache disk quota/age policy and corrupt-database quarantine cleanup.
 
 - [x] Maintain search indexes without materializing package matches, retaining diagnostics, validation and fallback.
 
@@ -245,10 +245,10 @@ work. it is not implied by the parsing checkboxes above.
 - [x] Map CLI no-cache to cache bypass.
 - [x] Apply update force, cache bypass and hash-skip policy across the selected dependency closure.
 - [ ] Define unverified-cache freshness/provenance if persistent reuse is added.
-- [ ] Add total cache quota and age eviction policies.
+- [x] Add total cache quota and age eviction policies.
 - [x] Recover claimed portable-install download/staging workspaces after abrupt process termination, with independent leases protecting live work.
 - [ ] Define orphan ownership/recovery for standalone downloader/staging callers, which still supply their own temporary roots.
-- [ ] Define retry/resume rules that cannot silently trust corrupt partial data.
+- [x] Define retry/resume rules that cannot silently trust corrupt partial data.
 - [x] Test timeout, truncation, digest mismatch, byte limits, redirects, cancellation, and independent completion on loopback.
 - [x] Test cache corruption, concurrent publication, Windows junction rejection, cross-process leases and abrupt-exit partial recovery offline.
 - [ ] Test controlled HTTPS/proxy/HTTP2 behavior, disk-full/writeback failures, and broader crash boundaries offline.
@@ -260,7 +260,8 @@ work. it is not implied by the parsing checkboxes above.
 
 - [x] Implement blocking classic ZIP Stored/Deflate and plain-file staging into owned temporary directories.
 - [x] Support bounded single-disk ZIP64 metadata and Unicode paths with Windows ordinal case-collision checks.
-- [ ] Support encrypted/multipart/non-PE SFX archives and additional archive formats explicitly.
+- [x] Classify extended ZIP-family suffixes (`.msix`, `.vsix`, `.appx`, bundles) and explicitly reject recognized unsupported archive/multipart formats and encrypted ZIP entries without falling back to plain files.
+- [ ] Support encrypted/multipart/non-PE SFX archive decoding and additional archive formats.
 - [x] Apply extract_dir/extract_to in archive order, including blank slots. plain files consume no slot.
 - [x] Reject traversal, absolute/drive/UNC paths, alternate streams, device names, ZIP links/special files and existing reparse-point roots within the private-root contract.
 - [x] Reject file/directory and case collisions, missing wrappers and duplicate archive names before creating a stage. Compare repeated Burn destinations during staging and never overwrite files.

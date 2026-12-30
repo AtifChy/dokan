@@ -1217,14 +1217,17 @@ fn prepare_zip(
         let file = archive
             .by_index_data(index)
             .map_err(|source| StagingError::Zip { artifact, source })?;
-        if file.encrypted()
-            || !matches!(
-                file.compression(),
-                CompressionMethod::Stored | CompressionMethod::Deflated
-            )
-        {
+        if file.encrypted() {
             return Err(StagingError::UnsupportedZip {
-                reason: "encrypted or unsupported compression method",
+                reason: "encrypted ZIP entries are not supported",
+            });
+        }
+        if !matches!(
+            file.compression(),
+            CompressionMethod::Stored | CompressionMethod::Deflated
+        ) {
+            return Err(StagingError::UnsupportedZip {
+                reason: "unsupported compression method",
             });
         }
         let directory = file.is_dir();

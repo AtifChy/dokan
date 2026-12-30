@@ -11,7 +11,7 @@ use std::{
 use super::CacheError;
 
 const ARTIFACTS_DIR: &str = "artifacts";
-const LEASE_FILE: &str = ".lease";
+pub(super) const LEASE_FILE: &str = ".lease";
 
 pub(super) fn io_error(operation: &'static str, path: &Path, source: io::Error) -> CacheError {
     CacheError::Io {

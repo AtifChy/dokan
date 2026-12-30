@@ -24,6 +24,7 @@ pub(super) struct Pending<'a> {
     pub url: Cow<'a, Url>,
     pub drop_headers: bool,
     pub redirects: usize,
+    pub retries: usize,
     pub deadline: Option<Instant>,
 }
 
@@ -165,6 +166,7 @@ impl Downloader {
                 url: Cow::Borrowed(request.artifact.source.request_url()),
                 drop_headers: false,
                 redirects: 0,
+                retries: 0,
                 deadline: None,
             };
             pending.push_back(Work {
@@ -319,6 +321,30 @@ impl Downloader {
                     pending.push_back(work);
                 }
                 Err(error) => {
+                    let retryable = matches!(
+                        error,
+                        DownloadError::Http(_)
+                            | DownloadError::Status {
+                                code: 429 | 500 | 502 | 503 | 504
+                            }
+                    );
+                    if retryable
+                        && !cancel.is_cancelled()
+                        && job.retries < self.options.max_retries
+                        && job
+                            .deadline
+                            .is_none_or(|deadline| Instant::now() < deadline)
+                    {
+                        job.retries += 1;
+                        work.kind = RequestKind::Initial;
+                        tracing::debug!(
+                            artifact = job.index,
+                            attempt = job.retries,
+                            "Retrying download from byte 0"
+                        );
+                        pending.push_back(work);
+                        continue;
+                    }
                     let reason = error.progress_reason();
                     self.notify(
                         job,

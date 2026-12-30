@@ -770,3 +770,84 @@ fn junctions_in_layout_entry_partial_and_root_are_rejected_without_touching_targ
     assert_eq!(fs::read(sentinel).unwrap(), b"safe");
     assert_eq!(fs::read_dir(outside.path()).unwrap().count(), 1);
 }
+
+#[test]
+fn prune_evicts_aged_and_over_quota_blobs_and_updates_indexes() {
+    use std::time::{Duration, SystemTime};
+
+    use dokan_core::CacheRetentionPolicy;
+
+    let root = tempfile::tempdir().unwrap();
+    let cache = open(root.path());
+    let now = SystemTime::UNIX_EPOCH + Duration::from_secs(10_000);
+    let old_time = now - Duration::from_secs(3600);
+    let mid_time = now - Duration::from_secs(600);
+    let new_time = now - Duration::from_secs(60);
+
+    let blobs = [
+        (
+            "sha256-0000000000000000000000000000000000000000000000000000000000000001",
+            100u64,
+            old_time,
+        ),
+        (
+            "sha256-0000000000000000000000000000000000000000000000000000000000000002",
+            100u64,
+            mid_time,
+        ),
+        (
+            "sha256-0000000000000000000000000000000000000000000000000000000000000003",
+            100u64,
+            new_time,
+        ),
+    ];
+    let artifacts = root.path().join("artifacts");
+    let mut entries = serde_json::Map::new();
+    for (key, size, modified) in blobs {
+        let path = artifacts.join(key);
+        let file = fs::File::create(&path).unwrap();
+        file.set_len(size).unwrap();
+        file.set_modified(modified).unwrap();
+        entries.insert(
+            key.to_owned(),
+            serde_json::json!([{ "app": "demo", "version": "1", "filename": "a.zip" }]),
+        );
+    }
+    fs::write(
+        artifacts.join(".index.json"),
+        serde_json::to_vec(&serde_json::json!({ "schema": 1, "entries": entries })).unwrap(),
+    )
+    .unwrap();
+
+    // Active shared lease blocks pruning.
+    let busy = ArtifactCache::prune_at(
+        root.path(),
+        CacheRetentionPolicy {
+            max_total_bytes: Some(100),
+            max_age: Some(Duration::from_secs(1800)),
+        },
+        now,
+    );
+    assert!(matches!(busy, Err(CacheError::Busy { .. })));
+    drop(cache);
+
+    let report = ArtifactCache::prune_at(
+        root.path(),
+        CacheRetentionPolicy {
+            max_total_bytes: Some(100),
+            max_age: Some(Duration::from_secs(1800)),
+        },
+        now,
+    )
+    .unwrap();
+    assert_eq!(report.scanned, 3);
+    assert_eq!(report.removed_files, 2);
+    assert_eq!(report.removed_bytes, 200);
+    assert_eq!(report.removed_references, 2);
+    assert!(!artifacts.join(blobs[0].0).exists());
+    assert!(!artifacts.join(blobs[1].0).exists());
+    assert!(artifacts.join(blobs[2].0).exists());
+    let remaining = ArtifactCache::show(root.path(), &[]).unwrap();
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0].key, blobs[2].0);
+}

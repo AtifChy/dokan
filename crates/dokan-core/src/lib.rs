@@ -32,8 +32,8 @@ pub use buckets::{
 };
 pub use cache::{
     AppCacheRemoval, ArtifactCache, CacheBypassReason, CacheEntry, CacheError, CacheKey,
-    CacheLookup, CacheMode, CacheOptions, CachePublication, CacheRecovery, CacheReference,
-    CacheRemoval, CachedArtifact, UnverifiedCacheEntry,
+    CacheLookup, CacheMode, CacheOptions, CachePruneReport, CachePublication, CacheRecovery,
+    CacheReference, CacheRemoval, CacheRetentionPolicy, CachedArtifact, UnverifiedCacheEntry,
 };
 pub use catalog::{
     CachedSearch, CatalogCacheStats, CatalogLimits, SearchCacheError, SearchCacheEvent,

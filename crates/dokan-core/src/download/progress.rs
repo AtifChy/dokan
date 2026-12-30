@@ -198,6 +198,7 @@ mod tests {
             url: std::borrow::Cow::Borrowed(request.artifact.source.request_url()),
             drop_headers: false,
             redirects: 0,
+            retries: 0,
             deadline: None,
         };
         let events = Arc::new(Mutex::new(Vec::new()));

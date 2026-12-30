@@ -36,7 +36,18 @@ pub(super) fn classify(filename: &str) -> Result<Format, StagingError> {
             return Ok(Format::Tar(compression));
         }
     }
-    if name.ends_with(".zip") || name.ends_with(".nupkg") {
+    if [
+        ".zip",
+        ".nupkg",
+        ".msix",
+        ".msixbundle",
+        ".appx",
+        ".appxbundle",
+        ".vsix",
+    ]
+    .iter()
+    .any(|suffix| name.ends_with(suffix))
+    {
         return Ok(Format::Zip);
     }
     if name.ends_with(".7z") {
@@ -58,7 +69,13 @@ pub(super) fn classify(filename: &str) -> Result<Format, StagingError> {
             return Ok(Format::Stream(compression));
         }
     }
-    if name.ends_with(".rar") {
+    if [
+        ".rar", ".lzh", ".lha", ".arj", ".iso", ".wim", ".esd", ".deb", ".rpm", ".dmg", ".pkg",
+        ".z", ".lz", ".lz4", ".lzma", ".001", ".z01",
+    ]
+    .iter()
+    .any(|suffix| name.ends_with(suffix))
+    {
         return Err(StagingError::UnsupportedArchive {
             filename: filename.to_owned(),
         });

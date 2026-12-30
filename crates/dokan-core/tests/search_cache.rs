@@ -946,3 +946,58 @@ fn maintenance_preserves_diagnostics_without_search_results() {
     assert!(!fallback.notices.is_empty());
     assert_eq!(fallback.errors.len(), 1);
 }
+
+#[test]
+fn quarantine_pruning_caps_repeated_corruptions_and_preserves_live_indexes() {
+    use std::time::{Duration, SystemTime};
+
+    let fixture = tempfile::tempdir().unwrap();
+    let (store, _repo, _source) = git(fixture.path());
+    store
+        .maintain_search_cache("main", CatalogLimits::default())
+        .unwrap();
+    let dir = cache(&store).parent().unwrap().to_owned();
+
+    // Repeated corruptions cap quarantined files at 4 automatically.
+    for _ in 0..7 {
+        fs::write(cache(&store), b"corrupt").unwrap();
+        let rebuilt = store
+            .maintain_search_cache("main", CatalogLimits::default())
+            .unwrap();
+        assert_eq!(rebuilt.stats.rebuilds, 1);
+    }
+    let count_quarantined = || {
+        fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|e| e.file_name().to_string_lossy().starts_with("corrupt-"))
+            .count()
+    };
+    assert!(count_quarantined() <= 4, "count={}", count_quarantined());
+    assert!(cache(&store).is_file());
+
+    // Remove the automatic quarantine files before testing explicit timestamp/count pruning.
+    assert_eq!(store.prune_search_cache_quarantine(None, 0).unwrap(), 4);
+    assert_eq!(count_quarantined(), 0);
+    assert!(cache(&store).is_file());
+
+    let now = SystemTime::UNIX_EPOCH + Duration::from_secs(20_000);
+    let old_file = dir.join("corrupt-old");
+    let fresh_file = dir.join("corrupt-fresh");
+    fs::File::create(&old_file)
+        .unwrap()
+        .set_modified(now - Duration::from_secs(3600))
+        .unwrap();
+    fs::File::create(&fresh_file)
+        .unwrap()
+        .set_modified(now - Duration::from_secs(60))
+        .unwrap();
+    let removed = store
+        .prune_search_cache_quarantine_at(Some(Duration::from_secs(1800)), 1, now)
+        .unwrap();
+    assert_eq!(removed, 1);
+    assert!(!old_file.exists());
+    assert!(fresh_file.exists());
+    assert_eq!(count_quarantined(), 1);
+    assert!(cache(&store).is_file());
+}

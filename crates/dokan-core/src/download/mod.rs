@@ -45,6 +45,12 @@ pub struct DownloadOptions {
     /// Filesystem operations must settle before a cancelled worker can return.
     pub artifact_timeout: Duration,
     pub proxy: ProxyPolicy,
+    /// Optional HTTP(S) proxy URL. Cannot be combined with ProxyPolicy::Disabled.
+    pub proxy_url: Option<String>,
+    /// Optional custom User-Agent header value.
+    pub user_agent: Option<String>,
+    /// Safe full-restart retries for transient transport or 429/5xx errors (max 3).
+    pub max_retries: usize,
 }
 
 impl Default for DownloadOptions {
@@ -60,6 +66,9 @@ impl Default for DownloadOptions {
             read_timeout: Duration::from_secs(30),
             artifact_timeout: Duration::from_secs(15 * 60),
             proxy: ProxyPolicy::System,
+            proxy_url: None,
+            user_agent: None,
+            max_retries: 0,
         }
     }
 }
@@ -234,6 +243,26 @@ impl Downloader {
             return Err(invalid("timeout is too large"));
         }
 
+        if options.max_retries > 3 {
+            return Err(invalid("max_retries cannot exceed 3"));
+        }
+        if options.proxy == ProxyPolicy::Disabled && options.proxy_url.is_some() {
+            return Err(invalid("proxy_url conflicts with ProxyPolicy::Disabled"));
+        }
+        let user_agent = match options.user_agent.as_deref() {
+            Some(value) => {
+                if value.trim().is_empty() {
+                    return Err(invalid("user_agent must not be empty"));
+                }
+                reqwest::header::HeaderValue::from_str(value)
+                    .map_err(|_| invalid("user_agent contains invalid header bytes"))?
+            }
+            None => reqwest::header::HeaderValue::from_static(concat!(
+                "dokan/",
+                env!("CARGO_PKG_VERSION")
+            )),
+        };
+
         let mut builder = Client::builder()
             .tls_backend_native()
             .tls_version_min(reqwest::tls::Version::TLS_1_2)
@@ -245,9 +274,17 @@ impl Downloader {
             .no_brotli()
             .no_deflate()
             .no_zstd()
-            .user_agent(concat!("dokan/", env!("CARGO_PKG_VERSION")));
+            .user_agent(user_agent);
         if options.proxy == ProxyPolicy::Disabled {
             builder = builder.no_proxy();
+        } else if let Some(proxy_url) = options.proxy_url.as_deref() {
+            let parsed = url::Url::parse(proxy_url)
+                .map_err(|_| invalid("proxy_url must be a valid HTTP(S) URL"))?;
+            if !matches!(parsed.scheme(), "http" | "https") {
+                return Err(invalid("proxy_url scheme must be http or https"));
+            }
+            let proxy = reqwest::Proxy::all(proxy_url).map_err(DownloadSetupError::Client)?;
+            builder = builder.proxy(proxy);
         }
 
         let client = builder.build().map_err(DownloadSetupError::Client)?;

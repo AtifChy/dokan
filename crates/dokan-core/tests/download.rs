@@ -1115,3 +1115,123 @@ async fn concurrent_downloads_share_one_total_body_budget() {
     );
     assert_eq!(count_files(root.path()), 1);
 }
+
+#[tokio::test]
+async fn custom_user_agent_validation_and_safe_transient_retries() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    use axum::{
+        Router,
+        extract::State,
+        http::{HeaderMap, StatusCode},
+        routing::get,
+    };
+
+    assert!(
+        Downloader::new(DownloadOptions {
+            user_agent: Some("   ".into()),
+            ..options()
+        })
+        .is_err()
+    );
+    assert!(
+        Downloader::new(DownloadOptions {
+            max_retries: 4,
+            ..options()
+        })
+        .is_err()
+    );
+    assert!(
+        Downloader::new(DownloadOptions {
+            proxy: ProxyPolicy::Disabled,
+            proxy_url: Some("http://127.0.0.1:8080".into()),
+            ..options()
+        })
+        .is_err()
+    );
+    assert!(
+        Downloader::new(DownloadOptions {
+            proxy: ProxyPolicy::System,
+            proxy_url: Some("ftp://127.0.0.1:8080".into()),
+            ..options()
+        })
+        .is_err()
+    );
+
+    #[derive(Clone)]
+    struct AppState {
+        transient_hits: Arc<AtomicUsize>,
+        bad_hash_hits: Arc<AtomicUsize>,
+        seen_agent: Arc<std::sync::Mutex<Option<String>>>,
+    }
+    let state = AppState {
+        transient_hits: Arc::new(AtomicUsize::new(0)),
+        bad_hash_hits: Arc::new(AtomicUsize::new(0)),
+        seen_agent: Arc::new(std::sync::Mutex::new(None)),
+    };
+    let app = Router::new()
+        .route(
+            "/flaky",
+            get(|State(s): State<AppState>, headers: HeaderMap| async move {
+                *s.seen_agent.lock().unwrap() = headers
+                    .get(axum::http::header::USER_AGENT)
+                    .and_then(|v| v.to_str().ok())
+                    .map(str::to_owned);
+                let hit = s.transient_hits.fetch_add(1, Ordering::SeqCst);
+                if hit == 0 {
+                    (StatusCode::SERVICE_UNAVAILABLE, "temporary".to_owned())
+                } else {
+                    (StatusCode::OK, "abc".to_owned())
+                }
+            }),
+        )
+        .route(
+            "/mismatch",
+            get(|State(s): State<AppState>| async move {
+                s.bad_hash_hits.fetch_add(1, Ordering::SeqCst);
+                (StatusCode::OK, "wrong".to_owned())
+            }),
+        )
+        .with_state(state.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let task = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let manifest = manifest(
+        &[
+            format!("http://{addr}/flaky"),
+            format!("http://{addr}/mismatch"),
+        ],
+        Some(&[ABC, ABC]),
+    );
+    let plan = manifest.plan(Architecture::X64).unwrap();
+    let jobs: Vec<_> = plan.downloads.iter().map(DownloadRequest::new).collect();
+    let root = tempfile::tempdir().unwrap();
+    let results = Downloader::new(DownloadOptions {
+        user_agent: Some("dokan-test/1.0".into()),
+        max_retries: 1,
+        ..options()
+    })
+    .unwrap()
+    .download_batch(&jobs, root.path(), &CancellationToken::new())
+    .await
+    .unwrap();
+
+    task.abort();
+    assert!(results[0].result.is_ok(), "{:?}", results[0].result);
+    assert_eq!(state.transient_hits.load(Ordering::SeqCst), 2);
+    assert_eq!(
+        state.seen_agent.lock().unwrap().as_deref(),
+        Some("dokan-test/1.0")
+    );
+    assert!(matches!(
+        results[1].result,
+        Err(DownloadError::Verification(_))
+    ));
+    assert_eq!(state.bad_hash_hits.load(Ordering::SeqCst), 1);
+}
