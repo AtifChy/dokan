@@ -15,11 +15,12 @@ function Assert {
 }
 
 function New-ByteFile {
-    param([string]$Path)
+    param([string]$Path, [string]$Version)
     $payload = New-Object byte[] 514
     $payload[0] = 0x4D
     $payload[1] = 0x5A
     [IO.File]::WriteAllBytes($Path, $payload)
+    [IO.File]::AppendAllText($Path, "$Version/$(Split-Path -Leaf $Path)")
 }
 
 function Write-Utf8File {
@@ -38,8 +39,8 @@ function New-FakeRelease {
     New-Item -ItemType Directory -Path $Directory -Force | Out-Null
     $content = Join-Path $Directory "content-$Version"
     New-Item -ItemType Directory -Path $content -Force | Out-Null
-    New-ByteFile (Join-Path $content 'dokan.exe')
-    New-ByteFile (Join-Path $content 'dokan-shim.exe')
+    New-ByteFile (Join-Path $content 'dokan.exe') $Version
+    New-ByteFile (Join-Path $content 'dokan-shim.exe') $Version
     Write-Utf8File (Join-Path $content 'LICENSE') 'MIT'
     $build = [ordered]@{
         version = $Version
@@ -168,6 +169,28 @@ try {
     Assert ($result.Output -match 'already installed') 'reinstall did not report the existing version'
     Assert ((Get-FileHash -LiteralPath (Join-Path $bin 'dokan.exe') -Algorithm SHA256).Hash -eq $installedHash) 'reinstall changed dokan.exe'
 
+    [Console]::Out.WriteLine('locked upgrades preserve the installation and allow retry')
+    $upgrade = @('-Version', '0.2.0', '-Root', $root, '-BaseUrl', $release020, '-NoPath')
+    $executables = @('dokan-shim.exe', 'dokan.exe')
+    $originals = foreach ($name in ($executables + 'installed.json')) {
+        Get-FileHash -LiteralPath (Join-Path $bin $name)
+    }
+    foreach ($name in ($executables + 'installed.json')) {
+        $lock = [IO.File]::Open((Join-Path $bin $name), 'Open', 'Read', 'Read')
+        try { $result = Invoke-Installer $upgrade } finally { $lock.Dispose() }
+        Assert ($result.Code -eq 5) "locked $name exited $($result.Code): $($result.Output)"
+        foreach ($original in $originals) {
+            Assert ((Get-FileHash -LiteralPath $original.Path).Hash -eq $original.Hash) "locking $name changed $($original.Path)"
+        }
+    }
+    $result = Invoke-Installer $upgrade
+    Assert ($result.Code -eq 0) "upgrade retry exited $($result.Code): $($result.Output)"
+    Assert ((Get-Content (Join-Path $bin 'installed.json') -Raw | ConvertFrom-Json).version -eq '0.2.0') 'retry left the old marker'
+    foreach ($name in $executables) {
+        $expected = Get-FileHash -LiteralPath (Join-Path $release020 "content-0.2.0/$name")
+        Assert ((Get-FileHash -LiteralPath (Join-Path $bin $name)).Hash -eq $expected.Hash) "retry did not install $name"
+    }
+
     [Console]::Out.WriteLine('checksum mismatch is rejected')
     $badRoot = Join-Path $work 'root-bad'
     $result = Invoke-Installer @('-Version', '0.1.0', '-Root', $badRoot, '-BaseUrl', $releaseBad, '-NoPath')
@@ -184,14 +207,22 @@ try {
     $unmanagedRoot = Join-Path $work 'root-unmanaged'
     $unmanagedBin = Join-Path $unmanagedRoot 'bin'
     New-Item -ItemType Directory -Path $unmanagedBin -Force | Out-Null
-    Write-Utf8File (Join-Path $unmanagedBin 'stray.txt') 'keep me'
-    $result = Invoke-Installer @('-Version', '0.1.0', '-Root', $unmanagedRoot, '-BaseUrl', $release010, '-NoPath')
-    Assert ($result.Code -eq 4) "unmanaged bin exited $($result.Code): $($result.Output)"
-    Assert (Test-Path -LiteralPath (Join-Path $unmanagedBin 'stray.txt')) 'unmanaged file was removed'
-
-    [Console]::Out.WriteLine('force replaces unmanaged bin')
-    $result = Invoke-Installer @('-Version', '0.1.0', '-Root', $unmanagedRoot, '-BaseUrl', $release010, '-NoPath', '-Force')
-    Assert ($result.Code -eq 0) "forced install exited $($result.Code): $($result.Output)"
+    $personal = @('stray.txt', '.old-personal/keep.txt', '.install-personal/keep.txt', '.installed-personal.json')
+    foreach ($name in $personal) {
+        $path = Join-Path $unmanagedBin $name
+        [IO.Directory]::CreateDirectory((Split-Path -Parent $path)) | Out-Null
+        Write-Utf8File $path $name
+    }
+    $unmanaged = @('-Version', '0.1.0', '-Root', $unmanagedRoot, '-BaseUrl', $release010, '-NoPath')
+    foreach ($force in @($false, $true)) {
+        $code = if ($force) { 0 } else { 4 }
+        if ($force) { $unmanaged += '-Force' }
+        $result = Invoke-Installer $unmanaged
+        Assert ($result.Code -eq $code) "unmanaged bin expected $code, got $($result.Code): $($result.Output)"
+        foreach ($name in $personal) {
+            Assert ((Get-Content -LiteralPath (Join-Path $unmanagedBin $name) -Raw) -ceq $name) "installer changed $name"
+        }
+    }
     Assert (Test-Path -LiteralPath (Join-Path $unmanagedBin 'dokan.exe')) 'forced install did not place dokan.exe'
 
     [Console]::Out.WriteLine('downgrade needs force')

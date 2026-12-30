@@ -378,21 +378,7 @@ function Remove-UserPath {
     return $true
 }
 
-function Clear-StaleWork {
-    param([string]$Bin)
-    if (-not (Test-Path -LiteralPath $Bin -PathType Container)) { return }
-    $stale = @(Get-ChildItem -LiteralPath $Bin -Directory -Force |
-        Where-Object { $_.Name -like '.install-*' -or $_.Name -like '.old-*' })
-    foreach ($directory in $stale) {
-        Remove-Item -LiteralPath $directory.FullName -Recurse -Force -ErrorAction SilentlyContinue
-    }
-    $staleFiles = @(Get-ChildItem -LiteralPath $Bin -File -Force |
-        Where-Object { $_.Name -like '.installed-*.json' })
-    foreach ($file in $staleFiles) {
-        Remove-Item -LiteralPath $file.FullName -Force -ErrorAction SilentlyContinue
-    }
-}
-
+# Publish from an invocation-owned directory and undo only completed moves.
 function Invoke-Install {
     param(
         [string]$Root,
@@ -404,8 +390,6 @@ function Invoke-Install {
     )
     $bin = Join-Path $Root 'bin'
     $markerPath = Join-Path $bin 'installed.json'
-
-    Clear-StaleWork $bin
 
     $marker = Read-Marker $markerPath
     $content = @()
@@ -479,24 +463,28 @@ function Invoke-Install {
         }
 
         New-Item -ItemType Directory -Path $bin -Force | Out-Null
-        $nonce = [guid]::NewGuid().ToString('N').Substring(0, 8)
+        $nonce = [guid]::NewGuid().ToString('N')
         $stage = Join-Path $bin ".install-$nonce"
-        $old = Join-Path $bin ".old-$nonce"
+        $old = Join-Path $stage 'backup'
+        $backedUp = @()
+        $published = @()
+        $retain = $false
         New-Item -ItemType Directory -Path $stage | Out-Null
-        New-Item -ItemType Directory -Path $old | Out-Null
-        foreach ($name in $script:Executables) {
-            Move-Item -LiteralPath (Join-Path $staging $name) -Destination (Join-Path $stage $name)
-        }
-
         try {
+            New-Item -ItemType Directory -Path $old | Out-Null
+            foreach ($name in $script:Executables) {
+                Move-Item -LiteralPath (Join-Path $staging $name) -Destination (Join-Path $stage $name)
+            }
             foreach ($name in $script:Executables) {
                 $target = Join-Path $bin $name
                 if (Test-Path -LiteralPath $target) {
-                    Move-Item -LiteralPath $target -Destination (Join-Path $old $name) -Force
+                    [IO.File]::Move($target, (Join-Path $old $name))
+                    $backedUp += $name
                 }
             }
             foreach ($name in $script:Executables) {
-                Move-Item -LiteralPath (Join-Path $stage $name) -Destination (Join-Path $bin $name) -Force
+                [IO.File]::Move((Join-Path $stage $name), (Join-Path $bin $name))
+                $published += $name
             }
 
             $files = [ordered]@{}
@@ -515,28 +503,45 @@ function Invoke-Install {
                 root           = $Root
                 files          = $files
             }
-            $markerTemporary = Join-Path $bin ".installed-$nonce.json"
+            $markerTemporary = Join-Path $stage 'installed.json'
             Write-Marker $markerTemporary ($record | ConvertTo-Json -Depth 4)
-            Move-Item -LiteralPath $markerTemporary -Destination $markerPath -Force
+            if ([IO.File]::Exists($markerPath)) {
+                [IO.File]::Replace($markerTemporary, $markerPath, (Join-Path $old 'installed.json'))
+            } else {
+                [IO.File]::Move($markerTemporary, $markerPath)
+            }
         }
         catch {
-            foreach ($name in $script:Executables) {
+            $reason = $_.Exception.Message
+            $retain = $true
+            if ([IO.File]::Exists((Join-Path $old 'installed.json'))) {
+                $backedUp += 'installed.json'
+            }
+            $incomplete = $false
+            foreach ($name in @($script:Executables + 'installed.json')) {
                 $target = Join-Path $bin $name
-                Remove-Item -LiteralPath $target -Force -ErrorAction SilentlyContinue
-                $backup = Join-Path $old $name
-                if (Test-Path -LiteralPath $backup) {
-                    Move-Item -LiteralPath $backup -Destination $target -Force -ErrorAction SilentlyContinue
+                try {
+                    if ($published -contains $name) { [IO.File]::Delete($target) }
+                    if ($backedUp -contains $name) { [IO.File]::Move((Join-Path $old $name), $target) }
+                }
+                catch {
+                    $incomplete = $true
+                    Write-Warning $_.Exception.Message
                 }
             }
-            $reason = $_.Exception.Message
+            if ($incomplete) { Fail 1 "installation failed: $reason. Rollback incomplete. Check $old for backups." }
+            $retain = $false
             if ($reason -match 'being used by another process|Access is denied') {
                 Fail 5 "dokan or one of its shims is running. Close it and retry."
             }
             Fail 1 "installation failed: $reason"
         }
 
-        Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue
-        Remove-Item -LiteralPath $old -Recurse -Force -ErrorAction SilentlyContinue
+        finally {
+            if (-not $retain) {
+                Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue
+            }
+        }
     }
     finally {
         Remove-Item -LiteralPath $temporary -Recurse -Force -ErrorAction SilentlyContinue

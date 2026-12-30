@@ -501,6 +501,7 @@ implemented, while release-discovery execution is not an installation prerequisi
 - [ ] Measure concurrency defaults. do not infer speed from async use or enum layout alone.
 - [x] Document installation, root selection, supported manifest boundaries, deferred migrations, and recovery in README.md and the linked architecture/recovery guides.
 - [x] Add a bootstrap installer for `<root>/bin` with checksum verification, ownership marker, PATH, `-Force` and `-Uninstall`, plus offline installer tests.
+- [x] Restrict installer cleanup to the current staging directory and roll back only completed executable moves. Retain backups when restoration fails.
 - [x] Automate patch release PRs with Release Please and git-cliff. Validate merged commits, package both Windows x64 executables and publish an annotated tag, archive and `SHA256SUMS`.
 - [x] Support numbered release candidates in release checks, Windows packaging, explicit installer upgrades and GitHub prerelease publication.
 - [x] Increment release candidate numbers automatically while the manifest is a prerelease.
