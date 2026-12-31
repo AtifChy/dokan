@@ -640,7 +640,7 @@ fn check_search_quarantine(user_root: &Path) -> CheckupItem {
                 if count == 1 { "" } else { "s" }
             ),
             remediation: Some(
-                "Run 'dokan search' to rebuild search indexes or remove old corrupt-* files"
+                "Run 'dokan cleanup --all --cache' or 'dokan cache rm --all' to remove quarantined search cache files"
                     .to_owned(),
             ),
         },

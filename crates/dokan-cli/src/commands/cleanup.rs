@@ -25,12 +25,17 @@ pub(crate) fn cleanup(
     } else {
         Some(names.as_slice())
     };
+    let user_root = if global {
+        None
+    } else {
+        Some(crate::root::path(path.clone())?)
+    };
     let store = if global {
         crate::scope::require_elevated("clean up")?;
         crate::scope::existing_global_store()?
     } else {
-        let root_path = crate::root::path(path)?;
-        InstallStore::open_if_initialized(&root_path)?
+        let root_path = user_root.as_deref().ok_or(CliError::MissingRoot)?;
+        InstallStore::open_if_initialized(root_path)?
     };
     let Some(store) = store else {
         if let Some(name) = names.into_iter().next() {
@@ -38,6 +43,12 @@ pub(crate) fn cleanup(
                 eprintln!("{hint}");
             }
             return Err(dokan_core::StateError::NotInstalled { name }.into());
+        }
+        if selected_all
+            && args.cache
+            && let Some(root_path) = user_root.as_deref()
+        {
+            report_quarantine_prune(root_path, progress)?;
         }
         return Ok(());
     };
@@ -116,6 +127,29 @@ pub(crate) fn cleanup(
                 (cache_removal.bytes > 0).then_some(cache_removal.bytes),
             ));
         }
+        if selected_all
+            && args.cache
+            && let Some(root_path) = user_root.as_deref()
+        {
+            match dokan_core::BucketStore::new(root_path).prune_search_cache_quarantine(None, 0) {
+                Ok(pruned) if pruned > 0 => {
+                    owned.push((
+                        "search cache".to_owned(),
+                        format!(
+                            "{pruned} quarantined file{}",
+                            if pruned == 1 { "" } else { "s" }
+                        ),
+                        None,
+                    ));
+                }
+                Ok(_) => (),
+                Err(error) => {
+                    progress.error(&format!(
+                        "warning: could not prune search cache quarantine: {error}"
+                    ));
+                }
+            }
+        }
         emit_result_rows(progress, &owned);
         session.finish_with(Outcome::Cleanup {
             packages: cleaned_packages,
@@ -173,8 +207,37 @@ pub(crate) fn cleanup(
                 total_bytes
             )
         )?;
+        if args.cache
+            && let Some(root_path) = user_root.as_deref()
+        {
+            report_quarantine_prune(root_path, progress)?;
+        }
     }
     Ok(())
+}
+
+/// Remove quarantined search cache databases without failing completed cleanup work.
+fn report_quarantine_prune(root_path: &std::path::Path, progress: &Progress) -> io::Result<()> {
+    match dokan_core::BucketStore::new(root_path).prune_search_cache_quarantine(None, 0) {
+        Ok(0) => Ok(()),
+        Ok(pruned) => {
+            let message = format!(
+                "Removed {pruned} quarantined search cache file{}",
+                if pruned == 1 { "" } else { "s" }
+            );
+            if progress.enabled() {
+                progress.heading("Cleaning up packages");
+                progress.summary_item(&message);
+                Ok(())
+            } else {
+                writeln!(io::stdout().lock(), "{message}")
+            }
+        }
+        Err(error) => super::diagnostic(
+            progress,
+            &format!("warning: could not prune search cache quarantine: {error}"),
+        ),
+    }
 }
 
 /// Emit collected cleanup rows beneath their heading when at least one row exists.

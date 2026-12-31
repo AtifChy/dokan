@@ -12,7 +12,7 @@ use crate::{
     progress::{Outcome, Progress, ResultRow, cache_rm_detail, cache_rm_plain, size_text},
 };
 
-/// Manage checked and unverified downloads without touching search indexes.
+/// Manage checked and unverified downloads, pruning quarantined search indexes on `--all`.
 pub(crate) fn cache(
     path: Option<PathBuf>,
     args: CacheArgs,
@@ -53,20 +53,37 @@ pub(crate) fn cache(
             } else {
                 Default::default()
             };
+            let (pruned, prune_error) = if all && present {
+                match dokan_core::BucketStore::new(&root).prune_search_cache_quarantine(None, 0) {
+                    Ok(count) => (count, None),
+                    Err(error) => (0, Some(error)),
+                }
+            } else {
+                (0, None)
+            };
             let total_bytes = removed.bytes.saturating_add(unverified.bytes);
             let total_refs = removed.references + unverified.references;
-            let nothing = removed.files == 0 && unverified.files == 0 && total_refs == 0;
+            let nothing =
+                removed.files == 0 && unverified.files == 0 && total_refs == 0 && pruned == 0;
             if progress.enabled() {
                 let session = progress.session();
                 if !nothing {
                     progress.heading("Clearing cache");
                     if all {
-                        progress.summary_item(&cache_rm_detail(
-                            removed.files,
-                            unverified.files,
-                            total_refs,
-                            total_bytes,
-                        ));
+                        if removed.files > 0 || unverified.files > 0 || total_refs > 0 {
+                            progress.summary_item(&cache_rm_detail(
+                                removed.files,
+                                unverified.files,
+                                total_refs,
+                                total_bytes,
+                            ));
+                        }
+                        if pruned > 0 {
+                            progress.summary_item(&format!(
+                                "{pruned} quarantined search cache file{}",
+                                if pruned == 1 { "" } else { "s" }
+                            ));
+                        }
                     } else {
                         let names: BTreeSet<&str> = removed
                             .per_app
@@ -113,6 +130,11 @@ pub(crate) fn cache(
                         progress.result_rows(&rows);
                     }
                 }
+                if let Some(error) = prune_error {
+                    progress.error(&format!(
+                        "warning: could not prune search cache quarantine: {error}"
+                    ));
+                }
                 session.finish_with(Outcome::CacheRm {
                     all,
                     checked_files: removed.files,
@@ -133,6 +155,19 @@ pub(crate) fn cache(
                         total_bytes
                     )
                 )?;
+                if pruned > 0 {
+                    writeln!(
+                        io::stdout().lock(),
+                        "Removed {pruned} quarantined search cache file{}",
+                        if pruned == 1 { "" } else { "s" }
+                    )?;
+                }
+                if let Some(error) = prune_error {
+                    writeln!(
+                        io::stderr().lock(),
+                        "warning: could not prune search cache quarantine: {error}"
+                    )?;
+                }
             }
             Ok(())
         }
