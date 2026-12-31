@@ -1,5 +1,20 @@
 # Changelog
 
+## v0.1.0-rc5
+
+### Features
+
+- Implement --independent flag for install and update
+- Support historical APP@VERSION installs and shallow bucket deepening
+- Implement checkup command and core health diagnostics
+- Add validated settings and refresh preferences
+- Add download concurrency and segment limit settings
+- Add PowerShell and Nushell completions for config settings
+
+### Fixes
+
+- Prune quarantined search cache files in cleanup and cache rm
+
 ## v0.1.0-rc4
 
 ### Fixes
