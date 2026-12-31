@@ -64,22 +64,32 @@ pub(crate) enum Command {
     /// Manage buckets.
     Bucket(BucketArgs),
     /// Show or clear cached downloads.
-    #[command(
-        after_help = "Use `cache show` to list checked and unverified downloads. Use `cache rm APP...` to remove selected entries or `cache rm --all` to clear the cache.\n\nChecked artifacts are reused by digest. Unverified downloads are retained for inspection but are always fetched again."
-    )]
+    #[command(after_help = concat!(
+        "Use `cache show` to list checked and unverified downloads.\n",
+        "Use `cache rm APP...` to remove selected entries or `cache rm --all`\n",
+        "to clear the cache.\n\n",
+        "Checked artifacts are reused by digest. Unverified downloads are retained\n",
+        "for inspection but are always fetched again."
+    ))]
     Cache(CacheArgs),
     /// Remove inactive package versions.
     #[command(
         override_usage = "dokan cleanup <APP>... [OPTIONS] | --all",
-        after_help = "Use --all to clean every installed app. --cache also removes cached downloads for outdated versions. Use --global for global installs (requires an elevated terminal)."
+        after_help = concat!(
+            "Use --all to clean every installed app. --cache also removes cached\n",
+            "downloads for outdated versions. Use --global for global installs\n",
+            "(requires an elevated terminal)."
+        )
     )]
     Cleanup(CleanupArgs),
     /// Show an app's manifest.
     Cat(AppArgs),
     /// Check for potential problems.
-    #[command(
-        after_help = "Runs read-only local checks for Windows prerequisites, root layout, buckets, recovery journals, and installed package integrity without creating storage or using the network."
-    )]
+    #[command(after_help = concat!(
+        "Runs read-only local checks for Windows prerequisites, root layout,\n",
+        "buckets, recovery journals, and installed package integrity without\n",
+        "creating storage or using the network."
+    ))]
     Checkup(CheckupArgs),
     /// Print a shell completion script.
     Completions {
@@ -94,9 +104,15 @@ pub(crate) enum Command {
     /// List dependencies in installation order.
     Depends(DependsArgs),
     /// Download package artifacts into the cache without installing them.
-    #[command(
-        after_help = "Accepts local manifest paths, registered bucket packages, APP@VERSION from available registered Git history (deepening shallow HTTPS buckets within 10,000 commits), or HTTP(S) manifest URLs. Remote manifests follow at most five validated HTTP(S) redirects. Use --force to fetch again and --skip-hash-check only when you understand the risk. Dokan does not automatically update itself, so --no-update-scoop is accepted for Scoop compatibility."
-    )]
+    #[command(after_help = concat!(
+        "Accepts local manifest paths, registered bucket packages, APP@VERSION\n",
+        "from registered Git history (deepening shallow HTTPS buckets within\n",
+        "10,000 commits), or HTTP(S) manifest URLs. Remote manifests follow at\n",
+        "most five validated HTTP(S) redirects.\n\n",
+        "Use --force to fetch again and --skip-hash-check only when you\n",
+        "understand the risk. Dokan does not automatically update itself, so\n",
+        "--no-update-scoop is accepted for Scoop compatibility."
+    ))]
     Download(DownloadArgs),
     /// Export installed packages and buckets in Scoopfile format.
     #[command(after_help = "Writes JSON to stdout. Configuration is not exported.")]
@@ -111,23 +127,37 @@ pub(crate) enum Command {
     /// Import buckets and apps from a Scoopfile. Configuration is ignored.
     Import { scoopfile: OsString },
     /// Show app information.
-    #[command(
-        after_help = "Reads local recipes only. Use bucket/name to select a source. -v shows full paths, cached sizes and architecture details without network access. --json emits versioned metadata."
-    )]
+    #[command(after_help = concat!(
+        "Reads local recipes only. Use bucket/name to select a source.\n",
+        "-v shows full paths, cached sizes and architecture details without\n",
+        "network access. --json emits versioned metadata."
+    ))]
     Info(InfoArgs),
     /// Install apps.
-    #[command(
-        after_help = "Accepts local JSON files, registered bucket packages, or APP@VERSION and BUCKET/APP@VERSION from registered Git bucket history (including replacing another installed version). Installs explicit dependencies before their dependents unless --independent is given, and reuses matching installed dependencies. Supports native archive extraction, installer and uninstaller files, PowerShell hooks, native and script shims, external command references, persistence, user environment values and PATH entries, Start Menu shortcuts, PowerShell modules, cookies and notes. Use --powershell PATH to select the script engine. Required unsupported features are rejected before download."
-    )]
+    #[command(after_help = concat!(
+        "Accepts local JSON files, registered bucket packages, or APP@VERSION\n",
+        "and BUCKET/APP@VERSION from registered Git bucket history (including\n",
+        "replacing another installed version). Installs explicit dependencies\n",
+        "before their dependents unless --independent is given, and reuses\n",
+        "matching installed dependencies.\n\n",
+        "Supports native archive extraction, installer and uninstaller files,\n",
+        "PowerShell hooks, native and script shims, external command references,\n",
+        "persistence, user environment values and PATH entries, Start Menu\n",
+        "shortcuts, PowerShell modules, cookies and notes.\n\n",
+        "Use --powershell PATH to select the script engine. Required unsupported\n",
+        "features are rejected before download."
+    ))]
     Install(InstallArgs),
     /// List installed apps.
     List { query: Option<String> },
     /// Show an app's install path.
     Prefix(AppArgs),
     /// Restore package integrations.
-    #[command(
-        after_help = "Reapply owned commands and native integrations from the active generation, or select a retained version with APP@VERSION. Recipe hooks are not run."
-    )]
+    #[command(after_help = concat!(
+        "Reapply owned commands and native integrations from the active\n",
+        "generation, or select a retained version with APP@VERSION.\n",
+        "Recipe hooks are not run."
+    ))]
     Reset(ResetArgs),
     /// Search available apps.
     Search {
@@ -136,14 +166,17 @@ pub(crate) enum Command {
         json: bool,
     },
     /// Manage command shims.
-    #[command(
-        after_help = "List and inspect installed aliases. Add/remove custom EXE, COM, BAT, CMD and PowerShell aliases with owned files. Use --global to inspect or manage global shims."
-    )]
+    #[command(after_help = concat!(
+        "List and inspect installed aliases. Add/remove custom EXE, COM, BAT,\n",
+        "CMD and PowerShell aliases with owned files. Use --global to inspect\n",
+        "or manage global shims."
+    ))]
     Shim(ShimArgs),
     /// Show installed app and bucket status.
-    #[command(
-        after_help = "Checks installed app versions and whether managed buckets have upstream changes. Use --local to skip remote checks."
-    )]
+    #[command(after_help = concat!(
+        "Checks installed app versions and whether managed buckets have upstream\n",
+        "changes. Use --local to skip remote checks."
+    ))]
     Status(StatusArgs),
     /// Remove installed package update holds.
     #[command(
@@ -153,14 +186,17 @@ pub(crate) enum Command {
     /// Uninstall apps.
     Uninstall(UninstallArgs),
     /// Update apps or buckets.
-    #[command(
-        after_help = "Without apps, checks installed apps for available updates. Use --all to install all available updates. Use --force to bypass the bucket resync rest period."
-    )]
+    #[command(after_help = concat!(
+        "Without apps, checks installed apps for available updates. Use --all to\n",
+        "install all available updates. Use --force to bypass the bucket resync\n",
+        "rest period."
+    ))]
     Update(UpdateArgs),
     /// Update Dokan itself.
-    #[command(
-        after_help = "Updates the running copy installed by install.ps1. Stable releases are selected by default. Dokan never downgrades."
-    )]
+    #[command(after_help = concat!(
+        "Updates the running copy installed by install.ps1. Stable releases are\n",
+        "selected by default. Dokan never downgrades."
+    ))]
     SelfUpdate(SelfUpdateArgs),
     /// Check package hashes or URLs with VirusTotal (pending).
     #[command(after_help = PENDING)]
@@ -291,7 +327,7 @@ pub(crate) enum ConfigAction {
 #[derive(Debug, Args)]
 pub(crate) struct DependsArgs {
     pub app: OsString,
-    /// Architecture for Scoop CLI compatibility; dependency lists are currently architecture-independent.
+    /// Architecture for Scoop CLI compatibility. Dependency lists are currently architecture-independent.
     #[arg(short, long)]
     pub arch: Option<Architecture>,
 }
@@ -306,7 +342,7 @@ pub(crate) struct DownloadArgs {
     /// Skip hash verification. Unverified downloads are retained separately and never reused.
     #[arg(short, long)]
     pub skip_hash_check: bool,
-    /// Accepted for Scoop compatibility; Dokan does not automatically update itself.
+    /// Accepted for Scoop compatibility. Dokan does not automatically update itself.
     #[arg(short = 'n', long, short_alias = 'u')]
     pub no_update_scoop: bool,
     /// Select the manifest architecture.
@@ -578,6 +614,25 @@ mod tests {
             .to_string();
         for option in ["--check", "--force", "--prerelease", "--recover"] {
             assert!(help.contains(option), "{help}");
+        }
+    }
+
+    /// Keep subcommand extended help wrapped within 80 columns.
+    #[test]
+    fn subcommand_after_help_lines_stay_within_80_columns() {
+        let command = <Cli as clap::CommandFactory>::command();
+        for subcommand in command.get_subcommands() {
+            if let Some(after_help) = subcommand.get_after_help() {
+                let text = after_help.to_string();
+                for line in text.lines() {
+                    assert!(
+                        line.chars().count() <= 80,
+                        "{}: line exceeds 80 chars ({}): {line:?}",
+                        subcommand.get_name(),
+                        line.chars().count()
+                    );
+                }
+            }
         }
     }
 }
