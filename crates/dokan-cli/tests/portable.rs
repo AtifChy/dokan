@@ -1091,7 +1091,11 @@ fn missing_roots_unsupported_options_and_help_do_not_initialize_state() {
     assert!(help.contains("Install globally"), "{help}");
     assert!(!help.contains("Install globally (pending)"), "{help}");
     assert!(
-        help.contains("Skip automatic dependency installation (pending)"),
+        help.contains("Skip automatic dependency installation"),
+        "{help}"
+    );
+    assert!(
+        !help.contains("Skip automatic dependency installation (pending)"),
         "{help}"
     );
     assert!(
@@ -1378,5 +1382,64 @@ async fn uninstall_without_global_suggests_global_flag_for_global_only_app() {
         stderr.contains("'global-only' is installed globally. Try again with --global"),
         "{stderr}"
     );
+    server.abort();
+}
+
+/// Verify CLI install --independent and -i skip declared dependencies.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cli_install_independent_skips_dependencies() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let app = axum::Router::new().fallback(|| async { b"abc".as_slice() });
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path().join("root");
+    let bucket = fixture.path().join("recipes");
+    fs::create_dir(&bucket).unwrap();
+    let hash = hex::encode(sha2::Sha256::digest(b"abc"));
+    source(
+        &bucket,
+        "dep",
+        json!({"version":"1","url":format!("{url}/dep.txt"),"hash":hash}),
+    );
+    source(
+        &bucket,
+        "first",
+        json!({"version":"1","url":format!("{url}/first.txt"),"hash":hash,"depends":"dep"}),
+    );
+    source(
+        &bucket,
+        "second",
+        json!({"version":"1","url":format!("{url}/second.txt"),"hash":hash,"depends":"missing"}),
+    );
+    success(cli(&[
+        "--root".as_ref(),
+        root.as_os_str(),
+        "bucket".as_ref(),
+        "add".as_ref(),
+        "main".as_ref(),
+        bucket.as_os_str(),
+        "--local".as_ref(),
+    ]));
+    success(cli(&[
+        "--root".as_ref(),
+        root.as_os_str(),
+        "install".as_ref(),
+        "first".as_ref(),
+        "--independent".as_ref(),
+    ]));
+    success(cli(&[
+        "--root".as_ref(),
+        root.as_os_str(),
+        "install".as_ref(),
+        "second".as_ref(),
+        "-i".as_ref(),
+    ]));
+    let store = dokan_core::InstallStore::open(&root).unwrap();
+    assert!(store.find("dep").unwrap().is_none());
+    let first = store.find("first").unwrap().unwrap();
+    let second = store.find("second").unwrap().unwrap();
+    assert!(first.record.dependencies.is_empty());
+    assert!(second.record.dependencies.is_empty());
     server.abort();
 }

@@ -311,7 +311,6 @@ async fn active_cli_refreshes_then_updates_named_all_and_wildcard_with_truthful_
     for args in [
         vec!["update", "--all", "app"],
         vec!["update", "*", "app"],
-        vec!["update", "--independent", "app"],
         vec!["update", "--global", "app"],
         vec!["update", ""],
     ] {
@@ -1008,4 +1007,51 @@ fn bucket_resync_rest_period_skips_fresh_buckets_until_force() {
     )))
     .unwrap();
     assert_eq!(info_v4["manifest"]["version"], "4");
+}
+
+/// Verify CLI update --independent updates only the named app without touching dependencies.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cli_update_independent_skips_dependency_updates() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let router = axum::Router::new().fallback(|| async { b"abc".as_slice() });
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path().join("root");
+    let local = fixture.path().join("local");
+    fs::create_dir(&local).unwrap();
+    recipe(&local, "dep", "1", &url, json!(null));
+    recipe(&local, "app", "1", &url, json!("dep"));
+    BucketStore::new(&root)
+        .add(
+            "main",
+            BucketSource::Local {
+                path: local.clone(),
+            },
+        )
+        .unwrap();
+    success(cli(&root, &["install".as_ref(), "app".as_ref()]));
+
+    recipe(&local, "dep", "2", &url, json!(null));
+    recipe(&local, "extra", "1", &url, json!(null));
+    recipe(&local, "app", "2", &url, json!(["dep", "extra"]));
+    let output = success(cli(
+        &root,
+        &["update".as_ref(), "app".as_ref(), "--independent".as_ref()],
+    ));
+    assert!(output.contains("Updated app 1 -> 2"), "{output}");
+    let store = InstallStore::open(&root).unwrap();
+    assert_eq!(store.find("app").unwrap().unwrap().record.version, "2");
+    assert!(
+        store
+            .find("app")
+            .unwrap()
+            .unwrap()
+            .record
+            .dependencies
+            .is_empty()
+    );
+    assert_eq!(store.find("dep").unwrap().unwrap().record.version, "1");
+    assert!(store.find("extra").unwrap().is_none());
+    server.abort();
 }

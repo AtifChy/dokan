@@ -441,7 +441,7 @@ Every unchecked runtime row needs implementation and command-level tests.
 | `home` | Defined | Open the selected manifest's validated HTTP(S) homepage on Windows |
 | `import` | Defined | Scoop-compatible local Scoopfile import. Ignores configuration, registers buckets first, and imports supported apps in bounded batches |
 | `info` | Defined | Aligned text/JSON summaries for registered/local manifests, matching installed state, and verbose details |
-| `install` | Defined | Explicit dependency graphs using supported ZIP, TAR/stream, 7z, CAB, MSI, Inno and plain-file staging; installed dependency reuse and owned command providers |
+| `install` | Defined | Explicit dependency graphs using supported ZIP, TAR/stream, 7z, CAB, MSI, Inno and plain-file staging, `--independent` to skip dependencies, installed dependency reuse and owned command providers |
 | `list` | Defined | Portable installed records with held-package status |
 | `prefix` | Defined | Verified current link to the stable package payload |
 | `reset` | Defined | Reapply active integrations or select an exact locally retained generation without running hooks |
@@ -451,7 +451,7 @@ Every unchecked runtime row needs implementation and command-level tests.
 | `unhold` | Defined | Remove an installed-package update hold. `--global` requires an elevated terminal. Self-update holds are unsupported |
 | `uninstall` | Defined | Ordered removal hooks, journaled native cleanup and optional purge |
 | `self-update` | Defined | Explicit bootstrap updates with `--check`, `--prerelease` and `--force` |
-| `update` | Defined | Named/all/wildcard portable updates refresh managed buckets first and skip held packages. Bare invocation refreshes buckets. |
+| `update` | Defined | Named/all/wildcard portable updates refresh managed buckets first, support `--independent` and skip held packages. Bare invocation refreshes buckets. |
 | `virustotal` | Defined | Pending |
 | `which` | Defined | Resolve installed shims and caller PATH commands |
 

@@ -1483,3 +1483,80 @@ async fn batch_uninstall_does_not_reopen_unrelated_records_between_hook_free_rem
     drop(locked.lock().unwrap().take());
     assert!(fixture.root.find("unrelated").unwrap().is_some());
 }
+
+/// Installing with independent mode skips dependencies and leaves no retained edges.
+#[tokio::test]
+async fn independent_install_skips_dependencies_and_records_no_dependency_edges() {
+    let fixture = Fixture::new("1.0").await;
+    fixture.write("main", "app", json!("missing-dependency"));
+    let mut options = InstallOptions::new(Architecture::X64);
+    options.independent = true;
+    options.downloads.proxy = ProxyPolicy::Disabled;
+    let mut installer = PortableInstaller::new(options).unwrap();
+    let report = installer
+        .install_requests(
+            &fixture.root,
+            fixture.repository(&["main"]),
+            vec![request("app")],
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(report.failed_requests(), 0, "{report:?}");
+    assert_eq!(report.installed_count(), 1);
+    assert_eq!(report.packages.len(), 1);
+    let installed = report.packages[0].outcome.package().unwrap();
+    assert!(installed.record.dependencies.is_empty());
+    fixture.root.reset("app").unwrap();
+    fixture.root.uninstall("app").unwrap();
+    assert!(fixture.root.find("app").unwrap().is_none());
+}
+
+/// Updating with independent mode refreshes only requested roots without touching dependencies.
+#[tokio::test]
+async fn independent_update_updates_root_without_updating_or_adding_dependencies() {
+    let fixture = Fixture::new("1.0").await;
+    fixture.write("main", "dep", Value::Null);
+    fixture.write("main", "app", json!("dep"));
+    let installed = fixture
+        .installer()
+        .install_requests(
+            &fixture.root,
+            fixture.repository(&["main"]),
+            vec![request("app")],
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(installed.installed_count(), 2);
+
+    fixture.edit("main", "dep", "version", json!("2.0"));
+    fixture.write("main", "extra", Value::Null);
+    fixture.write("main", "app", json!(["dep", "extra"]));
+    fixture.edit("main", "app", "version", json!("2.0"));
+    let report = fixture
+        .installer()
+        .update_requests(
+            &fixture.root,
+            fixture.repository(&["main"]),
+            vec![dokan_core::UpdateRequest::Package("app".parse().unwrap())],
+            dokan_core::UpdateOptions {
+                independent: true,
+                ..Default::default()
+            },
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(report.failed_requests(), 0, "{report:?}");
+    assert_eq!(report.updated_count(), 1);
+    assert_eq!(report.installed_count(), 0);
+    let app = fixture.root.find("app").unwrap().unwrap();
+    assert_eq!(app.record.version, "2.0");
+    assert!(app.record.dependencies.is_empty());
+    assert_eq!(
+        fixture.root.find("dep").unwrap().unwrap().record.version,
+        "1.0"
+    );
+    assert!(fixture.root.find("extra").unwrap().is_none());
+}

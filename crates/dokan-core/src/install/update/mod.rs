@@ -18,6 +18,7 @@ pub enum UpdateRequest {
 #[derive(Debug, Clone, Copy, Default)]
 pub struct UpdateOptions {
     pub force: bool,
+    pub independent: bool,
     pub limits: ResolutionLimits,
 }
 

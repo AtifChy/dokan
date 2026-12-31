@@ -20,6 +20,7 @@ pub(super) struct LifecycleOptions<'a> {
     pub options: &'a InstallOptions,
     pub observer: Option<&'a crate::InstallPackageObserver>,
     pub dependencies: &'a [super::state::DependencySnapshot],
+    pub independent: bool,
 }
 
 /// Run one hook phase and map PowerShell session failures into InstallError.
@@ -529,6 +530,7 @@ pub(super) async fn install(
         options,
         observer,
         dependencies,
+        independent,
     } = settings;
     let (_lease, mut record, base) = root.begin_lifecycle_context(
         stage,
@@ -540,6 +542,7 @@ pub(super) async fn install(
             bucket: bucket.as_deref(),
             bucket_root: options.bucket_root.as_deref(),
             dependencies,
+            independent,
         },
     )?;
     let package_name = record.name.clone();

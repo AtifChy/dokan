@@ -39,6 +39,7 @@ pub(in crate::install) async fn replace(
         options,
         observer,
         dependencies,
+        independent,
     } = settings;
     let saved = old
         .payload
@@ -65,6 +66,7 @@ pub(in crate::install) async fn replace(
             bucket: bucket.as_deref(),
             bucket_root: options.bucket_root.as_deref(),
             dependencies,
+            independent,
         },
     )?;
     transaction.record.integration_targets = options.integrations.clone();

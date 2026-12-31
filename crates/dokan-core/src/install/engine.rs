@@ -14,6 +14,7 @@ use crate::{
 pub struct InstallOptions {
     pub scope: super::InstallScope,
     pub architecture: Architecture,
+    pub independent: bool,
     pub verification: VerificationPolicy,
     pub cache: CacheMode,
     pub downloads: DownloadOptions,
@@ -40,6 +41,7 @@ impl InstallOptions {
         Self {
             scope: super::InstallScope::User,
             architecture,
+            independent: false,
             verification: VerificationPolicy::Check,
             cache: CacheMode::Use,
             downloads: DownloadOptions::default(),
@@ -489,6 +491,7 @@ impl PortableInstaller {
         let store = root.clone();
         let worker_cancel = cancel.clone();
         let architecture = self.options.architecture;
+        let independent = self.options.independent;
         let limit = self.options.max_packages;
         let span = tracing::Span::current();
         let dispatch = tracing::dispatcher::get_default(Clone::clone);
@@ -500,6 +503,7 @@ impl PortableInstaller {
                 repository,
                 requests,
                 architecture,
+                independent,
                 limit,
                 &worker_cancel,
             )
@@ -1131,6 +1135,7 @@ impl PortableInstaller {
                             &item.loaded,
                             options.architecture,
                         );
+                    let independent = graph.as_ref().is_some_and(|g| g.independent);
                     let mut installed = if let Some(old) = replacement {
                         tokio::runtime::Handle::current().block_on(super::update::replace(
                             &root,
@@ -1145,6 +1150,7 @@ impl PortableInstaller {
                                 options: &options,
                                 observer: package_observer.as_ref(),
                                 dependencies: &dependencies,
+                                independent,
                             },
                             &cancel,
                         ))?
@@ -1159,6 +1165,7 @@ impl PortableInstaller {
                                 options: &options,
                                 observer: package_observer.as_ref(),
                                 dependencies: &dependencies,
+                                independent,
                             },
                             &cancel,
                         ))?
@@ -1177,6 +1184,7 @@ impl PortableInstaller {
                                 bucket: item.bucket.as_deref(),
                                 bucket_root: options.bucket_root.as_deref(),
                                 dependencies: &dependencies,
+                                independent,
                             },
                         )?;
                         if cancel.is_cancelled() {

@@ -106,6 +106,7 @@ pub(super) struct ExecutionGraph {
     pub reused: Vec<Option<InstalledPackage>>,
     pub errors: Vec<Option<InstallError>>,
     pub update: Option<super::update::UpdateMetadata>,
+    pub independent: bool,
 }
 
 impl ExecutionGraph {
@@ -490,6 +491,7 @@ pub(super) fn resolve(
     repository: LocalRepository,
     requests: Vec<InstallRequest>,
     architecture: Architecture,
+    independent: bool,
     limit: usize,
     cancel: &CancellationToken,
 ) -> Result<(Vec<Source>, ExecutionGraph), InstallError> {
@@ -546,7 +548,9 @@ pub(super) fn resolve(
             }
         }));
     }
-    builder.expand(&roots)?;
+    if !independent {
+        builder.expand(&roots)?;
+    }
     // Every conflicting identity is rejected, irrespective of root encounter order.
     let mut names: HashMap<String, usize> = HashMap::new();
     for index in 0..builder.nodes.len() {
@@ -631,6 +635,7 @@ pub(super) fn resolve(
         reused: Vec::new(),
         errors: Vec::new(),
         update: None,
+        independent,
     };
     for index in order {
         let node = nodes[index].take().expect("each graph node occurs once");
@@ -676,6 +681,7 @@ mod tests {
             reused: std::iter::repeat_with(|| None).take(names.len()).collect(),
             errors: std::iter::repeat_with(|| None).take(names.len()).collect(),
             update: None,
+            independent: false,
         }
     }
 

@@ -28,9 +28,6 @@ pub(crate) fn update(
     progress: &Progress,
 ) -> Result<(), CliError> {
     let global = args.global;
-    if args.independent {
-        return Err(CliError::UnsupportedOption("--independent"));
-    }
     let wildcard = args.apps.iter().any(|a| a == "*");
     if (args.all && !args.apps.is_empty()) || (wildcard && args.apps.len() != 1) {
         return Err(dokan_core::InstallError::Options {
@@ -41,7 +38,7 @@ pub(crate) fn update(
     let quiet = Progress::quiet()?;
     let progress = if args.quiet { &quiet } else { progress };
     if args.apps.is_empty() && !args.all {
-        if args.global || args.no_cache || args.skip_hash_check {
+        if args.global || args.independent || args.no_cache || args.skip_hash_check {
             return Err(dokan_core::InstallError::Options {
                 reason: "package options require APP or --all",
             }
@@ -142,7 +139,11 @@ pub(crate) fn update(
                     options.clone(),
                     repository,
                     requests,
-                    args.force,
+                    UpdateOptions {
+                        force: args.force,
+                        independent: args.independent,
+                        ..Default::default()
+                    },
                     progress,
                     &cancel,
                 )
@@ -191,7 +192,11 @@ pub(crate) fn update(
                         global_options,
                         global_repo,
                         vec![UpdateRequest::All],
-                        args.force,
+                        UpdateOptions {
+                            force: args.force,
+                            independent: args.independent,
+                            ..Default::default()
+                        },
                         progress,
                         &cancel,
                     )
@@ -379,7 +384,7 @@ async fn update_scope(
     options: dokan_core::InstallOptions,
     repository: LocalRepository,
     requests: Vec<UpdateRequest>,
-    force: bool,
+    update_options: UpdateOptions,
     progress: &Progress,
     cancel: &CancellationToken,
 ) -> Result<UpdateBatchReport, CliError> {
@@ -389,16 +394,7 @@ async fn update_scope(
     installer.set_package_observer(progress.package_observer());
     progress.transient_phase("Checking for updates");
     let result = installer
-        .update_requests(
-            root,
-            repository,
-            requests,
-            UpdateOptions {
-                force,
-                ..Default::default()
-            },
-            cancel,
-        )
+        .update_requests(root, repository, requests, update_options, cancel)
         .await
         .map_err(CliError::from);
     progress.clear_transient();

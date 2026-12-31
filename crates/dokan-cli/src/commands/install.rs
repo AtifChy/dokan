@@ -88,9 +88,6 @@ pub(crate) fn install(
     if args.global {
         crate::scope::require_elevated("install")?;
     }
-    if args.independent {
-        return Err(CliError::UnsupportedOption("--independent"));
-    }
 
     let bucket_root = crate::root::path(path)?;
     let global = args.global;
@@ -116,6 +113,7 @@ pub(crate) fn install(
     };
     #[cfg(windows)]
     let environment_target = options.environment_target.clone();
+    options.independent = args.independent;
     options.cache = if args.no_cache {
         CacheMode::Bypass
     } else {

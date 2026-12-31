@@ -333,7 +333,7 @@ pub(crate) struct InstallArgs {
     /// Install globally.
     #[arg(short, long)]
     pub global: bool,
-    /// Skip automatic dependency installation (pending).
+    /// Skip automatic dependency installation.
     #[arg(short, long)]
     pub independent: bool,
     /// Do not use the download cache.
@@ -422,6 +422,7 @@ pub(crate) struct UpdateArgs {
     /// Reinstall equal versions and bypass the bucket resync rest period. Downgrades are not supported.
     #[arg(short, long)]
     pub force: bool,
+    /// Skip automatic dependency installation and updates.
     #[arg(short, long)]
     pub independent: bool,
     #[arg(short = 'k', long)]

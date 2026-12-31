@@ -373,7 +373,9 @@ pub(super) fn resolve(
             builder.bind(&spec, None)
         });
     }
-    builder.expand(&requests)?;
+    if !options.independent {
+        builder.expand(&requests)?;
+    }
     let edges: Vec<_> = builder.nodes.iter().map(|n| n.edges.clone()).collect();
     let names: Vec<_> = builder.nodes.iter().map(|n| n.name.clone()).collect();
     let (order, cycles) = super::super::graph::dependency_order(&edges, &names);
@@ -398,6 +400,7 @@ pub(super) fn resolve(
         reused: Vec::new(),
         errors: Vec::new(),
         update: None,
+        independent: options.independent,
     };
     for index in order {
         let node = nodes[index].take().ok_or(InstallError::InputState(

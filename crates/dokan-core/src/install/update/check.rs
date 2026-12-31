@@ -132,6 +132,7 @@ mod tests {
                 source_manifest,
                 bucket: bucket.map(str::to_owned),
                 dependencies: Vec::new(),
+                independent: false,
                 held,
                 generation: "gen-1".to_owned(),
                 manifest_sha256: "0".repeat(64),

@@ -47,6 +47,7 @@ pub struct InstalledRecord {
     pub source_manifest: PathBuf,
     pub bucket: Option<String>,
     pub dependencies: Vec<PackageId>,
+    pub independent: bool,
     pub held: bool,
     pub generation: String,
     pub manifest_sha256: String,
@@ -80,6 +81,9 @@ impl Serialize for InstalledRecord {
         map.serialize_entry("source_manifest", &self.source_manifest)?;
         map.serialize_entry("bucket", &self.bucket)?;
         map.serialize_entry("dependencies", &self.dependencies)?;
+        if self.independent {
+            map.serialize_entry("independent", &self.independent)?;
+        }
         map.serialize_entry("held", &self.held)?;
         map.serialize_entry("generation", &self.generation)?;
         map.serialize_entry("manifest_sha256", &self.manifest_sha256)?;
@@ -138,6 +142,7 @@ impl<'de> Deserialize<'de> for InstalledRecord {
                 let mut source_manifest = None;
                 let mut bucket = None;
                 let mut dependencies = None;
+                let mut independent = None;
                 let mut held = None;
                 let mut generation = None;
                 let mut manifest_sha256 = None;
@@ -167,6 +172,7 @@ impl<'de> Deserialize<'de> for InstalledRecord {
                         }
                         "bucket" => set(&mut bucket, "bucket", &mut map)?,
                         "dependencies" => set(&mut dependencies, "dependencies", &mut map)?,
+                        "independent" => set(&mut independent, "independent", &mut map)?,
                         "held" => set(&mut held, "held", &mut map)?,
                         "generation" => set(&mut generation, "generation", &mut map)?,
                         "manifest_sha256" => {
@@ -220,6 +226,7 @@ impl<'de> Deserialize<'de> for InstalledRecord {
                         .ok_or_else(|| de::Error::missing_field("source_manifest"))?,
                     bucket: bucket.flatten(),
                     dependencies: dependencies.unwrap_or_default(),
+                    independent: independent.unwrap_or_default(),
                     held: held.unwrap_or_default(),
                     generation: generation.ok_or_else(|| de::Error::missing_field("generation"))?,
                     manifest_sha256: manifest_sha256
@@ -345,6 +352,7 @@ pub(super) struct InstallContext<'a> {
     pub bucket: Option<&'a str>,
     pub bucket_root: Option<&'a Path>,
     pub dependencies: &'a [DependencySnapshot],
+    pub independent: bool,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
@@ -463,6 +471,7 @@ pub(super) fn validate_record(
             .as_ref()
             .is_some_and(|b| !crate::package::valid_component(b) || *b != b.to_ascii_lowercase())
         || record.dependencies.len() > MAX_RECORDED_DEPENDENCIES
+        || (record.independent && !record.dependencies.is_empty())
         || record.dependencies.iter().enumerate().any(|(i, id)| {
             !crate::package::valid_component(id.name())
                 || !crate::package::valid_component(id.bucket())
@@ -1023,7 +1032,14 @@ impl InstallStore {
         let matches = |spec: &PackageSpec, id: &PackageId| {
             spec.name() == id.name() && spec.bucket().is_none_or(|bucket| bucket == id.bucket())
         };
-        if declared
+        if record.independent {
+            if !record.dependencies.is_empty() {
+                return Err(invalid(
+                    &path,
+                    "independent install cannot record dependencies",
+                ));
+            }
+        } else if declared
             .iter()
             .any(|s| !record.dependencies.iter().any(|id| matches(s, id)))
             || record
@@ -2154,6 +2170,7 @@ impl InstallStore {
                 prepared.record.retained_bucket_assets = Some(assets);
             }
         }
+        prepared.record.independent = context.independent;
         prepared.record.dependencies = context.dependencies.iter().map(|d| d.id.clone()).collect();
         prepared.dependencies = context.dependencies.to_vec();
         let path = prepared.directory.path().join(RECORD_FILE);
@@ -2207,6 +2224,7 @@ impl InstallStore {
             source_manifest: source,
             bucket: None,
             dependencies: Vec::new(),
+            independent: false,
             held: false,
             generation,
             manifest_sha256: owned::digest(&captured),

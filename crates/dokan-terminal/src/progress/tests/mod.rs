@@ -172,6 +172,7 @@ fn fixture_installed(name: &str, version: &str) -> dokan_core::InstalledPackage 
             source_manifest: PathBuf::from("fixture.json"),
             bucket: None,
             dependencies: Vec::new(),
+            independent: false,
             held: false,
             generation: "gen".to_owned(),
             manifest_sha256: "sha".to_owned(),

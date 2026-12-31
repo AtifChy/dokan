@@ -486,6 +486,7 @@ mod tests {
                     source_manifest: PathBuf::from("local.json"),
                     bucket: Some("main".to_owned()),
                     dependencies: Vec::new(),
+                    independent: false,
                     held,
                     generation: "g1".to_owned(),
                     manifest_sha256: "0".repeat(64),

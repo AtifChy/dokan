@@ -429,6 +429,7 @@ fn prepared_dependent(root: &InstallStore, dependency: &InstalledPackage) -> Pre
                 generation: dependency.record.generation.clone(),
                 source: dependency.record.source_manifest.clone(),
             }],
+            independent: false,
         },
     )
     .unwrap();
@@ -448,6 +449,7 @@ fn dependency_generation_replacement_blocks_prepared_activation() {
             bucket: Some("main"),
             bucket_root: None,
             dependencies: &[],
+            independent: false,
         },
     )
     .unwrap();
@@ -462,6 +464,7 @@ fn dependency_generation_replacement_blocks_prepared_activation() {
             bucket: Some("main"),
             bucket_root: None,
             dependencies: &[],
+            independent: false,
         },
     )
     .unwrap();
@@ -513,6 +516,7 @@ fn dependency_ownership_recovers_after_abrupt_activation_exit() {
                 bucket: Some("main"),
                 bucket_root: None,
                 dependencies: &[],
+                independent: false,
             },
         )
         .unwrap();
