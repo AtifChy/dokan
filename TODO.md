@@ -156,7 +156,7 @@ work. it is not implied by the parsing checkboxes above.
 - [x] Reuse installed unversioned dependencies with matching source/architecture, retained dependency edges and generation revalidation. Keep explicit already-installed requests as errors.
 - [x] Reconcile full update closures from fresh changed recipes and retained unchanged edges, preserving sources/architectures and deduplicating shared dependencies.
 - [ ] Extend installed-state reconciliation to holds.
-- [x] Support bounded HTTP(S) manifest URLs and `download APP@VERSION` from registered Git bucket history. History scans are bounded; local-bucket history and historical installation remain unsupported.
+- [x] Support bounded HTTP(S) manifest URLs and `download`/`install APP@VERSION` from registered Git bucket history (with bounded progressive deepening for shallow HTTPS buckets). Local-bucket history remains unsupported.
 - [x] Add core Git bucket add/update/remove and revision tracking for public HTTPS/local sources, with dirty/history checks and transfer/tree limits.
 - [x] Persist ordered core bucket registrations with atomic replacement and process writer leases. external local-directory removal preserves source files.
 - [x] Persist Git committer timestamps alongside bucket revisions and display Updated dates, retaining unknown dates for local and older records.
@@ -302,7 +302,7 @@ work. it is not implied by the parsing checkboxes above.
 - [x] Implement explicit cleanup of inactive generations with durable retirement intent, preserving the active generation and saved data.
 - [x] Add journaled `reset APP` to restore owned integrations from the active generation without replaying recipe hooks.
 - [x] Implement exact selection of a retained local generation through `reset APP@VERSION`, restoring owned integrations without replaying hooks.
-- [ ] Implement downloading and installing versions that are not locally retained.
+- [x] Implement downloading and installing versions that are not locally retained.
 - [x] Persist installed-package holds, exclude held packages from named/all/forced updates, retain held dependencies, and preserve Scoopfile markers. Global holds require an elevated terminal. Self-update holds remain unsupported.
 - [x] Reuse held update nodes by installed identity and count them against the same package limit as other nodes.
 - [x] Restore Scoopfile holds on matching existing and newly installed packages without warning that holds are unsupported.
@@ -435,13 +435,13 @@ Every unchecked runtime row needs implementation and command-level tests.
 | `config` | Defined. read/set syntax needs repair | Pending |
 | `create` | Defined | Interactive HTTP(S) manifest draft generation; rejects overwrite |
 | `depends` | Defined | Resolve registered/local manifest dependencies transitively in install order. Current dependency fields are architecture-independent |
-| `download` | Defined | Local, bucket, bounded HTTP(S), and bounded registered-Git-history sources; checked and separately retained unverified downloads. Historical installation is unsupported |
+| `download` | Defined | Local, bucket, bounded HTTP(S), and bounded registered-Git-history sources (deepening shallow HTTPS buckets within 10,000 commits), checked and separately retained unverified downloads |
 | `export` | Defined | Scoop-compatible JSON for registered buckets and installed apps, including held-package markers. `--config` is accepted but configuration is omitted |
 | `hold` | Defined | Persist an installed-package update hold. `--global` requires an elevated terminal. Self-update holds are unsupported |
 | `home` | Defined | Open the selected manifest's validated HTTP(S) homepage on Windows |
 | `import` | Defined | Scoop-compatible local Scoopfile import. Ignores configuration, registers buckets first, and imports supported apps in bounded batches |
 | `info` | Defined | Aligned text/JSON summaries for registered/local manifests, matching installed state, and verbose details |
-| `install` | Defined | Explicit dependency graphs using supported ZIP, TAR/stream, 7z, CAB, MSI, Inno and plain-file staging, `--independent` to skip dependencies, installed dependency reuse and owned command providers |
+| `install` | Defined | Explicit dependency graphs using supported ZIP, TAR/stream, 7z, CAB, MSI, Inno and plain-file staging, `--independent` to skip dependencies, historical `APP@VERSION` installs and non-retained replacement from Git bucket history, installed dependency reuse and owned command providers |
 | `list` | Defined | Portable installed records with held-package status |
 | `prefix` | Defined | Verified current link to the stable package payload |
 | `reset` | Defined | Reapply active integrations or select an exact locally retained generation without running hooks |

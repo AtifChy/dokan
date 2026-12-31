@@ -128,7 +128,6 @@ pub(super) struct UpdateMetadata {
     pub limit: usize,
     pub previous: Vec<Option<String>>,
     pub skip: Vec<Option<UpdateSkipReason>>,
-    pub replacements: Vec<Option<InstalledPackage>>,
 }
 
 impl PortableInstaller {

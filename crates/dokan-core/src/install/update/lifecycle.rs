@@ -40,6 +40,7 @@ pub(in crate::install) async fn replace(
         observer,
         dependencies,
         independent,
+        revision,
     } = settings;
     let saved = old
         .payload
@@ -65,6 +66,7 @@ pub(in crate::install) async fn replace(
             scope: options.scope,
             bucket: bucket.as_deref(),
             bucket_root: options.bucket_root.as_deref(),
+            revision,
             dependencies,
             independent,
         },
@@ -96,7 +98,9 @@ pub(in crate::install) async fn replace(
                 lifecycle::SessionTarget {
                     cmd: HookOperation::Update,
                     payload: payload.clone(),
-                    use_retained_bucket: true,
+                    retained_generation_dir: Some(
+                        root.generation_path(&old.record.name, &old.record.generation),
+                    ),
                 },
                 cancel,
             )
@@ -200,7 +204,7 @@ pub(in crate::install) async fn replace(
                 lifecycle::SessionTarget {
                     cmd: HookOperation::Update,
                     payload: payload.clone(),
-                    use_retained_bucket: false,
+                    retained_generation_dir: revision.is_some().then(|| transaction.base.clone()),
                 },
                 cancel,
             )

@@ -191,6 +191,7 @@ pub struct PortableInstaller {
 struct Pending {
     architecture: Architecture,
     bucket: Option<String>,
+    revision: Option<String>,
     loaded: LoadedManifest,
     source: PathBuf,
     inputs: Vec<Option<Input>>,
@@ -208,20 +209,20 @@ enum Input {
 
 pub(super) enum Source {
     File(PathBuf),
-    Loaded(PathBuf, Box<LoadedManifest>, Option<String>),
+    Loaded(PathBuf, Box<LoadedManifest>, Option<String>, Option<String>),
     Unavailable(PathBuf),
 }
 
 impl Source {
     fn path(&self) -> &PathBuf {
         match self {
-            Self::File(path) | Self::Loaded(path, _, _) | Self::Unavailable(path) => path,
+            Self::File(path) | Self::Loaded(path, _, _, _) | Self::Unavailable(path) => path,
         }
     }
-    fn load(self) -> Result<(LoadedManifest, Option<String>), crate::Error> {
+    fn load(self) -> Result<(LoadedManifest, Option<String>, Option<String>), crate::Error> {
         match self {
-            Self::File(path) => LoadedManifest::from_path(&path).map(|loaded| (loaded, None)),
-            Self::Loaded(_, manifest, bucket) => Ok((*manifest, bucket)),
+            Self::File(path) => LoadedManifest::from_path(&path).map(|loaded| (loaded, None, None)),
+            Self::Loaded(_, manifest, bucket, revision) => Ok((*manifest, bucket, revision)),
             Self::Unavailable(_) => unreachable!("graph placeholders have a prior outcome"),
         }
     }
@@ -431,7 +432,7 @@ impl PortableInstaller {
             root,
             manifests
                 .into_iter()
-                .map(|(path, manifest)| Source::Loaded(path, Box::new(manifest), None))
+                .map(|(path, manifest)| Source::Loaded(path, Box::new(manifest), None, None))
                 .collect(),
             cancel,
         )
@@ -451,7 +452,7 @@ impl PortableInstaller {
             root,
             recipes
                 .into_iter()
-                .map(|r| Source::Loaded(r.path, Box::new(r.manifest), r.bucket))
+                .map(|r| Source::Loaded(r.path, Box::new(r.manifest), r.bucket, None))
                 .collect(),
             cancel,
         )
@@ -589,12 +590,11 @@ impl PortableInstaller {
                         .map_or(options.architecture, |g| g.metadata[index].architecture);
                     let replacement = graph
                         .as_ref()
-                        .and_then(|g| g.update.as_ref())
-                        .and_then(|u| u.replacements[index].as_ref());
+                        .and_then(|g| g.replacements[index].as_ref());
                     if worker_cancel.is_cancelled() {
                         return Err(InstallError::Cancelled);
                     }
-                    let (loaded, bucket) = source
+                    let (loaded, bucket, revision) = source
                         .load()
                         .map_err(|error| InstallError::Manifest(Box::new(error)))?;
                     let _package_span =
@@ -751,6 +751,7 @@ impl PortableInstaller {
                     Ok(Pending {
                         architecture,
                         bucket,
+                        revision,
                         loaded,
                         source,
                         inputs: (0..count).map(|_| None).collect(),
@@ -1076,8 +1077,7 @@ impl PortableInstaller {
                     options.architecture = item.architecture;
                     let replacement = graph
                         .as_mut()
-                        .and_then(|g| g.update.as_mut())
-                        .and_then(|u| u.replacements[index].take());
+                        .and_then(|g| g.replacements[index].take());
                     #[cfg(windows)]
                     let previous_environment = replacement.as_ref().and_then(|old| {
                         old.record
@@ -1151,6 +1151,7 @@ impl PortableInstaller {
                                 observer: package_observer.as_ref(),
                                 dependencies: &dependencies,
                                 independent,
+                                revision: item.revision.as_deref(),
                             },
                             &cancel,
                         ))?
@@ -1166,6 +1167,7 @@ impl PortableInstaller {
                                 observer: package_observer.as_ref(),
                                 dependencies: &dependencies,
                                 independent,
+                                revision: item.revision.as_deref(),
                             },
                             &cancel,
                         ))?
@@ -1183,6 +1185,7 @@ impl PortableInstaller {
                                 scope: options.scope,
                                 bucket: item.bucket.as_deref(),
                                 bucket_root: options.bucket_root.as_deref(),
+                                revision: item.revision.as_deref(),
                                 dependencies: &dependencies,
                                 independent,
                             },

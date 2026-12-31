@@ -6,8 +6,8 @@ use std::{
 };
 
 use dokan_core::{
-    CacheMode, CancellationToken, InstallOptions, InstallRequest, InstallStore, PortableInstaller,
-    SHIM_LAUNCHER_FILE, StateError, VerificationPolicy,
+    BucketStore, CacheMode, CancellationToken, InstallOptions, InstallRequest, InstallStore,
+    PortableInstaller, SHIM_LAUNCHER_FILE, StateError, VerificationPolicy,
 };
 
 use crate::{
@@ -130,40 +130,94 @@ pub(crate) fn install(
     // its requested suppressive behavior without invoking an updater.
     // The shared resolver moves loaded manifests into the engine. Preserve
     // independent operands even when another requested package is missing.
-    let mut recipes = Vec::new();
+    let mut requests = Vec::new();
     let mut labels = Vec::new();
     let mut rejected = Vec::new();
     progress.set_verbose(args.verbose);
     let session = progress.session();
+    let runtime = super::build_runtime()?;
+    let cancel = CancellationToken::new();
 
     for app in args.apps {
-        match super::discover::recipe(Some(bucket_root.clone()), &app) {
-            Ok(recipe) => {
-                progress.register_operand(&recipe.path, &app.display().to_string());
-                if let Ok(canonical) = recipe.path.canonicalize() {
-                    progress.register_operand(&canonical, &app.display().to_string());
-                }
-                if let Some(suggestions) = &recipe.manifest.manifest().suggest {
-                    let suggestion = suggestions
-                        .iter()
-                        .map(|(name, packages)| {
-                            format!("{name}: {}", packages.as_slice().join(", "))
-                        })
-                        .collect::<Vec<_>>()
-                        .join("; ");
-                    progress.register_suggestion(recipe.manifest.name(), &suggestion);
-                }
-                labels.push(app);
-                recipes.push(dokan_core::InstallRecipe {
-                    path: recipe.path,
-                    manifest: recipe.manifest,
-                    bucket: recipe.bucket,
+        let parsed = app
+            .to_str()
+            .ok_or(CliError::PackageNameEncoding)
+            .and_then(super::discover::parse_versioned_operand);
+        match parsed {
+            Ok(Some((package, version))) => {
+                let store_root = bucket_root.clone();
+                let version = version.to_owned();
+                let token = cancel.clone();
+                let loaded = runtime.block_on(async move {
+                    let signal_cancel = token.clone();
+                    let signal = tokio::spawn(async move {
+                        if tokio::signal::ctrl_c().await.is_ok() {
+                            signal_cancel.cancel();
+                        }
+                    });
+                    let result = tokio::task::spawn_blocking(move || {
+                        BucketStore::new(&store_root)
+                            .load_historical_manifest(&package, &version, &token)
+                            .map_err(CliError::from)
+                    })
+                    .await?;
+                    signal.abort();
+                    let _ = signal.await;
+                    result
                 });
+                match loaded {
+                    Ok(historical) => {
+                        progress.register_operand(&historical.path, &app.display().to_string());
+                        if let Ok(canonical) = historical.path.canonicalize() {
+                            progress.register_operand(&canonical, &app.display().to_string());
+                        }
+                        if let Some(suggestions) = &historical.manifest.manifest().suggest {
+                            let suggestion = suggestions
+                                .iter()
+                                .map(|(name, packages)| {
+                                    format!("{name}: {}", packages.as_slice().join(", "))
+                                })
+                                .collect::<Vec<_>>()
+                                .join("; ");
+                            progress.register_suggestion(historical.manifest.name(), &suggestion);
+                        }
+                        labels.push(app);
+                        requests.push(InstallRequest::Historical(Box::new(historical)));
+                    }
+                    Err(error) => rejected.push((app, error)),
+                }
             }
+            Ok(None) => match super::discover::recipe(Some(bucket_root.clone()), &app) {
+                Ok(recipe) => {
+                    progress.register_operand(&recipe.path, &app.display().to_string());
+                    if let Ok(canonical) = recipe.path.canonicalize() {
+                        progress.register_operand(&canonical, &app.display().to_string());
+                    }
+                    if let Some(suggestions) = &recipe.manifest.manifest().suggest {
+                        let suggestion = suggestions
+                            .iter()
+                            .map(|(name, packages)| {
+                                format!("{name}: {}", packages.as_slice().join(", "))
+                            })
+                            .collect::<Vec<_>>()
+                            .join("; ");
+                        progress.register_suggestion(recipe.manifest.name(), &suggestion);
+                    }
+                    labels.push(app);
+                    requests.push(InstallRequest::Captured(Box::new(
+                        dokan_core::InstallRecipe {
+                            path: recipe.path,
+                            manifest: recipe.manifest,
+                            bucket: recipe.bucket,
+                        },
+                    )));
+                }
+                Err(error) => rejected.push((app, error)),
+            },
             Err(error) => rejected.push((app, error)),
         }
     }
-    if recipes.is_empty() {
+    if requests.is_empty() {
         if progress.enabled() && !rejected.is_empty() {
             progress.heading("Preparing packages");
         }
@@ -188,13 +242,11 @@ pub(crate) fn install(
     }
 
     let repository = crate::root::store(Some(bucket_root))?.repository()?;
-    let runtime = super::build_runtime()?;
 
     let observer = progress.observer();
     let phases = progress.phase_observer();
     let packages = progress.package_observer();
     let outcome = runtime.block_on(async move {
-        let cancel = CancellationToken::new();
         let signal_cancel = cancel.clone();
 
         let signal = tokio::spawn(async move {
@@ -222,15 +274,7 @@ pub(crate) fn install(
             installer.set_phase_observer(phases);
             installer.set_package_observer(packages);
             installer
-                .install_requests(
-                    &root,
-                    repository,
-                    recipes
-                        .into_iter()
-                        .map(|recipe| InstallRequest::Captured(Box::new(recipe)))
-                        .collect(),
-                    &cancel,
-                )
+                .install_requests(&root, repository, requests, &cancel)
                 .await
                 .map_err(CliError::from)
         }

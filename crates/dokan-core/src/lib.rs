@@ -27,8 +27,8 @@ mod version;
 pub use buckets::{
     BucketBatchEvent, BucketBatchObserver, BucketError, BucketEvent, BucketLimits, BucketObserver,
     BucketRecord, BucketSource, BucketStatusResult, BucketStore, BucketUpdateOptions,
-    BucketUpdateResult, KNOWN_BUCKETS, MAX_BUCKETS, SourceRefreshEntry, SourceRefreshEvent,
-    SourceRefreshObserver, SourceRefreshOptions, SourceRefreshReport,
+    BucketUpdateResult, HistoricalManifest, KNOWN_BUCKETS, MAX_BUCKETS, SourceRefreshEntry,
+    SourceRefreshEvent, SourceRefreshObserver, SourceRefreshOptions, SourceRefreshReport,
 };
 pub use cache::{
     AppCacheRemoval, ArtifactCache, CacheBypassReason, CacheEntry, CacheError, CacheKey,

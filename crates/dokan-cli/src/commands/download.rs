@@ -1,11 +1,11 @@
 use std::{
     io::{self, Write},
-    path::{Path, PathBuf},
+    path::PathBuf,
 };
 
 use dokan_core::{
     ArtifactCache, BucketStore, CacheKey, CacheLookup, CacheMode, CacheOptions, CacheReference,
-    CancellationToken, DownloadOptions, DownloadRequest, Downloader, LoadedManifest, PackageSpec,
+    CancellationToken, DownloadOptions, DownloadRequest, Downloader, LoadedManifest,
     VerificationPolicy,
 };
 
@@ -45,6 +45,7 @@ pub(crate) fn download(
     let mut failures = Vec::new();
     let mut seen = std::collections::HashSet::new();
     let runtime = super::build_runtime()?;
+    let cancel = CancellationToken::new();
     for operand in args.apps {
         let text = operand.to_str().ok_or(CliError::PackageNameEncoding)?;
         if !seen.insert(text.to_ascii_lowercase()) {
@@ -52,18 +53,37 @@ pub(crate) fn download(
         }
         let loaded = if text.contains("://") {
             runtime
-                .block_on(dokan_core::load_remote(text, &CancellationToken::new()))
-                .map_err(CliError::from)
-        } else if !local_manifest_operand(text)
-            && let Some((package, version)) = text.rsplit_once('@')
-            && !version.is_empty()
-        {
-            let package: PackageSpec = package.parse()?;
-            BucketStore::new(&root)
-                .load_version(&package, version)
+                .block_on(dokan_core::load_remote(text, &cancel))
                 .map_err(CliError::from)
         } else {
-            super::discover::recipe(Some(root.clone()), &operand).map(|recipe| recipe.manifest)
+            match super::discover::parse_versioned_operand(text) {
+                Ok(Some((package, version))) => {
+                    let store_root = root.clone();
+                    let version = version.to_owned();
+                    let token = cancel.clone();
+                    runtime.block_on(async move {
+                        let signal_cancel = token.clone();
+                        let signal = tokio::spawn(async move {
+                            if tokio::signal::ctrl_c().await.is_ok() {
+                                signal_cancel.cancel();
+                            }
+                        });
+                        let result = tokio::task::spawn_blocking(move || {
+                            BucketStore::new(&store_root)
+                                .load_historical_manifest(&package, &version, &token)
+                                .map(|historical| historical.manifest)
+                                .map_err(CliError::from)
+                        })
+                        .await?;
+                        signal.abort();
+                        let _ = signal.await;
+                        result
+                    })
+                }
+                Ok(None) => super::discover::recipe(Some(root.clone()), &operand)
+                    .map(|recipe| recipe.manifest),
+                Err(error) => Err(error),
+            }
         };
         match loaded {
             Ok(manifest) => packages.push(Package {
@@ -123,7 +143,6 @@ pub(crate) fn download(
     }
 
     let session = progress.session();
-    let cancel = CancellationToken::new();
     let observer = progress.observer();
     let mut options = DownloadOptions::default();
     options.max_artifacts = options.max_artifacts.min(requests.len().max(1));
@@ -240,15 +259,6 @@ pub(crate) fn download(
         count: failure_count,
     });
     super::complete(output, failure)
-}
-
-fn local_manifest_operand(text: &str) -> bool {
-    let path = Path::new(text);
-    path.extension()
-        .is_some_and(|extension| extension.eq_ignore_ascii_case("json"))
-        || path.is_absolute()
-        || text.starts_with('.')
-        || text.contains('\\')
 }
 
 fn cookie_headers(

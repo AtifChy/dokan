@@ -227,6 +227,120 @@ pub struct BucketStore {
     limits: BucketLimits,
 }
 
+/// Historical manifest resolved from a registered Git bucket with commit provenance.
+#[derive(Debug)]
+pub struct HistoricalManifest {
+    pub bucket: String,
+    pub path: PathBuf,
+    pub revision: String,
+    pub manifest: crate::LoadedManifest,
+}
+
+enum HistoryScan {
+    Found {
+        revision: String,
+        manifest: Box<crate::LoadedManifest>,
+    },
+    Exhausted,
+    LimitReached,
+}
+
+/// Walk bounded commit history for one manifest path and match its version string.
+fn scan_history(
+    bucket: &str,
+    repo: &git2::Repository,
+    relative: &Path,
+    package_name: &str,
+    version: &str,
+    limit: usize,
+    cancel: &CancellationToken,
+) -> Result<HistoryScan, BucketError> {
+    let mut walk = repo.revwalk().map_err(|source| BucketError::Git {
+        bucket: bucket.to_owned(),
+        operation: "read history",
+        source,
+    })?;
+    walk.push_head().map_err(|source| BucketError::Git {
+        bucket: bucket.to_owned(),
+        operation: "read history",
+        source,
+    })?;
+    walk.set_sorting(git2::Sort::TOPOLOGICAL | git2::Sort::TIME)
+        .map_err(|source| BucketError::Git {
+            bucket: bucket.to_owned(),
+            operation: "sort history",
+            source,
+        })?;
+
+    let mut last_miss = None;
+    for (index, oid) in walk.enumerate() {
+        check_cancelled(cancel)?;
+        let oid = oid.map_err(|source| BucketError::Git {
+            bucket: bucket.to_owned(),
+            operation: "walk history",
+            source,
+        })?;
+        if index == limit {
+            return Ok(HistoryScan::LimitReached);
+        }
+        let commit = repo.find_commit(oid).map_err(|source| BucketError::Git {
+            bucket: bucket.to_owned(),
+            operation: "read historical commit",
+            source,
+        })?;
+        let tree = commit.tree().map_err(|source| BucketError::Git {
+            bucket: bucket.to_owned(),
+            operation: "read historical tree",
+            source,
+        })?;
+        let Ok(entry) = tree.get_path(relative) else {
+            last_miss = None;
+            continue;
+        };
+        if entry.kind() != Some(git2::ObjectType::Blob) {
+            last_miss = None;
+            continue;
+        }
+        if last_miss == Some(entry.id()) {
+            continue;
+        }
+        let (size, kind) = repo
+            .odb()
+            .and_then(|odb| odb.read_header(entry.id()))
+            .map_err(|source| BucketError::Git {
+                bucket: bucket.to_owned(),
+                operation: "inspect historical manifest",
+                source,
+            })?;
+        if kind != git2::ObjectType::Blob || size as u64 > crate::MAX_MANIFEST_BYTES {
+            last_miss = Some(entry.id());
+            continue;
+        }
+        let blob = repo
+            .find_blob(entry.id())
+            .map_err(|source| BucketError::Git {
+                bucket: bucket.to_owned(),
+                operation: "read historical manifest",
+                source,
+            })?;
+        let manifest = match crate::LoadedManifest::from_slice(package_name, blob.content()) {
+            Ok(manifest) => manifest,
+            Err(_) => {
+                last_miss = Some(entry.id());
+                continue;
+            }
+        };
+        if manifest.manifest().version == version {
+            return Ok(HistoryScan::Found {
+                revision: oid.to_string(),
+                manifest: Box::new(manifest),
+            });
+        }
+        last_miss = Some(entry.id());
+    }
+    Ok(HistoryScan::Exhausted)
+}
+
 impl BucketStore {
     pub fn new(root: impl Into<PathBuf>) -> Self {
         Self {
@@ -293,7 +407,36 @@ impl BucketStore {
         package: &crate::PackageSpec,
         version: &str,
     ) -> Result<crate::LoadedManifest, BucketError> {
+        self.load_version_inner(package, version, false, &CancellationToken::new())
+            .map(|historical| historical.manifest)
+    }
+
+    /// Resolve a historical manifest with commit provenance, deepening shallow HTTPS buckets if needed.
+    pub fn load_historical_manifest(
+        &self,
+        package: &crate::PackageSpec,
+        version: &str,
+        cancel: &CancellationToken,
+    ) -> Result<HistoricalManifest, BucketError> {
+        self.load_version_inner(package, version, true, cancel)
+    }
+
+    /// Resolve a historical manifest locally and optionally deepen shallow Git buckets.
+    fn load_version_inner(
+        &self,
+        package: &crate::PackageSpec,
+        version: &str,
+        fetch_if_shallow: bool,
+        cancel: &CancellationToken,
+    ) -> Result<HistoricalManifest, BucketError> {
         const HISTORY_LIMIT: usize = 10_000;
+        const DEEPEN_STEPS: &[i32] = &[64, 256, 1024, 4096, 10_000];
+
+        check_cancelled(cancel)?;
+        // Locate first so missing packages or empty registries fail without a lock-file error.
+        let initial_records = self.list()?;
+        let initial_repo = self.repository_from_records(&initial_records)?;
+        initial_repo.locate(package, &mut Default::default())?;
 
         let _lease = storage::status_lease(&self.root)?;
         let records = self.list()?;
@@ -328,92 +471,69 @@ impl BucketStore {
                     path: location.path.clone(),
                     expected: "manifest inside its registered bucket",
                 })?;
-        let repo = git2::Repository::open(&bucket_path).map_err(|source| BucketError::Git {
-            bucket: record.name.clone(),
-            operation: "open history",
-            source,
-        })?;
-        let mut walk = repo.revwalk().map_err(|source| BucketError::Git {
-            bucket: record.name.clone(),
-            operation: "read history",
-            source,
-        })?;
-        walk.push_head().map_err(|source| BucketError::Git {
-            bucket: record.name.clone(),
-            operation: "read history",
-            source,
-        })?;
-        walk.set_sorting(git2::Sort::TOPOLOGICAL | git2::Sort::TIME)
-            .map_err(|source| BucketError::Git {
-                bucket: record.name.clone(),
-                operation: "sort history",
-                source,
-            })?;
-
-        let mut last_miss = None;
-        for (index, oid) in walk.enumerate() {
-            let oid = oid.map_err(|source| BucketError::Git {
-                bucket: record.name.clone(),
-                operation: "walk history",
-                source,
-            })?;
-            if index == HISTORY_LIMIT {
+        let repo = git::open(&record.name, &bucket_path)?;
+        match scan_history(
+            &record.name,
+            &repo,
+            relative,
+            package.name(),
+            version,
+            HISTORY_LIMIT,
+            cancel,
+        )? {
+            HistoryScan::Found { revision, manifest } => {
+                return Ok(HistoricalManifest {
+                    bucket: record.name.clone(),
+                    path: location.path,
+                    revision,
+                    manifest: *manifest,
+                });
+            }
+            HistoryScan::LimitReached => {
                 return Err(BucketError::HistoricalHistoryLimit {
                     limit: HISTORY_LIMIT,
                 });
             }
-            let commit = repo.find_commit(oid).map_err(|source| BucketError::Git {
-                bucket: record.name.clone(),
-                operation: "read historical commit",
-                source,
-            })?;
-            let tree = commit.tree().map_err(|source| BucketError::Git {
-                bucket: record.name.clone(),
-                operation: "read historical tree",
-                source,
-            })?;
-            let Ok(entry) = tree.get_path(relative) else {
-                last_miss = None;
-                continue;
-            };
-            if entry.kind() != Some(git2::ObjectType::Blob) {
-                last_miss = None;
-                continue;
-            }
-            if last_miss == Some(entry.id()) {
-                continue;
-            }
-            let (size, kind) = repo
-                .odb()
-                .and_then(|odb| odb.read_header(entry.id()))
-                .map_err(|source| BucketError::Git {
-                    bucket: record.name.clone(),
-                    operation: "inspect historical manifest",
-                    source,
-                })?;
-            if kind != git2::ObjectType::Blob || size as u64 > crate::MAX_MANIFEST_BYTES {
-                last_miss = Some(entry.id());
-                continue;
-            }
-            let blob = repo
-                .find_blob(entry.id())
-                .map_err(|source| BucketError::Git {
-                    bucket: record.name.clone(),
-                    operation: "read historical manifest",
-                    source,
-                })?;
-            let manifest = match crate::LoadedManifest::from_slice(package.name(), blob.content()) {
-                Ok(manifest) => manifest,
-                Err(_) => {
-                    last_miss = Some(entry.id());
-                    continue;
-                }
-            };
-            if manifest.manifest().version == version {
-                return Ok(manifest);
-            }
-            last_miss = Some(entry.id());
+            HistoryScan::Exhausted => {}
         }
+
+        if fetch_if_shallow && repo.is_shallow() {
+            for &depth in DEEPEN_STEPS {
+                check_cancelled(cancel)?;
+                if !git::deepen_history(&record.name, &repo, depth, self.limits, cancel)? {
+                    break;
+                }
+                match scan_history(
+                    &record.name,
+                    &repo,
+                    relative,
+                    package.name(),
+                    version,
+                    HISTORY_LIMIT,
+                    cancel,
+                )? {
+                    HistoryScan::Found { revision, manifest } => {
+                        return Ok(HistoricalManifest {
+                            bucket: record.name.clone(),
+                            path: location.path,
+                            revision,
+                            manifest: *manifest,
+                        });
+                    }
+                    HistoryScan::LimitReached => {
+                        return Err(BucketError::HistoricalHistoryLimit {
+                            limit: HISTORY_LIMIT,
+                        });
+                    }
+                    HistoryScan::Exhausted => {
+                        if !repo.is_shallow() {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+
         Err(BucketError::HistoricalVersionNotFound {
             bucket: record.name.clone(),
             package: package.name().to_owned(),

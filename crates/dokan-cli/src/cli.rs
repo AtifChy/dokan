@@ -93,7 +93,7 @@ pub(crate) enum Command {
     Depends(DependsArgs),
     /// Download package artifacts into the cache without installing them.
     #[command(
-        after_help = "Accepts local manifest paths, registered bucket packages, APP@VERSION from available registered Git history, or HTTP(S) manifest URLs. Historical lookup scans at most 10,000 commits; remote manifests follow at most five validated HTTP(S) redirects. Use --force to fetch again and --skip-hash-check only when you understand the risk. Dokan does not automatically update itself, so --no-update-scoop is accepted for Scoop compatibility."
+        after_help = "Accepts local manifest paths, registered bucket packages, APP@VERSION from available registered Git history (deepening shallow HTTPS buckets within 10,000 commits), or HTTP(S) manifest URLs. Remote manifests follow at most five validated HTTP(S) redirects. Use --force to fetch again and --skip-hash-check only when you understand the risk. Dokan does not automatically update itself, so --no-update-scoop is accepted for Scoop compatibility."
     )]
     Download(DownloadArgs),
     /// Export installed packages and buckets in Scoopfile format.
@@ -115,7 +115,7 @@ pub(crate) enum Command {
     Info(InfoArgs),
     /// Install apps.
     #[command(
-        after_help = "Accepts local JSON files or registered bucket packages. Installs explicit dependencies before their dependents and reuses matching installed dependencies. Supports native archive extraction, installer and uninstaller files, PowerShell hooks, native and script shims, external command references, persistence, user environment values and PATH entries, Start Menu shortcuts, PowerShell modules, cookies and notes. Use --powershell PATH to select the script engine. Required unsupported features are rejected before download."
+        after_help = "Accepts local JSON files, registered bucket packages, or APP@VERSION and BUCKET/APP@VERSION from registered Git bucket history (including replacing another installed version). Installs explicit dependencies before their dependents unless --independent is given, and reuses matching installed dependencies. Supports native archive extraction, installer and uninstaller files, PowerShell hooks, native and script shims, external command references, persistence, user environment values and PATH entries, Start Menu shortcuts, PowerShell modules, cookies and notes. Use --powershell PATH to select the script engine. Required unsupported features are rejected before download."
     )]
     Install(InstallArgs),
     /// List installed apps.

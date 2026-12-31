@@ -18,6 +18,7 @@ pub enum InstallRequest {
     Package(PackageSpec),
     Manifest(PathBuf),
     Captured(Box<InstallRecipe>),
+    Historical(Box<crate::HistoricalManifest>),
 }
 
 #[derive(Debug)]
@@ -104,6 +105,7 @@ pub(super) struct ExecutionGraph {
     pub metadata: Vec<Metadata>,
     pub requests: Vec<Result<usize, InstallError>>,
     pub reused: Vec<Option<InstalledPackage>>,
+    pub replacements: Vec<Option<InstalledPackage>>,
     pub errors: Vec<Option<InstallError>>,
     pub update: Option<super::update::UpdateMetadata>,
     pub independent: bool,
@@ -208,9 +210,11 @@ impl ExecutionGraph {
 struct Node {
     name: String,
     bucket: Option<String>,
+    revision: Option<String>,
     path: PathBuf,
     manifest: Option<crate::LoadedManifest>,
     reused: Option<InstalledPackage>,
+    replacement: Option<InstalledPackage>,
     error: Option<InstallError>,
     dependencies: Vec<usize>,
 }
@@ -256,6 +260,19 @@ impl Builder<'_> {
         path: PathBuf,
         manifest: Option<crate::LoadedManifest>,
     ) -> Result<usize, InstallError> {
+        self.insert_with_revision(name, bucket, path, manifest, None, false)
+    }
+
+    /// Insert a normal or historical manifest node, detecting conflicting versions in one batch.
+    fn insert_with_revision(
+        &mut self,
+        name: String,
+        bucket: Option<String>,
+        path: PathBuf,
+        manifest: Option<crate::LoadedManifest>,
+        revision: Option<String>,
+        allow_replace: bool,
+    ) -> Result<usize, InstallError> {
         if self.cancel.is_cancelled() {
             return Err(InstallError::Cancelled);
         }
@@ -282,8 +299,20 @@ impl Builder<'_> {
                 path.clone()
             },
         );
-        if let Some(index) = self.identities.get(&key) {
-            return Ok(*index);
+        if let Some(&existing_index) = self.identities.get(&key) {
+            let existing = &self.nodes[existing_index];
+            let version_conflict = existing.revision != revision
+                || existing
+                    .manifest
+                    .as_ref()
+                    .zip(manifest.as_ref())
+                    .is_some_and(|(a, b)| a.manifest().version != b.manifest().version);
+            if version_conflict {
+                self.nodes[existing_index].error =
+                    Some(InstallError::Duplicate { name: name.clone() });
+                return Err(InstallError::Duplicate { name });
+            }
+            return Ok(existing_index);
         }
         if self.nodes.len() >= self.limit {
             return Err(InstallError::Manifest(Box::new(
@@ -294,17 +323,38 @@ impl Builder<'_> {
             )));
         }
         let mut error = None;
-        let reused = self.installed.get(&name).and_then(|package| {
-            let record = &package.record;
-            let source_matches = record.bucket.as_ref() == bucket.as_ref() && bucket.is_some()
-                || record.bucket.is_none() && record.source_manifest == path;
-            if !source_matches || record.architecture != self.architecture {
-                error = Some(InstallError::DependencyMismatch { name: name.clone() });
-                None
-            } else {
-                Some(package.clone())
+        let mut replacement = None;
+        let reused = if allow_replace {
+            if let Some(package) = self.installed.get(&name) {
+                let record = &package.record;
+                let source_matches = record.bucket.as_ref() == bucket.as_ref() && bucket.is_some();
+                let requested_version = manifest
+                    .as_ref()
+                    .map(|loaded| loaded.manifest().version.as_str());
+                if requested_version == Some(record.version.as_str()) {
+                    return Err(super::StateError::AlreadyInstalled { name }.into());
+                } else if record.held {
+                    return Err(super::StateError::Held { name }.into());
+                } else if !source_matches || record.architecture != self.architecture {
+                    error = Some(InstallError::DependencyMismatch { name: name.clone() });
+                } else {
+                    replacement = Some(package.clone());
+                }
             }
-        });
+            None
+        } else {
+            self.installed.get(&name).and_then(|package| {
+                let record = &package.record;
+                let source_matches = record.bucket.as_ref() == bucket.as_ref() && bucket.is_some()
+                    || record.bucket.is_none() && record.source_manifest == path;
+                if !source_matches || record.architecture != self.architecture {
+                    error = Some(InstallError::DependencyMismatch { name: name.clone() });
+                    None
+                } else {
+                    Some(package.clone())
+                }
+            })
+        };
         let manifest = if error.is_none() && reused.is_none() {
             match manifest.map_or_else(|| crate::LoadedManifest::from_named_path(&name, &path), Ok)
             {
@@ -322,9 +372,11 @@ impl Builder<'_> {
         self.nodes.push(Node {
             name,
             bucket,
+            revision,
             path,
             manifest,
             reused,
+            replacement,
             error,
             dependencies: Vec::new(),
         });
@@ -536,9 +588,25 @@ pub(super) fn resolve(
                         Some(recipe.manifest),
                     )
                 }),
+            InstallRequest::Historical(historical) => historical
+                .path
+                .canonicalize()
+                .map_err(|e| super::fs::error("canonicalize source", &historical.path, e).into())
+                .and_then(|path| {
+                    builder.insert_with_revision(
+                        historical.manifest.name().to_owned(),
+                        Some(historical.bucket),
+                        path,
+                        Some(historical.manifest),
+                        Some(historical.revision),
+                        true,
+                    )
+                }),
         };
         roots.push(result.and_then(|index| {
-            if builder.installed.contains_key(&builder.nodes[index].name) {
+            if builder.nodes[index].replacement.is_none()
+                && builder.installed.contains_key(&builder.nodes[index].name)
+            {
                 Err(super::StateError::AlreadyInstalled {
                     name: builder.nodes[index].name.clone(),
                 }
@@ -633,6 +701,7 @@ pub(super) fn resolve(
         metadata: Vec::new(),
         requests: roots.into_iter().map(|r| r.map(|i| remap[i])).collect(),
         reused: Vec::new(),
+        replacements: Vec::new(),
         errors: Vec::new(),
         update: None,
         independent,
@@ -640,9 +709,12 @@ pub(super) fn resolve(
     for index in order {
         let node = nodes[index].take().expect("each graph node occurs once");
         sources.push(match node.manifest {
-            Some(manifest) => {
-                Source::Loaded(node.path.clone(), Box::new(manifest), node.bucket.clone())
-            }
+            Some(manifest) => Source::Loaded(
+                node.path.clone(),
+                Box::new(manifest),
+                node.bucket.clone(),
+                node.revision.clone(),
+            ),
             None => Source::Unavailable(node.path.clone()),
         });
         graph.metadata.push(Metadata {
@@ -654,6 +726,7 @@ pub(super) fn resolve(
             architecture,
         });
         graph.reused.push(node.reused);
+        graph.replacements.push(node.replacement);
         graph.errors.push(node.error);
     }
     Ok((sources, graph))
@@ -679,6 +752,7 @@ mod tests {
                 .collect(),
             requests: roots.iter().map(|&r| Ok(r)).collect(),
             reused: std::iter::repeat_with(|| None).take(names.len()).collect(),
+            replacements: std::iter::repeat_with(|| None).take(names.len()).collect(),
             errors: std::iter::repeat_with(|| None).take(names.len()).collect(),
             update: None,
             independent: false,

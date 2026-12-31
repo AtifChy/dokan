@@ -3354,3 +3354,253 @@ async fn scoop_utility_helpers_script_late_shims_and_shortcut_ack_work_across_li
         assert!(shortcuts.join("HelperApp.lnk").is_file());
     }
 }
+
+/// Historical installs snapshot commit-exact bucket assets and can replace non-retained versions.
+#[cfg(windows)]
+#[tokio::test]
+async fn historical_install_fresh_and_replaces_non_retained_version() {
+    use dokan_core::{BucketSource, BucketStore, InstallRequest, UpdateOptions, UpdateRequest};
+    use git2::{IndexAddOption, Repository, RepositoryInitOptions, Signature};
+
+    let engines = powershell_engines();
+    let engine = engines[0].clone();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/app.txt", listener.local_addr().unwrap());
+    let router = axum::Router::new().fallback(|| async { b"abc".as_slice() });
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let hash = hex::encode(sha2::Sha256::digest(b"abc"));
+    let fixture = tempfile::tempdir().unwrap();
+    let source = fixture.path().join("bucket-source");
+    let mut init = RepositoryInitOptions::new();
+    init.initial_head("main").unwrap();
+    let repo = Repository::init_opts(&source, &init).unwrap();
+    repo.config()
+        .unwrap()
+        .set_bool("core.autocrlf", false)
+        .unwrap();
+    let scripts_dir = source.join("scripts/app");
+    fs::create_dir_all(&scripts_dir).unwrap();
+    fs::create_dir_all(source.join("bucket")).unwrap();
+
+    let commit_state = |version: &str, script_marker: &str| -> String {
+        let log_dir = fixture.path().join("logs");
+        fs::create_dir_all(&log_dir).unwrap();
+        let install_log = log_dir.join("install.log").display().to_string();
+        let uninstall_log = log_dir.join("uninstall.log").display().to_string();
+        fs::write(scripts_dir.join("helper.ps1"), format!("'{script_marker}'")).unwrap();
+        let manifest = json!({
+            "version": version,
+            "url": url,
+            "hash": hash,
+            "persist": "data",
+            "post_install": [
+                format!("$b = Find-BucketDirectory 'main' -Root; $m = (& (Join-Path $b 'scripts/app/helper.ps1')); [IO.File]::WriteAllText('{install_log}', $m)")
+            ],
+            "post_uninstall": [
+                format!("$b = Find-BucketDirectory 'main' -Root; $m = (& (Join-Path $b 'scripts/app/helper.ps1')); [IO.File]::WriteAllText('{uninstall_log}', $m)")
+            ],
+        });
+        fs::write(
+            source.join("bucket/app.json"),
+            serde_json::to_vec(&manifest).unwrap(),
+        )
+        .unwrap();
+        let mut index = repo.index().unwrap();
+        index.add_all(["*"], IndexAddOption::DEFAULT, None).unwrap();
+        index.write().unwrap();
+        let tree = repo.find_tree(index.write_tree().unwrap()).unwrap();
+        let parent = repo.head().ok().map(|h| h.peel_to_commit().unwrap());
+        let parents: Vec<_> = parent.iter().collect();
+        let sig = Signature::now("Fixture", "fixture@example.invalid").unwrap();
+        repo.commit(Some("HEAD"), &sig, &sig, version, &tree, &parents)
+            .unwrap()
+            .to_string()
+    };
+
+    let rev_v1 = commit_state("1.0", "script-v1");
+    let bucket_store = BucketStore::new(fixture.path().join("root"));
+    bucket_store
+        .add(
+            "main",
+            BucketSource::Git {
+                repository: source.clone(),
+            },
+        )
+        .unwrap();
+    let _rev_v2 = commit_state("2.0", "script-v2");
+    bucket_store.update("main").unwrap();
+
+    let root = InstallStore::initialize(&fixture.path().join("root")).unwrap();
+    let mut options = InstallOptions::new(Architecture::X64);
+    options.powershell = Some(engine);
+    options.execution_policy = dokan_core::PowerShellExecutionPolicy::Bypass;
+    options.environment = std::env::vars_os().collect();
+    options.bucket_root = Some(fixture.path().join("root"));
+    options.downloads.proxy = dokan_core::ProxyPolicy::Disabled;
+
+    let pkg_spec: dokan_core::PackageSpec = "main/app".parse().unwrap();
+    let cancel = CancellationToken::new();
+    let v1 = bucket_store
+        .load_historical_manifest(&pkg_spec, "1.0", &cancel)
+        .unwrap();
+    assert_eq!(v1.revision, rev_v1);
+
+    // Fresh install of historical v1 uses commit v1 scripts and records v1 provenance.
+    let report = PortableInstaller::new(options.clone())
+        .unwrap()
+        .install_requests(
+            &root,
+            bucket_store.repository().unwrap(),
+            vec![InstallRequest::Historical(Box::new(v1))],
+            &cancel,
+        )
+        .await
+        .unwrap();
+    assert_eq!(report.failed_requests(), 0, "{report:?}");
+    let installed_v1 = root.find("app").unwrap().unwrap();
+    assert_eq!(installed_v1.record.version, "1.0");
+    assert_eq!(
+        installed_v1
+            .record
+            .source_identity
+            .as_ref()
+            .and_then(|id| id.revision.as_deref()),
+        Some(rev_v1.as_str())
+    );
+    assert_eq!(
+        fs::read_to_string(fixture.path().join("logs/install.log")).unwrap(),
+        "script-v1"
+    );
+    fs::write(root.path().join("persist/app/data/note.txt"), b"keep-me").unwrap();
+
+    // Update to v2 and clean up v1 so v1 is no longer locally retained.
+    let updated = PortableInstaller::new(options.clone())
+        .unwrap()
+        .update_requests(
+            &root,
+            bucket_store.repository().unwrap(),
+            vec![UpdateRequest::Package(pkg_spec.clone())],
+            UpdateOptions::default(),
+            &cancel,
+        )
+        .await
+        .unwrap();
+    assert_eq!(updated.updated_count(), 1, "{updated:?}");
+    assert_eq!(root.find("app").unwrap().unwrap().record.version, "2.0");
+    root.cleanup(Some(&["app".to_owned()])).unwrap();
+    assert!(matches!(
+        root.select_generation("app", "1.0"),
+        Err(dokan_core::StateError::VersionNotRetained { .. })
+    ));
+
+    // Re-requesting already active v2 fails cleanly.
+    let v2 = bucket_store
+        .load_historical_manifest(&pkg_spec, "2.0", &cancel)
+        .unwrap();
+    let dup = PortableInstaller::new(options.clone())
+        .unwrap()
+        .install_requests(
+            &root,
+            bucket_store.repository().unwrap(),
+            vec![InstallRequest::Historical(Box::new(v2))],
+            &cancel,
+        )
+        .await
+        .unwrap();
+    assert_eq!(dup.failed_requests(), 1);
+    assert!(matches!(
+        dup.requests[0],
+        Err(InstallError::State(
+            dokan_core::StateError::AlreadyInstalled { .. }
+        ))
+    ));
+
+    // Held package rejects historical replacement.
+    root.set_held("app", true).unwrap();
+    let v1_held = bucket_store
+        .load_historical_manifest(&pkg_spec, "1.0", &cancel)
+        .unwrap();
+    let held_res = PortableInstaller::new(options.clone())
+        .unwrap()
+        .install_requests(
+            &root,
+            bucket_store.repository().unwrap(),
+            vec![InstallRequest::Historical(Box::new(v1_held))],
+            &cancel,
+        )
+        .await
+        .unwrap();
+    assert!(matches!(
+        held_res.requests[0],
+        Err(InstallError::State(dokan_core::StateError::Held { .. }))
+    ));
+    root.set_held("app", false).unwrap();
+
+    // Conflicting versions in the same batch are rejected.
+    let v1_a = bucket_store
+        .load_historical_manifest(&pkg_spec, "1.0", &cancel)
+        .unwrap();
+    let v2_b = bucket_store
+        .load_historical_manifest(&pkg_spec, "2.0", &cancel)
+        .unwrap();
+    let conflict = PortableInstaller::new(options.clone())
+        .unwrap()
+        .install_requests(
+            &root,
+            bucket_store.repository().unwrap(),
+            vec![
+                InstallRequest::Historical(Box::new(v1_a)),
+                InstallRequest::Historical(Box::new(v2_b)),
+            ],
+            &cancel,
+        )
+        .await
+        .unwrap();
+    assert_eq!(conflict.failed_requests(), 2);
+
+    // Replace active v2 with non-retained historical v1, keeping persist and retaining v2.
+    let v1_replace = bucket_store
+        .load_historical_manifest(&pkg_spec, "1.0", &cancel)
+        .unwrap();
+    let replaced = PortableInstaller::new(options.clone())
+        .unwrap()
+        .install_requests(
+            &root,
+            bucket_store.repository().unwrap(),
+            vec![InstallRequest::Historical(Box::new(v1_replace))],
+            &cancel,
+        )
+        .await
+        .unwrap();
+    assert_eq!(replaced.failed_requests(), 0, "{replaced:?}");
+    let now_v1 = root.find("app").unwrap().unwrap();
+    assert_eq!(now_v1.record.version, "1.0");
+    assert_eq!(
+        fs::read(root.path().join("persist/app/data/note.txt")).unwrap(),
+        b"keep-me"
+    );
+    assert_eq!(
+        fs::read_to_string(fixture.path().join("logs/install.log")).unwrap(),
+        "script-v1"
+    );
+    assert_eq!(
+        root.select_generation("app", "2.0").unwrap().record.version,
+        "2.0"
+    );
+    assert_eq!(
+        root.select_generation("app", "1.0").unwrap().record.version,
+        "1.0"
+    );
+
+    // Uninstall verifies post_uninstall sees the retained v1 bucket script.
+    PortableInstaller::new(options)
+        .unwrap()
+        .uninstall(&root, "app", false, &cancel)
+        .await
+        .unwrap();
+    assert_eq!(
+        fs::read_to_string(fixture.path().join("logs/uninstall.log")).unwrap(),
+        "script-v1"
+    );
+    server.abort();
+}

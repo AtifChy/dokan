@@ -1443,3 +1443,125 @@ async fn cli_install_independent_skips_dependencies() {
     assert!(second.record.dependencies.is_empty());
     server.abort();
 }
+
+/// Verify CLI installs historical APP@VERSION fresh and replaces non-retained versions.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cli_installs_historical_version_and_replaces_non_retained_version() {
+    use git2::{IndexAddOption, Repository, Signature};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let app = axum::Router::new().fallback(|request: axum::extract::Request| async move {
+        if request.uri().path() == "/v1.txt" {
+            b"version-one".as_slice()
+        } else {
+            b"version-two".as_slice()
+        }
+    });
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path().join("root");
+    let source = fixture.path().join("source");
+    let repository = Repository::init(&source).unwrap();
+    fs::create_dir_all(source.join("bucket")).unwrap();
+    let write_version = |version: &str, path: &str, body: &[u8]| {
+        fs::write(
+            source.join("bucket/app.json"),
+            serde_json::to_vec(&json!({
+                "version": version,
+                "url": format!("http://{address}/{path}"),
+                "hash": hex::encode(sha2::Sha256::digest(body)),
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let mut index = repository.index().unwrap();
+        index.add_all(["*"], IndexAddOption::DEFAULT, None).unwrap();
+        index.write().unwrap();
+        let tree = repository.find_tree(index.write_tree().unwrap()).unwrap();
+        let parent = repository
+            .head()
+            .ok()
+            .map(|head| head.peel_to_commit().unwrap());
+        let parents: Vec<_> = parent.iter().collect();
+        let sig = Signature::now("Dokan fixture", "fixture@example.invalid").unwrap();
+        repository
+            .commit(Some("HEAD"), &sig, &sig, version, &tree, &parents)
+            .unwrap();
+    };
+    write_version("1.0", "v1.txt", b"version-one");
+    write_version("2.0", "v2.txt", b"version-two");
+
+    // Empty version fails without creating a fresh root.
+    let bad = cli(&[
+        "--root".as_ref(),
+        root.as_os_str(),
+        "install".as_ref(),
+        "app@".as_ref(),
+    ]);
+    assert!(!bad.status.success());
+    assert!(!root.exists());
+
+    success(cli(&[
+        "--root".as_ref(),
+        root.as_os_str(),
+        "bucket".as_ref(),
+        "add".as_ref(),
+        "main".as_ref(),
+        source.as_os_str(),
+    ]));
+    success(cli(&[
+        "--root".as_ref(),
+        root.as_os_str(),
+        "install".as_ref(),
+        "main/app@1.0".as_ref(),
+    ]));
+    assert!(success(cli(&["--root".as_ref(), root.as_os_str(), "list".as_ref()])).contains("1.0"));
+
+    success(cli(&[
+        "--root".as_ref(),
+        root.as_os_str(),
+        "update".as_ref(),
+        "app".as_ref(),
+    ]));
+    success(cli(&[
+        "--root".as_ref(),
+        root.as_os_str(),
+        "cleanup".as_ref(),
+        "app".as_ref(),
+    ]));
+    let missing_retained = cli(&[
+        "--root".as_ref(),
+        root.as_os_str(),
+        "reset".as_ref(),
+        "app@1.0".as_ref(),
+    ]);
+    assert!(!missing_retained.status.success());
+
+    // Installing non-retained 1.0 replaces active 2.0 and retains 2.0.
+    success(cli(&[
+        "--root".as_ref(),
+        root.as_os_str(),
+        "install".as_ref(),
+        "app@1.0".as_ref(),
+    ]));
+    assert!(success(cli(&["--root".as_ref(), root.as_os_str(), "list".as_ref()])).contains("1.0"));
+    success(cli(&[
+        "--root".as_ref(),
+        root.as_os_str(),
+        "reset".as_ref(),
+        "app@2.0".as_ref(),
+    ]));
+    assert!(success(cli(&["--root".as_ref(), root.as_os_str(), "list".as_ref()])).contains("2.0"));
+
+    // Re-installing active 2.0 fails cleanly.
+    let same = cli(&[
+        "--root".as_ref(),
+        root.as_os_str(),
+        "install".as_ref(),
+        "app@2.0".as_ref(),
+    ]);
+    assert!(!same.status.success());
+    server.abort();
+}

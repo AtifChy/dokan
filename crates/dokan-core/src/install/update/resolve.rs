@@ -392,12 +392,12 @@ pub(super) fn resolve(
         limit: options.limits.max_packages,
         previous: Vec::new(),
         skip: Vec::new(),
-        replacements: Vec::new(),
     };
     let mut graph = ExecutionGraph {
         metadata: Vec::new(),
         requests: requests.into_iter().map(|r| r.map(|i| remap[i])).collect(),
         reused: Vec::new(),
+        replacements: Vec::new(),
         errors: Vec::new(),
         update: None,
         independent: options.independent,
@@ -412,7 +412,12 @@ pub(super) fn resolve(
         update.skip.push(node.skip);
         sources.push(
             if let Some(manifest) = node.manifest.filter(|_| node.skip.is_none()) {
-                Source::Loaded(node.path.clone(), Box::new(manifest), node.bucket.clone())
+                Source::Loaded(
+                    node.path.clone(),
+                    Box::new(manifest),
+                    node.bucket.clone(),
+                    None,
+                )
             } else {
                 Source::Unavailable(node.path.clone())
             },
@@ -428,10 +433,10 @@ pub(super) fn resolve(
         graph.errors.push(node.error);
         if node.skip.is_some() {
             graph.reused.push(node.old);
-            update.replacements.push(None);
+            graph.replacements.push(None);
         } else {
             graph.reused.push(None);
-            update.replacements.push(node.old);
+            graph.replacements.push(node.old);
         }
     }
     graph.update = Some(update);

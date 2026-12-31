@@ -351,6 +351,7 @@ pub(super) struct InstallContext<'a> {
     pub scope: super::InstallScope,
     pub bucket: Option<&'a str>,
     pub bucket_root: Option<&'a Path>,
+    pub revision: Option<&'a str>,
     pub dependencies: &'a [DependencySnapshot],
     pub independent: bool,
 }
@@ -2165,6 +2166,7 @@ impl InstallStore {
                 bucket_name,
                 &prepared.record.name,
                 prepared.directory.path(),
+                context.revision,
             )? {
                 prepared.record.source_identity = Some(identity);
                 prepared.record.retained_bucket_assets = Some(assets);

@@ -129,8 +129,10 @@ Updates prepare a replacement generation while the old one remains available.
 reporting, and nightly/stable channel rules. The operation revalidates installed
 state and owned integrations before running hooks and publishing the
 replacement. Inactive generations can be removed with `cleanup`. Historical
-downloads can be read from bounded registered Git history, but installing a
-remote historical version is not supported.
+`APP@VERSION` downloads and installs read bounded registered Git history
+(progressively deepening shallow HTTPS buckets within 10,000 commits), retain
+the commit's bucket assets, and can replace an installed version that is not
+locally retained.
 
 ### Global scope
 

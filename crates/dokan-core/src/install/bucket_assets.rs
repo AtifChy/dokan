@@ -50,6 +50,7 @@ pub(super) fn snapshot_for_generation(
     bucket_name: &str,
     app_name: &str,
     generation_dir: &Path,
+    revision: Option<&str>,
 ) -> Result<Option<(BucketSourceIdentity, RetainedBucketAssets)>, StateError> {
     let store = crate::BucketStore::new(bucket_root);
     let Ok(records) = store.list() else {
@@ -83,7 +84,9 @@ pub(super) fn snapshot_for_generation(
     let identity = BucketSourceIdentity {
         bucket: record.name.clone(),
         source,
-        revision: record.revision.clone(),
+        revision: revision
+            .map(str::to_owned)
+            .or_else(|| record.revision.clone()),
         modern_layout,
     };
 
@@ -91,6 +94,26 @@ pub(super) fn snapshot_for_generation(
     owned::ensure_directory(&dest_root)?;
     let mut files = BTreeMap::new();
     let mut total_bytes = 0u64;
+
+    if let Some(rev) = revision
+        && matches!(record.source, crate::BucketSource::Git { .. })
+    {
+        snapshot_from_git_commit(
+            checkout_root,
+            rev,
+            modern_layout,
+            app_name,
+            &dest_root,
+            &mut files,
+            &mut total_bytes,
+        )?;
+        let assets = RetainedBucketAssets {
+            bucket: record.name.clone(),
+            modern_layout,
+            files,
+        };
+        return Ok(Some((identity, assets)));
+    }
 
     let manifest_filename = format!("{app_name}.json");
     let manifest_src = manifest_dir.join(&manifest_filename);
@@ -269,6 +292,162 @@ fn copy_dir_recursive(
             ));
         }
     }
+    Ok(())
+}
+
+/// Snapshot the manifest and scripts from an exact historical Git commit tree.
+fn snapshot_from_git_commit(
+    checkout_root: &Path,
+    revision: &str,
+    modern_layout: bool,
+    app_name: &str,
+    dest_root: &Path,
+    files: &mut BTreeMap<PathBuf, String>,
+    total_bytes: &mut u64,
+) -> Result<(), StateError> {
+    let repo = git2::Repository::open(checkout_root)
+        .map_err(|_| owned::invalid(checkout_root, "could not open bucket Git repository"))?;
+    let oid = git2::Oid::from_str(revision)
+        .map_err(|_| owned::invalid(checkout_root, "invalid historical commit revision"))?;
+    let commit = repo
+        .find_commit(oid)
+        .map_err(|_| owned::invalid(checkout_root, "historical commit is unavailable"))?;
+    let tree = commit
+        .tree()
+        .map_err(|_| owned::invalid(checkout_root, "could not read historical commit tree"))?;
+
+    let manifest_filename = format!("{app_name}.json");
+    let manifest_rel = if modern_layout {
+        PathBuf::from(BUCKET_SUBDIR).join(&manifest_filename)
+    } else {
+        PathBuf::from(&manifest_filename)
+    };
+    if let Ok(entry) = tree.get_path(&manifest_rel)
+        && matches!(entry.filemode(), 0o100644 | 0o100755)
+    {
+        write_git_blob(
+            &repo,
+            entry.id(),
+            dest_root,
+            &manifest_rel,
+            files,
+            total_bytes,
+        )?;
+    }
+
+    if let Ok(scripts_entry) = tree.get_path(Path::new(SCRIPTS_SUBDIR)) {
+        if scripts_entry.filemode() != 0o40000 {
+            return Err(owned::invalid(
+                checkout_root,
+                "historical bucket scripts entry is not a directory",
+            ));
+        }
+        let scripts_tree = repo
+            .find_tree(scripts_entry.id())
+            .map_err(|_| owned::invalid(checkout_root, "could not read historical scripts tree"))?;
+        for entry in scripts_tree.iter() {
+            let Ok(name) = entry.name() else {
+                continue;
+            };
+            let rel = PathBuf::from(SCRIPTS_SUBDIR).join(name);
+            if matches!(entry.filemode(), 0o100644 | 0o100755) {
+                write_git_blob(&repo, entry.id(), dest_root, &rel, files, total_bytes)?;
+            } else if entry.filemode() == 0o40000 && crate::fs_checks::ordinal_eq(name, app_name) {
+                let child = repo.find_tree(entry.id()).map_err(|_| {
+                    owned::invalid(checkout_root, "could not read historical script directory")
+                })?;
+                copy_git_tree_recursive(&repo, &child, dest_root, &rel, 1, files, total_bytes)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Recursively snapshot regular blobs from a bounded historical Git subtree.
+fn copy_git_tree_recursive(
+    repo: &git2::Repository,
+    tree: &git2::Tree<'_>,
+    dest_root: &Path,
+    rel_dir: &Path,
+    depth: usize,
+    files: &mut BTreeMap<PathBuf, String>,
+    total_bytes: &mut u64,
+) -> Result<(), StateError> {
+    if depth > MAX_ASSET_DEPTH {
+        return Err(owned::invalid(
+            rel_dir,
+            "bucket script directory exceeds maximum depth",
+        ));
+    }
+    for entry in tree.iter() {
+        let Ok(name) = entry.name() else {
+            return Err(owned::invalid(
+                rel_dir,
+                "historical bucket script name is not valid UTF-8",
+            ));
+        };
+        let rel = rel_dir.join(name);
+        if matches!(entry.filemode(), 0o100644 | 0o100755) {
+            write_git_blob(repo, entry.id(), dest_root, &rel, files, total_bytes)?;
+        } else if entry.filemode() == 0o40000 {
+            let child = repo
+                .find_tree(entry.id())
+                .map_err(|_| owned::invalid(&rel, "could not read historical script subtree"))?;
+            copy_git_tree_recursive(repo, &child, dest_root, &rel, depth + 1, files, total_bytes)?;
+        } else {
+            return Err(owned::invalid(
+                &rel,
+                "unsupported entry in historical bucket script directory",
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Write one bounded regular blob from Git into the generation asset snapshot.
+fn write_git_blob(
+    repo: &git2::Repository,
+    id: git2::Oid,
+    dest_root: &Path,
+    rel: &Path,
+    files: &mut BTreeMap<PathBuf, String>,
+    total_bytes: &mut u64,
+) -> Result<(), StateError> {
+    if !is_safe_relative(rel) {
+        return Err(owned::invalid(rel, "unsafe retained bucket asset path"));
+    }
+    if files.len() >= MAX_ASSET_FILES {
+        return Err(owned::invalid(
+            rel,
+            "retained bucket assets exceed file count limit",
+        ));
+    }
+    let (size, kind) = repo
+        .odb()
+        .and_then(|odb| odb.read_header(id))
+        .map_err(|_| owned::invalid(rel, "could not inspect historical bucket asset"))?;
+    if kind != git2::ObjectType::Blob {
+        return Err(owned::invalid(
+            rel,
+            "historical bucket asset is not a regular blob",
+        ));
+    }
+    *total_bytes = total_bytes
+        .checked_add(size as u64)
+        .filter(|&n| n <= MAX_ASSET_BYTES)
+        .ok_or_else(|| owned::invalid(rel, "retained bucket assets exceed size limit"))?;
+    let blob = repo
+        .find_blob(id)
+        .map_err(|_| owned::invalid(rel, "could not read historical bucket asset"))?;
+    let bytes = blob.content();
+    let digest = owned::digest(bytes);
+    let dest = dest_root.join(rel);
+    if let Some(parent) = dest.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|source| owned::error("create retained asset directory", parent, source))?;
+    }
+    owned::write_new(&dest, bytes)?;
+    files.insert(rel.to_owned(), digest);
     Ok(())
 }
 

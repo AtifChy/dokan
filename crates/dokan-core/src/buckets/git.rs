@@ -281,7 +281,7 @@ fn clone_error(
     }
 }
 
-fn open(bucket: &str, path: &Path) -> Result<Repository, BucketError> {
+pub(super) fn open(bucket: &str, path: &Path) -> Result<Repository, BucketError> {
     // Managed clones must not redirect metadata or workspace operations elsewhere.
     storage::directory(&path.join(GIT_DIR))?;
     for relative in [
@@ -451,6 +451,31 @@ fn origin<'repo>(
         source(PathBuf::from(url))?;
     }
     Ok(remote)
+}
+
+/// Deepen a shallow managed Git bucket over HTTP(S), skipping local file transports.
+pub(super) fn deepen_history(
+    bucket: &str,
+    repo: &Repository,
+    depth: i32,
+    limits: BucketLimits,
+    cancel: &CancellationToken,
+) -> Result<bool, BucketError> {
+    let mut remote = origin(bucket, repo)?;
+    let url = remote.url().map_err(|source| BucketError::Git {
+        bucket: bucket.to_owned(),
+        operation: "read origin URL",
+        source,
+    })?;
+    if url.starts_with("file://") {
+        return Ok(false);
+    }
+    let mut options = fetch_options(limits, cancel, None);
+    options.depth(depth);
+    remote
+        .fetch(&[] as &[&str], Some(&mut options), None)
+        .map_err(|source| clone_error(bucket, "fetch history", source, cancel))?;
+    Ok(true)
 }
 
 /// Fetch origin with bounded transfer limits and cancellation-aware error mapping.

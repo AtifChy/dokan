@@ -2084,3 +2084,83 @@ fn refresh_sources_handles_named_unknown_cancellation_and_late_registration_fail
         .unwrap();
     assert!(local_bucket.directory().as_os_str().is_empty());
 }
+
+/// Verify historical manifest lookup returns provenance and handles missing, local, cancelled, and shallow file origins.
+#[test]
+fn load_historical_manifest_returns_provenance_and_handles_edge_cases() {
+    let fixture = TempDir::new().unwrap();
+    let empty_store = BucketStore::new(fixture.path().join("empty"));
+    let package: dokan_core::PackageSpec = "main/app".parse().unwrap();
+    assert!(matches!(
+        empty_store.load_historical_manifest(&package, "1.0", &CancellationToken::new()),
+        Err(BucketError::Source(Error::UnknownBucket { .. }))
+    ));
+    let bare: dokan_core::PackageSpec = "app".parse().unwrap();
+    assert!(matches!(
+        empty_store.load_historical_manifest(&bare, "1.0", &CancellationToken::new()),
+        Err(BucketError::Source(Error::PackageNotFound { .. }))
+    ));
+
+    let source = upstream(&fixture.path().join("source"));
+    let rev_v1 = commit(&source, "1.0");
+    let local_dir = fixture.path().join("local");
+    fs::create_dir_all(&local_dir).unwrap();
+    fs::write(local_dir.join("localapp.json"), r#"{"version":"1.0"}"#).unwrap();
+
+    let store = BucketStore::new(fixture.path().join("dokan"));
+    store
+        .add(
+            "main",
+            BucketSource::Git {
+                repository: source.workdir().unwrap().to_owned(),
+            },
+        )
+        .unwrap();
+    store
+        .add("local", BucketSource::Local { path: local_dir })
+        .unwrap();
+    commit(&source, "2.0");
+    store.update("main").unwrap();
+
+    let historical = store
+        .load_historical_manifest(&package, "1.0", &CancellationToken::new())
+        .unwrap();
+    assert_eq!(historical.bucket, "main");
+    assert_eq!(historical.revision, rev_v1);
+    assert_eq!(historical.manifest.manifest().version, "1.0");
+    assert!(historical.path.ends_with("bucket/app.json"));
+
+    let local_spec: dokan_core::PackageSpec = "local/localapp".parse().unwrap();
+    assert!(matches!(
+        store.load_historical_manifest(&local_spec, "1.0", &CancellationToken::new()),
+        Err(BucketError::HistoricalVersionUnavailable { .. })
+    ));
+
+    let cancelled = CancellationToken::new();
+    cancelled.cancel();
+    assert!(matches!(
+        store.load_historical_manifest(&package, "1.0", &cancelled),
+        Err(BucketError::Cancelled)
+    ));
+
+    // A shallow checkout backed by a file:// remote skips unsupported depth fetches cleanly.
+    let shallow_root = fixture.path().join("shallow-dokan");
+    let shallow_store = BucketStore::new(&shallow_root);
+    let shallow_source = upstream(&fixture.path().join("shallow-source"));
+    let _p = commit(&shallow_source, "1.0");
+    let tip = commit(&shallow_source, "2.0");
+    shallow_store
+        .add(
+            "main",
+            BucketSource::Git {
+                repository: shallow_source.workdir().unwrap().to_owned(),
+            },
+        )
+        .unwrap();
+    let checkout = shallow_root.join("buckets/main");
+    fs::write(checkout.join(".git/shallow"), format!("{tip}\n")).unwrap();
+    assert!(matches!(
+        shallow_store.load_historical_manifest(&package, "1.0", &CancellationToken::new()),
+        Err(BucketError::HistoricalVersionNotFound { .. })
+    ));
+}

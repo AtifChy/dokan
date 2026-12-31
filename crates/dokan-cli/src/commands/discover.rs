@@ -222,6 +222,40 @@ pub(super) struct Recipe {
     pub(super) bucket: Option<String>,
 }
 
+/// Identify local manifest paths so file operands are not parsed as package specs.
+pub(super) fn local_manifest_operand(text: &str) -> bool {
+    let path = Path::new(text);
+    path.extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("json"))
+        || path.is_absolute()
+        || text.starts_with('.')
+        || text.contains('\\')
+}
+
+/// Parse an optional `APP@VERSION` or `BUCKET/APP@VERSION` operand while rejecting invalid versions.
+pub(super) fn parse_versioned_operand(text: &str) -> Result<Option<(PackageSpec, &str)>, CliError> {
+    if local_manifest_operand(text) || text.contains("://") {
+        return Ok(None);
+    }
+    let Some((package, version)) = text.split_once('@') else {
+        return Ok(None);
+    };
+    if version.is_empty() {
+        return Err(dokan_core::InstallError::Options {
+            reason: "package version must not be empty",
+        }
+        .into());
+    }
+    if version.trim() != version || version.bytes().any(|byte| byte.is_ascii_control()) {
+        return Err(dokan_core::InstallError::Options {
+            reason: "package version is invalid",
+        }
+        .into());
+    }
+    let spec: PackageSpec = package.parse()?;
+    Ok(Some((spec, version)))
+}
+
 pub(super) fn recipe(root: Option<PathBuf>, app: &OsStr) -> Result<Recipe, CliError> {
     let path = Path::new(app);
     let text = app.to_str();
@@ -229,11 +263,14 @@ pub(super) fn recipe(root: Option<PathBuf>, app: &OsStr) -> Result<Recipe, CliEr
         return Err(CliError::RemoteManifest);
     }
 
-    let local = path
-        .extension()
-        .is_some_and(|e| e.eq_ignore_ascii_case("json"))
-        || path.is_absolute()
-        || text.is_some_and(|s| s.starts_with('.') || s.contains('\\'));
+    let local = text.map_or_else(
+        || {
+            path.extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("json"))
+                || path.is_absolute()
+        },
+        local_manifest_operand,
+    );
     if local {
         let manifest = LoadedManifest::from_path(path)?;
         return Ok(Recipe {
