@@ -132,7 +132,7 @@ work. it is not implied by the parsing checkboxes above.
 ## Configuration and storage
 
 - [x] Define the selected root and CLI precedence: `--root`, `DOKAN_ROOT`, `%LOCALAPPDATA%\dokan`, then `%USERPROFILE%\.dokan`.
-- [ ] Read/write validated configuration with atomic replacement.
+- [x] Read and atomically replace validated root configuration for bucket refresh intervals and worker limits. Preserve unknown fields during edits.
 - [x] Use apps/buckets/shims/persist/state/cache/temp at the selected root, with shared top-level constants and owner-specific children.
 - [ ] Handle Windows path normalization, long paths, case collisions, and invalid components.
 - [x] Define installed-package records, owned namespaces, schema versions, and journaled state.
@@ -164,7 +164,7 @@ work. it is not implied by the parsing checkboxes above.
 - [x] Stage new bucket clones and registry writes under root/temp/buckets.
 - [x] Cancel bucket add through explicit tokens and CLI Ctrl+C, awaiting the blocking worker before returning.
 - [x] Observe and cancel bucket refresh through fetch/tree validation, finishing bounded checkout/head/registry publication once started. Preserve failed registration availability explicitly.
-- [x] Refresh buckets with configurable bounded core workers under one writer lease and serialized registry publication. Use four workers across CLI refresh paths, retain ordered results and unavailable sources, index sequentially and join active work on cancellation.
+- [x] Refresh buckets with configurable bounded core workers under one writer lease and serialized registry publication. Default to four workers across CLI refresh paths, retain ordered results and unavailable sources, index sequentially and join active work on cancellation.
 - [x] Scan the working tree after transfer instead of before it, so concurrent refresh workers reach the network together, and report ignored directories without recursing into them while retaining untracked, edited and local-commit protection.
 - [x] Refresh managed buckets in place through git2, removing refresh copies, content fingerprints and checkout journals. Preserve bounded workers, Git checks and repairable registry metadata.
 - [x] Recover abandoned unpublished clone/registry work under the writer lease with bounded containment checks.
@@ -411,7 +411,7 @@ work. it is not implied by the parsing checkboxes above.
 - [x] Describe native extraction, installer/uninstaller files, script/native shims, external references, global scope and user integrations accurately in CLI help. Keep unsupported dependency flags explicit.
 - [x] Apply explicit `--powershell PATH` selection to install, update and uninstall without engine fallback. Test native and PowerShell installer files, script pipelines, batch/external wrappers and native Inno extraction through the CLI.
 - [ ] Extend info/cat compatibility to remote-source behavior.
-- [ ] Audit config read/set syntax. the current required ConfigAction blocks ordinary forms.
+- [x] Support `config`, `config NAME [VALUE]` and `config rm NAME` with read-only default, effective, JSON and path views.
 - [ ] Audit all short/long flags, nested actions, positionals, and architecture aliases/case handling.
 - [x] Generate static PowerShell and Nushell completions from the shared Clap command tree with `dokan completions`.
 - [ ] Define stable exit codes, progress/output behavior, no-color/noninteractive handling, and error context.
@@ -432,14 +432,14 @@ Every unchecked runtime row needs implementation and command-level tests.
 | `checkup` | Defined | Read-only local environment, NTFS, Long Paths, Defender (best-effort registry check), PowerShell, shim launcher, PATH, root layout, global ACL, recovery journal, bucket, search quarantine, and package integrity diagnostics (`--verbose`, `--json`) |
 | `cleanup` | Defined | Remove inactive generations; `--cache` retains active-version references |
 | `completions` | `powershell` or `nushell` | Print a static shell completion script |
-| `config` | Defined. read/set syntax needs repair | Pending |
+| `config` | Defined | List, read, set and remove bucket refresh preferences |
 | `create` | Defined | Interactive HTTP(S) manifest draft generation; rejects overwrite |
 | `depends` | Defined | Resolve registered/local manifest dependencies transitively in install order. Current dependency fields are architecture-independent |
 | `download` | Defined | Local, bucket, bounded HTTP(S), and bounded registered-Git-history sources (deepening shallow HTTPS buckets within 10,000 commits), checked and separately retained unverified downloads |
-| `export` | Defined | Scoop-compatible JSON for registered buckets and installed apps, including held-package markers. `--config` is accepted but configuration is omitted |
+| `export` | Defined | Scoop-compatible JSON for registered buckets and installed apps, including held-package markers. `--config` includes saved bucket preferences |
 | `hold` | Defined | Persist an installed-package update hold. `--global` requires an elevated terminal. Self-update holds are unsupported |
 | `home` | Defined | Open the selected manifest's validated HTTP(S) homepage on Windows |
-| `import` | Defined | Scoop-compatible local Scoopfile import. Ignores configuration, registers buckets first, and imports supported apps in bounded batches |
+| `import` | Defined | Merge supported bucket preferences, register buckets and import supported apps in bounded batches from a local Scoopfile |
 | `info` | Defined | Aligned text/JSON summaries for registered/local manifests, matching installed state, and verbose details |
 | `install` | Defined | Explicit dependency graphs using supported ZIP, TAR/stream, 7z, CAB, MSI, Inno and plain-file staging, `--independent` to skip dependencies, historical `APP@VERSION` installs and non-retained replacement from Git bucket history, installed dependency reuse and owned command providers |
 | `list` | Defined | Portable installed records with held-package status |

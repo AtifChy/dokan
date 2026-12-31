@@ -77,6 +77,16 @@ assembly, cancellation cutoffs, and sequential search-index maintenance behind
 typed observer events. The CLI adapts those events to terminal progress and
 diagnostics.
 
+## Configuration
+
+The CLI selects the user root and passes it to `dokan_core::config::ConfigStore`.
+The store reads a bounded `config.json` and serializes read-modify-write operations
+under a writer lock. It syncs a temporary file before replacing the original.
+Missing files mean no overrides. Edits retain unknown JSON fields, while the
+typed configuration exposes only supported settings to commands, Scoopfiles and
+hook contexts. The CLI resolves defaults and applies `--force` when building
+refresh options. Global package operations use the same user preferences.
+
 ## Installation state and recovery
 
 The CLI selects the root via the core's explicit opt-in default resolvers:

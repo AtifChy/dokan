@@ -61,6 +61,7 @@ fn run(cli: Cli) -> Result<(), CliError> {
         Some(Command::Cache(args)) => commands::cache(cli.root, args, &progress),
         Some(Command::Checkup(args)) => commands::checkup(cli.root, args, cli.powershell),
         Some(Command::Cleanup(args)) => commands::cleanup(cli.root, args, &progress),
+        Some(Command::Config(args)) => commands::config(cli.root, args),
         Some(Command::Create { url }) => commands::create(&url),
         Some(Command::Search { query, json }) => commands::search(cli.root, query, json),
         Some(Command::Shim(args)) => commands::shim(cli.root, args),

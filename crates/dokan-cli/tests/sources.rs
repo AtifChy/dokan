@@ -273,6 +273,49 @@ fn native_bucket_to_search_info_cat_refresh_and_remove_workflow() {
     assert!(!cli(&root, &["info", "ripgrep"]).status.success());
 }
 
+/// Exercise saved refresh policy across both command paths using a local Git remote.
+#[test]
+fn bucket_interval_and_force_control_when_new_commits_become_visible() {
+    let fixture = TempDir::new().unwrap();
+    let root = fixture.path().join("dokan root");
+    let source = fixture.path().join("upstream");
+    let repo = Repository::init_opts(
+        &source,
+        RepositoryInitOptions::new().initial_head("trunk").unwrap(),
+    )
+    .unwrap();
+    repo.config()
+        .unwrap()
+        .set_bool("core.autocrlf", false)
+        .unwrap();
+    commit(&repo, "1");
+    success(run(
+        &root,
+        &[
+            "bucket".as_ref(),
+            "add".as_ref(),
+            "main".as_ref(),
+            source.as_os_str(),
+        ],
+    ));
+    let version = || {
+        let info: Value =
+            serde_json::from_str(&success(cli(&root, &["info", "ripgrep", "--json"]))).unwrap();
+        info["manifest"]["version"].clone()
+    };
+    success(cli(&root, &["config", "bucket_update_interval", "10080"]));
+    success(cli(&root, &["update", "--force"]));
+    commit(&repo, "2");
+    success(cli(&root, &["bucket", "update", "main"]));
+    assert_eq!(version(), "1");
+    success(cli(&root, &["update", "--force"]));
+    assert_eq!(version(), "2");
+    commit(&repo, "3");
+    success(cli(&root, &["config", "bucket_update_interval", "0"]));
+    success(cli(&root, &["update"]));
+    assert_eq!(version(), "3");
+}
+
 #[test]
 fn depends_resolves_transitive_packages_in_install_order_and_home_reports_missing_url() {
     let fixture = TempDir::new().unwrap();
@@ -315,9 +358,15 @@ fn depends_resolves_transitive_packages_in_install_order_and_home_reports_missin
 }
 
 #[test]
-fn scoopfile_import_ignores_config_and_export_uses_scoop_field_names() {
+fn scoopfile_config_import_and_export_only_expose_supported_settings() {
     let fixture = TempDir::new().unwrap();
     let root = fixture.path().join("dokan root");
+    fs::create_dir_all(&root).unwrap();
+    fs::write(
+        root.join("config.json"),
+        br#"{"gh_token":"prior-secret","custom_setting":"preserve-me","bucket_update_workers":2}"#,
+    )
+    .unwrap();
     let source = fixture.path().join("bucket");
     fs::create_dir_all(&source).unwrap();
     fs::write(source.join("tool.json"), r#"{"version":"1"}"#).unwrap();
@@ -325,7 +374,10 @@ fn scoopfile_import_ignores_config_and_export_uses_scoop_field_names() {
     fs::write(
         &scoopfile,
         serde_json::to_vec(&serde_json::json!({
-            "config": {"gh_token": "ignored-test-secret"},
+            "config": {
+                "bucket_update_interval": 37,
+                "gh_token": "ignored-test-secret"
+            },
             "buckets": [{"Name": "local", "Source": source, "Updated": "", "Manifests": 1}],
             "apps": []
         }))
@@ -334,10 +386,24 @@ fn scoopfile_import_ignores_config_and_export_uses_scoop_field_names() {
     .unwrap();
     success(run(&root, &["import".as_ref(), scoopfile.as_os_str()]));
     success(run(&root, &["import".as_ref(), scoopfile.as_os_str()]));
+    let disk_config: Value =
+        serde_json::from_slice(&fs::read(root.join("config.json")).unwrap()).unwrap();
+    assert_eq!(disk_config["gh_token"], "prior-secret");
+    assert_eq!(disk_config["custom_setting"], "preserve-me");
 
-    let exported: Value =
-        serde_json::from_str(&success(cli(&root, &["export", "--config"]))).unwrap();
+    let exported: Value = serde_json::from_str(&success(cli(&root, &["export"]))).unwrap();
     assert!(exported.get("config").is_none());
+    let configured: Value =
+        serde_json::from_str(&success(cli(&root, &["export", "--config"]))).unwrap();
+    assert_eq!(
+        configured["config"],
+        serde_json::json!({
+            "bucket_update_interval": 37,
+            "bucket_update_workers": 2
+        })
+    );
+    assert!(!configured.to_string().contains("ignored-test-secret"));
+    assert!(!configured.to_string().contains("prior-secret"));
     assert_eq!(
         exported["buckets"],
         serde_json::json!([{
@@ -348,6 +414,34 @@ fn scoopfile_import_ignores_config_and_export_uses_scoop_field_names() {
         }])
     );
     assert_eq!(exported["apps"], serde_json::json!([]));
+}
+
+/// A Scoopfile with only third-party preferences should not create Dokan settings.
+#[test]
+fn importing_unknown_settings_leaves_a_fresh_root_unconfigured() {
+    let fixture = TempDir::new().unwrap();
+    let root = fixture.path().join("dokan root");
+    let scoopfile = fixture.path().join("scoopfile.json");
+    fs::write(&scoopfile, br#"{"config":{"gh_token":"private"}}"#).unwrap();
+    success(run(&root, &["import".as_ref(), scoopfile.as_os_str()]));
+    assert!(!root.join("config.json").exists());
+}
+
+/// Reject invalid preferences before registering sources or installing apps.
+#[test]
+fn invalid_scoopfile_config_is_rejected_before_root_mutation() {
+    let fixture = TempDir::new().unwrap();
+    let root = fixture.path().join("dokan root");
+    let scoopfile = fixture.path().join("invalid-scoopfile.json");
+    fs::write(
+        &scoopfile,
+        br#"{"config":{"bucket_update_interval":10081},"buckets":[],"apps":[]}"#,
+    )
+    .unwrap();
+
+    let output = run(&root, &["import".as_ref(), scoopfile.as_os_str()]);
+    assert!(!output.status.success());
+    assert!(!root.exists());
 }
 
 #[test]

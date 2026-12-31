@@ -12,11 +12,10 @@ use dokan_core::{
     BucketBatchEvent, BucketError, BucketEvent, BucketStore, BucketUpdateOptions,
     CancellationToken, CatalogLimits, SearchCacheEvent, SearchCacheMaintenance, SourceRefreshEntry,
     SourceRefreshEvent, SourceRefreshObserver, SourceRefreshOptions, SourceRefreshReport,
+    config::Config,
 };
 
 use crate::progress::Progress;
-
-const BUCKET_SYNC_REST_PERIOD: Duration = Duration::from_secs(15 * 60);
 
 /// Format search-index diagnostics at the reporting boundary, retaining typed results in core.
 pub(super) fn entry_warnings(entry: &SourceRefreshEntry) -> Vec<String> {
@@ -47,17 +46,27 @@ pub(super) fn refresh(
     store: &BucketStore,
     selected: Option<&str>,
     force: bool,
+    config: &Config,
     cancel: &CancellationToken,
     progress: &Progress,
 ) -> Result<SourceRefreshReport, BucketError> {
-    let options = SourceRefreshOptions {
+    let options = refresh_options(config, force);
+    store.refresh_sources(selected, options, cancel, Some(refresh_observer(progress)))
+}
+
+/// Resolve configured worker and rest policies uniformly for every source refresh.
+fn refresh_options(config: &Config, force: bool) -> SourceRefreshOptions {
+    let resolved = config.resolve();
+    SourceRefreshOptions {
         update: BucketUpdateOptions {
-            min_interval: (!force).then_some(BUCKET_SYNC_REST_PERIOD),
-            ..BucketUpdateOptions::default()
+            min_interval: (!force)
+                .then_some(resolved.bucket_update_interval)
+                .filter(|minutes| *minutes > 0)
+                .map(|minutes| Duration::from_secs(minutes.saturating_mul(60))),
+            max_parallel_buckets: resolved.bucket_update_workers,
         },
         catalog_limits: CatalogLimits::default(),
-    };
-    store.refresh_sources(selected, options, cancel, Some(refresh_observer(progress)))
+    }
 }
 
 /// Translate core refresh events into live progress rows and diagnostics.
@@ -169,7 +178,37 @@ fn sync_count(progress: &Progress, id: usize, phase: &str, current: usize, total
 
 #[cfg(test)]
 mod tests {
+    use std::num::NonZeroUsize;
+
     use super::*;
+
+    /// Refresh policy uses configured minutes/workers, with zero disabling rest and force bypassing it.
+    #[test]
+    fn refresh_policy_uses_resolved_config_and_force() {
+        let config = Config {
+            bucket_update_interval: Some(37),
+            bucket_update_workers: NonZeroUsize::new(3),
+        };
+        let normal = refresh_options(&config, false);
+        assert_eq!(
+            normal.update.min_interval,
+            Some(Duration::from_secs(37 * 60))
+        );
+        assert_eq!(normal.update.max_parallel_buckets.get(), 3);
+
+        let forced = refresh_options(&config, true);
+        assert_eq!(forced.update.min_interval, None);
+        assert_eq!(forced.update.max_parallel_buckets.get(), 3);
+
+        let disabled = refresh_options(
+            &Config {
+                bucket_update_interval: Some(0),
+                ..Config::default()
+            },
+            false,
+        );
+        assert_eq!(disabled.update.min_interval, None);
+    }
 
     /// WinHTTP and socket DNS failures get the same reason without masking other failures.
     #[test]

@@ -96,8 +96,7 @@ pub(crate) enum Command {
         #[arg(value_enum)]
         shell: CompletionShell,
     },
-    /// Read, set, or remove configuration values (pending).
-    #[command(after_help = PENDING)]
+    /// Read, set, or remove configuration values.
     Config(ConfigArgs),
     /// Create a package manifest from a URL.
     Create { url: String },
@@ -115,7 +114,7 @@ pub(crate) enum Command {
     ))]
     Download(DownloadArgs),
     /// Export installed packages and buckets in Scoopfile format.
-    #[command(after_help = "Writes JSON to stdout. Configuration is not exported.")]
+    #[command(after_help = "Writes JSON to stdout.")]
     Export(ExportArgs),
     /// Hold installed packages to disable updates.
     #[command(
@@ -124,7 +123,7 @@ pub(crate) enum Command {
     Hold(HoldArgs),
     /// Open a package's homepage.
     Home(AppArgs),
-    /// Import buckets and apps from a Scoopfile. Configuration is ignored.
+    /// Import supported settings, buckets and apps from a Scoopfile.
     Import { scoopfile: OsString },
     /// Show app information.
     #[command(after_help = concat!(
@@ -312,16 +311,35 @@ pub(crate) struct CleanupArgs {
 }
 
 #[derive(Debug, Args)]
+#[command(args_conflicts_with_subcommands = true)]
 pub(crate) struct ConfigArgs {
+    #[arg(value_name = "NAME")]
     pub name: Option<String>,
-    pub value: Option<OsString>,
+    #[arg(value_name = "VALUE", requires = "name")]
+    pub value: Option<String>,
+    /// Print configuration as JSON.
+    #[arg(long, conflicts_with_all = ["path", "value"])]
+    pub json: bool,
+    /// Show the built-in defaults.
+    #[arg(long, conflicts_with_all = ["effective", "path", "value"])]
+    pub default: bool,
+    /// Show the resolved configuration.
+    #[arg(long, conflicts_with_all = ["default", "path", "value"])]
+    pub effective: bool,
+    /// Print the configuration file path.
+    #[arg(long, conflicts_with_all = ["json", "default", "effective", "name", "value"])]
+    pub path: bool,
     #[command(subcommand)]
-    pub action: ConfigAction,
+    pub action: Option<ConfigAction>,
 }
 
 #[derive(Debug, Subcommand)]
 pub(crate) enum ConfigAction {
-    Rm { name: String },
+    /// Remove a stored setting.
+    Rm {
+        #[arg(value_name = "NAME")]
+        name: String,
+    },
 }
 
 #[derive(Debug, Args)]
@@ -352,6 +370,7 @@ pub(crate) struct DownloadArgs {
 
 #[derive(Debug, Args)]
 pub(crate) struct ExportArgs {
+    /// Include saved bucket update settings.
     #[arg(short, long)]
     pub config: bool,
 }

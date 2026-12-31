@@ -276,6 +276,7 @@ pub(super) fn refresh_with_output(
     cancelling: &'static str,
 ) -> Result<(), CliError> {
     let store = store(root)?;
+    let config = dokan_core::config::ConfigStore::new(store.root()).load()?;
     let session = progress.session();
     let requested = name.clone();
 
@@ -283,8 +284,15 @@ pub(super) fn refresh_with_output(
     // independent and the batch is bounded by the registry's 256-entry limit.
     let worker_progress = progress.clone();
     let outcomes = super::run_blocking_cancellable(progress, cancelling, move |cancel| {
-        super::sources::refresh(&store, name.as_deref(), force, &cancel, &worker_progress)
-            .map_err(CliError::from)
+        super::sources::refresh(
+            &store,
+            name.as_deref(),
+            force,
+            &config,
+            &cancel,
+            &worker_progress,
+        )
+        .map_err(CliError::from)
     })?;
 
     // Cancellation rows identify interrupted work, so no batch-wide error is needed.

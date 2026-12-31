@@ -2,6 +2,7 @@ mod bucket;
 mod cache;
 mod checkup;
 mod cleanup;
+mod config;
 mod create;
 mod discover;
 mod download;
@@ -22,6 +23,7 @@ pub(crate) use bucket::bucket;
 pub(crate) use cache::cache;
 pub(crate) use checkup::checkup;
 pub(crate) use cleanup::cleanup;
+pub(crate) use config::config;
 pub(crate) use create::create;
 pub(crate) use discover::{cat, depends, home, info, search};
 #[cfg(windows)]

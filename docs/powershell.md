@@ -74,9 +74,11 @@ boundaries.
 
 The bridge supplies the supported recipe context, including `$app`, `$version`,
 `$architecture`, `$global`, `$cmd`, `$manifest`, `$dir`, `$original_dir`,
-`$persist_dir`, and `$bucketsdir`. It receives explicit bucket/config paths; it does not read the
-user's Scoop configuration. `$scoopConfig` is the supported config variable for
-the pinned reference.
+`$persist_dir`, and `$bucketsdir`. The CLI supplies the selected user root's
+`config.json` path and the resolved `bucket_update_interval` and
+`bucket_update_workers` values in `$scoopConfig`, including for global package
+operations. Unknown JSON fields are excluded from that variable. Dokan does
+not load the user's Scoop configuration.
 
 Supported helpers include hook/installer invocation, substitutions, external
 command execution, messages, and path queries such as `appdir`, `versiondir`,

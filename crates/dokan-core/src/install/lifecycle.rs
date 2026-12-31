@@ -8,8 +8,6 @@ use super::state::{APPS_DIR, CURRENT_DIR, PAYLOAD_DIR};
 use super::{InstallError, InstallOptions, InstallStore, InstalledPackage};
 use crate::{Architecture, CancellationToken, HookPhase, LoadedManifest, StagedPackage};
 
-#[cfg(windows)]
-const CONFIG_FILE: &str = "config.json";
 const INSTALL_PHASES: [HookPhase; 3] = [
     HookPhase::PreInstall,
     HookPhase::Installer,
@@ -226,7 +224,7 @@ fn context(
         dir,
         persist_dir: dunce::simplified(&root.persist().join(&record.name)).to_owned(),
         app_dir: script_root.join(APPS_DIR).join(&record.name),
-        config_file: scoop_dir.join(CONFIG_FILE),
+        config_file: scoop_dir.join(crate::config::CONFIG_FILE),
         scoop_dir,
         global_dir: script_root,
         cache_dir: dunce::simplified(&root.cache()).to_owned(),

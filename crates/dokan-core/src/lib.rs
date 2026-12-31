@@ -2,6 +2,7 @@ mod buckets;
 mod cache;
 mod catalog;
 mod checkup;
+pub mod config;
 mod digest;
 mod download;
 mod download_source;

@@ -33,6 +33,9 @@ pub(crate) enum CliError {
     SelfUpdate(Box<dokan_core::self_update::Error>),
 
     #[error(transparent)]
+    Config(#[from] dokan_core::config::ConfigError),
+
+    #[error(transparent)]
     Worker(#[from] tokio::task::JoinError),
 
     #[error("unsupported option: {0}")]
@@ -66,6 +69,9 @@ pub(crate) enum CliError {
 
     #[error("could not determine a root. Supply --root or DOKAN_ROOT")]
     MissingRoot,
+
+    #[error("configuration setting '{0}' is not set")]
+    ConfigSettingNotSet(String),
 
     #[error("cannot determine the global root. Set DOKAN_GLOBAL_ROOT")]
     MissingGlobalRoot,

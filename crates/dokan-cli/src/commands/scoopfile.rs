@@ -7,6 +7,7 @@ use std::{
 
 use dokan_core::{
     Architecture, BucketStore, InstallStore,
+    config::ConfigStore,
     scoopfile::{
         ImportAppSource, PlannedImportApp, ScoopfileError, bucket_source_from_export,
         build_scoopfile, has_info_marker, host_architecture, import_source_identity,
@@ -23,7 +24,7 @@ use crate::{
 };
 
 /// Export installed packages and buckets as Scoop-compatible JSON without writing configuration.
-pub(crate) fn export(root: Option<PathBuf>, _args: ExportArgs) -> Result<(), CliError> {
+pub(crate) fn export(root: Option<PathBuf>, args: ExportArgs) -> Result<(), CliError> {
     let root = crate::root::path(root)?;
     let buckets = BucketStore::new(&root).list()?;
     let counts: HashMap<_, _> = BucketStore::new(&root)
@@ -38,7 +39,10 @@ pub(crate) fn export(root: Option<PathBuf>, _args: ExportArgs) -> Result<(), Cli
     if let Some((_, global_apps)) = crate::scope::global_packages_readonly() {
         apps.extend(global_apps.into_iter().map(|package| (package, true)));
     }
-    let file = build_scoopfile(buckets, &counts, apps, host_architecture());
+    let mut file = build_scoopfile(buckets, &counts, apps, host_architecture());
+    if args.config {
+        file.config = Some(ConfigStore::new(&root).load()?);
+    }
     let mut stdout = io::stdout().lock();
     serde_json::to_writer_pretty(&mut stdout, &file)?;
     writeln!(stdout)?;
@@ -60,6 +64,9 @@ pub(crate) fn import(
     })?;
 
     let root = crate::root::path(root)?;
+    if let Some(config) = input.config.as_ref() {
+        ConfigStore::new(&root).merge(config)?;
+    }
     let store = BucketStore::new(&root);
     let mut failures = 0;
     let mut unavailable_buckets = HashSet::new();

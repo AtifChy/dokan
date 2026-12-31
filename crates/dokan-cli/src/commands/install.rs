@@ -78,6 +78,15 @@ pub(crate) fn lifecycle_options(
     Ok(options)
 }
 
+/// Expose only these settings to hooks, even if the stored config gains other fields.
+pub(super) fn hook_settings(config: &dokan_core::config::Config) -> serde_json::Value {
+    let resolved = config.resolve();
+    serde_json::json!({
+        "bucket_update_interval": resolved.bucket_update_interval,
+        "bucket_update_workers": resolved.bucket_update_workers,
+    })
+}
+
 /// Resolve requested recipes and run the core installer with cancellation and reporting.
 pub(crate) fn install(
     path: Option<PathBuf>,
@@ -111,6 +120,8 @@ pub(crate) fn install(
     } else {
         lifecycle_options(architecture, powershell)?
     };
+    let config = dokan_core::config::ConfigStore::new(bucket_root.as_path()).load()?;
+    options.powershell_config = hook_settings(&config);
     #[cfg(windows)]
     let environment_target = options.environment_target.clone();
     options.independent = args.independent;
@@ -485,24 +496,27 @@ pub(crate) fn uninstall(
     progress: &crate::progress::Progress,
 ) -> Result<(), CliError> {
     let global = args.global;
-    let (root, mut options) = if global {
+    if global {
         crate::scope::require_elevated("uninstall")?;
-        let bucket_root = crate::root::path(path)?;
+    }
+    let selected_root = crate::root::path(path)?;
+    let config = dokan_core::config::ConfigStore::new(selected_root.as_path()).load()?;
+    let (root, mut options) = if global {
         let global_path = crate::root::global_path()?;
         let root = crate::scope::existing_global_store()?;
         let options = crate::scope::global_lifecycle_options(
             dokan_core::Architecture::X64,
             powershell,
-            &bucket_root,
+            &selected_root,
             &global_path,
         )?;
         (root, options)
     } else {
         let options = lifecycle_options(dokan_core::Architecture::X64, powershell)?;
-        let selected = crate::root::path(path)?;
-        let root = InstallStore::open_if_initialized(&selected)?;
+        let root = InstallStore::open_if_initialized(&selected_root)?;
         (root, options)
     };
+    options.powershell_config = hook_settings(&config);
     options.show_hook_status = !progress.enabled();
     let session = progress.session();
     let names: Vec<_> = args
@@ -839,4 +853,30 @@ pub(crate) fn prefix(path: Option<PathBuf>, args: AppArgs) -> Result<(), CliErro
         dunce::simplified(&package.prefix).display()
     )?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Hook configuration contains only resolved, allowlisted Dokan settings.
+    #[test]
+    fn lifecycle_options_expose_only_resolved_config_settings() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(
+            root.path().join(dokan_core::config::CONFIG_FILE),
+            br#"{"bucket_update_interval":0,"bucket_update_workers":2,"gh_token":"secret"}"#,
+        )
+        .unwrap();
+        let config = dokan_core::config::ConfigStore::new(root.path())
+            .load()
+            .unwrap();
+        assert_eq!(
+            hook_settings(&config),
+            serde_json::json!({
+                "bucket_update_interval": 0,
+                "bucket_update_workers": 2
+            })
+        );
+    }
 }

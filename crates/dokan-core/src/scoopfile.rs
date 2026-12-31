@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     Architecture, BucketRecord, BucketSource, InstallScope, InstalledPackage, InstalledRecord,
-    MAX_BUCKETS,
+    MAX_BUCKETS, config::Config,
 };
 
 pub const MAX_SCOOPFILE_BYTES: u64 = 16 * 1024 * 1024;
@@ -38,6 +38,8 @@ pub enum ScoopfileError {
 pub struct Scoopfile {
     pub buckets: Vec<ScoopfileBucket>,
     pub apps: Vec<ScoopfileApp>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub config: Option<Config>,
 }
 
 /// Exported bucket entry using Scoop's capitalized field names.
@@ -75,6 +77,8 @@ pub struct ImportScoopfile {
     pub buckets: Vec<ImportBucket>,
     #[serde(default)]
     pub apps: Vec<ImportApp>,
+    #[serde(default)]
+    pub config: Option<Config>,
 }
 
 /// Bucket record declared in an imported Scoopfile.
@@ -156,6 +160,7 @@ pub fn build_scoopfile(
             .into_iter()
             .map(|(package, is_global)| export_app(package, is_global, default_architecture))
             .collect(),
+        config: None,
     }
 }
 
@@ -449,6 +454,23 @@ mod tests {
         assert_eq!(
             import_source_identity(&ImportAppSource::Bucket("Main".to_owned())),
             "bucket:main"
+        );
+    }
+
+    #[test]
+    fn imported_config_ignores_unknown_keys_and_validates_supported_values() {
+        let input: ImportScoopfile = serde_json::from_str(
+            r#"{"config":{"bucket_update_interval":30,"gh_token":"do-not-export"},"buckets":[],"apps":[]}"#,
+        )
+        .unwrap();
+        let config = input.config.unwrap();
+        assert_eq!(config.bucket_update_interval, Some(30));
+        assert!(config.bucket_update_workers.is_none());
+        assert!(
+            serde_json::from_str::<ImportScoopfile>(
+                r#"{"config":{"bucket_update_workers":33},"buckets":[],"apps":[]}"#
+            )
+            .is_err()
         );
     }
 

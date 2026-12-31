@@ -67,6 +67,7 @@ pub(crate) fn update(
             .collect::<Result<Vec<_>, _>>()?
     };
     let bucket_root = crate::root::path(path)?;
+    let config = dokan_core::config::ConfigStore::new(bucket_root.as_path()).load()?;
     let (root, mut options) = if global {
         let root = crate::scope::existing_global_store()?;
         let global_path = crate::root::global_path()?;
@@ -82,6 +83,7 @@ pub(crate) fn update(
         let root = InstallStore::open_if_initialized(&bucket_root)?;
         (root, options)
     };
+    options.powershell_config = super::install::hook_settings(&config);
     if root.is_none()
         && let Some(UpdateRequest::Package(spec)) = requests.first()
     {
@@ -123,7 +125,7 @@ pub(crate) fn update(
             let worker_progress = progress.clone();
             let token = cancel.clone();
             let refreshed = tokio::task::spawn_blocking(move || {
-                super::sources::refresh(&store, None, args.force, &token, &worker_progress)
+                super::sources::refresh(&store, None, args.force, &config, &token, &worker_progress)
             })
             .await??;
             let repository = refreshed.repository;
@@ -180,6 +182,7 @@ pub(crate) fn update(
                         &bucket_root,
                         global_root.path(),
                     )?;
+                    global_options.powershell_config = options.powershell_config.clone();
                     global_options.cache = options.cache;
                     global_options.verification = options.verification;
                     global_options.show_hook_status = options.show_hook_status;
@@ -409,12 +412,20 @@ fn check_available(
 ) -> Result<(), CliError> {
     let bucket_store = crate::root::store(path)?;
     let root = bucket_store.root().to_owned();
+    let config = dokan_core::config::ConfigStore::new(root.as_path()).load()?;
     let session = progress.session();
     let worker_progress = progress.clone();
     let refreshed =
         super::run_blocking_cancellable(progress, "Cancelling update check", move |cancel| {
-            super::sources::refresh(&bucket_store, None, force, &cancel, &worker_progress)
-                .map_err(CliError::from)
+            super::sources::refresh(
+                &bucket_store,
+                None,
+                force,
+                &config,
+                &cancel,
+                &worker_progress,
+            )
+            .map_err(CliError::from)
         })?;
 
     let cancelled = refreshed.cancelled
