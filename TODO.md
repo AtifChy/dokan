@@ -429,7 +429,7 @@ Every unchecked runtime row needs implementation and command-level tests.
 | `bucket` | Defined | Add/list/known/update/rm implemented for supported Git/local sources |
 | `cache` | Defined | Show checked and unverified downloads; remove app references safely or clear all entries |
 | `cat` | Defined | Registered/local manifests |
-| `checkup` | Defined | Pending |
+| `checkup` | Defined | Read-only local environment, NTFS, Long Paths, Defender (best-effort registry check), PowerShell, shim launcher, PATH, root layout, global ACL, recovery journal, bucket, search quarantine, and package integrity diagnostics (`--verbose`, `--json`) |
 | `cleanup` | Defined | Remove inactive generations; `--cache` retains active-version references |
 | `completions` | `powershell` or `nushell` | Print a static shell completion script |
 | `config` | Defined. read/set syntax needs repair | Pending |

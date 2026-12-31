@@ -341,6 +341,16 @@ fn scan_history(
     Ok(HistoryScan::Exhausted)
 }
 
+/// Read-only health summary for registered buckets and pending transactions.
+#[derive(Debug, Default)]
+pub(crate) struct BucketHealthReport {
+    pub transaction_error: Option<String>,
+    pub registry_error: Option<String>,
+    pub bucket_count: usize,
+    pub broken_local: Vec<(String, String)>,
+    pub dirty_git: Vec<(String, String)>,
+}
+
 impl BucketStore {
     pub fn new(root: impl Into<PathBuf>) -> Self {
         Self {
@@ -358,6 +368,57 @@ impl BucketStore {
 
     pub fn root(&self) -> &Path {
         &self.root
+    }
+
+    /// Inspect bucket registry, transaction state, and checkout health without mutating storage.
+    pub(crate) fn check_health_readonly(&self) -> BucketHealthReport {
+        let mut report = BucketHealthReport::default();
+        if let Err(error) = transaction::check_read(&self.root) {
+            report.transaction_error = Some(error.to_string());
+        }
+        let records = match storage::read(&self.root) {
+            Ok(registry) => registry.buckets,
+            Err(error) => {
+                report.registry_error = Some(error.to_string());
+                return report;
+            }
+        };
+        report.bucket_count = records.len();
+        for record in &records {
+            let path = self.path(record);
+            match &record.source {
+                BucketSource::Local { .. } => {
+                    if let Err(error) = storage::directory(&path) {
+                        report
+                            .broken_local
+                            .push((record.name.clone(), error.to_string()));
+                    }
+                }
+                BucketSource::Git { .. } => match storage::directory(&path) {
+                    Err(error) => {
+                        report
+                            .dirty_git
+                            .push((record.name.clone(), error.to_string()));
+                    }
+                    Ok(()) => match path.canonicalize() {
+                        Ok(canonical) => {
+                            if let Err(error) = git::clean(&record.name, &canonical) {
+                                report
+                                    .dirty_git
+                                    .push((record.name.clone(), error.to_string()));
+                            }
+                        }
+                        Err(source) => {
+                            report.dirty_git.push((
+                                record.name.clone(),
+                                io_error("resolve bucket checkout", &path, source).to_string(),
+                            ));
+                        }
+                    },
+                },
+            }
+        }
+        report
     }
 
     /// Read registrations without repairing an unfinished checkout publication.

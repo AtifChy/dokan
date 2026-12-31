@@ -629,6 +629,110 @@ impl InstallStore {
         Ok(Some(root))
     }
 
+    /// Inspect leftover install, update, shim, and retirement journals without mutating state.
+    pub(crate) fn pending_recovery_readonly(path: &Path) -> Result<Vec<String>, StateError> {
+        let Some(root) = Self::detect_installation(path)? else {
+            return Ok(Vec::new());
+        };
+        let _operation = root.shared_lock_if_present(OPERATION_LOCK)?;
+        let _writer = root.shared_lock_if_present(LOCK_FILE)?;
+        let mut pending = Vec::new();
+        if metadata(&root.journal())?.is_some() {
+            pending.push("shared install journal".to_owned());
+        }
+        if metadata(&root.shim_switch_journal())?.is_some() {
+            pending.push("shim provider switch journal".to_owned());
+        }
+        if super::custom_shims::has_pending_readonly(&root.state())? {
+            pending.push("custom shim journal".to_owned());
+        }
+        pending.extend(root.pending_update_labels()?);
+        for (dir_name, label) in [
+            (ACTIVATIONS_DIR, "activation journal"),
+            (REMOVALS_DIR, "removal journal"),
+        ] {
+            let dir = root.state().join(dir_name);
+            if metadata(&dir)?.is_some() {
+                for entry in
+                    fs::read_dir(&dir).map_err(|source| error("list journals", &dir, source))?
+                {
+                    let entry = entry.map_err(|source| error("list journals", &dir, source))?;
+                    let file_name = entry.file_name().to_string_lossy().into_owned();
+                    if let Some(app) = file_name.strip_suffix(".json") {
+                        pending.push(format!("{label} for {app}"));
+                    }
+                }
+            }
+        }
+        let txns = root.state().join(TRANSACTIONS_DIR);
+        if metadata(&txns)?.is_some() {
+            for entry in
+                fs::read_dir(&txns).map_err(|source| error("list transactions", &txns, source))?
+            {
+                let entry = entry.map_err(|source| error("list transactions", &txns, source))?;
+                let file_name = entry.file_name().to_string_lossy().into_owned();
+                if file_name.starts_with(TRANSACTION_PREFIX) {
+                    pending.push(format!("staged transaction {file_name}"));
+                }
+            }
+        }
+        Ok(pending)
+    }
+
+    /// Inspect each installed package independently so one corrupt package cannot mask others.
+    pub(crate) fn inspect_packages_readonly(
+        path: &Path,
+    ) -> Result<(usize, Vec<(String, String)>), StateError> {
+        let Some(root) = Self::detect_installation(path)? else {
+            return Ok((0, Vec::new()));
+        };
+        root.validate_package_read_layout()?;
+        let _operation = root.shared_lock_if_present(OPERATION_LOCK)?;
+        let _writer = root.shared_lock_if_present(LOCK_FILE)?;
+        let apps = root.apps();
+        if metadata(&apps)?.is_none() {
+            return Ok((0, Vec::new()));
+        }
+        let mut healthy = 0usize;
+        let mut broken = Vec::new();
+        for (count, entry) in fs::read_dir(&apps)
+            .map_err(|source| error("list installed packages", &apps, source))?
+            .enumerate()
+        {
+            if count >= 1024 {
+                broken.push((
+                    "apps".to_owned(),
+                    "installed package count limit exceeded".to_owned(),
+                ));
+                break;
+            }
+            let entry = entry.map_err(|source| error("list installed packages", &apps, source))?;
+            let entry_path = entry.path();
+            let component = match entry.file_name().into_string() {
+                Ok(value) => value,
+                Err(_) => {
+                    broken.push((
+                        entry.file_name().to_string_lossy().into_owned(),
+                        "non-text package directory".to_owned(),
+                    ));
+                    continue;
+                }
+            };
+            match name(&component) {
+                Ok(valid) if valid == component => (),
+                _ => {
+                    broken.push((component, "noncanonical package directory".to_owned()));
+                    continue;
+                }
+            }
+            match root.read_package(&entry_path, &component) {
+                Ok(_) => healthy += 1,
+                Err(err) => broken.push((component, err.to_string())),
+            }
+        }
+        Ok((healthy, broken))
+    }
+
     /// Read installed packages without creating state directories or running recovery.
     pub fn list_readonly(path: &Path) -> Result<Vec<InstalledPackage>, StateError> {
         let Some(root) = Self::detect_installation(path)? else {

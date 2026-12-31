@@ -1,6 +1,7 @@
 mod buckets;
 mod cache;
 mod catalog;
+mod checkup;
 mod digest;
 mod download;
 mod download_source;
@@ -39,6 +40,7 @@ pub use catalog::{
     CachedSearch, CatalogCacheStats, CatalogLimits, SearchCacheError, SearchCacheEvent,
     SearchCacheMaintenance, SearchCacheObserver, SearchMatch, SearchReport,
 };
+pub use checkup::{CheckupInput, CheckupItem, CheckupReport, CheckupSeverity, run_checkup};
 pub use digest::{DigestAlgorithm, DigestParseError, ExpectedDigest};
 pub use download::{
     DownloadError, DownloadEvent, DownloadObserver, DownloadOptions, DownloadRequest,

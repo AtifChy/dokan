@@ -1,5 +1,6 @@
 mod bucket;
 mod cache;
+mod checkup;
 mod cleanup;
 mod create;
 mod discover;
@@ -19,6 +20,7 @@ use std::io::{self, Write};
 
 pub(crate) use bucket::bucket;
 pub(crate) use cache::cache;
+pub(crate) use checkup::checkup;
 pub(crate) use cleanup::cleanup;
 pub(crate) use create::create;
 pub(crate) use discover::{cat, depends, home, info, search};

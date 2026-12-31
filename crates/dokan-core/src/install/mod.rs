@@ -22,6 +22,7 @@ mod uninstall;
 mod update;
 mod work;
 
+pub(crate) use environment::same_path;
 pub(crate) use persist::MAPPING_LIMIT as PERSIST_MAPPING_LIMIT;
 
 /// Apply manifest persistence path rules to a lifecycle helper request.

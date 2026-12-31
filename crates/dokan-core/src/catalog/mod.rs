@@ -3,6 +3,7 @@ mod persistent;
 
 use std::{collections::BTreeMap, fs, path::PathBuf};
 
+pub(crate) use persistent::count_search_quarantine;
 pub use persistent::{
     CachedSearch, CatalogCacheStats, SearchCacheError, SearchCacheEvent, SearchCacheMaintenance,
     SearchCacheObserver,

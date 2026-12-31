@@ -76,9 +76,11 @@ pub(crate) enum Command {
     Cleanup(CleanupArgs),
     /// Show an app's manifest.
     Cat(AppArgs),
-    /// Check for potential problems (pending).
-    #[command(after_help = PENDING)]
-    Checkup,
+    /// Check for potential problems.
+    #[command(
+        after_help = "Runs read-only local checks for Windows prerequisites, root layout, buckets, recovery journals, and installed package integrity without creating storage or using the network."
+    )]
+    Checkup(CheckupArgs),
     /// Print a shell completion script.
     Completions {
         #[arg(value_enum)]
@@ -244,6 +246,16 @@ pub(crate) enum CacheAction {
         #[arg(short, long)]
         all: bool,
     },
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct CheckupArgs {
+    /// Show passing checks in addition to warnings and errors.
+    #[arg(short, long, conflicts_with = "json")]
+    pub verbose: bool,
+    /// Emit check results as JSON.
+    #[arg(long)]
+    pub json: bool,
 }
 
 #[derive(Debug, Args)]

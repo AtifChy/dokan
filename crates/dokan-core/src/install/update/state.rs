@@ -146,6 +146,40 @@ impl InstallStore {
         Ok(recovered)
     }
 
+    /// List pending update and retirement journals read-only without recovering them.
+    pub(in crate::install) fn pending_update_labels(&self) -> Result<Vec<String>, StateError> {
+        let mut labels = Vec::new();
+        if owned::metadata(&self.state().join(UPDATE_FILE))?.is_some() {
+            labels.push("update journal".to_owned());
+        }
+        let updates_dir = self.state().join(UPDATES_DIR);
+        if owned::metadata(&updates_dir)?.is_some() {
+            for entry in fs::read_dir(&updates_dir)
+                .map_err(|e| owned::error("list update journals", &updates_dir, e))?
+            {
+                let entry =
+                    entry.map_err(|e| owned::error("list update journals", &updates_dir, e))?;
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if let Some(app) = name.strip_suffix(".json") {
+                    labels.push(format!("update journal for {app}"));
+                }
+            }
+        }
+        if owned::metadata(&self.state())?.is_some() {
+            for entry in fs::read_dir(self.state())
+                .map_err(|e| owned::error("list retirement journals", &self.state(), e))?
+            {
+                let entry = entry
+                    .map_err(|e| owned::error("list retirement journals", &self.state(), e))?;
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if name.starts_with(RETIRE_PREFIX) && name.ends_with(".json") {
+                    labels.push(format!("deferred cleanup journal {name}"));
+                }
+            }
+        }
+        Ok(labels)
+    }
+
     pub(in crate::install) fn has_pending_update(&self, name: &str) -> Result<bool, StateError> {
         owned::metadata(&update_journal(self, name)).map(|value| value.is_some())
     }

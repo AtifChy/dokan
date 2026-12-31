@@ -65,6 +65,11 @@ enum Action {
     Remove,
 }
 
+/// Report whether a custom shim operation has pending recovery without mutating state.
+pub(super) fn has_pending_readonly(state: &Path) -> Result<bool, StateError> {
+    Ok(read(state)?.pending.is_some())
+}
+
 /// Read custom provider metadata without recovery or filesystem mutation.
 pub(super) fn list_readonly(state: &Path) -> Result<Vec<CustomShim>, StateError> {
     let registry = read(state)?;

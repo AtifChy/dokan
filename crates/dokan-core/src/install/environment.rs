@@ -546,7 +546,7 @@ impl EnvironmentChange {
 }
 
 /// Compare Windows path-list entries without changing their stored spelling.
-pub(super) fn same_path(left: &str, right: &str) -> bool {
+pub(crate) fn same_path(left: &str, right: &str) -> bool {
     left.trim_matches('"')
         .replace('/', "\\")
         .trim_end_matches('\\')

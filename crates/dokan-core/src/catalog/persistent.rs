@@ -40,6 +40,28 @@ const MAX_BODY_BYTES: u64 = (MAX_CATALOG_BYTES + 32 * 1024 * 1024) as u64;
 // Version 3 also records whether the indexed revision contains invalid manifests.
 const INDEX_SCHEMA: u32 = 3;
 
+/// Count quarantined search cache databases without modifying the cache directory.
+pub(crate) fn count_search_quarantine(root: &Path) -> Result<usize, io::Error> {
+    let dir = root.join(CACHE_DIR).join(SEARCH_DIR);
+    let mut count = 0usize;
+    let entries = match fs::read_dir(&dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(0),
+        Err(error) => return Err(error),
+    };
+    for entry in entries {
+        let entry = entry?;
+        if entry
+            .file_name()
+            .to_str()
+            .is_some_and(|name| name.starts_with(CORRUPT_PREFIX))
+        {
+            count += 1;
+        }
+    }
+    Ok(count)
+}
+
 #[derive(Debug, Default, Clone, Copy)]
 pub struct CatalogCacheStats {
     pub parsed: usize,
