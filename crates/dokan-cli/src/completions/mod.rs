@@ -10,11 +10,15 @@ use clap_complete::{Generator, Shell};
 use dokan_core::{
     ArtifactCache, BucketSource, BucketStore, CatalogLimits, InstallStore, KNOWN_BUCKETS,
     PackageId, PackageSpec,
+    config::{ConfigStore, Setting},
 };
 mod nushell;
 
 use crate::{
-    cli::{BucketAction, CacheAction, Cli, Command, CompletionShell, ShimAction, ShimArgs},
+    cli::{
+        BucketAction, CacheAction, Cli, Command, CompletionShell, ConfigAction, ShimAction,
+        ShimArgs,
+    },
     error::CliError,
     root,
 };
@@ -47,6 +51,8 @@ fn powershell(command: &clap::Command, output: &mut dyn Write) -> io::Result<()>
 #[derive(Parser)]
 #[command(disable_help_flag = true)]
 struct Request {
+    #[arg(long)]
+    subcommands: bool,
     index: usize,
     #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
     words: Vec<OsString>,
@@ -76,6 +82,10 @@ enum CompletionTarget {
     },
     CachedApps {
         previous: Vec<OsString>,
+    },
+    ConfigSettings {
+        stored_only: bool,
+        include_subcommands: bool,
     },
     Shims {
         global: bool,
@@ -131,6 +141,7 @@ fn parse_incomplete_shim_alter(
 
 /// Let Clap classify the active token while preserving flags and operands on both sides.
 fn context(mut request: Request) -> Option<(Option<PathBuf>, CompletionTarget, String)> {
+    let include_subcommands = request.subcommands;
     let mut marker = String::from("__dokan_cursor");
     while request.words.iter().any(|word| word == marker.as_str()) {
         marker.push('_');
@@ -269,6 +280,24 @@ fn context(mut request: Request) -> Option<(Option<PathBuf>, CompletionTarget, S
                 .then_some(CompletionTarget::CachedApps { previous: apps })?,
             _ => return None,
         },
+        Command::Config(args) => match args.action {
+            None if args.name.as_deref() == Some(marker.as_str()) => {
+                CompletionTarget::ConfigSettings {
+                    stored_only: false,
+                    include_subcommands: include_subcommands
+                        && args.value.is_none()
+                        && !args.json
+                        && !args.default
+                        && !args.effective
+                        && !args.path,
+                }
+            }
+            Some(ConfigAction::Rm { name }) if name == marker => CompletionTarget::ConfigSettings {
+                stored_only: true,
+                include_subcommands: false,
+            },
+            _ => return None,
+        },
         Command::Shim(args) => match args.action {
             ShimAction::Info { name } if name == marker => CompletionTarget::Shims {
                 global: args.global,
@@ -391,6 +420,17 @@ fn cached_app_names(root: &Path) -> BTreeSet<String> {
         .collect()
 }
 
+/// Read stored configuration setting names without creating storage.
+fn configured_settings(root: &Path) -> BTreeSet<String> {
+    let config = ConfigStore::new(root).load().unwrap_or_default();
+    Setting::ALL
+        .iter()
+        .copied()
+        .filter(|&setting| config.value(setting).is_some())
+        .map(|setting| setting.name().to_owned())
+        .collect()
+}
+
 /// Read shim names from package records and custom shims without creating storage.
 fn shim_names(root: &Path, custom_only: bool, package_only: bool) -> BTreeSet<String> {
     let mut names = BTreeSet::new();
@@ -509,6 +549,28 @@ pub(crate) fn respond(args: impl Iterator<Item = OsString>, output: &mut dyn Wri
                 return;
             };
             (cached_app_names(&path), previous)
+        }
+        CompletionTarget::ConfigSettings {
+            stored_only,
+            include_subcommands,
+        } => {
+            let names = if stored_only {
+                let Ok(path) = root::path(cli_root) else {
+                    return;
+                };
+                configured_settings(&path)
+            } else {
+                let mut names: BTreeSet<String> = Setting::ALL
+                    .iter()
+                    .map(|setting| setting.name().to_owned())
+                    .collect();
+                if include_subcommands {
+                    names.insert("help".to_owned());
+                    names.insert("rm".to_owned());
+                }
+                names
+            };
+            (names, Vec::new())
         }
         CompletionTarget::Shims {
             global,
@@ -757,6 +819,81 @@ mod tests {
             Some((_, CompletionTarget::CachedApps { .. }, _))
         ));
         assert!(parse(&["__complete", "3", "cache", "rm", "--all", "gi"]).is_none());
+        assert!(matches!(
+            parse(&["__complete", "1", "config", ""]),
+            Some((
+                _,
+                CompletionTarget::ConfigSettings {
+                    stored_only: false,
+                    include_subcommands: false,
+                },
+                _
+            ))
+        ));
+        assert!(matches!(
+            parse(&["__complete", "--subcommands", "1", "config", ""]),
+            Some((
+                _,
+                CompletionTarget::ConfigSettings {
+                    stored_only: false,
+                    include_subcommands: true,
+                },
+                _
+            ))
+        ));
+        assert!(matches!(
+            parse(&[
+                "__complete",
+                "--subcommands",
+                "2",
+                "config",
+                "--default",
+                ""
+            ]),
+            Some((
+                _,
+                CompletionTarget::ConfigSettings {
+                    stored_only: false,
+                    include_subcommands: false,
+                },
+                _
+            ))
+        ));
+        assert!(matches!(
+            parse(&["__complete", "--subcommands", "1", "config", "b", "30"]),
+            Some((
+                _,
+                CompletionTarget::ConfigSettings {
+                    stored_only: false,
+                    include_subcommands: false,
+                },
+                _
+            ))
+        ));
+        assert!(parse(&["__complete", "2", "config", "--path", ""]).is_none());
+        assert!(parse(&["__complete", "2", "config", "bucket_update_interval", ""]).is_none());
+        assert!(matches!(
+            parse(&["__complete", "2", "config", "rm", ""]),
+            Some((
+                _,
+                CompletionTarget::ConfigSettings {
+                    stored_only: true,
+                    include_subcommands: false,
+                },
+                _
+            ))
+        ));
+        assert!(
+            parse(&[
+                "__complete",
+                "3",
+                "config",
+                "rm",
+                "bucket_update_workers",
+                ""
+            ])
+            .is_none()
+        );
         assert!(matches!(
             parse(&["__complete", "2", "shim", "info", "gi"]),
             Some((

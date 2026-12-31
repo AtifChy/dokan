@@ -26,6 +26,8 @@ pub(super) fn write(command: &Command, output: &mut dyn Write) -> io::Result<()>
                     | "export extern \"dokan cache rm\" ["
                     | "export extern \"dokan cat\" ["
                     | "export extern \"dokan cleanup\" ["
+                    | "export extern \"dokan config\" ["
+                    | "export extern \"dokan config rm\" ["
                     | "export extern \"dokan depends\" ["
                     | "export extern \"dokan download\" ["
                     | "export extern \"dokan hold\" ["

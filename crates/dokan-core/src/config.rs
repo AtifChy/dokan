@@ -22,8 +22,8 @@ const WORKERS: &str = "bucket_update_workers";
 const MAX_ACTIVE_FILES: &str = "download_max_active_files";
 const MAX_SEGMENTS: &str = "download_max_segments";
 
-#[derive(Clone, Copy)]
-enum Setting {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Setting {
     Interval,
     Workers,
     MaxActiveFiles,
@@ -31,8 +31,16 @@ enum Setting {
 }
 
 impl Setting {
+    /// Supported configuration settings in canonical order.
+    pub const ALL: &[Self] = &[
+        Self::Interval,
+        Self::Workers,
+        Self::MaxActiveFiles,
+        Self::MaxSegments,
+    ];
+
     /// Resolve a public setting name to its supported key.
-    fn parse(name: &str) -> Result<Self, ConfigError> {
+    pub fn parse(name: &str) -> Result<Self, ConfigError> {
         match name {
             INTERVAL => Ok(Self::Interval),
             WORKERS => Ok(Self::Workers),
@@ -43,7 +51,7 @@ impl Setting {
     }
 
     /// Return the canonical JSON name for this setting.
-    fn name(self) -> &'static str {
+    pub const fn name(self) -> &'static str {
         match self {
             Self::Interval => INTERVAL,
             Self::Workers => WORKERS,
@@ -224,16 +232,21 @@ impl Config {
         }
     }
 
+    /// Read an explicitly configured value for a typed setting.
+    pub fn value(&self, setting: Setting) -> Option<u64> {
+        match setting {
+            Setting::Interval => self.bucket_update_interval,
+            Setting::Workers => self.bucket_update_workers.map(|value| value.get() as u64),
+            Setting::MaxActiveFiles => self
+                .download_max_active_files
+                .map(|value| value.get() as u64),
+            Setting::MaxSegments => self.download_max_segments.map(|value| value.get() as u64),
+        }
+    }
+
     /// Read an explicitly configured value and reject unknown setting names.
     pub fn get(&self, name: &str) -> Result<Option<u64>, ConfigError> {
-        match Setting::parse(name)? {
-            Setting::Interval => Ok(self.bucket_update_interval),
-            Setting::Workers => Ok(self.bucket_update_workers.map(|value| value.get() as u64)),
-            Setting::MaxActiveFiles => Ok(self
-                .download_max_active_files
-                .map(|value| value.get() as u64)),
-            Setting::MaxSegments => Ok(self.download_max_segments.map(|value| value.get() as u64)),
-        }
+        Ok(self.value(Setting::parse(name)?))
     }
 }
 

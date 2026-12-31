@@ -26,6 +26,27 @@ fn empty_resolves_to_defaults_and_read_does_not_create_storage() {
 }
 
 #[test]
+fn setting_names_match_resolved_config_keys() {
+    use dokan_core::config::Setting;
+
+    let resolved = serde_json::to_value(Config::default().resolve()).unwrap();
+    let keys: std::collections::BTreeSet<_> = resolved
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    let listed: std::collections::BTreeSet<_> =
+        Setting::ALL.iter().map(|setting| setting.name()).collect();
+    assert_eq!(listed, keys);
+    assert_eq!(listed.len(), Setting::ALL.len());
+    for &setting in Setting::ALL {
+        assert_eq!(Setting::parse(setting.name()).unwrap(), setting);
+        assert_eq!(Config::default().value(setting), None);
+    }
+}
+
+#[test]
 fn typed_config_validates_ranges_and_rejects_null() {
     for text in [
         r#"{"bucket_update_interval":null}"#,

@@ -39,7 +39,7 @@ $dokanCompleter = {
         }
         # Leave argument classification to Clap. Skip unrelated commands and flags.
         if ($arguments[$activeIndex].StartsWith('-') -or
-            -not ($arguments -cmatch '^(bucket|cache|cat|cleanup|depends|download|hold|home|info|install|list|prefix|reset|search|shim|unhold|uninstall|update|which)$')) {
+            -not ($arguments -cmatch '^(bucket|cache|cat|cleanup|config|depends|download|hold|home|info|install|list|prefix|reset|search|shim|unhold|uninstall|update|which)$')) {
             & $dokanStaticCompleter $wordToComplete $commandAst $cursorPosition
             return
         }
@@ -55,7 +55,7 @@ $dokanCompleter = {
 
             # Quote Windows process arguments without evaluating any shell text.
             # Explicit quoting also preserves empty arguments in Windows PowerShell.
-            $nativeArguments = @('__complete', [string]$activeIndex) + $arguments.ToArray()
+            $nativeArguments = @('__complete', '--subcommands', [string]$activeIndex) + $arguments.ToArray()
             $start.Arguments = ($nativeArguments | ForEach-Object {
                 '"' + ($_ -replace '(\\*)"', '$1$1\"' -replace '(\\+)$', '$1$1') + '"'
             }) -join ' '

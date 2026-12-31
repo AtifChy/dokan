@@ -235,12 +235,110 @@ fn install_and_search_completions_return_bucket_packages() {
     assert!(complete(&root, &["__complete", "2", "bucket", "update", ""]).is_empty());
 }
 
+/// Verify config completions list supported settings and stored settings without creating storage.
+#[test]
+fn config_completions_return_supported_and_stored_settings() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("fresh-root");
+    let other = temp.path().join("other-root");
+    let all = [
+        "bucket_update_interval",
+        "bucket_update_workers",
+        "download_max_active_files",
+        "download_max_segments",
+    ];
+
+    assert_eq!(complete(&root, &["__complete", "1", "config", ""]), all);
+    let with_subcommands = complete(&root, &["__complete", "--subcommands", "1", "config", ""]);
+    for expected in all.into_iter().chain(["help", "rm"]) {
+        assert!(
+            with_subcommands.contains(&expected.to_owned()),
+            "{with_subcommands:?}"
+        );
+    }
+    assert_eq!(
+        complete(&root, &["__complete", "--subcommands", "1", "config", "r"]),
+        ["rm"]
+    );
+    assert_eq!(
+        complete(
+            &root,
+            &[
+                "__complete",
+                "--subcommands",
+                "2",
+                "config",
+                "--default",
+                ""
+            ]
+        ),
+        all
+    );
+    assert_eq!(
+        complete(&root, &["__complete", "2", "config", "--path", ""]),
+        ["__dokan_fallback"]
+    );
+    assert_eq!(
+        complete(
+            &root,
+            &["__complete", "2", "config", "bucket_update_interval", ""]
+        ),
+        ["__dokan_fallback"]
+    );
+    assert!(complete(&root, &["__complete", "2", "config", "rm", ""]).is_empty());
+    assert!(!root.exists());
+
+    for (name, value) in [
+        ("bucket_update_workers", "8"),
+        ("download_max_segments", "3"),
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_dokan"))
+            .arg("--root")
+            .arg(&root)
+            .args(["config", name, value])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+    }
+    assert_eq!(
+        complete(&root, &["__complete", "2", "config", "rm", ""]),
+        ["bucket_update_workers", "download_max_segments"]
+    );
+    assert_eq!(
+        complete(&root, &["__complete", "2", "config", "rm", "d"]),
+        ["download_max_segments"]
+    );
+    assert!(
+        complete(
+            &root,
+            &[
+                "__complete",
+                "4",
+                "--root",
+                other.to_str().unwrap(),
+                "config",
+                "rm",
+                ""
+            ]
+        )
+        .is_empty()
+    );
+    assert!(!other.exists());
+}
+
 /// Import all externs and check suggestions for active command options and packages.
 #[test]
 #[ignore = "requires Nushell with commandline complete on PATH"]
 fn nushell_loads_and_completes_the_generated_module() {
     let temp = tempfile::tempdir().unwrap();
     let root = seed_buckets(temp.path());
+    let output = Command::new(env!("CARGO_BIN_EXE_dokan"))
+        .arg("--root")
+        .arg(&root)
+        .args(["config", "bucket_update_workers", "8"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
     save_script("nushell", &temp.path().join("dokan-completions.nu"));
     let output = shell_command("nu", temp.path())
         .env("DOKAN_ROOT", &root)
@@ -263,6 +361,11 @@ let info_all = 'dokan info ' | commandline complete
 let info_main_g = 'dokan info main/g' | commandline complete
 let bucket_rm = 'dokan bucket rm ' | commandline complete
 let bucket_add = 'dokan bucket add ' | commandline complete
+let config_all = 'dokan config ' | commandline complete
+let config_d = 'dokan config d' | commandline complete
+let config_r = 'dokan config r' | commandline complete
+let config_default = 'dokan config --default ' | commandline complete
+let config_rm = 'dokan config rm ' | commandline complete
 {
   nested: $nested,
   flags: $flags,
@@ -278,6 +381,11 @@ let bucket_add = 'dokan bucket add ' | commandline complete
   info_main_g: $info_main_g,
   bucket_rm: $bucket_rm,
   bucket_add: $bucket_add,
+  config_all: $config_all,
+  config_d: $config_d,
+  config_r: $config_r,
+  config_default: $config_default,
+  config_rm: $config_rm,
 } | to json
 "#,
         ])
@@ -337,6 +445,28 @@ let bucket_add = 'dokan bucket add ' | commandline complete
     assert!(!bucket_add.contains(&"main".into()), "{json}");
     assert!(!bucket_add.contains(&"extras".into()), "{json}");
     assert!(bucket_add.contains(&"versions".into()), "{json}");
+    let settings = [
+        "bucket_update_interval",
+        "bucket_update_workers",
+        "download_max_active_files",
+        "download_max_segments",
+    ];
+    let config_all = json["config_all"].as_array().unwrap();
+    for setting in settings {
+        assert!(config_all.contains(&setting.into()), "{json}");
+    }
+    assert!(config_all.contains(&"dokan config rm".into()), "{json}");
+    assert!(!config_all.contains(&"rm".into()), "{json}");
+    assert_eq!(
+        json["config_d"],
+        serde_json::json!(["download_max_active_files", "download_max_segments"])
+    );
+    assert_eq!(json["config_r"], serde_json::json!(["dokan config rm"]));
+    assert_eq!(json["config_default"], serde_json::json!(settings));
+    assert_eq!(
+        json["config_rm"],
+        serde_json::json!(["bucket_update_workers"])
+    );
 }
 
 /// Keep the removed development command out of the supported CLI surface.
@@ -360,6 +490,13 @@ fn inspect_is_not_a_registered_command() {
 fn powershell_registers_and_completes_the_generated_script() {
     let temp = tempfile::tempdir().unwrap();
     let root = seed_buckets(temp.path());
+    let output = Command::new(env!("CARGO_BIN_EXE_dokan"))
+        .arg("--root")
+        .arg(&root)
+        .args(["config", "bucket_update_workers", "8"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
     save_script("powershell", &temp.path().join("dokan-completions.ps1"));
     let output = shell_command("pwsh", temp.path())
         .env("DOKAN_ROOT", &root)
@@ -373,7 +510,12 @@ fn powershell_registers_and_completes_the_generated_script() {
                bucket_rm = @((TabExpansion2 'dokan bucket rm ' 16).CompletionMatches.CompletionText); \
                info = @((TabExpansion2 'dokan info g' 12).CompletionMatches.CompletionText); \
                search = @((TabExpansion2 'dokan search g' 14).CompletionMatches.CompletionText); \
-               install = @((TabExpansion2 'dokan install main/g' 20).CompletionMatches.CompletionText) \
+               install = @((TabExpansion2 'dokan install main/g' 20).CompletionMatches.CompletionText); \
+               config_all = @((TabExpansion2 'dokan config ' 13).CompletionMatches.CompletionText); \
+               config_d = @((TabExpansion2 'dokan config d' 14).CompletionMatches.CompletionText); \
+               config_r = @((TabExpansion2 'dokan config r' 14).CompletionMatches.CompletionText); \
+               config_default = @((TabExpansion2 'dokan config --default ' 23).CompletionMatches.CompletionText); \
+               config_rm = @((TabExpansion2 'dokan config rm ' 16).CompletionMatches.CompletionText) \
              } | ConvertTo-Json -Compress",
         ])
         .output()
@@ -390,5 +532,26 @@ fn powershell_registers_and_completes_the_generated_script() {
     assert_eq!(
         json["install"],
         serde_json::json!(["main/git", "main/git-lfs"])
+    );
+    let settings = [
+        "bucket_update_interval",
+        "bucket_update_workers",
+        "download_max_active_files",
+        "download_max_segments",
+    ];
+    let config_all = json["config_all"].as_array().unwrap();
+    for setting in settings {
+        assert!(config_all.contains(&setting.into()), "{json}");
+    }
+    assert!(config_all.contains(&"rm".into()), "{json}");
+    assert_eq!(
+        json["config_d"],
+        serde_json::json!(["download_max_active_files", "download_max_segments"])
+    );
+    assert_eq!(json["config_r"], serde_json::json!(["rm"]));
+    assert_eq!(json["config_default"], serde_json::json!(settings));
+    assert_eq!(
+        json["config_rm"],
+        serde_json::json!(["bucket_update_workers"])
     );
 }
