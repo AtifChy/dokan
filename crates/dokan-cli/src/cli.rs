@@ -370,7 +370,7 @@ pub(crate) struct DownloadArgs {
 
 #[derive(Debug, Args)]
 pub(crate) struct ExportArgs {
-    /// Include saved bucket update settings.
+    /// Include saved configuration settings.
     #[arg(short, long)]
     pub config: bool,
 }

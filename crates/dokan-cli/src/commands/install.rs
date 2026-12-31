@@ -84,6 +84,8 @@ pub(super) fn hook_settings(config: &dokan_core::config::Config) -> serde_json::
     serde_json::json!({
         "bucket_update_interval": resolved.bucket_update_interval,
         "bucket_update_workers": resolved.bucket_update_workers,
+        "download_max_active_files": resolved.download_max_active_files,
+        "download_max_segments": resolved.download_max_segments,
     })
 }
 
@@ -121,6 +123,9 @@ pub(crate) fn install(
         lifecycle_options(architecture, powershell)?
     };
     let config = dokan_core::config::ConfigStore::new(bucket_root.as_path()).load()?;
+    config
+        .resolve()
+        .apply_download_options(&mut options.downloads);
     options.powershell_config = hook_settings(&config);
     #[cfg(windows)]
     let environment_target = options.environment_target.clone();
@@ -865,7 +870,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         std::fs::write(
             root.path().join(dokan_core::config::CONFIG_FILE),
-            br#"{"bucket_update_interval":0,"bucket_update_workers":2,"gh_token":"secret"}"#,
+            br#"{"bucket_update_interval":0,"bucket_update_workers":2,"download_max_active_files":6,"download_max_segments":3,"gh_token":"secret"}"#,
         )
         .unwrap();
         let config = dokan_core::config::ConfigStore::new(root.path())
@@ -875,7 +880,9 @@ mod tests {
             hook_settings(&config),
             serde_json::json!({
                 "bucket_update_interval": 0,
-                "bucket_update_workers": 2
+                "bucket_update_workers": 2,
+                "download_max_active_files": 6,
+                "download_max_segments": 3
             })
         );
     }

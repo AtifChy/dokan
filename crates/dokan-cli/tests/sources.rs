@@ -376,6 +376,8 @@ fn scoopfile_config_import_and_export_only_expose_supported_settings() {
         serde_json::to_vec(&serde_json::json!({
             "config": {
                 "bucket_update_interval": 37,
+                "download_max_active_files": 6,
+                "download_max_segments": 3,
                 "gh_token": "ignored-test-secret"
             },
             "buckets": [{"Name": "local", "Source": source, "Updated": "", "Manifests": 1}],
@@ -399,7 +401,9 @@ fn scoopfile_config_import_and_export_only_expose_supported_settings() {
         configured["config"],
         serde_json::json!({
             "bucket_update_interval": 37,
-            "bucket_update_workers": 2
+            "bucket_update_workers": 2,
+            "download_max_active_files": 6,
+            "download_max_segments": 3
         })
     );
     assert!(!configured.to_string().contains("ignored-test-secret"));

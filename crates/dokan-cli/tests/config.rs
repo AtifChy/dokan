@@ -80,14 +80,35 @@ fn config_lists_gets_sets_and_removes_stored_values() {
     assert!(output.status.success(), "{output:?}");
     assert_eq!(String::from_utf8(output.stdout).unwrap(), "8\n");
 
+    let output = run(&root, &["config", "download_max_active_files", "6"]);
+    assert!(output.status.success(), "{output:?}");
+    let output = run(&root, &["config", "download_max_segments", "3"]);
+    assert!(output.status.success(), "{output:?}");
+    let output = run(&root, &["config", "--effective", "--json"]);
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap(),
+        serde_json::json!({
+            "bucket_update_interval": 30,
+            "bucket_update_workers": 8,
+            "download_max_active_files": 6,
+            "download_max_segments": 3
+        })
+    );
+
     let output = run(&root, &["config", "rm", "bucket_update_interval"]);
+    assert!(output.status.success(), "{output:?}");
+    let output = run(&root, &["config", "rm", "download_max_segments"]);
     assert!(output.status.success(), "{output:?}");
     let stored: serde_json::Value =
         serde_json::from_slice(&fs::read(root.join("config.json")).unwrap()).unwrap();
-    assert_eq!(stored, serde_json::json!({"bucket_update_workers": 8}));
+    assert_eq!(
+        stored,
+        serde_json::json!({"bucket_update_workers": 8, "download_max_active_files": 6})
+    );
 }
 
-/// Default and effective output expose both settings and their built-in values.
+/// Default and effective output expose all supported settings and their built-in values.
 #[test]
 fn config_default_effective_and_path_modes_work() {
     let temp = tempfile::tempdir().unwrap();
@@ -97,7 +118,12 @@ fn config_default_effective_and_path_modes_work() {
     assert!(output.status.success(), "{output:?}");
     assert_eq!(
         serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap(),
-        serde_json::json!({"bucket_update_interval": 15, "bucket_update_workers": 4})
+        serde_json::json!({
+            "bucket_update_interval": 15,
+            "bucket_update_workers": 4,
+            "download_max_active_files": 10,
+            "download_max_segments": 5
+        })
     );
 
     let output = run(&root, &["config", "--effective"]);
@@ -105,6 +131,8 @@ fn config_default_effective_and_path_modes_work() {
     let text = String::from_utf8(output.stdout).unwrap();
     assert!(text.contains("bucket_update_interval: 15"), "{text}");
     assert!(text.contains("bucket_update_workers: 4"), "{text}");
+    assert!(text.contains("download_max_active_files: 10"), "{text}");
+    assert!(text.contains("download_max_segments: 5"), "{text}");
 
     let output = run(&root, &["config", "--path"]);
     assert!(output.status.success(), "{output:?}");
@@ -125,6 +153,8 @@ fn config_rejects_conflicting_modes_and_invalid_values() {
         &["config", "bucket_update_workers", "8", "--json"][..],
         &["config", "--json", "rm", "bucket_update_interval"][..],
         &["config", "bucket_update_workers", "33"][..],
+        &["config", "download_max_active_files", "65"][..],
+        &["config", "download_max_segments", "17"][..],
         &["config", "unknown"][..],
         &["config", "rm"][..],
     ] {
@@ -153,7 +183,12 @@ fn config_is_isolated_by_selected_root() {
     assert!(output.status.success(), "{output:?}");
     assert_eq!(
         serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap(),
-        serde_json::json!({"bucket_update_interval": 15, "bucket_update_workers": 7})
+        serde_json::json!({
+            "bucket_update_interval": 15,
+            "bucket_update_workers": 7,
+            "download_max_active_files": 10,
+            "download_max_segments": 5
+        })
     );
 }
 
@@ -169,6 +204,11 @@ fn config_default_does_not_read_malformed_storage() {
     assert!(output.status.success(), "{output:?}");
     assert_eq!(
         serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap(),
-        serde_json::json!({"bucket_update_interval": 15, "bucket_update_workers": 4})
+        serde_json::json!({
+            "bucket_update_interval": 15,
+            "bucket_update_workers": 4,
+            "download_max_active_files": 10,
+            "download_max_segments": 5
+        })
     );
 }

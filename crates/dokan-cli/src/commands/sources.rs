@@ -188,6 +188,7 @@ mod tests {
         let config = Config {
             bucket_update_interval: Some(37),
             bucket_update_workers: NonZeroUsize::new(3),
+            ..Config::default()
         };
         let normal = refresh_options(&config, false);
         assert_eq!(

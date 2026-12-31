@@ -71,6 +71,8 @@ pub(super) struct RowLayout {
     terminal: usize,
 }
 
+/// Keep gauge snapshots Copy and allocation-free with up to 16 inline segments.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Copy)]
 pub(super) enum BatchGauge {
     Whole(u64, u64),

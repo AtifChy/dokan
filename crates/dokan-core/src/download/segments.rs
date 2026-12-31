@@ -21,7 +21,7 @@ use tokio_util::sync::CancellationToken;
 use super::{
     DownloadError, DownloadSegment, DownloadSegments, DownloadState, DownloadedArtifact,
     Downloader,
-    progress::{MAX_DOWNLOAD_SEGMENTS, UPDATE_INTERVAL},
+    progress::UPDATE_INTERVAL,
     scheduler::Pending,
     transfer::{http_error, reserve_bytes, validate_encoding},
 };
@@ -39,6 +39,7 @@ pub(super) struct Segmented {
     file: Mutex<SegmentFile>,
     path: TempPath,
     size: u64,
+    count: usize,
     validator: Option<HeaderValue>,
     pub(super) cancel: CancellationToken,
 }
@@ -56,8 +57,10 @@ impl Segmented {
         job: &Pending<'_>,
         headers: &HeaderMap,
         size: u64,
+        max_segments: usize,
     ) -> Option<Option<HeaderValue>> {
         if size <= SPLIT_THRESHOLD
+            || max_segments < 2
             || headers
                 .get(ACCEPT_RANGES)
                 .is_some_and(|value| value.as_bytes().eq_ignore_ascii_case(b"none"))
@@ -80,10 +83,11 @@ impl Segmented {
         file: File,
         path: TempPath,
         size: u64,
+        max_segments: usize,
         validator: Option<HeaderValue>,
         cancel: &CancellationToken,
     ) -> Self {
-        let count = part_count(size);
+        let count = part_count(size, max_segments);
         let entries = std::array::from_fn(|part| {
             let total = if part < count {
                 boundary(size, count, part + 1) - boundary(size, count, part)
@@ -101,6 +105,7 @@ impl Segmented {
             }),
             path,
             size,
+            count,
             validator,
             cancel: cancel.child_token(),
         }
@@ -108,7 +113,7 @@ impl Segmented {
 
     /// Return the number of requests the scheduler must settle for this artifact.
     pub(super) fn part_count(&self) -> usize {
-        part_count(self.size)
+        self.count
     }
 
     /// Show the empty ranges before any response starts providing bytes.
@@ -280,10 +285,9 @@ impl Segmented {
     }
 }
 
-/// Use one range per started 10 MiB, capped at five.
-fn part_count(size: u64) -> usize {
-    size.div_ceil(SPLIT_THRESHOLD)
-        .min(MAX_DOWNLOAD_SEGMENTS as u64) as usize
+/// Use one range per started 10 MiB, capped by the configured segment limit.
+fn part_count(size: u64, max_segments: usize) -> usize {
+    (size.div_ceil(SPLIT_THRESHOLD).min(max_segments as u64) as usize).max(1)
 }
 
 /// Distribute any remainder across the first ranges without multiplying size.
@@ -409,7 +413,7 @@ mod tests {
             (4 * SPLIT_THRESHOLD + 1, 5),
             (u64::MAX, 5),
         ] {
-            assert_eq!(part_count(size), count);
+            assert_eq!(part_count(size, 5), count);
             assert_eq!(boundary(size, count, 0), 0);
             assert_eq!(boundary(size, count, count), size);
             for part in 0..count {
@@ -417,5 +421,8 @@ mod tests {
                 assert!((size / count as u64..=size.div_ceil(count as u64)).contains(&length));
             }
         }
+        assert_eq!(part_count(u64::MAX, 1), 1);
+        assert_eq!(part_count(15 * SPLIT_THRESHOLD, 16), 15);
+        assert_eq!(part_count(20 * SPLIT_THRESHOLD, 16), 16);
     }
 }

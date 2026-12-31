@@ -22,7 +22,9 @@ pub struct DownloadSegment {
     pub total: u64,
 }
 
-pub(super) const MAX_DOWNLOAD_SEGMENTS: usize = 5;
+pub(super) const MAX_DOWNLOAD_SEGMENTS: usize = 16;
+/// Default segment cap preserves the previous five-range transfer policy.
+pub(super) const DEFAULT_DOWNLOAD_SEGMENTS: usize = 5;
 
 /// A bounded snapshot of all the ranges in one artifact, in byte order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -32,7 +34,7 @@ pub struct DownloadSegments {
 }
 
 impl DownloadSegments {
-    /// Construct a snapshot for a download split into two to five ranges.
+    /// Construct a snapshot for a download split into two to sixteen ranges.
     pub fn new(segments: &[DownloadSegment]) -> Option<Self> {
         if !(2..=MAX_DOWNLOAD_SEGMENTS).contains(&segments.len()) {
             return None;
@@ -54,6 +56,8 @@ impl DownloadSegments {
 /// Started precedes requests and redirects. Complete follows flushing and verification.
 /// Receiving counts bytes successfully written, with an optional declared body length.
 /// Failed and Cancelled carry short static phrases without paths or transport detail.
+/// Keep snapshots Copy and allocation-free even with up to 16 inline segments.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DownloadState {
     Started,

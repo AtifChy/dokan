@@ -19,11 +19,15 @@ const LOCK_FILE: &str = "config.lock";
 const MAX_CONFIG_BYTES: u64 = 1024 * 1024;
 const INTERVAL: &str = "bucket_update_interval";
 const WORKERS: &str = "bucket_update_workers";
+const MAX_ACTIVE_FILES: &str = "download_max_active_files";
+const MAX_SEGMENTS: &str = "download_max_segments";
 
 #[derive(Clone, Copy)]
 enum Setting {
     Interval,
     Workers,
+    MaxActiveFiles,
+    MaxSegments,
 }
 
 impl Setting {
@@ -32,6 +36,8 @@ impl Setting {
         match name {
             INTERVAL => Ok(Self::Interval),
             WORKERS => Ok(Self::Workers),
+            MAX_ACTIVE_FILES => Ok(Self::MaxActiveFiles),
+            MAX_SEGMENTS => Ok(Self::MaxSegments),
             _ => Err(ConfigError::UnknownSetting(name.to_owned())),
         }
     }
@@ -41,6 +47,8 @@ impl Setting {
         match self {
             Self::Interval => INTERVAL,
             Self::Workers => WORKERS,
+            Self::MaxActiveFiles => MAX_ACTIVE_FILES,
+            Self::MaxSegments => MAX_SEGMENTS,
         }
     }
 }
@@ -75,6 +83,10 @@ pub struct Config {
     pub bucket_update_interval: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bucket_update_workers: Option<NonZeroUsize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub download_max_active_files: Option<NonZeroUsize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub download_max_segments: Option<NonZeroUsize>,
 }
 
 /// Deserialize only JSON objects, ignoring unknown fields and validating known values.
@@ -113,6 +125,20 @@ impl<'de> Deserialize<'de> for Config {
                                     A::Error::custom(format!("{name}: {reason}"))
                                 })?);
                         }
+                        MAX_ACTIVE_FILES => {
+                            let value = map.next_value::<Value>()?;
+                            config.download_max_active_files =
+                                Some(parse_active_files(&value).map_err(|reason| {
+                                    A::Error::custom(format!("{name}: {reason}"))
+                                })?);
+                        }
+                        MAX_SEGMENTS => {
+                            let value = map.next_value::<Value>()?;
+                            config.download_max_segments =
+                                Some(parse_segments(&value).map_err(|reason| {
+                                    A::Error::custom(format!("{name}: {reason}"))
+                                })?);
+                        }
                         _ => {
                             map.next_value::<IgnoredAny>()?;
                         }
@@ -139,29 +165,62 @@ fn parse_interval(value: &Value) -> Result<u64, &'static str> {
 
 /// Validate a positive, bounded bucket worker count.
 fn parse_workers(value: &Value) -> Result<NonZeroUsize, &'static str> {
+    parse_positive(value, 32).ok_or("expected an integer from 1 through 32")
+}
+
+/// Validate the global in-flight request limit for downloads.
+fn parse_active_files(value: &Value) -> Result<NonZeroUsize, &'static str> {
+    parse_positive(value, 64).ok_or("expected an integer from 1 through 64")
+}
+
+/// Validate the maximum number of byte-range parts per split download.
+fn parse_segments(value: &Value) -> Result<NonZeroUsize, &'static str> {
+    parse_positive(value, 16).ok_or("expected an integer from 1 through 16")
+}
+
+/// Convert a JSON integer in the inclusive positive range into a non-zero value.
+fn parse_positive(value: &Value, maximum: u64) -> Option<NonZeroUsize> {
     value
         .as_u64()
+        .filter(|number| (1..=maximum).contains(number))
         .and_then(|number| usize::try_from(number).ok())
-        .filter(|number| (1..=32).contains(number))
         .and_then(NonZeroUsize::new)
-        .ok_or("expected an integer from 1 through 32")
 }
 
 #[derive(Clone, Debug, Serialize)]
 pub struct ResolvedConfig {
     pub bucket_update_interval: u64,
     pub bucket_update_workers: NonZeroUsize,
+    pub download_max_active_files: NonZeroUsize,
+    pub download_max_segments: NonZeroUsize,
+}
+
+impl ResolvedConfig {
+    /// Apply resolved download preferences without changing other transfer limits.
+    pub fn apply_download_options(&self, options: &mut crate::DownloadOptions) {
+        options.max_active_files = self.download_max_active_files.get();
+        options.max_segments = self.download_max_segments.get();
+    }
 }
 
 impl Config {
-    /// Fill omitted values from the shared bucket updater defaults.
+    /// Fill omitted values from the shared bucket and downloader defaults.
     pub fn resolve(&self) -> ResolvedConfig {
-        let defaults = crate::BucketUpdateOptions::default();
+        let bucket_defaults = crate::BucketUpdateOptions::default();
+        let download_defaults = crate::DownloadOptions::default();
         ResolvedConfig {
             bucket_update_interval: self.bucket_update_interval.unwrap_or(15),
             bucket_update_workers: self
                 .bucket_update_workers
-                .unwrap_or(defaults.max_parallel_buckets),
+                .unwrap_or(bucket_defaults.max_parallel_buckets),
+            download_max_active_files: self
+                .download_max_active_files
+                .or_else(|| NonZeroUsize::new(download_defaults.max_active_files))
+                .expect("download defaults are nonzero"),
+            download_max_segments: self
+                .download_max_segments
+                .or_else(|| NonZeroUsize::new(download_defaults.max_segments))
+                .expect("download defaults are nonzero"),
         }
     }
 
@@ -170,6 +229,10 @@ impl Config {
         match Setting::parse(name)? {
             Setting::Interval => Ok(self.bucket_update_interval),
             Setting::Workers => Ok(self.bucket_update_workers.map(|value| value.get() as u64)),
+            Setting::MaxActiveFiles => Ok(self
+                .download_max_active_files
+                .map(|value| value.get() as u64)),
+            Setting::MaxSegments => Ok(self.download_max_segments.map(|value| value.get() as u64)),
         }
     }
 }
@@ -226,7 +289,17 @@ impl ConfigStore {
         if let Some(workers) = config.bucket_update_workers {
             validate_number(Setting::Workers, workers.get() as u64)?;
         }
-        if config.bucket_update_interval.is_none() && config.bucket_update_workers.is_none() {
+        if let Some(active) = config.download_max_active_files {
+            validate_number(Setting::MaxActiveFiles, active.get() as u64)?;
+        }
+        if let Some(segments) = config.download_max_segments {
+            validate_number(Setting::MaxSegments, segments.get() as u64)?;
+        }
+        if config.bucket_update_interval.is_none()
+            && config.bucket_update_workers.is_none()
+            && config.download_max_active_files.is_none()
+            && config.download_max_segments.is_none()
+        {
             return Ok(());
         }
         self.modify(|object| {
@@ -235,6 +308,12 @@ impl ConfigStore {
             }
             if let Some(value) = config.bucket_update_workers {
                 object.insert(WORKERS.to_owned(), Value::from(value.get()));
+            }
+            if let Some(value) = config.download_max_active_files {
+                object.insert(MAX_ACTIVE_FILES.to_owned(), Value::from(value.get()));
+            }
+            if let Some(value) = config.download_max_segments {
+                object.insert(MAX_SEGMENTS.to_owned(), Value::from(value.get()));
             }
         })
     }
@@ -343,6 +422,8 @@ fn validate_number(setting: Setting, number: u64) -> Result<(), ConfigError> {
     match setting {
         Setting::Interval => parse_interval(&value).map(|_| ()),
         Setting::Workers => parse_workers(&value).map(|_| ()),
+        Setting::MaxActiveFiles => parse_active_files(&value).map(|_| ()),
+        Setting::MaxSegments => parse_segments(&value).map(|_| ()),
     }
     .map_err(|reason| ConfigError::InvalidValue {
         name: setting.name().to_owned(),

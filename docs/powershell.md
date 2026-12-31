@@ -75,8 +75,9 @@ boundaries.
 The bridge supplies the supported recipe context, including `$app`, `$version`,
 `$architecture`, `$global`, `$cmd`, `$manifest`, `$dir`, `$original_dir`,
 `$persist_dir`, and `$bucketsdir`. The CLI supplies the selected user root's
-`config.json` path and the resolved `bucket_update_interval` and
-`bucket_update_workers` values in `$scoopConfig`, including for global package
+`config.json` path and the resolved `bucket_update_interval`,
+`bucket_update_workers`, `download_max_active_files`, and
+`download_max_segments` values in `$scoopConfig`, including for global package
 operations. Unknown JSON fields are excluded from that variable. Dokan does
 not load the user's Scoop configuration.
 

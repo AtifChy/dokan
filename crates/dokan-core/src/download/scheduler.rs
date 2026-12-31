@@ -227,6 +227,7 @@ impl Downloader {
                     RequestKind::Initial | RequestKind::Full => Dispatch::Request {
                         allow_split: work.kind == RequestKind::Initial
                             && capacity > 1
+                            && self.options.max_segments > 1
                             && self.options.max_requests_per_host > 1
                             && splits.len() < capacity,
                     },

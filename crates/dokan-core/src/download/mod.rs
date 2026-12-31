@@ -32,6 +32,8 @@ pub enum ProxyPolicy {
 pub struct DownloadOptions {
     /// Global active request limit, including each request for a segmented file.
     pub max_active_files: usize,
+    /// Maximum byte-range parts for one eligible file. Use 1 to disable splitting.
+    pub max_segments: usize,
     /// Across all ports/schemes for the same normalized URL hostname.
     pub max_requests_per_host: usize,
     pub max_artifacts: usize,
@@ -57,7 +59,8 @@ impl Default for DownloadOptions {
     fn default() -> Self {
         Self {
             max_active_files: 10,
-            max_requests_per_host: progress::MAX_DOWNLOAD_SEGMENTS,
+            max_segments: progress::DEFAULT_DOWNLOAD_SEGMENTS,
+            max_requests_per_host: progress::DEFAULT_DOWNLOAD_SEGMENTS,
             max_artifacts: 4096,
             max_artifact_bytes: 4 * 1024 * 1024 * 1024, // 4 GiB
             max_total_bytes: 16 * 1024 * 1024 * 1024,   // 16 GiB
@@ -243,6 +246,9 @@ impl Downloader {
             return Err(invalid("timeout is too large"));
         }
 
+        if options.max_segments == 0 || options.max_segments > progress::MAX_DOWNLOAD_SEGMENTS {
+            return Err(invalid("max_segments must be between 1 and 16"));
+        }
         if options.max_retries > 3 {
             return Err(invalid("max_retries cannot exceed 3"));
         }

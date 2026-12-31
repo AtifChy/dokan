@@ -84,8 +84,9 @@ The store reads a bounded `config.json` and serializes read-modify-write operati
 under a writer lock. It syncs a temporary file before replacing the original.
 Missing files mean no overrides. Edits retain unknown JSON fields, while the
 typed configuration exposes only supported settings to commands, Scoopfiles and
-hook contexts. The CLI resolves defaults and applies `--force` when building
-refresh options. Global package operations use the same user preferences.
+hook contexts. The CLI resolves defaults, applies bucket refresh and download
+settings to operation options, and applies `--force` when building refresh
+options. Global package operations use the same user preferences.
 
 ## Installation state and recovery
 

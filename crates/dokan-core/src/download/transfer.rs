@@ -139,11 +139,19 @@ impl Downloader {
 
         if allow_split
             && let Some(size) = length
-            && let Some(validator) = Segmented::eligible(job, response.headers(), size)
+            && let Some(validator) =
+                Segmented::eligible(job, response.headers(), size, self.options.max_segments)
         {
             drop(response);
             let (file, path) = self.temporary_file(directory).await?;
-            let mut transfer = Segmented::new(file, path, size, validator, cancel);
+            let mut transfer = Segmented::new(
+                file,
+                path,
+                size,
+                self.options.max_segments,
+                validator,
+                cancel,
+            );
             transfer.announce(self, job);
             return Ok(Attempt::Split(Arc::new(transfer)));
         }

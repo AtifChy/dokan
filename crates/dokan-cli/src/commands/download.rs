@@ -27,6 +27,9 @@ pub(crate) fn download(
     progress: &crate::progress::Progress,
 ) -> Result<(), CliError> {
     let root = crate::root::path(root)?;
+    let resolved = dokan_core::config::ConfigStore::new(root.as_path())
+        .load()?
+        .resolve();
     super::install::ordinary_root(&root, true)?;
     let cache_root = root.join("cache");
     super::install::ordinary_root(&cache_root, true)?;
@@ -145,6 +148,7 @@ pub(crate) fn download(
     let session = progress.session();
     let observer = progress.observer();
     let mut options = DownloadOptions::default();
+    resolved.apply_download_options(&mut options);
     options.max_artifacts = options.max_artifacts.min(requests.len().max(1));
     let outcome = runtime.block_on(async {
         let signal_cancel = cancel.clone();

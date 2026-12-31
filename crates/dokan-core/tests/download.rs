@@ -117,6 +117,129 @@ async fn large_artifact_caps_parallel_ranges_at_five_and_verifies_the_assembled_
 }
 
 #[tokio::test]
+async fn configured_segment_limit_controls_range_count_or_disables_splitting() {
+    let server = Server::start().await;
+    let root = tempfile::tempdir().unwrap();
+    let payload = download_server::largest_payload();
+    let digest = hex::encode(Sha256::digest(&payload));
+    let first_manifest = manifest(&[server.url("/large-five")], Some(&[&digest]));
+    let plan = first_manifest.plan(Architecture::X64).unwrap();
+    let requests = [DownloadRequest::new(&plan.downloads[0])];
+    let mut downloader = Downloader::new(DownloadOptions {
+        max_segments: 2,
+        max_total_bytes: payload.len() as u64,
+        ..options()
+    })
+    .unwrap();
+    let cancel = CancellationToken::new();
+    let (results, ()) = tokio::join!(
+        downloader.download_batch(&requests, root.path(), &cancel),
+        async {
+            server.wait_started(3).await;
+            assert_eq!(server.state.peak.load(Ordering::SeqCst), 2);
+            server.release();
+        }
+    );
+    let results = results.unwrap();
+    assert_eq!(
+        std::fs::read(results[0].result.as_ref().unwrap().path()).unwrap(),
+        payload.as_ref()
+    );
+    {
+        let records = server.state.records.lock().unwrap();
+        assert_eq!(
+            records
+                .iter()
+                .filter(|(_, headers)| headers.contains_key("range"))
+                .count(),
+            2
+        );
+    }
+
+    let server = Server::start().await;
+    let single_manifest = manifest(&[server.url("/large-five")], Some(&[&digest]));
+    let plan = single_manifest.plan(Architecture::X64).unwrap();
+    let requests = [DownloadRequest::new(&plan.downloads[0])];
+    let results = Downloader::new(DownloadOptions {
+        max_segments: 1,
+        max_total_bytes: payload.len() as u64,
+        ..options()
+    })
+    .unwrap()
+    .download_batch(&requests, root.path(), &CancellationToken::new())
+    .await
+    .unwrap();
+    assert_eq!(
+        std::fs::read(results[0].result.as_ref().unwrap().path()).unwrap(),
+        payload.as_ref()
+    );
+    {
+        let records = server.state.records.lock().unwrap();
+        assert_eq!(records.len(), 1);
+        assert!(!records[0].1.contains_key("range"));
+    }
+
+    let server = Server::start().await;
+    let six_manifest = manifest(&[server.url("/large-five")], Some(&[&digest]));
+    let plan = six_manifest.plan(Architecture::X64).unwrap();
+    let requests = [DownloadRequest::new(&plan.downloads[0])];
+    let mut downloader = Downloader::new(DownloadOptions {
+        max_segments: 6,
+        max_requests_per_host: 6,
+        max_total_bytes: payload.len() as u64,
+        ..options()
+    })
+    .unwrap();
+    let states = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let observed = states.clone();
+    downloader.set_observer(Some(std::sync::Arc::new(move |event| {
+        observed.lock().unwrap().push(event.state);
+    })));
+    let cancel = CancellationToken::new();
+    let (results, ()) = tokio::join!(
+        downloader.download_batch(&requests, root.path(), &cancel),
+        async {
+            server.wait_started(7).await;
+            assert_eq!(server.state.peak.load(Ordering::SeqCst), 6);
+            server.release();
+        }
+    );
+    let results = results.unwrap();
+    assert_eq!(
+        std::fs::read(results[0].result.as_ref().unwrap().path()).unwrap(),
+        payload.as_ref()
+    );
+    {
+        let records = server.state.records.lock().unwrap();
+        assert_eq!(
+            records
+                .iter()
+                .filter(|(_, headers)| headers.contains_key("range"))
+                .count(),
+            6
+        );
+    }
+    let states = states.lock().unwrap();
+    assert!(
+        matches!(
+            states.as_slice(),
+            [
+                DownloadState::Started,
+                DownloadState::ReceivingSegments { .. },
+                ..,
+                DownloadState::ReceivingSegments { segments },
+                DownloadState::Complete
+            ] if segments.as_slice().len() == 6
+                && segments
+                    .as_slice()
+                    .iter()
+                    .all(|segment| segment.bytes == segment.total)
+        ),
+        "{states:?}"
+    );
+}
+
+#[tokio::test]
 async fn threshold_uses_one_request_and_ignored_ranges_fall_back_cleanly() {
     let server = Server::start().await;
     let root = tempfile::tempdir().unwrap();
@@ -1005,6 +1128,11 @@ fn zero_concurrency_and_timeouts_are_rejected_before_client_construction() {
             1 => config.read_timeout = Duration::ZERO,
             _ => config.artifact_timeout = Duration::ZERO,
         }
+        invalid.push(config);
+    }
+    for max_segments in [0, 17] {
+        let mut config = options();
+        config.max_segments = max_segments;
         invalid.push(config);
     }
     for field in 0..3 {

@@ -68,20 +68,28 @@ dokan list
 `dokan update ripgrep` to update one package or `dokan update --all` to apply
 available updates. Run `dokan --help` or `dokan install --help` for options.
 
-## Configure bucket updates
+## Configure bucket updates and downloads
 
-Dokan normally waits 15 minutes between refreshes of the same Git bucket and
-updates up to four buckets at once. To change these settings:
+Dokan normally waits 15 minutes between refreshes of the same Git bucket,
+updates up to four buckets at once, and allows up to ten active download
+requests. Eligible files larger than 10 MiB are split into at most five ranges.
+To change these settings:
 
 ```powershell
 dokan config bucket_update_interval 30
 dokan config bucket_update_workers 2
+dokan config download_max_active_files 6
+dokan config download_max_segments 3
 dokan config --effective
 ```
 
 `bucket_update_interval` accepts 0 to 10080 minutes. Use `0` to refresh every
 time or `dokan update --force` to bypass the wait once. `bucket_update_workers`
-accepts 1 to 32 workers.
+accepts 1 to 32 workers. `download_max_active_files` accepts 1 to 64 active HTTP
+requests. Each range request for a split file counts toward this limit.
+Concurrent requests to a single host remain capped at five.
+`download_max_segments` accepts 1 to 16 parts per split file. Use `1` to disable
+range splitting.
 
 Run `dokan config` to list saved settings or `dokan config bucket_update_workers`
 to read one. `dokan config rm bucket_update_workers` restores the default.
@@ -89,7 +97,7 @@ Use `--json` for scripts, `--default` for built-in values and `--path` to find
 `config.json` under the selected Dokan root. Reading settings leaves a fresh
 root unchanged.
 
-`dokan export --config` includes saved bucket settings in a Scoopfile.
+`dokan export --config` includes saved preferences in a Scoopfile.
 `dokan import` merges supported settings before processing buckets and apps.
 Unknown settings stay local to their original file.
 

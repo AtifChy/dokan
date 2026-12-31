@@ -83,6 +83,9 @@ pub(crate) fn update(
         let root = InstallStore::open_if_initialized(&bucket_root)?;
         (root, options)
     };
+    config
+        .resolve()
+        .apply_download_options(&mut options.downloads);
     options.powershell_config = super::install::hook_settings(&config);
     if root.is_none()
         && let Some(UpdateRequest::Package(spec)) = requests.first()
@@ -183,6 +186,7 @@ pub(crate) fn update(
                         global_root.path(),
                     )?;
                     global_options.powershell_config = options.powershell_config.clone();
+                    global_options.downloads = options.downloads.clone();
                     global_options.cache = options.cache;
                     global_options.verification = options.verification;
                     global_options.show_hook_status = options.show_hook_status;

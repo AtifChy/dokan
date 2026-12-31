@@ -132,7 +132,7 @@ work. it is not implied by the parsing checkboxes above.
 ## Configuration and storage
 
 - [x] Define the selected root and CLI precedence: `--root`, `DOKAN_ROOT`, `%LOCALAPPDATA%\dokan`, then `%USERPROFILE%\.dokan`.
-- [x] Read and atomically replace validated root configuration for bucket refresh intervals and worker limits. Preserve unknown fields during edits.
+- [x] Read and atomically replace validated root configuration for bucket refresh and download concurrency and segment limits. Preserve unknown fields during edits.
 - [x] Use apps/buckets/shims/persist/state/cache/temp at the selected root, with shared top-level constants and owner-specific children.
 - [ ] Handle Windows path normalization, long paths, case collisions, and invalid components.
 - [x] Define installed-package records, owned namespaces, schema versions, and journaled state.
@@ -216,12 +216,12 @@ work. it is not implied by the parsing checkboxes above.
 - [x] Reuse an HTTP client with explicit native TLS, timeouts, HTTP/2 support, and proxy policy.
 - [x] Stream response bytes with bounded file/request/hostname concurrency and body-byte budgets.
 - [x] Share global and per-host request limits across full-file transfers and byte ranges.
-- [x] Split eligible artifacts larger than 10 MiB into two to five ranges and show each range in the terminal gauge.
-- [x] Allow ten active requests globally while capping each artifact at five concurrent ranges.
+- [x] Split eligible artifacts larger than 10 MiB into up to 16 ranges (default 5) and show each range in the terminal gauge.
+- [x] Allow ten active requests globally and at most five ranges per artifact by default, with validated config overrides.
 - [ ] Benchmark segmented downloads to measure time to a verified file on Windows.
 - [x] Handle manual redirects, explicit request headers, system/disabled proxies, and token cancellation.
 - [x] Map validated manifest cookies into explicit request headers, retain same-origin redirects and drop them across origins without a cookie jar.
-- [ ] Map remaining CLI/config inputs into request headers and transfer options.
+- [ ] Map remaining CLI/config inputs such as proxy and user-agent settings into request headers and transfer options.
 - [x] Validate selected HTTP(S) URLs and ASCII download names during planning.
 - [x] Validate redirect schemes/credentials/downgrades and keep the original planned filename.
 - [x] Write only unique temporary files in an existing caller-owned directory. reject unsolicited ranges/encodings.
@@ -432,14 +432,14 @@ Every unchecked runtime row needs implementation and command-level tests.
 | `checkup` | Defined | Read-only local environment, NTFS, Long Paths, Defender (best-effort registry check), PowerShell, shim launcher, PATH, root layout, global ACL, recovery journal, bucket, search quarantine, and package integrity diagnostics (`--verbose`, `--json`) |
 | `cleanup` | Defined | Remove inactive generations; `--cache` retains active-version references |
 | `completions` | `powershell` or `nushell` | Print a static shell completion script |
-| `config` | Defined | List, read, set and remove bucket refresh preferences |
+| `config` | Defined | List, read, set and remove bucket refresh and download preferences |
 | `create` | Defined | Interactive HTTP(S) manifest draft generation; rejects overwrite |
 | `depends` | Defined | Resolve registered/local manifest dependencies transitively in install order. Current dependency fields are architecture-independent |
 | `download` | Defined | Local, bucket, bounded HTTP(S), and bounded registered-Git-history sources (deepening shallow HTTPS buckets within 10,000 commits), checked and separately retained unverified downloads |
-| `export` | Defined | Scoop-compatible JSON for registered buckets and installed apps, including held-package markers. `--config` includes saved bucket preferences |
+| `export` | Defined | Scoop-compatible JSON for registered buckets and installed apps, including held-package markers. `--config` includes saved bucket and download preferences |
 | `hold` | Defined | Persist an installed-package update hold. `--global` requires an elevated terminal. Self-update holds are unsupported |
 | `home` | Defined | Open the selected manifest's validated HTTP(S) homepage on Windows |
-| `import` | Defined | Merge supported bucket preferences, register buckets and import supported apps in bounded batches from a local Scoopfile |
+| `import` | Defined | Merge supported bucket and download preferences, register buckets and import supported apps in bounded batches from a local Scoopfile |
 | `info` | Defined | Aligned text/JSON summaries for registered/local manifests, matching installed state, and verbose details |
 | `install` | Defined | Explicit dependency graphs using supported ZIP, TAR/stream, 7z, CAB, MSI, Inno and plain-file staging, `--independent` to skip dependencies, historical `APP@VERSION` installs and non-retained replacement from Git bucket history, installed dependency reuse and owned command providers |
 | `list` | Defined | Portable installed records with held-package status |
