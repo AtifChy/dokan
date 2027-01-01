@@ -380,9 +380,18 @@ pub(crate) fn stage_hook_archive(
             let decoded = if is_cabinet {
                 cabinet::prepare(input, &parent, &mut budget, &limits, cancel)?
             } else if !is_seven_zip
-                && let Ok(tar @ format::Format::Tar(_)) = format::classify(filename)
+                && let Ok(native @ (format::Format::Tar(_) | format::Format::Stream(_))) =
+                    format::classify(filename)
             {
-                native::prepare(input, filename, tar, &parent, &mut budget, &limits, cancel)?
+                native::prepare(
+                    input,
+                    filename,
+                    native,
+                    &parent,
+                    &mut budget,
+                    &limits,
+                    cancel,
+                )?
             } else {
                 seven_zip::prepare(input, &parent, &mut budget, &limits, cancel)?
             };

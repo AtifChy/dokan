@@ -2853,11 +2853,19 @@ async fn expand_7zip_archive_accepts_tar_suffixes_with_selection_and_safe_remova
         }
         fs::write(&source, builder.into_inner().unwrap().into_inner()).unwrap();
 
+        let gzip_source = payload.join("standalone.txt.gz");
+        let mut gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        std::io::Write::write_all(&mut gzip, b"standalone gzip payload").unwrap();
+        fs::write(&gzip_source, gzip.finish().unwrap()).unwrap();
+
         let manifest = LoadedManifest::from_slice(
             "fixture",
             &serde_json::to_vec(&json!({
                 "version": "1",
-                "pre_install": "Expand-7zipArchive (Join-Path $dir 'tree.tar') (Join-Path $dir 'selected') -ExtractDir 'wrapper' -Removal"
+                "pre_install": [
+                    "Expand-7zipArchive (Join-Path $dir 'tree.tar') (Join-Path $dir 'selected') -ExtractDir 'wrapper' -Removal",
+                    "Expand-7zipArchive (Join-Path $dir 'standalone.txt.gz') $dir -Removal"
+                ]
             }))
             .unwrap(),
         )
@@ -2892,9 +2900,15 @@ async fn expand_7zip_archive_accepts_tar_suffixes_with_selection_and_safe_remova
         );
         assert!(!payload.join("selected/elsewhere").exists());
         assert!(!source.exists());
+        assert_eq!(
+            fs::read(payload.join("standalone.txt")).unwrap(),
+            b"standalone gzip payload"
+        );
+        assert!(!gzip_source.exists());
         session.shutdown().await.unwrap();
 
         for (name, bytes) in [
+            ("wrong.gz", b"not gzip".as_slice()),
             ("wrong.tar.gz", b"not gzip".as_slice()),
             ("corrupt.tar", b"not a tar archive".as_slice()),
         ] {

@@ -180,8 +180,8 @@ Scoop global state.
 cabinet (`MSCF`) archive bytes, detected from content rather than the filename.
 It also accepts plain TAR and recognized compound TAR suffixes (`.tar.gz`,
 `.tgz`, `.tar.bz2`, `.tbz2`, `.tbz`, `.tar.xz`, `.txz`, `.tar.zst`, `.tzst`).
-TAR selection uses the validated source basename; single-stream `.gz`, `.bz2`,
-`.xz`, and `.zst` files are not treated as TAR archives.
+The validated source basename selects the decoder. Standalone `.gz`, `.bz2`,
+`.xz`, and `.zst` streams produce one file with the final suffix removed.
 `Expand-ZipArchive` accepts only ZIP-family bytes. Both accept literal archive
 paths, including strings from the pipeline, during `pre_install` or an installer
 hook. Each archive extracts beside itself unless `-DestinationPath` is supplied.

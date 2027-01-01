@@ -273,7 +273,7 @@ work. it is not implied by the parsing checkboxes above.
 - [ ] Evaluate bounded ZIP Deflate64, BZip2, LZMA and PPMd decoding with independent fixtures and production features.
 - [ ] Add bounded `.tar.lzma` extraction for the MSYS recipes including `coreutils`.
 - [x] Restrict ZIP detection to ZIP and 7-Zip helpers. Reject ZIP input to installer helpers before staging or source removal.
-- [ ] Cover standalone compressed streams in `Expand-7zipArchive` alongside compound TAR archives.
+- [x] Cover standalone compressed streams in `Expand-7zipArchive` alongside compound TAR archives.
 - [x] Extract native CAB and MSI source trees without executing installer actions. Strip the MSI `SourceDir` root and resolve `extract_dir` within it. Restrict external/loose media to declared, policy-verified handles and reject missing members.
 - [x] Extract embedded Inno user files through native checksum-verifying streams with `{app}` and explicit constant-directory selection. Exercise shared locations, unsafe paths, saved-cache installation and explicit unsupported slices.
 - [x] Decode embedded BZip2 Inno payloads in native staging and `Expand-InnoArchive`. Verify the x64 OpenSSL Light and LTS Light extraction recipes.
