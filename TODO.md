@@ -268,6 +268,12 @@ work. it is not implied by the parsing checkboxes above.
 - [x] Bound input/expanded bytes, classic ZIP directory allocation, entry/node counts, path bytes and depth across a package.
 - [x] Classify compound TAR suffixes and compressed streams explicitly without treating recognized unsupported archives as plain files.
 - [x] Stage native 7z solid/independent blocks, encoded headers and bounded Windows PE 7z SFX overlays using the unmodified upstream decoder, with path/count/output checks and checksum completion.
+- [ ] Cover [renamed installer formats](docs/extraction-audit.md) separately from true 7z SFX. Prioritize NSIS, embedded CAB and self-extracting ZIP without executing installers.
+- [ ] Verify deflated empty ZIP directories before admitting them. Keep rejecting nonempty or corrupt directory streams.
+- [ ] Evaluate bounded ZIP Deflate64, BZip2, LZMA and PPMd decoding with independent fixtures and production features.
+- [ ] Add bounded `.tar.lzma` extraction for the MSYS recipes including `coreutils`.
+- [ ] Restrict ZIP detection in archive helpers to ZIP and 7-Zip requests. Test that Inno and Dark reject ZIP input without removing it.
+- [ ] Cover standalone compressed streams in `Expand-7zipArchive` alongside compound TAR archives.
 - [x] Extract native CAB and MSI source trees without executing installer actions. Strip the MSI `SourceDir` root and resolve `extract_dir` within it. Restrict external/loose media to declared, policy-verified handles and reject missing members.
 - [x] Extract embedded Inno user files through native checksum-verifying streams with `{app}` and explicit constant-directory selection. Exercise shared locations, unsafe paths, saved-cache installation and explicit unsupported slices.
 - [x] Decode embedded BZip2 Inno payloads in native staging and `Expand-InnoArchive`. Verify the x64 OpenSSL Light and LTS Light extraction recipes.
