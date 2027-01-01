@@ -21,6 +21,8 @@ pub const MAX_IMPORT_BATCH: usize = 64;
 /// Errors produced when reading, decoding, or bounding a Scoopfile.
 #[derive(Debug, thiserror::Error)]
 pub enum ScoopfileError {
+    #[error("could not fetch Scoopfile: {0}")]
+    Remote(#[from] Box<crate::RemoteManifestError>),
     #[error(transparent)]
     Io(#[from] io::Error),
     #[error("Scoopfile exceeds its size or entry-count limit")]
@@ -169,10 +171,29 @@ pub fn read_scoopfile(path: &Path) -> Result<ImportScoopfile, ScoopfileError> {
     let file = File::open(path)?;
     let mut bytes = Vec::new();
     file.take(MAX_SCOOPFILE_BYTES + 1).read_to_end(&mut bytes)?;
+    decode_scoopfile(path, &bytes)
+}
+
+/// Fetch a Scoopfile without requiring a package filename or exposing URL secrets.
+pub async fn fetch_scoopfile(
+    input: &str,
+    cancel: &crate::CancellationToken,
+) -> Result<ImportScoopfile, ScoopfileError> {
+    use crate::manifest::remote::{document_url, fetch_document};
+
+    let url = document_url(input).map_err(Box::new)?;
+    let bytes = fetch_document(url, MAX_SCOOPFILE_BYTES, cancel)
+        .await
+        .map_err(Box::new)?;
+    decode_scoopfile(Path::new("remote Scoopfile"), &bytes)
+}
+
+/// Enforce identical size, encoding and entry limits for local and remote inputs.
+fn decode_scoopfile(path: &Path, bytes: &[u8]) -> Result<ImportScoopfile, ScoopfileError> {
     if bytes.len() as u64 > MAX_SCOOPFILE_BYTES {
         return Err(ScoopfileError::Limit);
     }
-    let decoded = decode_json_bytes(&bytes).map_err(|source| ScoopfileError::Json {
+    let decoded = decode_json_bytes(bytes).map_err(|source| ScoopfileError::Json {
         path: path.to_owned(),
         source,
     })?;

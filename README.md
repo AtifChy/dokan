@@ -98,7 +98,10 @@ Use `--json` for scripts, `--default` for built-in values and `--path` to find
 root unchanged.
 
 `dokan export --config` includes saved preferences in a Scoopfile.
-`dokan import` merges supported settings before processing buckets and apps.
+`dokan import` accepts a local path or HTTP(S) URL. It reads up to 16 MiB,
+follows at most five redirects and merges supported settings before processing
+buckets and apps. Only import trusted Scoopfiles. Package scripts can run during
+installation. Bucket apps use the current recipe, as in Scoop.
 Unknown settings stay local to their original file.
 
 ## Update Dokan

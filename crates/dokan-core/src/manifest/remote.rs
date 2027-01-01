@@ -13,6 +13,14 @@ pub async fn load_remote(
     input: &str,
     cancel: &CancellationToken,
 ) -> Result<LoadedManifest, RemoteManifestError> {
+    let url = document_url(input)?;
+    let name = manifest_name(&url)?;
+    let bytes = fetch_document(url, super::MAX_MANIFEST_BYTES, cancel).await?;
+    LoadedManifest::from_slice(&name, &bytes).map_err(RemoteManifestError::Manifest)
+}
+
+/// Validate the original address before any request or manifest name resolution.
+pub(crate) fn document_url(input: &str) -> Result<Url, RemoteManifestError> {
     if input.trim() != input
         || input
             .bytes()
@@ -27,7 +35,15 @@ pub async fn load_remote(
     if !url.username().is_empty() || url.password().is_some() {
         return Err(RemoteManifestError::CredentialsNotSupported);
     }
-    let name = manifest_name(&url)?;
+    Ok(url)
+}
+
+/// Share redirect policy, deadline and streaming limits across JSON downloads.
+pub(crate) async fn fetch_document(
+    url: Url,
+    limit: u64,
+    cancel: &CancellationToken,
+) -> Result<Vec<u8>, RemoteManifestError> {
     let client = reqwest::Client::builder()
         .tls_backend_native()
         .tls_version_min(reqwest::tls::Version::TLS_1_2)
@@ -78,11 +94,9 @@ pub async fn load_remote(
     }
     if response
         .content_length()
-        .is_some_and(|length| length > super::MAX_MANIFEST_BYTES)
+        .is_some_and(|length| length > limit)
     {
-        return Err(RemoteManifestError::TooLarge {
-            limit: super::MAX_MANIFEST_BYTES,
-        });
+        return Err(RemoteManifestError::TooLarge { limit });
     }
     let mut stream = response.bytes_stream();
     let mut bytes = Vec::new();
@@ -96,14 +110,12 @@ pub async fn load_remote(
         },
     } {
         let chunk = chunk.map_err(|_| RemoteManifestError::Request)?;
-        if bytes.len().saturating_add(chunk.len()) as u64 > super::MAX_MANIFEST_BYTES {
-            return Err(RemoteManifestError::TooLarge {
-                limit: super::MAX_MANIFEST_BYTES,
-            });
+        if bytes.len().saturating_add(chunk.len()) as u64 > limit {
+            return Err(RemoteManifestError::TooLarge { limit });
         }
         bytes.extend_from_slice(&chunk);
     }
-    LoadedManifest::from_slice(&name, &bytes).map_err(RemoteManifestError::Manifest)
+    Ok(bytes)
 }
 
 fn is_redirect(status: reqwest::StatusCode) -> bool {

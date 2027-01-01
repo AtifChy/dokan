@@ -1,5 +1,5 @@
 pub mod fields;
-mod remote;
+pub(crate) mod remote;
 pub mod schema;
 pub mod updates;
 

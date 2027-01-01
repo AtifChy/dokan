@@ -124,6 +124,9 @@ pub(crate) enum Command {
     /// Open a package's homepage.
     Home(AppArgs),
     /// Import supported settings, buckets and apps from a Scoopfile.
+    #[command(
+        after_help = "Use a local path or HTTP(S) URL. Only import trusted Scoopfiles. Apps may run scripts."
+    )]
     Import { scoopfile: OsString },
     /// Show app information.
     #[command(after_help = concat!(

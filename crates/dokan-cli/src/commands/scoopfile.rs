@@ -9,8 +9,8 @@ use dokan_core::{
     Architecture, BucketStore, InstallStore,
     config::ConfigStore,
     scoopfile::{
-        ImportAppSource, PlannedImportApp, ScoopfileError, bucket_source_from_export,
-        build_scoopfile, has_info_marker, host_architecture, import_source_identity,
+        ImportAppSource, PlannedImportApp, bucket_source_from_export, build_scoopfile,
+        fetch_scoopfile, has_info_marker, host_architecture, import_source_identity,
         parse_import_architecture, plan_import_batches, read_scoopfile, resolve_import_app_source,
         same_app_source, same_bucket_source,
     },
@@ -56,12 +56,23 @@ pub(crate) fn import(
     powershell: Option<PathBuf>,
     progress: &Progress,
 ) -> Result<(), CliError> {
-    let path = PathBuf::from(scoopfile);
-    let input = read_scoopfile(&path).map_err(|error| match error {
-        ScoopfileError::Io(source) => CliError::Io(source),
-        ScoopfileError::Limit => CliError::ScoopfileLimit,
-        ScoopfileError::Json { path, source } => CliError::ScoopfileJson { path, source },
-    })?;
+    let input = match scoopfile.to_str() {
+        Some(url) if url.contains("://") && !std::path::Path::new(url).is_absolute() => {
+            super::build_runtime()?.block_on(async {
+                let cancel = dokan_core::CancellationToken::new();
+                let signal = cancel.clone();
+                let listener = tokio::spawn(async move {
+                    if tokio::signal::ctrl_c().await.is_ok() {
+                        signal.cancel();
+                    }
+                });
+                let result = fetch_scoopfile(url, &cancel).await;
+                listener.abort();
+                result
+            })?
+        }
+        _ => read_scoopfile(std::path::Path::new(&scoopfile))?,
+    };
 
     let root = crate::root::path(root)?;
     if let Some(config) = input.config.as_ref() {

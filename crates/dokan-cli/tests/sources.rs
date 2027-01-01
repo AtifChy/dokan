@@ -431,6 +431,73 @@ fn importing_unknown_settings_leaves_a_fresh_root_unconfigured() {
     assert!(!root.join("config.json").exists());
 }
 
+/// Import URLs accept extensionless Scoopfiles and reject unsafe inputs without touching the root.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn import_url_handles_scoopfiles_and_rejects_unsafe_urls() {
+    use axum::{Router, response::Redirect, routing::get};
+
+    let fixture = TempDir::new().unwrap();
+    let root = fixture.path().join("dokan root");
+    let app = Router::new()
+        .route(
+            "/start",
+            get(|| async { Redirect::temporary("/extensionless") }),
+        )
+        .route(
+            "/extensionless",
+            get(|| async { r#"{"config":{"bucket_update_interval":37},"buckets":[],"apps":[]}"# }),
+        )
+        .route("/invalid", get(|| async { "not JSON" }))
+        .route(
+            "/redirect",
+            get(|| async { Redirect::temporary("file:///secret-scoopfile") }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let import = |url: &str| {
+        Command::new(env!("CARGO_BIN_EXE_dokan"))
+            .args(["--root", root.to_str().unwrap(), "import", url])
+            .env("DOKAN_GLOBAL_ROOT", fixture.path().join("global"))
+            .env("NO_PROXY", "*")
+            .env_remove("RUST_LOG")
+            .env_remove("HTTP_PROXY")
+            .env_remove("HTTPS_PROXY")
+            .env_remove("ALL_PROXY")
+            .env_remove("http_proxy")
+            .env_remove("https_proxy")
+            .env_remove("all_proxy")
+            .output()
+            .unwrap()
+    };
+
+    let imported = import(&format!("http://{address}/start"));
+    success(imported);
+    let config: Value =
+        serde_json::from_slice(&fs::read(root.join("config.json")).unwrap()).unwrap();
+    assert_eq!(config["bucket_update_interval"], 37);
+
+    fs::remove_dir_all(&root).unwrap();
+    for url in [
+        format!("http://{address}/invalid?token=url-password"),
+        format!("http://{address}/redirect"),
+        format!("http://url-user:url-password@{address}/extensionless"),
+    ] {
+        let output = import(&url);
+        assert!(!output.status.success());
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(!text.contains("url-user"), "{text}");
+        assert!(!text.contains("url-password"), "{text}");
+        assert!(!root.exists(), "{url}");
+    }
+
+    server.abort();
+}
+
 /// Reject invalid preferences before registering sources or installing apps.
 #[test]
 fn invalid_scoopfile_config_is_rejected_before_root_mutation() {
