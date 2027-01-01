@@ -18,6 +18,9 @@ fn unmanaged_self_update_fails_without_network_access() {
         assert!(output.stdout.is_empty(), "{output:?}");
         let error = String::from_utf8_lossy(&output.stderr);
         assert!(error.contains("managed by install.ps1"), "{error}");
+        assert!(error.starts_with("error: "), "{error:?}");
+        assert_eq!(error.lines().count(), 1, "{error:?}");
+        assert!(!error.contains('\x1b'), "{error:?}");
     }
 }
 

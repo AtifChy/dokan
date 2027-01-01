@@ -1785,6 +1785,73 @@ fn clear_transient_removes_active_spinner_and_is_idempotent() {
     assert!(!text.contains("Checking for updates"), "{text}");
 }
 
+/// Self-update callbacks reuse one transient row and clear it without history.
+#[test]
+fn self_update_status_updates_one_live_row_and_clears() {
+    let (progress, term) = progress_with_size(24, 120);
+    let session = progress.session();
+    progress.self_update(dokan_core::self_update::Event::CheckingInstallation);
+    rows(&progress)
+        .transient
+        .as_ref()
+        .unwrap()
+        .set_elapsed(Duration::from_millis(2_300));
+    progress.self_update(dokan_core::self_update::Event::Downloading {
+        received: 0,
+        total: None,
+    });
+    progress.self_update(dokan_core::self_update::Event::Downloading {
+        received: 512,
+        total: Some(1024),
+    });
+    let message = rows(&progress).transient.as_ref().unwrap().message();
+    assert!(message.contains("Downloading"), "{message}");
+    assert!(message.contains("0.5/1.0 KiB"), "{message}");
+    assert!(message.contains("50%"), "{message}");
+    assert!(rows(&progress).transient.as_ref().unwrap().elapsed() >= Duration::from_millis(2_300));
+    progress.self_update(dokan_core::self_update::Event::Installing(
+        "1.2.3".to_owned(),
+    ));
+    let message = rows(&progress).transient.as_ref().unwrap().message();
+    assert!(message.contains("Installing Dokan 1.2.3"), "{message}");
+    assert!(rows(&progress).transient.as_ref().unwrap().elapsed() >= Duration::from_millis(2_300));
+    progress.clear_transient();
+    assert!(rows(&progress).transient.is_none());
+    drop(session);
+    assert!(!term.contents().contains("Downloading"));
+    assert!(!term.contents().contains("Installing"));
+}
+
+/// Self-update progress remains hidden when progress rendering is disabled.
+#[test]
+fn self_update_status_is_hidden_when_disabled() {
+    let progress = Progress::quiet().unwrap();
+    progress.self_update(dokan_core::self_update::Event::CheckingReleases);
+    assert!(rows(&progress).transient.is_none());
+}
+
+/// Self-update rows obey the capped shared terminal width.
+#[test]
+fn self_update_status_respects_terminal_width() {
+    for width in [40, 80, 160] {
+        let (progress, _) = progress_with_size(24, width);
+        let session = progress.session();
+        progress.self_update(dokan_core::self_update::Event::Downloading {
+            received: 1024 * 1024,
+            total: None,
+        });
+        let message = rows(&progress).transient.as_ref().unwrap().message();
+        for line in message.lines() {
+            assert!(
+                console::measure_text_width(line) <= usize::from(width).min(columns::MAX_CONTENT),
+                "width={width}, line={line:?}"
+            );
+        }
+        progress.clear_transient();
+        drop(session);
+    }
+}
+
 /// Search index and bucket sync rows anchor live statuses onto the same column 60.
 #[test]
 fn search_index_and_bucket_sync_share_status_column_60() {

@@ -462,6 +462,7 @@ Every unchecked runtime row needs implementation and command-level tests.
 - [ ] Wire core operations into each pending row without adding business logic to the CLI.
 - [ ] Retain Scoop command/flag names without reproducing /?, --%, or case-insensitive command names.
 - [x] Distinguish package update, bucket refresh and explicit Dokan self-update. Reject conflicting targets and unsupported flags before mutation.
+- [x] Show live self-update phases and archive download progress in interactive terminals. Keep redirected output free of progress messages.
 - [ ] Complete import/export edge-case compatibility; implement aliases and optional remote integrations.
 
 ## Release discovery and maintainer functionality

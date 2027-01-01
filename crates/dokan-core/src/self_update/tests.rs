@@ -120,21 +120,40 @@ async fn recover_from_the_renamed_cli_when_publication_was_interrupted() {
     activation::activate(&bin, stage.path()).unwrap();
     // Recreate the state immediately before the last rename.
     fs::remove_file(bin.join(CLI)).unwrap();
-    let result = run(
+    let mut events = Vec::new();
+    let result = run_with_progress(
         &bin.join(activation::CLI_BACKUP),
         "0.0.20",
         Options {
             recover: true,
             ..Default::default()
         },
+        |event| events.push(event),
     )
     .await
     .unwrap();
     assert_eq!(result, Outcome::Recovered);
+    assert_eq!(events, [Event::Recovering]);
     assert_eq!(fs::read(bin.join(CLI)).unwrap(), b"old cli");
     assert_eq!(fs::read(bin.join(SHIM)).unwrap(), b"old shim");
     assert!(!bin.join(activation::JOURNAL).exists());
     owned(&bin, "0.0.20").unwrap();
+}
+
+#[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
+#[tokio::test]
+async fn local_validation_failure_emits_no_network_events() {
+    let (_root, bin) = fixture();
+    fs::write(bin.join(SHIM), b"foreign").unwrap();
+    let mut events = Vec::new();
+    assert!(
+        run_with_progress(&bin.join(CLI), "0.0.20", Options::default(), |event| {
+            events.push(event)
+        })
+        .await
+        .is_err()
+    );
+    assert_eq!(events, [Event::CheckingInstallation]);
 }
 
 #[cfg(windows)]

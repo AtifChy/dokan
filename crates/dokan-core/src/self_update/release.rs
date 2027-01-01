@@ -11,7 +11,7 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use tokio::io::AsyncWriteExt;
 
-use super::{CLI, Error, REPOSITORY, SHIM, TARGET, Version};
+use super::{CLI, Error, Event, REPOSITORY, SHIM, TARGET, Version};
 
 const DOWNLOADS: &str = "https://github.com";
 const SUMS: &str = "SHA256SUMS";
@@ -110,17 +110,17 @@ async fn transfer(
     mut response: Response,
     limit: usize,
     mut dest: impl tokio::io::AsyncWrite + Unpin,
+    mut progress: impl FnMut(Event),
 ) -> Result<[u8; 32], Error> {
     if !response.status().is_success() {
         return Err(Error::Status(response.status()));
     }
     let too_large = Error::Invalid("release download exceeds its size limit");
-    if response
-        .content_length()
-        .is_some_and(|len| len > limit as u64)
-    {
+    let total = response.content_length();
+    if total.is_some_and(|len| len > limit as u64) {
         return Err(too_large);
     }
+    progress(Event::Downloading { received: 0, total });
     let mut remaining = limit;
     let mut digest = Sha256::new();
     while let Some(chunk) = response.chunk().await? {
@@ -130,6 +130,10 @@ async fn transfer(
         remaining -= chunk.len();
         digest.update(&chunk);
         dest.write_all(&chunk).await?;
+        progress(Event::Downloading {
+            received: (limit - remaining) as u64,
+            total,
+        });
     }
     dest.flush().await?;
     Ok(digest.finalize().into())
@@ -138,7 +142,13 @@ async fn transfer(
 /// Keep only small metadata responses in memory.
 async fn metadata(client: &Client, url: &str) -> Result<Vec<u8>, Error> {
     let mut data = Vec::new();
-    transfer(client.get(url).send().await?, MAX_METADATA, &mut data).await?;
+    transfer(
+        client.get(url).send().await?,
+        MAX_METADATA,
+        &mut data,
+        |_| {},
+    )
+    .await?;
     Ok(data)
 }
 
@@ -159,6 +169,7 @@ pub(super) async fn discover(client: &Client, prerelease: bool) -> Result<Versio
         return Err(Error::Invalid("expected a stable GitHub release"));
     }
     if prerelease {
+        // Feed metadata is intentionally not surfaced as an archive transfer.
         return include_candidates(stable, &metadata(client, &format!("{base}.atom")).await?);
     }
     Ok(stable)
@@ -244,20 +255,29 @@ pub(super) async fn stage(
     client: &Client,
     version: Version,
     directory: &Path,
+    progress: &mut impl FnMut(Event),
 ) -> Result<String, Error> {
     let base = format!("{DOWNLOADS}/{REPOSITORY}/releases/download/v{version}");
     let archive = archive_name(version);
+    progress(Event::FetchingChecksum(version.to_string()));
     let expected = expected_hash(
         &metadata(client, &format!("{base}/{SUMS}")).await?,
         &archive,
     )?;
+    progress(Event::Downloading {
+        received: 0,
+        total: None,
+    });
     let response = client.get(format!("{base}/{archive}")).send().await?;
     let mut file = tokio::fs::File::from_std(tempfile::tempfile_in(directory)?);
-    if transfer(response, MAX_ARCHIVE, &mut file).await? != expected {
+    let actual = transfer(response, MAX_ARCHIVE, &mut file, &mut *progress).await?;
+    progress(Event::VerifyingChecksum);
+    if actual != expected {
         return Err(Error::Invalid("release archive checksum mismatch"));
     }
     let file = file.into_std().await;
     let directory = directory.to_owned();
+    progress(Event::Extracting);
     tokio::task::spawn_blocking(move || extract(file, &directory, version)).await?
 }
 
@@ -344,11 +364,69 @@ mod tests {
         let client = Client::builder().no_proxy().build().unwrap();
         let mut buffer = Vec::new();
         let response = client.get(&url).send().await.unwrap();
-        assert!(transfer(response, 3, &mut buffer).await.is_err());
+        assert!(transfer(response, 3, &mut buffer, |_| {}).await.is_err());
         let response = client.get(url).send().await.unwrap();
-        let hash = transfer(response, 10, &mut buffer).await.unwrap();
+        let hash = transfer(response, 10, &mut buffer, |_| {}).await.unwrap();
         assert_eq!(buffer, b"test bytes");
         assert_eq!(hash, <[u8; 32]>::from(Sha256::digest(&buffer)));
         server.abort();
+    }
+
+    #[tokio::test]
+    async fn transfer_reports_known_and_unknown_lengths_after_writes() {
+        for (header, total) in [
+            ("Content-Length: 10\r\n", Some(10)),
+            ("Transfer-Encoding: chunked\r\n", None),
+        ] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let server = tokio::spawn(async move {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut request = [0; 1024];
+                let _ = tokio::io::AsyncReadExt::read(&mut stream, &mut request)
+                    .await
+                    .unwrap();
+                stream
+                    .write_all(
+                        format!("HTTP/1.1 200 OK\r\n{header}Connection: close\r\n\r\n").as_bytes(),
+                    )
+                    .await
+                    .unwrap();
+                if header.starts_with("Transfer-Encoding") {
+                    stream
+                        .write_all(b"a\r\ntest bytes\r\n0\r\n\r\n")
+                        .await
+                        .unwrap();
+                } else {
+                    stream.write_all(b"test bytes").await.unwrap();
+                }
+            });
+            let response = Client::builder()
+                .no_proxy()
+                .build()
+                .unwrap()
+                .get(format!("http://{address}"))
+                .send()
+                .await
+                .unwrap();
+            let mut bytes = Vec::new();
+            let mut events = Vec::new();
+            transfer(response, 10, &mut bytes, |event| events.push(event))
+                .await
+                .unwrap();
+            assert_eq!(bytes, b"test bytes");
+            assert_eq!(
+                events.first(),
+                Some(&Event::Downloading { received: 0, total })
+            );
+            assert_eq!(
+                events.last(),
+                Some(&Event::Downloading {
+                    received: 10,
+                    total,
+                })
+            );
+            server.await.unwrap();
+        }
     }
 }

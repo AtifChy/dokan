@@ -70,6 +70,20 @@ pub enum Outcome {
     Recovered,
 }
 
+/// A self-update phase or byte-count update for caller-owned progress displays.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Event {
+    CheckingInstallation,
+    Recovering,
+    CheckingReleases,
+    FetchingChecksum(String),
+    Downloading { received: u64, total: Option<u64> },
+    VerifyingChecksum,
+    Extracting,
+    CheckingVersion,
+    Installing(String),
+}
+
 // Dokan's release policy orders numbered candidates numerically before the final release.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Build {
@@ -289,6 +303,16 @@ fn prepare(stage: &Path, mut marker: Marker, version: String, commit: String) ->
 
 /// Check or upgrade the explicitly selected bootstrap installation. Never downgrade.
 pub async fn run(executable: &Path, current: &str, options: Options) -> Result<Outcome, Error> {
+    run_with_progress(executable, current, options, |_| {}).await
+}
+
+/// Check or upgrade the selected bootstrap installation and report its progress.
+pub async fn run_with_progress(
+    executable: &Path,
+    current: &str,
+    options: Options,
+    mut progress: impl FnMut(Event),
+) -> Result<Outcome, Error> {
     if !cfg!(all(windows, target_arch = "x86_64", target_env = "msvc")) {
         return Err(Error::Invalid("self-update requires Windows x64 MSVC"));
     }
@@ -299,6 +323,11 @@ pub async fn run(executable: &Path, current: &str, options: Options) -> Result<O
         return Err(Error::Invalid("--recover must be used alone"));
     }
     let installed: Version = current.parse()?;
+    progress(if options.recover {
+        Event::Recovering
+    } else {
+        Event::CheckingInstallation
+    });
     let backup = options.recover
         && executable
             .file_name()
@@ -326,6 +355,7 @@ pub async fn run(executable: &Path, current: &str, options: Options) -> Result<O
     if options.recover {
         return Ok(Outcome::Recovered);
     }
+    progress(Event::CheckingReleases);
     let client = release::client()?;
     let release = release::discover(&client, options.prerelease).await?;
     if release < installed || (release == installed && !options.force) {
@@ -336,8 +366,10 @@ pub async fn run(executable: &Path, current: &str, options: Options) -> Result<O
         return Ok(Outcome::Available(version));
     }
     let stage = tempfile::Builder::new().prefix(STAGE).tempdir_in(&bin)?;
-    let commit = release::stage(&client, release, stage.path()).await?;
+    let commit = release::stage(&client, release, stage.path(), &mut progress).await?;
+    progress(Event::CheckingVersion);
     probe(stage.path(), &version).await?;
+    progress(Event::Installing(version.clone()));
     tokio::task::spawn_blocking(move || {
         let _lease = lease;
         if owned(&bin, &marker.version)? != marker {

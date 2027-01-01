@@ -114,6 +114,10 @@ The default channel is stable. Add `--prerelease` to include release candidates
 or `--force` to reinstall an equal version. Neither option permits downgrades.
 Package updates never update Dokan automatically.
 
+In an interactive terminal, `self-update` shows the current step and the number
+of bytes downloaded. It also shows a percentage when the download size is known.
+Redirecting stdout or stderr hides the live display.
+
 Self-update checks the running copy against `bin/installed.json`. If you have
 multiple copies, use `Get-Command dokan -All` and run the intended executable
 by its full path. For older versions without this command, rerun the installer.

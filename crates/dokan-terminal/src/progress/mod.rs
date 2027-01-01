@@ -98,6 +98,8 @@ struct Rows {
     bucket: HashMap<String, BucketRow>,
     finished: Vec<ProgressBar>,
     transient: Option<ProgressBar>,
+    transient_timed: bool,
+    last_download_draw: Option<Instant>,
     has_section: bool,
 }
 
@@ -1018,9 +1020,85 @@ impl Progress {
         let (line, timed) = self
             .layout(0)
             .reserve_live_timer(self.inner.palette.dim(&format!("{label}…")));
-        let mut state = false;
-        self.set_live_bar(&bar, &mut state, line, timed);
+        self.set_live_bar(&bar, &mut rows.transient_timed, line, timed);
         rows.transient = Some(bar);
+    }
+
+    /// Update one interactive self-update row without retaining phase history.
+    pub fn self_update(&self, event: dokan_core::self_update::Event) {
+        use dokan_core::self_update::Event;
+
+        if !self.inner.enabled {
+            return;
+        }
+        let mut rows = self
+            .inner
+            .rows
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        // Avoid terminal size queries per chunk, but draw the first bytes and completion.
+        if let Event::Downloading { received, total } = event {
+            if received > 0
+                && Some(received) != total
+                && rows
+                    .last_download_draw
+                    .is_some_and(|last| last.elapsed() < TICK_INTERVAL)
+            {
+                return;
+            }
+            rows.last_download_draw = (received > 0).then(Instant::now);
+        }
+        let layout = self.layout(0);
+        let palette = self.inner.palette;
+        let line = match event {
+            Event::CheckingInstallation => "Checking Dokan installation…".to_owned(),
+            Event::Recovering => "Recovering Dokan installation…".to_owned(),
+            Event::CheckingReleases => "Checking for Dokan updates…".to_owned(),
+            Event::FetchingChecksum(version) => {
+                format!("Fetching checksum for Dokan {}…", sanitize(&version))
+            }
+            Event::VerifyingChecksum => "Verifying checksum…".to_owned(),
+            Event::Extracting => "Extracting Dokan…".to_owned(),
+            Event::CheckingVersion => "Checking downloaded version…".to_owned(),
+            Event::Installing(version) => format!("Installing Dokan {}…", sanitize(&version)),
+            Event::Downloading { received, total } => {
+                let (detail, counts) = match total.filter(|total| *total > 0) {
+                    Some(total) => (
+                        format!(
+                            "{} ({}%)",
+                            ratio_text(received, total),
+                            (received as u128 * 100 / total as u128).min(100)
+                        ),
+                        Some((received, total)),
+                    ),
+                    None => (size_text(received), None),
+                };
+                let label = "Downloading";
+                layout.batch_line(
+                    palette,
+                    label,
+                    "",
+                    label_width(label, ""),
+                    counts,
+                    &palette.dim(&detail),
+                )
+            }
+        };
+        if rows.transient.is_none() {
+            self.preserve_finished(&mut rows);
+            let bar = self.new_bar();
+            rows.transient = Some(bar);
+            rows.transient_timed = false;
+        }
+        let (line, timed) = layout.reserve_live_timer(line);
+        let Rows {
+            transient,
+            transient_timed,
+            ..
+        } = &mut *rows;
+        if let Some(bar) = transient.as_ref() {
+            self.set_live_bar(bar, transient_timed, line, timed);
+        }
     }
 
     /// Clear any active transient spinner before printing uncoordinated output.
@@ -1043,6 +1121,8 @@ impl Progress {
             bar.finish_and_clear();
             self.inner.multi.remove(&bar);
         }
+        rows.last_download_draw = None;
+        rows.transient_timed = false;
     }
 
     /// Append an in-progress phase heading separated from prior sections by one blank line.
