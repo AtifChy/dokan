@@ -1104,6 +1104,43 @@ fn installation_errors_keep_source_context_without_repeating_bare_names() {
     }
 }
 
+/// Deferred cleanup errors render without repeating the package name prefix.
+#[test]
+fn deferred_cleanup_errors_do_not_repeat_bare_package_name() {
+    for (error, expected) in [
+        (
+            dokan_core::StateError::DeferredCleanupBusy {
+                name: "nu".into(),
+                path: PathBuf::from(r"C:\dokan\temp\install\update-txn-abc\displaced"),
+                source: std::io::Error::from_raw_os_error(5),
+            },
+            "  │ error: previous files for 'nu' are still in use",
+        ),
+        (
+            dokan_core::StateError::DeferredCleanupLimit {
+                name: "nu".into(),
+                path: PathBuf::from(r"C:\dokan\temp\install\update-txn-abc\displaced"),
+                source: std::io::Error::from_raw_os_error(5),
+            },
+            "  │ error: 'nu' has too many previous versions still in use",
+        ),
+    ] {
+        let (progress, term) = progress_with_size(24, 100);
+        let session = progress.session();
+        let manifest = Path::new("nu.json");
+        progress.register_operand(manifest, "nu");
+        let result = Err(dokan_core::InstallError::State(error));
+        progress.package_observer().unwrap()(InstallPackageEvent::Report {
+            manifest,
+            result: &result,
+        });
+        session.finish_with(Outcome::Failed(BatchAction::UpdatePackages));
+        let text = term.contents();
+        assert!(text.contains(expected), "{text}");
+        assert!(!text.contains("error: nu: "), "{text}");
+    }
+}
+
 /// Preflight install failures still get a committed cross row before their diagnostic.
 #[test]
 fn preflight_install_failure_has_a_progress_row() {

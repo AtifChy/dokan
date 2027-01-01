@@ -667,7 +667,7 @@ pub(super) fn generation_trees(path: &Path, links: &[PathBuf]) -> Result<(), Sta
         .map_err(|e| error("inspect generations", path, e))?
         .enumerate()
     {
-        if count >= 4 {
+        if count >= super::state::MAX_GENERATIONS {
             return Err(invalid(path, "too many retained generations"));
         }
         let entry = entry.map_err(|e| error("inspect generation", path, e))?;

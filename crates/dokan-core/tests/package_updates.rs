@@ -973,14 +973,21 @@ async fn locked_older_generation_defers_cleanup_without_blocking_reads_or_unboun
     let f = Fixture::new("1.0").await;
     f.write("main", "app", Value::Null);
     install(&f, &["app"]).await;
+    let lock = |pkg: &dokan_core::InstalledPackage| {
+        fs::OpenOptions::new()
+            .read(true)
+            .share_mode(1)
+            .open(pkg.payload.join("app.txt"))
+            .unwrap()
+    };
+
     let first = f.root.find("app").unwrap().unwrap();
-    let lock = fs::OpenOptions::new()
-        .read(true)
-        .share_mode(1)
-        .open(first.payload.join("app.txt"))
-        .unwrap();
+    let lock_first = lock(&first);
+
     f.edit("main", "app", "version", json!("2"));
     assert_eq!(update(&f, &["app"], false).await.updated_count(), 1);
+    let second = f.root.find("app").unwrap().unwrap();
+
     f.edit("main", "app", "version", json!("3"));
     let report = update(&f, &["app"], false).await;
     assert_eq!(report.updated_count(), 1, "{report:?}");
@@ -992,14 +999,81 @@ async fn locked_older_generation_defers_cleanup_without_blocking_reads_or_unboun
             .notices
             .is_empty()
     );
-    assert_eq!(f.root.find("app").unwrap().unwrap().record.version, "3");
+    let third = f.root.find("app").unwrap().unwrap();
+    assert_eq!(third.record.version, "3");
+
     f.edit("main", "app", "version", json!("4"));
     let report = update(&f, &["app"], false).await;
+    assert_eq!(report.updated_count(), 1, "{report:?}");
+    assert!(
+        !report.packages[0]
+            .outcome
+            .package()
+            .unwrap()
+            .notices
+            .is_empty()
+    );
+    let fourth = f.root.find("app").unwrap().unwrap();
+    assert_eq!(fourth.record.version, "4");
+    assert!(!second.payload.exists());
+
+    let lock_third = lock(&third);
+    f.edit("main", "app", "version", json!("5"));
+    let report = update(&f, &["app"], false).await;
+    assert_eq!(report.updated_count(), 1, "{report:?}");
+    assert!(
+        !report.packages[0]
+            .outcome
+            .package()
+            .unwrap()
+            .notices
+            .is_empty()
+    );
+
+    let lock_fourth = lock(&fourth);
+    f.edit("main", "app", "version", json!("6"));
+    let report = update(&f, &["app"], false).await;
+    assert_eq!(report.updated_count(), 1, "{report:?}");
+    assert!(
+        !report.packages[0]
+            .outcome
+            .package()
+            .unwrap()
+            .notices
+            .is_empty()
+    );
+
+    f.edit("main", "app", "version", json!("7"));
+    let report = update(&f, &["app"], false).await;
     assert_eq!(report.failed_requests(), 1, "{report:?}");
-    assert_eq!(f.root.find("app").unwrap().unwrap().record.version, "3");
-    drop(lock);
-    assert_eq!(update(&f, &["app"], false).await.updated_count(), 1);
+    assert_eq!(f.root.find("app").unwrap().unwrap().record.version, "6");
+    let message = match &report.packages[0].outcome {
+        dokan_core::UpdatePackageOutcome::Failed(error) => error.to_string(),
+        other => panic!("expected failed update outcome, got {other:?}"),
+    };
+    assert!(
+        message.contains("too many previous versions still in use"),
+        "{message}"
+    );
+
+    drop(lock_first);
+    drop(lock_third);
+    drop(lock_fourth);
+    let report = update(&f, &["app"], false).await;
+    assert_eq!(report.updated_count(), 1, "{report:?}");
+    assert!(
+        report.packages[0]
+            .outcome
+            .package()
+            .unwrap()
+            .notices
+            .is_empty(),
+        "{report:?}"
+    );
+    assert_eq!(f.root.find("app").unwrap().unwrap().record.version, "7");
     assert!(!first.payload.exists());
+    assert!(!third.payload.exists());
+    assert!(!fourth.payload.exists());
 }
 
 #[cfg(windows)]

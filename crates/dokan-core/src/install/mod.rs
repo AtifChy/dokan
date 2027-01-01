@@ -232,6 +232,24 @@ pub enum StateError {
         #[source]
         source: std::io::Error,
     },
+    #[error(
+        "previous files for '{name}' are still in use ({source}). Close running '{name}' programs, then retry"
+    )]
+    DeferredCleanupBusy {
+        name: String,
+        path: std::path::PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error(
+        "'{name}' has too many previous versions still in use ({source}). Close running '{name}' programs and run 'dokan cleanup {name}', then retry"
+    )]
+    DeferredCleanupLimit {
+        name: String,
+        path: std::path::PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
     #[error("invalid dokan state at '{}': {reason}", dunce::simplified(path).display())]
     Invalid {
         path: std::path::PathBuf,

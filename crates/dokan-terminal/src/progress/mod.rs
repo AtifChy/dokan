@@ -871,7 +871,9 @@ impl Progress {
                 dokan_core::StateError::AlreadyInstalled { name }
                 | dokan_core::StateError::NotInstalled { name }
                 | dokan_core::StateError::Name { name }
-                | dokan_core::StateError::Hooks { name },
+                | dokan_core::StateError::Hooks { name }
+                | dokan_core::StateError::DeferredCleanupBusy { name, .. }
+                | dokan_core::StateError::DeferredCleanupLimit { name, .. },
             )
             | dokan_core::InstallError::Duplicate { name } => {
                 operand.is_some_and(|operand| operand.eq_ignore_ascii_case(name))

@@ -27,6 +27,10 @@ const OWNER_FILE: &str = "owner.json";
 const BACKUP_DIR: &str = "rollback";
 const DISPLACED_DIR: &str = "displaced";
 const RETIRE_PREFIX: &str = "retire-";
+const MAX_DEFERRED_GENERATIONS: usize = 3;
+const MAX_DEFERRED_WORKSPACES: usize = 4;
+
+type BusyIo = (PathBuf, std::io::Error);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -60,7 +64,7 @@ struct Journal {
     new_selected_shims: Option<BTreeSet<String>>,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Retirement {
     schema: u32,
@@ -69,6 +73,8 @@ struct Retirement {
     remove: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     restore: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    workspaces: Vec<String>,
 }
 
 pub(super) struct Transaction {
@@ -216,33 +222,60 @@ impl InstallStore {
         Ok(records)
     }
 
-    /// Retry only a selected package's bounded deferred cleanup before admitting another replacement.
+    /// Retry all deferred cleanup for a package and fail with a busy error if files remain locked.
     pub(in crate::install) fn retry_retirement(&self, name: &str) -> Result<(), StateError> {
-        let intent = retirement_path(self, name);
-        if owned::metadata(&intent)?.is_none() {
+        match self.prune_retirement(name)? {
+            None => Ok(()),
+            Some((_, (path, source))) => Err(StateError::DeferredCleanupBusy {
+                name: name.to_owned(),
+                path,
+                source,
+            }),
+        }
+    }
+
+    /// Prune unlocked deferred cleanup and admit another update unless a deferral bound is full.
+    fn reconcile_retirement_for_update(&self, name: &str) -> Result<(), StateError> {
+        let Some((remaining, (path, source))) = self.prune_retirement(name)? else {
             return Ok(());
-        }
-        let value: Retirement = owned::json(&intent, RECORD_LIMIT)?;
-        if value.schema != UPDATE_SCHEMA
-            || value.name != name
-            || !state::generation(&value.generation)
-            || value.remove.len() > 3
-            || value
-                .remove
-                .iter()
-                .any(|g| !state::generation(g) || *g == value.generation)
-            || value.restore.as_deref().is_some_and(|g| {
-                !state::generation(g)
-                    || g == value.generation
-                    || value.remove.iter().any(|r| r == g)
-            })
+        };
+        let deferred_workspaces =
+            usize::from(owned::metadata(&workspace(self, &remaining.generation))?.is_some())
+                + remaining.workspaces.len();
+        let deferred_generations =
+            remaining.remove.len() + usize::from(remaining.restore.is_some());
+        let generations = self.apps().join(name).join(GENERATIONS_DIR);
+        let existing_generations = if owned::metadata(&generations)?.is_some() {
+            fs::read_dir(&generations)
+                .map_err(|e| owned::error("inspect retained generations", &generations, e))?
+                .count()
+        } else {
+            0
+        };
+        if deferred_workspaces >= MAX_DEFERRED_WORKSPACES
+            || deferred_generations >= MAX_DEFERRED_GENERATIONS
+            || existing_generations >= state::MAX_GENERATIONS
         {
-            return Err(owned::invalid(
-                &intent,
-                "invalid deferred retirement intent",
-            ));
+            return Err(StateError::DeferredCleanupLimit {
+                name: name.to_owned(),
+                path,
+                source,
+            });
         }
+        Ok(())
+    }
+
+    /// Attempt every deferred removal and restore entry, saving any still-busy subset.
+    fn prune_retirement(&self, name: &str) -> Result<Option<(Retirement, BusyIo)>, StateError> {
+        let Some((intent, value)) = load_retirement(self, name)? else {
+            return Ok(None);
+        };
         let current = self.apps().join(name).join(CURRENT_DIR);
+        let mut remaining_remove = Vec::new();
+        let mut remaining_restore = None;
+        let mut remaining_workspaces = Vec::new();
+        let mut busy: Option<(PathBuf, std::io::Error)> = None;
+
         for generation in &value.remove {
             let base = self.generation_path(name, generation);
             if owned::metadata(&base)?.is_none() {
@@ -271,8 +304,16 @@ impl InstallStore {
                 )?;
             }
             validate_remaining(&base, name, generation)?;
-            owned::remove_tree(&base)?;
+            match owned::remove_tree(&base) {
+                Ok(()) => {}
+                Err(StateError::Io { path, source, .. }) if is_busy_io_error(&source) => {
+                    remaining_remove.push(generation.clone());
+                    busy.get_or_insert((path, source));
+                }
+                Err(error) => return Err(error),
+            }
         }
+
         let work = workspace(self, &value.generation);
         let work_exists = owned::metadata(&work)?.is_some();
         if let Some(restore_generation) = value.restore.as_deref() {
@@ -301,7 +342,14 @@ impl InstallStore {
                 }
                 owner.backup_ready = true;
                 owner.scripts_started = true;
-                restore_program(self, &owner)?;
+                match restore_program(self, &owner) {
+                    Ok(()) => {}
+                    Err(StateError::Io { path, source, .. }) if is_busy_io_error(&source) => {
+                        remaining_restore = Some(restore_generation.to_owned());
+                        busy.get_or_insert((path, source));
+                    }
+                    Err(error) => return Err(error),
+                }
             } else {
                 let restored = self.read_generation(&old, name)?;
                 if restored.record.generation != restore_generation {
@@ -312,28 +360,56 @@ impl InstallStore {
                 }
             }
         }
-        if work_exists {
-            if value.restore.is_none() {
-                if owned::metadata(&work.join(OWNER_FILE))?.is_some() {
-                    let owner: Journal = owned::json(&work.join(OWNER_FILE), UPDATE_LIMIT)?;
-                    validate_journal(&owner, &work)?;
-                    if owner.old.name != name || owner.generation != value.generation {
-                        return Err(owned::invalid(&work, "update workspace ownership mismatch"));
-                    }
-                } else if fs::read_dir(&work)
-                    .map_err(|e| owned::error("inspect retirement workspace", &work, e))?
-                    .next()
-                    .is_some()
-                {
-                    return Err(owned::invalid(
-                        &work,
-                        "update workspace ownership metadata is missing",
-                    ));
+
+        let primary_work_kept = if remaining_restore.is_some() {
+            work_exists
+        } else {
+            match try_remove_workspace(self, name, &value.generation)? {
+                Ok(()) => false,
+                Err(error) => {
+                    busy.get_or_insert(error);
+                    true
                 }
             }
-            remove_workspace(&work)?;
+        };
+        for deferred_generation in &value.workspaces {
+            match try_remove_workspace(self, name, deferred_generation)? {
+                Ok(()) => {}
+                Err(error) => {
+                    remaining_workspaces.push(deferred_generation.clone());
+                    busy.get_or_insert(error);
+                }
+            }
         }
-        fs::remove_file(&intent).map_err(|e| owned::error("finish retirement", &intent, e))
+
+        if remaining_remove.is_empty()
+            && remaining_restore.is_none()
+            && !primary_work_kept
+            && remaining_workspaces.is_empty()
+        {
+            fs::remove_file(&intent).map_err(|e| owned::error("finish retirement", &intent, e))?;
+            return Ok(None);
+        }
+
+        let updated = Retirement {
+            schema: UPDATE_SCHEMA,
+            name: value.name,
+            generation: value.generation,
+            remove: remaining_remove,
+            restore: remaining_restore,
+            workspaces: remaining_workspaces,
+        };
+        owned::replace_json(&intent, &updated, &self.work())?;
+        let reason = busy.unwrap_or_else(|| {
+            (
+                intent,
+                std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "files are still in use",
+                ),
+            )
+        });
+        Ok(Some((updated, reason)))
     }
 
     /// Remove every inactive owned generation while preserving the active one and saved data.
@@ -410,7 +486,7 @@ impl InstallStore {
                 })?
                 .enumerate()
             {
-                if count >= 4 {
+                if count >= state::MAX_GENERATIONS {
                     return Err(owned::invalid(
                         &generations,
                         "too many retained generations",
@@ -444,6 +520,7 @@ impl InstallStore {
                     generation: package.record.generation.clone(),
                     remove,
                     restore: None,
+                    workspaces: Vec::new(),
                 };
                 owned::replace_json(
                     &retirement_path(self, &package.record.name),
@@ -491,7 +568,7 @@ impl Transaction {
         let operation = root.operation_lock()?;
         let _writer = root.lock()?;
         root.recover_locked()?;
-        root.retry_retirement(&old.record.name)?;
+        root.reconcile_retirement_for_update(&old.record.name)?;
         let active = root.read_package(&root.apps().join(&old.record.name), &old.record.name)?;
         if active.record.scope != context.scope {
             return Err(StateError::ScopeMismatch {
@@ -838,7 +915,10 @@ impl Transaction {
             .root
             .read_package(&self.root.apps().join(&self.record.name), &self.record.name)?;
         if owned::metadata(&retirement_path(&self.root, &self.record.name))?.is_some() {
-            package.notices.push("update committed with deferred cleanup. Close running programs before the next update".to_owned());
+            package.notices.push(
+                "update committed with deferred cleanup. Close running programs to finish cleanup"
+                    .to_owned(),
+            );
         }
         Ok(package)
     }
@@ -1005,15 +1085,99 @@ fn validate_remaining(base: &Path, name: &str, generation: &str) -> Result<(), S
     owned::tree(base)
 }
 
-/// Capture the fixed set to retire only after both retained generations are validated.
+/// Return true when an I/O failure indicates files are busy or locked by another process.
+fn is_busy_io_error(error: &std::io::Error) -> bool {
+    if error.kind() == std::io::ErrorKind::PermissionDenied {
+        return true;
+    }
+    #[cfg(windows)]
+    if matches!(error.raw_os_error(), Some(5 | 32 | 33 | 145)) {
+        return true;
+    }
+    false
+}
+
+/// Load and validate an existing package retirement record without mutating disk state.
+fn load_retirement(
+    root: &InstallStore,
+    name: &str,
+) -> Result<Option<(PathBuf, Retirement)>, StateError> {
+    let intent = retirement_path(root, name);
+    if owned::metadata(&intent)?.is_none() {
+        return Ok(None);
+    }
+    let value: Retirement = owned::json(&intent, RECORD_LIMIT)?;
+    let mut unique_remove = BTreeSet::new();
+    let mut unique_workspaces = BTreeSet::new();
+    if value.schema != UPDATE_SCHEMA
+        || value.name != name
+        || !state::generation(&value.generation)
+        || value.remove.len() >= state::MAX_GENERATIONS
+        || value.remove.iter().any(|g| {
+            !state::generation(g) || *g == value.generation || !unique_remove.insert(g.as_str())
+        })
+        || value.restore.as_deref().is_some_and(|g| {
+            !state::generation(g) || g == value.generation || unique_remove.contains(g)
+        })
+        || value.workspaces.len() > MAX_DEFERRED_WORKSPACES
+        || value.workspaces.iter().any(|g| {
+            !state::generation(g) || *g == value.generation || !unique_workspaces.insert(g.as_str())
+        })
+    {
+        return Err(owned::invalid(
+            &intent,
+            "invalid deferred retirement intent",
+        ));
+    }
+    Ok(Some((intent, value)))
+}
+
+/// Validate ownership and remove an update workspace, returning busy I/O failures without aborting.
+fn try_remove_workspace(
+    root: &InstallStore,
+    name: &str,
+    generation: &str,
+) -> Result<Result<(), BusyIo>, StateError> {
+    let work = workspace(root, generation);
+    if owned::metadata(&work)?.is_none() {
+        return Ok(Ok(()));
+    }
+    let owner_path = work.join(OWNER_FILE);
+    if owned::metadata(&owner_path)?.is_some() {
+        let owner: Journal = owned::json(&owner_path, UPDATE_LIMIT)?;
+        validate_journal(&owner, &work)?;
+        if owner.old.name != name || owner.generation != generation {
+            return Err(owned::invalid(&work, "update workspace ownership mismatch"));
+        }
+    } else if fs::read_dir(&work)
+        .map_err(|e| owned::error("inspect retirement workspace", &work, e))?
+        .next()
+        .is_some()
+    {
+        return Err(owned::invalid(
+            &work,
+            "update workspace ownership metadata is missing",
+        ));
+    }
+    match remove_workspace(&work) {
+        Ok(()) => Ok(Ok(())),
+        Err(StateError::Io { path, source, .. }) if is_busy_io_error(&source) => {
+            Ok(Err((path, source)))
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// Capture the fixed set to retire while carrying forward any still-locked workspaces.
 fn prepare_retirement(root: &InstallStore, j: &Journal) -> Result<(), StateError> {
+    let prev = load_retirement(root, &j.old.name)?.map(|(_, value)| value);
     let generations = root.apps().join(&j.old.name).join(GENERATIONS_DIR);
     let mut remove = Vec::new();
     for (count, entry) in fs::read_dir(&generations)
         .map_err(|e| owned::error("inspect retained generations", &generations, e))?
         .enumerate()
     {
-        if count >= 4 {
+        if count >= state::MAX_GENERATIONS {
             return Err(owned::invalid(
                 &generations,
                 "too many retained generations",
@@ -1029,9 +1193,33 @@ fn prepare_retirement(root: &InstallStore, j: &Journal) -> Result<(), StateError
             return Err(owned::invalid(&entry.path(), "unrecognized generation"));
         }
         if generation != j.generation && generation != j.old.generation {
-            root.read_generation(&entry.path(), &j.old.name)?;
-            owned::tree(&entry.path())?;
+            let previously_tracked = prev.as_ref().is_some_and(|p| {
+                p.remove.contains(&generation) || p.restore.as_deref() == Some(generation.as_str())
+            });
+            if previously_tracked {
+                validate_remaining(&entry.path(), &j.old.name, &generation)?;
+            } else {
+                root.read_generation(&entry.path(), &j.old.name)?;
+                owned::tree(&entry.path())?;
+            }
             remove.push(generation);
+        }
+    }
+    if remove.len() >= state::MAX_GENERATIONS {
+        return Err(owned::invalid(
+            &generations,
+            "too many retained generations",
+        ));
+    }
+    let mut workspaces = Vec::new();
+    if let Some(prev) = prev {
+        for candidate in std::iter::once(prev.generation).chain(prev.workspaces) {
+            if candidate != j.generation
+                && !workspaces.contains(&candidate)
+                && owned::metadata(&workspace(root, &candidate))?.is_some()
+            {
+                workspaces.push(candidate);
+            }
         }
     }
     let intent = Retirement {
@@ -1040,6 +1228,7 @@ fn prepare_retirement(root: &InstallStore, j: &Journal) -> Result<(), StateError
         generation: j.generation.clone(),
         remove,
         restore: (j.backup_ready && j.scripts_started).then(|| j.old.generation.clone()),
+        workspaces,
     };
     owned::replace_json(&retirement_path(root, &j.old.name), &intent, &root.work())
 }
@@ -1238,10 +1427,22 @@ fn settle(root: &InstallStore, j: &Journal, journal_path: &Path) -> Result<(), S
         if owned::metadata(&work)?.is_some() {
             remove_workspace(&work)?;
         }
-        let retirement = retirement_path(root, &j.old.name);
-        if owned::metadata(&retirement)?.is_some() {
-            fs::remove_file(&retirement)
-                .map_err(|e| owned::error("discard uncommitted retirement", &retirement, e))?;
+        if let Some((retirement, mut value)) = load_retirement(root, &j.old.name)?
+            && value.generation == j.generation
+        {
+            value
+                .remove
+                .retain(|g| g != &j.generation && g != &j.old.generation);
+            value.workspaces.retain(|g| g != &j.generation);
+            value.restore = None;
+            if value.remove.is_empty() && value.workspaces.is_empty() {
+                fs::remove_file(&retirement)
+                    .map_err(|e| owned::error("discard uncommitted retirement", &retirement, e))?;
+            } else {
+                value.generation = j.old.generation.clone();
+                value.workspaces.retain(|g| g != &j.old.generation);
+                owned::replace_json(&retirement, &value, &root.work())?;
+            }
         }
     }
     fs::remove_file(journal_path)
@@ -2117,10 +2318,17 @@ mod tests {
             "{:?}",
             installed.notices
         );
-        assert_eq!(root.find("app").unwrap().unwrap().record.version, "2");
+        assert!(root.find("app").unwrap().unwrap().record.version == "2");
         assert!(retirement_path(&root, "app").exists());
         assert!(!update_journal(&root, "app").exists());
-        assert!(root.select_generation("app", "1").is_err());
+        let err = root.select_generation("app", "1").unwrap_err();
+        assert!(
+            matches!(err, StateError::DeferredCleanupBusy { ref name, .. } if name == "app"),
+            "{err}"
+        );
+        let message = err.to_string();
+        assert!(message.contains("still in use"), "{message}");
+        assert!(message.contains("Close running"), "{message}");
 
         drop(blocker);
         let selected = root.select_generation("app", "1").unwrap();
@@ -2241,5 +2449,140 @@ mod tests {
             "{err}"
         );
         drop(tx);
+    }
+
+    /// Repeated updates defer locked cleanups up to the bound, prune unlocked items, and preserve retirement on rollback.
+    #[cfg(windows)]
+    #[test]
+    fn repeated_updates_defer_multiple_locked_cleanups_until_bound_then_prune() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        fn update_with_script_edit(
+            root: &InstallStore,
+            old: &InstalledPackage,
+            version: &str,
+            lock_old: bool,
+        ) -> (InstalledPackage, Option<File>) {
+            let (manifest, stage) = candidate(root, version);
+            let mut tx = Transaction::begin(
+                root,
+                stage,
+                &manifest,
+                old.record.source_manifest.clone(),
+                old,
+                InstallContext::default(),
+            )
+            .unwrap();
+            tx.backup(StagingLimits::default(), &CancellationToken::new())
+                .unwrap();
+            tx.phase(Phase::OldScripts).unwrap();
+            fs::write(old.payload.join("app.txt"), b"mutated by hook").unwrap();
+            tx.deactivate().unwrap();
+            root.lifecycle_commands(&mut tx.record, &tx.base, &manifest, None)
+                .unwrap();
+            root.prepare_integrations(
+                &mut tx.record,
+                &tx.base,
+                &manifest,
+                None,
+                None,
+                Default::default(),
+            )
+            .unwrap();
+            tx.expose().unwrap();
+            let blocker = lock_old.then(|| {
+                fs::OpenOptions::new()
+                    .read(true)
+                    .share_mode(1)
+                    .open(old.payload.join("app.txt"))
+                    .unwrap()
+            });
+            (tx.commit(&manifest).unwrap(), blocker)
+        }
+
+        let directory = tempfile::tempdir().unwrap();
+        let root = InstallStore::initialize(directory.path()).unwrap();
+        let (manifest_v1, stage_v1) = candidate(&root, "1");
+        let v1 = root
+            .activate(
+                root.prepare(
+                    stage_v1,
+                    &manifest_v1,
+                    root.path().join("source.json"),
+                    Architecture::X64,
+                    None,
+                )
+                .unwrap(),
+            )
+            .unwrap();
+
+        let (v2, blocker_v1) = update_with_script_edit(&root, &v1, "2", true);
+        assert_eq!(v2.record.version, "2");
+        assert!(
+            v2.notices
+                .iter()
+                .any(|notice| notice.contains("deferred cleanup")),
+            "{:?}",
+            v2.notices
+        );
+
+        let (v3, _) = update_with_script_edit(&root, &v2, "3", false);
+        assert_eq!(v3.record.version, "3");
+        let (_, retired) = load_retirement(&root, "app").unwrap().unwrap();
+        assert_eq!(retired.remove, vec![v1.record.generation.clone()]);
+        assert!(retired.restore.is_none());
+        assert!(retired.workspaces.is_empty());
+
+        let (v4, blocker_v2) = update_with_script_edit(&root, &v3, "4", true);
+        assert_eq!(v4.record.version, "4");
+
+        let (v5, blocker_v3) = update_with_script_edit(&root, &v4, "5", true);
+        assert_eq!(v5.record.version, "5");
+
+        let (manifest_v6, stage_v6) = candidate(&root, "6");
+        let err = match Transaction::begin(
+            &root,
+            stage_v6,
+            &manifest_v6,
+            v5.record.source_manifest.clone(),
+            &v5,
+            InstallContext::default(),
+        ) {
+            Ok(_) => panic!("expected deferral limit error"),
+            Err(err) => err,
+        };
+        assert!(
+            matches!(err, StateError::DeferredCleanupLimit { ref name, .. } if name == "app"),
+            "{err}"
+        );
+        let message = err.to_string();
+        assert!(
+            message.contains("too many previous versions still in use"),
+            "{message}"
+        );
+        assert!(message.contains("dokan cleanup app"), "{message}");
+
+        drop(blocker_v1);
+        let (manifest_v6, stage_v6) = candidate(&root, "6");
+        let tx = Transaction::begin(
+            &root,
+            stage_v6,
+            &manifest_v6,
+            v5.record.source_manifest.clone(),
+            &v5,
+            InstallContext::default(),
+        )
+        .unwrap();
+        let (_, retired) = load_retirement(&root, "app").unwrap().unwrap();
+        assert!(!retired.remove.contains(&v1.record.generation));
+        tx.rollback().unwrap();
+        drop(tx);
+        assert!(retirement_path(&root, "app").exists());
+        assert_eq!(root.find("app").unwrap().unwrap().record.version, "5");
+
+        drop(blocker_v2);
+        drop(blocker_v3);
+        root.cleanup(Some(&["app".to_owned()])).unwrap();
+        assert!(!retirement_path(&root, "app").exists());
     }
 }

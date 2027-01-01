@@ -26,6 +26,7 @@ const SHIM_SWITCH_JOURNAL: &str = "shim-switch.json";
 const LOCK_FILE: &str = "lock";
 pub(super) const PAYLOAD_DIR: &str = "payload";
 pub(super) const GENERATIONS_DIR: &str = "generations";
+pub(super) const MAX_GENERATIONS: usize = 6;
 pub(super) const CURRENT_DIR: &str = "current";
 pub(super) const CURRENT_PREFIX: &str = ".current-";
 const STATE_SCHEMA: u32 = 4;
@@ -1824,7 +1825,7 @@ impl InstallStore {
             .map_err(|source| error("inspect installed generations", &generations, source))?
             .enumerate()
         {
-            if count >= 4 {
+            if count >= MAX_GENERATIONS {
                 return Err(invalid(&generations, "too many retained generations"));
             }
             let entry = entry
