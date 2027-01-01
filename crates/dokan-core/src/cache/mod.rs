@@ -933,6 +933,83 @@ impl ArtifactCache {
         Ok(entries)
     }
 
+    /// Count removable package references and unreferenced blobs without mutating storage.
+    pub fn inspect_for_apps(
+        root: &Path,
+        apps: Option<&[String]>,
+        keep_versions: Option<&BTreeMap<String, String>>,
+    ) -> Result<CacheRemoval, CacheError> {
+        let Some(directory) = storage::layout_if_present(root)? else {
+            return Ok(CacheRemoval::default());
+        };
+        let _guard = storage::shared_lease_if_present(&directory)?;
+        let index = read_index(&directory)?;
+        let selected: BTreeSet<_> = apps
+            .unwrap_or_default()
+            .iter()
+            .map(|app| app.to_ascii_lowercase())
+            .collect();
+        let mut removal = CacheRemoval::default();
+        for (key, references) in &index.entries {
+            let mut removed_apps = Vec::new();
+            let mut kept = 0usize;
+            for reference in references {
+                let app_selected = apps.is_none() || selected.contains(&reference.app);
+                let keep_active = keep_versions.is_some_and(|versions| {
+                    versions
+                        .get(&reference.app)
+                        .is_some_and(|version| version == &reference.version)
+                });
+                if !app_selected || keep_active {
+                    kept += 1;
+                } else {
+                    removed_apps.push(reference.app.as_str());
+                }
+            }
+            for &app in &removed_apps {
+                removal.references += 1;
+                removal
+                    .per_app
+                    .entry(app.to_owned())
+                    .or_default()
+                    .references += 1;
+            }
+            if kept == 0
+                && !removed_apps.is_empty()
+                && let Some(file) = entry_file(&directory.join(key))?
+            {
+                let size = file.metadata().map(|meta| meta.len()).unwrap_or(0);
+                removal.files += 1;
+                removal.bytes = removal.bytes.saturating_add(size);
+                if let Some(&owner) = removed_apps.iter().min() {
+                    let entry = removal.per_app.entry(owner.to_owned()).or_default();
+                    entry.files += 1;
+                    entry.bytes = entry.bytes.saturating_add(size);
+                }
+            }
+        }
+        if apps.is_none() {
+            // Match full cache removal by including valid digest blobs absent from the index.
+            for entry in fs::read_dir(&directory)
+                .map_err(|source| io_error("list cache", &directory, source))?
+            {
+                let entry = entry.map_err(|source| io_error("list cache", &directory, source))?;
+                let Some(key) = entry.file_name().to_str().map(str::to_owned) else {
+                    continue;
+                };
+                if !valid_cache_key(&key) || index.entries.contains_key(&key) {
+                    continue;
+                }
+                if let Some(file) = entry_file(&directory.join(&key))? {
+                    let size = file.metadata().map(|meta| meta.len()).unwrap_or(0);
+                    removal.files += 1;
+                    removal.bytes = removal.bytes.saturating_add(size);
+                }
+            }
+        }
+        Ok(removal)
+    }
+
     /// Remove selected package references, deleting blobs only after the final reference.
     pub fn remove_for_apps(
         root: &Path,

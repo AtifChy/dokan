@@ -379,13 +379,99 @@ async fn active_cli_refreshes_then_updates_named_all_and_wildcard_with_truthful_
     for args in [
         vec!["cache", "rm"],
         vec!["cache", "rm", "--all", "app"],
-        vec!["cleanup"],
         vec!["cleanup", "--all", "app"],
         vec!["cleanup", "--global", "app"],
     ] {
         let output = cli(&root, &args.iter().map(OsStr::new).collect::<Vec<_>>());
         assert!(!output.status.success(), "{args:?}");
     }
+    server.abort();
+}
+
+/// Bare cleanup lists inactive generations, outdated cache, and stays read-only.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn bare_cleanup_lists_available_cleanup_read_only() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let app = axum::Router::new()
+        .route(
+            "/v1.txt",
+            axum::routing::get(|| async { b"version one".as_slice() }),
+        )
+        .route(
+            "/v2.txt",
+            axum::routing::get(|| async { b"version two payload".as_slice() }),
+        );
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path().join("root");
+    let bucket = fixture.path().join("bucket");
+    fs::create_dir_all(&bucket).unwrap();
+    let v1_hash = hex::encode(Sha256::digest(b"version one"));
+    let v2_hash = hex::encode(Sha256::digest(b"version two payload"));
+
+    // Absent root reports clean without creating storage.
+    let empty = success(cli(&root, &["cleanup".as_ref()]));
+    assert!(empty.contains("Everything is already clean"), "{empty}");
+    assert!(!root.exists());
+
+    fs::write(
+        bucket.join("app.json"),
+        serde_json::to_vec(&json!({
+            "version": "1",
+            "url": format!("{url}/v1.txt"),
+            "hash": v1_hash,
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    BucketStore::new(&root)
+        .add(
+            "main",
+            BucketSource::Local {
+                path: bucket.clone(),
+            },
+        )
+        .unwrap();
+    success(cli(&root, &["install".as_ref(), "app".as_ref()]));
+    fs::write(
+        bucket.join("app.json"),
+        serde_json::to_vec(&json!({
+            "version": "2",
+            "url": format!("{url}/v2.txt"),
+            "hash": v2_hash,
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    success(cli(&root, &["update".as_ref(), "app".as_ref()]));
+
+    let listing = success(cli(&root, &["cleanup".as_ref()]));
+    assert!(listing.contains("app"), "{listing}");
+    assert!(
+        listing.contains("Inactive versions: 1 package"),
+        "{listing}"
+    );
+    assert!(listing.contains("Outdated cache: 1 file"), "{listing}");
+    assert!(listing.contains("Run 'dokan cleanup --all'"), "{listing}");
+
+    let cache_detail = success(cli(&root, &["cleanup".as_ref(), "--cache".as_ref()]));
+    assert!(cache_detail.contains("Outdated cache:"), "{cache_detail}");
+    assert!(cache_detail.contains("1 file"), "{cache_detail}");
+
+    // Read-only listing must not remove the old generation or cached file.
+    let still_pending = success(cli(&root, &["cleanup".as_ref()]));
+    assert!(
+        still_pending.contains("Inactive versions: 1 package"),
+        "{still_pending}"
+    );
+
+    success(cli(
+        &root,
+        &["cleanup".as_ref(), "--all".as_ref(), "--cache".as_ref()],
+    ));
+    let clean = success(cli(&root, &["cleanup".as_ref()]));
+    assert!(clean.contains("Everything is already clean"), "{clean}");
     server.abort();
 }
 

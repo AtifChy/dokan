@@ -87,6 +87,22 @@ pub struct CleanupPackageResult {
     pub removed_bytes: u64,
 }
 
+/// Read-only summary of inactive generations awaiting explicit cleanup.
+#[derive(Debug, Default)]
+pub struct CleanupInspection {
+    pub packages: Vec<CleanupPackageInspection>,
+}
+
+/// One installed package with inactive generations or a pending retirement journal.
+#[derive(Debug)]
+pub struct CleanupPackageInspection {
+    pub name: String,
+    pub active_version: String,
+    pub old_versions: Vec<String>,
+    pub bytes: u64,
+    pub pending_retirement: bool,
+}
+
 impl UpdateBatchReport {
     /// A failed dependency closure makes its original request fail as well.
     pub fn failed_requests(&self) -> usize {

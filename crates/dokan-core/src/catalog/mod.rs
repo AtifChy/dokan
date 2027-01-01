@@ -5,8 +5,8 @@ use std::{collections::BTreeMap, fs, path::PathBuf};
 
 pub(crate) use persistent::count_search_quarantine;
 pub use persistent::{
-    CachedSearch, CatalogCacheStats, SearchCacheError, SearchCacheEvent, SearchCacheMaintenance,
-    SearchCacheObserver,
+    CachedSearch, CatalogCacheStats, QuarantineSummary, SearchCacheError, SearchCacheEvent,
+    SearchCacheMaintenance, SearchCacheObserver,
 };
 use regex::{Regex, RegexBuilder};
 use serde::{Deserialize, Serialize};

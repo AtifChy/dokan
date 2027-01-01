@@ -72,13 +72,15 @@ pub(crate) enum Command {
         "for inspection but are always fetched again."
     ))]
     Cache(CacheArgs),
-    /// Remove inactive package versions.
+    /// Show or remove inactive package versions.
     #[command(
-        override_usage = "dokan cleanup <APP>... [OPTIONS] | --all",
+        override_usage = "dokan cleanup [APP]... [OPTIONS]",
         after_help = concat!(
-            "Use '*' or --all to clean every installed app. --cache also removes cached\n",
-            "downloads for outdated versions. Use --global for global installs\n",
-            "(requires an elevated terminal)."
+            "Run without arguments to list inactive versions, outdated cached downloads,\n",
+            "and quarantined search cache files without changing anything. Use APP...,\n",
+            "'*', or --all to remove inactive versions. --cache also removes outdated\n",
+            "downloads. Use --global for global installs (mutation requires an elevated\n",
+            "terminal)."
         )
     )]
     Cleanup(CleanupArgs),
@@ -298,11 +300,7 @@ pub(crate) struct CheckupArgs {
 
 #[derive(Debug, Args)]
 pub(crate) struct CleanupArgs {
-    #[arg(
-        required_unless_present = "all",
-        conflicts_with = "all",
-        value_name = "APP"
-    )]
+    #[arg(conflicts_with = "all", value_name = "APP")]
     pub apps: Vec<OsString>,
     #[arg(short = 'a', long)]
     pub all: bool,

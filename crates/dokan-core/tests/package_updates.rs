@@ -1701,3 +1701,94 @@ async fn installer_files_run_in_old_and_new_update_generations() {
         );
     }
 }
+
+/// Read-only cleanup inspection reports absent roots, retained generations, pending retries, and outdated cache.
+#[tokio::test]
+async fn inspect_cleanup_readonly_reports_retained_versions_and_outdated_cache() {
+    let absent = tempfile::tempdir().unwrap();
+    let absent_root = absent.path().join("missing");
+    let (empty, cache) = dokan_core::InstallStore::inspect_cleanup_readonly(&absent_root).unwrap();
+    assert!(empty.packages.is_empty());
+    assert_eq!(cache.unwrap().files, 0);
+    assert!(!absent_root.exists());
+
+    let f = Fixture::new("1.0").await;
+    let v1 = b"version one payload".to_vec();
+    let v2 = b"version two payload data".to_vec();
+    f.bodies
+        .lock()
+        .unwrap()
+        .insert("/v1.txt".into(), v1.clone());
+    f.bodies
+        .lock()
+        .unwrap()
+        .insert("/v2.txt".into(), v2.clone());
+    f.write("main", "app", Value::Null);
+    f.edit("main", "app", "url", json!(format!("{}/v1.txt", f.url)));
+    f.edit(
+        "main",
+        "app",
+        "hash",
+        json!(hex::encode(Sha256::digest(&v1))),
+    );
+
+    let mut options = InstallOptions::new(Architecture::X64);
+    options.downloads.proxy = ProxyPolicy::Disabled;
+    options.cache = dokan_core::CacheMode::Use;
+    let mut installer = PortableInstaller::new(options).unwrap();
+    installer
+        .install_requests(
+            &f.root,
+            f.repository(&["main"]),
+            vec![InstallRequest::Package("app".parse().unwrap())],
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+
+    f.edit("main", "app", "version", json!("2.0"));
+    f.edit("main", "app", "url", json!(format!("{}/v2.txt", f.url)));
+    f.edit(
+        "main",
+        "app",
+        "hash",
+        json!(hex::encode(Sha256::digest(&v2))),
+    );
+    let updated = installer
+        .update_requests(
+            &f.root,
+            f.repository(&["main"]),
+            vec![UpdateRequest::Package("app".parse().unwrap())],
+            UpdateOptions::default(),
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(updated.updated_count(), 1);
+
+    let (inspection, cache) =
+        dokan_core::InstallStore::inspect_cleanup_readonly(f.root.path()).unwrap();
+    assert_eq!(inspection.packages.len(), 1);
+    let pkg = &inspection.packages[0];
+    assert_eq!(pkg.name, "app");
+    assert_eq!(pkg.active_version, "2.0");
+    assert_eq!(pkg.old_versions, ["1.0"]);
+    assert!(pkg.bytes > 0);
+    assert!(!pkg.pending_retirement);
+    let cache = cache.unwrap();
+    assert_eq!(cache.files, 1);
+    assert_eq!(cache.bytes, v1.len() as u64);
+
+    // Mark a pending retirement journal and confirm inspection reports it without deleting anything.
+    let state_dir = f.root.path().join("state").join("install");
+    fs::create_dir_all(&state_dir).unwrap();
+    fs::write(state_dir.join("retire-app.json"), b"{}").unwrap();
+    let (pending, _) = dokan_core::InstallStore::inspect_cleanup_readonly(f.root.path()).unwrap();
+    assert!(pending.packages[0].pending_retirement);
+    fs::remove_file(state_dir.join("retire-app.json")).unwrap();
+
+    // Inspection stays read-only so cleanup still removes the old generation and cached blob.
+    let (report, removed_cache) = f.root.cleanup_with_cache(None).unwrap();
+    assert_eq!(report.packages[0].removed_versions, ["1.0"]);
+    assert_eq!(removed_cache.unwrap().files, 1);
+}

@@ -62,6 +62,13 @@ pub(crate) fn count_search_quarantine(root: &Path) -> Result<usize, io::Error> {
     Ok(count)
 }
 
+/// Summary of quarantined `corrupt-*` search-cache files found during inspection.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct QuarantineSummary {
+    pub files: usize,
+    pub bytes: u64,
+}
+
 #[derive(Debug, Default, Clone, Copy)]
 pub struct CatalogCacheStats {
     pub parsed: usize,
@@ -1059,6 +1066,37 @@ impl BucketStore {
             fs::remove_file(&path).map_err(|error| io_error("remove", &path, error))?;
         }
         Ok(())
+    }
+
+    /// Count quarantined search-cache files and their total size without mutating storage.
+    pub fn inspect_search_cache_quarantine(&self) -> Result<QuarantineSummary, SearchCacheError> {
+        if !ordinary(self.root(), true)? {
+            return Ok(QuarantineSummary::default());
+        }
+        let dir = directory(self, false)?;
+        if !ordinary(&dir, true)? {
+            return Ok(QuarantineSummary::default());
+        }
+        let mut summary = QuarantineSummary::default();
+        for entry in fs::read_dir(&dir).map_err(|error| io_error("read", &dir, error))? {
+            let entry = entry.map_err(|error| io_error("read", &dir, error))?;
+            let name = entry.file_name();
+            if !name
+                .to_str()
+                .is_some_and(|text| text.starts_with(CORRUPT_PREFIX))
+            {
+                continue;
+            }
+            let path = entry.path();
+            if !ordinary(&path, false)? {
+                continue;
+            }
+            let meta =
+                fs::symlink_metadata(&path).map_err(|error| io_error("read", &path, error))?;
+            summary.files += 1;
+            summary.bytes = summary.bytes.saturating_add(meta.len());
+        }
+        Ok(summary)
     }
 
     /// Prune aged or excess quarantined search-cache files using the current clock.

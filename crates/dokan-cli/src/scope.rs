@@ -106,6 +106,24 @@ pub(crate) fn global_packages_readonly() -> Option<(PathBuf, Vec<dokan_core::Ins
     }
 }
 
+/// Return global cleanup inspection when readable, warning once on read errors.
+pub(crate) fn global_cleanup_readonly() -> Option<(
+    dokan_core::CleanupInspection,
+    Result<dokan_core::CacheRemoval, dokan_core::CacheError>,
+)> {
+    let path = crate::root::global_path().ok()?;
+    if !InstallStore::has_install_state(&path) {
+        return None;
+    }
+    match InstallStore::inspect_cleanup_readonly(&path) {
+        Ok(result) => Some(result),
+        Err(error) => {
+            eprintln!("warning: could not inspect global cleanup: {error}");
+            None
+        }
+    }
+}
+
 /// Format a hint when a user-scoped command cannot find a package that exists globally.
 pub(crate) fn global_hint(name: &str) -> Option<String> {
     installed_globally(name)

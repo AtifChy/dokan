@@ -19,6 +19,9 @@ pub(crate) fn cleanup(
 ) -> Result<(), CliError> {
     let global = args.global;
     let selected_all = super::select_all(&args.apps, args.all)?;
+    if !selected_all && args.apps.is_empty() {
+        return inspect_cleanup(path, global, args.cache);
+    }
     let names = if selected_all {
         Vec::new()
     } else {
@@ -236,6 +239,249 @@ pub(crate) fn cleanup(
     Ok(())
 }
 
+/// Display inactive versions, outdated downloads, and quarantined search caches read-only.
+fn inspect_cleanup(
+    path: Option<PathBuf>,
+    global: bool,
+    show_cache_detail: bool,
+) -> Result<(), CliError> {
+    let mut stderr = io::stderr();
+    let (user_inspection, user_cache, global_data, quarantine) = if global {
+        let global_path = crate::root::global_path()?;
+        let (inspection, cache) = InstallStore::inspect_cleanup_readonly(&global_path)?;
+        (
+            dokan_core::CleanupInspection::default(),
+            Ok(dokan_core::CacheRemoval::default()),
+            Some((inspection, cache)),
+            dokan_core::QuarantineSummary::default(),
+        )
+    } else {
+        let user_root = crate::root::path(path)?;
+        let (inspection, cache) = InstallStore::inspect_cleanup_readonly(&user_root)?;
+        let global_data = crate::scope::global_cleanup_readonly();
+        let quarantine =
+            match dokan_core::BucketStore::new(&user_root).inspect_search_cache_quarantine() {
+                Ok(summary) => summary,
+                Err(error) => {
+                    let _ = writeln!(stderr, "warning: could not inspect search cache: {error}");
+                    dokan_core::QuarantineSummary::default()
+                }
+            };
+        (inspection, cache, global_data, quarantine)
+    };
+
+    let user_cache = match user_cache {
+        Ok(removal) => removal,
+        Err(error) => {
+            let _ = writeln!(stderr, "warning: could not inspect cache: {error}");
+            dokan_core::CacheRemoval::default()
+        }
+    };
+    let (global_inspection, global_cache) = match global_data {
+        Some((inspection, Ok(removal))) => (inspection, removal),
+        Some((inspection, Err(error))) => {
+            let _ = writeln!(stderr, "warning: could not inspect global cache: {error}");
+            (inspection, dokan_core::CacheRemoval::default())
+        }
+        None => (
+            dokan_core::CleanupInspection::default(),
+            dokan_core::CacheRemoval::default(),
+        ),
+    };
+
+    let mut packages: Vec<(dokan_core::CleanupPackageInspection, bool)> = user_inspection
+        .packages
+        .into_iter()
+        .map(|package| (package, false))
+        .chain(
+            global_inspection
+                .packages
+                .into_iter()
+                .map(|package| (package, true)),
+        )
+        .collect();
+    packages.sort_by(|(left, left_global), (right, right_global)| {
+        left.name
+            .cmp(&right.name)
+            .then_with(|| left_global.cmp(right_global))
+    });
+
+    let global_packages = packages.iter().filter(|(_, is_global)| *is_global).count();
+    let package_bytes = packages.iter().fold(0u64, |total, (package, _)| {
+        total.saturating_add(package.bytes)
+    });
+    let has_user_cache = user_cache.files > 0 || user_cache.references > 0;
+    let has_global_cache = global_cache.files > 0 || global_cache.references > 0;
+    let has_cache = has_user_cache || has_global_cache;
+    let total_cache_files = user_cache.files + global_cache.files;
+    let total_cache_refs = user_cache.references + global_cache.references;
+    let total_cache_bytes = user_cache.bytes.saturating_add(global_cache.bytes);
+    let has_quarantine = quarantine.files > 0;
+
+    let mut stdout = io::stdout().lock();
+    if packages.is_empty() && !has_cache && !has_quarantine {
+        writeln!(stdout, "Everything is already clean")?;
+        return Ok(());
+    }
+
+    let output = crate::table::stdout_output();
+    if !packages.is_empty() {
+        let rows = packages.iter().map(|(package, is_global)| {
+            let old_versions = if package.old_versions.is_empty() {
+                "—".to_owned()
+            } else {
+                package
+                    .old_versions
+                    .iter()
+                    .map(|version| sanitize(version))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+            let mut info = Vec::new();
+            if *is_global {
+                info.push("Global install");
+            }
+            if package.pending_retirement {
+                info.push("Pending retry");
+            }
+            [
+                package.name.clone(),
+                sanitize(&package.active_version),
+                old_versions,
+                size_text(package.bytes),
+                info.join(", "),
+            ]
+        });
+        crate::table::write_rows(
+            &mut stdout,
+            ["Name", "Active", "Old versions", "Size", "Info"],
+            rows,
+            output,
+        )?;
+    }
+
+    if show_cache_detail && has_cache {
+        let mut cache_rows = Vec::new();
+        for (app, entry) in &user_cache.per_app {
+            cache_rows.push([
+                app.clone(),
+                outdated_entry_count(entry.files, entry.references),
+                size_text(entry.bytes),
+                String::new(),
+            ]);
+        }
+        for (app, entry) in &global_cache.per_app {
+            cache_rows.push([
+                app.clone(),
+                outdated_entry_count(entry.files, entry.references),
+                size_text(entry.bytes),
+                "Global install".to_owned(),
+            ]);
+        }
+        if !cache_rows.is_empty() {
+            if !packages.is_empty() {
+                writeln!(stdout)?;
+            }
+            writeln!(stdout, "Outdated cache:")?;
+            crate::table::write_rows(
+                &mut stdout,
+                ["Name", "Outdated", "Size", "Info"],
+                cache_rows,
+                output,
+            )?;
+        }
+    }
+
+    let mut byte_categories = 0usize;
+    let total_bytes = package_bytes
+        .saturating_add(total_cache_bytes)
+        .saturating_add(quarantine.bytes);
+    if !packages.is_empty() {
+        byte_categories += usize::from(package_bytes > 0);
+        let noun = if packages.len() == 1 {
+            "package"
+        } else {
+            "packages"
+        };
+        let scope_note = if !global && global_packages > 0 {
+            format!(", {global_packages} global")
+        } else {
+            String::new()
+        };
+        writeln!(
+            stdout,
+            "Inactive versions: {} {noun}, {}{scope_note}",
+            packages.len(),
+            size_text(package_bytes)
+        )?;
+    }
+    if has_cache {
+        byte_categories += usize::from(total_cache_bytes > 0);
+        let scope_note = if !global && has_global_cache {
+            if has_user_cache {
+                ", includes global"
+            } else {
+                ", global"
+            }
+        } else {
+            ""
+        };
+        writeln!(
+            stdout,
+            "Outdated cache: {}, {}{scope_note} (use --cache)",
+            outdated_entry_count(total_cache_files, total_cache_refs),
+            size_text(total_cache_bytes)
+        )?;
+    }
+    if has_quarantine {
+        byte_categories += usize::from(quarantine.bytes > 0);
+        let noun = if quarantine.files == 1 {
+            "file"
+        } else {
+            "files"
+        };
+        writeln!(
+            stdout,
+            "Quarantined search cache: {} {noun}, {} (use --all --cache)",
+            quarantine.files,
+            size_text(quarantine.bytes)
+        )?;
+    }
+    if byte_categories > 1 {
+        writeln!(stdout, "Total reclaimable: {}", size_text(total_bytes))?;
+    }
+    let only_global = global
+        || (global_packages == packages.len()
+            && !has_user_cache
+            && has_global_cache
+            && !has_quarantine)
+        || (packages.is_empty() && !has_user_cache && has_global_cache && !has_quarantine)
+        || (!packages.is_empty()
+            && global_packages == packages.len()
+            && !has_user_cache
+            && !has_quarantine);
+    let hint = if only_global {
+        "Run 'dokan cleanup --all --global' or 'dokan cleanup --all --cache --global' to clean up"
+    } else {
+        "Run 'dokan cleanup --all' or 'dokan cleanup --all --cache' to clean up"
+    };
+    writeln!(stdout, "{hint}")?;
+    Ok(())
+}
+
+/// Format an outdated cache count using file count when blobs can be reclaimed.
+fn outdated_entry_count(files: usize, references: usize) -> String {
+    if files > 0 {
+        format!("{files} file{}", if files == 1 { "" } else { "s" })
+    } else {
+        format!(
+            "{references} reference{}",
+            if references == 1 { "" } else { "s" }
+        )
+    }
+}
+
+/// Remove quarantined search cache databases without failing completed cleanup work.
 fn report_quarantine_prune(root_path: &std::path::Path, progress: &Progress) -> io::Result<()> {
     match dokan_core::BucketStore::new(root_path).prune_search_cache_quarantine(None, 0) {
         Ok(0) => Ok(()),

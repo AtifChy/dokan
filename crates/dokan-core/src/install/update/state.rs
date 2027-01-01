@@ -9,11 +9,12 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 use super::super::{
-    CleanupPackageResult, CleanupReport, InstallStore, InstalledPackage, InstalledRecord,
-    StateError, current, fs as owned, persist, shims,
+    CleanupInspection, CleanupPackageInspection, CleanupPackageResult, CleanupReport, InstallStore,
+    InstalledPackage, InstalledRecord, StateError, current, fs as owned, persist, shims,
     state::{
-        self, CURRENT_DIR, CURRENT_PREFIX, GENERATIONS_DIR, InstallContext, MANIFEST_FILE,
-        MANIFEST_LIMIT, PAYLOAD_DIR, RECORD_FILE, RECORD_LIMIT, optional_directory,
+        self, CURRENT_DIR, CURRENT_PREFIX, GENERATIONS_DIR, InstallContext, LOCK_FILE,
+        MANIFEST_FILE, MANIFEST_LIMIT, OPERATION_LOCK, PAYLOAD_DIR, RECORD_FILE, RECORD_LIMIT,
+        optional_directory,
     },
 };
 use crate::{CancellationToken, LoadedManifest, StagedPackage, StagingLimits};
@@ -410,6 +411,86 @@ impl InstallStore {
             )
         });
         Ok(Some((updated, reason)))
+    }
+
+    /// Inspect inactive generations and outdated cache entries without mutating storage.
+    pub fn inspect_cleanup_readonly(
+        path: &Path,
+    ) -> Result<
+        (
+            CleanupInspection,
+            Result<crate::CacheRemoval, crate::CacheError>,
+        ),
+        StateError,
+    > {
+        let Some(root) = Self::detect_installation(path)? else {
+            return Ok((
+                CleanupInspection::default(),
+                Ok(crate::CacheRemoval::default()),
+            ));
+        };
+        root.validate_package_read_layout()?;
+        let _operation = root.shared_lock_if_present(OPERATION_LOCK)?;
+        let _writer = root.shared_lock_if_present(LOCK_FILE)?;
+        let installed = root.list_locked()?;
+        let mut active_versions = BTreeMap::new();
+        let mut apps = Vec::with_capacity(installed.len());
+        let mut inspection = CleanupInspection::default();
+        for package in installed {
+            apps.push(package.record.name.clone());
+            active_versions.insert(package.record.name.clone(), package.record.version.clone());
+            let generations = root.apps().join(&package.record.name).join(GENERATIONS_DIR);
+            let mut old_versions = Vec::new();
+            let mut bytes = 0u64;
+            for (count, entry) in fs::read_dir(&generations)
+                .map_err(|error| {
+                    owned::error("inspect installed generations", &generations, error)
+                })?
+                .enumerate()
+            {
+                if count >= state::MAX_GENERATIONS {
+                    return Err(owned::invalid(
+                        &generations,
+                        "too many retained generations",
+                    ));
+                }
+                let entry = entry.map_err(|error| {
+                    owned::error("inspect installed generation", &generations, error)
+                })?;
+                let generation = entry
+                    .file_name()
+                    .into_string()
+                    .map_err(|_| owned::invalid(&entry.path(), "invalid generation name"))?;
+                if !state::generation(&generation) {
+                    return Err(owned::invalid(&entry.path(), "unrecognized generation"));
+                }
+                if generation == package.record.generation {
+                    continue;
+                }
+                let old = root.read_generation(&entry.path(), &package.record.name)?;
+                if old.record.generation != generation {
+                    return Err(owned::invalid(&entry.path(), "generation record mismatch"));
+                }
+                bytes = bytes.saturating_add(owned::tree_bytes(&entry.path())?);
+                old_versions.push(old.record.version);
+            }
+            let pending_retirement = retirement_path(&root, &package.record.name).exists();
+            if !old_versions.is_empty() || pending_retirement {
+                inspection.packages.push(CleanupPackageInspection {
+                    name: package.record.name,
+                    active_version: package.record.version,
+                    old_versions,
+                    bytes,
+                    pending_retirement,
+                });
+            }
+        }
+        let cache = crate::ArtifactCache::inspect_for_apps(
+            &root.cache(),
+            Some(&apps),
+            Some(&active_versions),
+        );
+        Ok((inspection, cache))
     }
 
     /// Remove every inactive owned generation while preserving the active one and saved data.

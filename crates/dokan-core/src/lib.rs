@@ -38,8 +38,8 @@ pub use cache::{
     CacheReference, CacheRemoval, CacheRetentionPolicy, CachedArtifact, UnverifiedCacheEntry,
 };
 pub use catalog::{
-    CachedSearch, CatalogCacheStats, CatalogLimits, SearchCacheError, SearchCacheEvent,
-    SearchCacheMaintenance, SearchCacheObserver, SearchMatch, SearchReport,
+    CachedSearch, CatalogCacheStats, CatalogLimits, QuarantineSummary, SearchCacheError,
+    SearchCacheEvent, SearchCacheMaintenance, SearchCacheObserver, SearchMatch, SearchReport,
     compile_query as compile_package_query,
 };
 pub use checkup::{CheckupInput, CheckupItem, CheckupReport, CheckupSeverity, run_checkup};
@@ -52,18 +52,18 @@ pub use download::{
 pub use download_source::{DownloadSource, DownloadSourceError};
 pub use error::Error;
 pub use install::{
-    AvailableUpdate, BucketSourceIdentity, CleanupPackageResult, CleanupReport, CookieError,
-    CustomShim, EnvironmentChange, EnvironmentScope, EnvironmentTarget, InstallBatchReport,
-    InstallError, InstallOptions, InstallPackageEvent, InstallPackageObserver,
-    InstallPackageOutcome, InstallPackageResult, InstallPhase, InstallPhaseObserver, InstallRecipe,
-    InstallRequest, InstallScope, InstallStore, InstalledModule, InstalledPackage, InstalledRecord,
-    InstalledShim, InstalledShortcut, IntegrationTargets, PackageInstallResult, PersistKind,
-    PersistMapping, PortableInstaller, RetainedBucketAssets, SHIM_CONFIG_LIMIT, SHIM_LAUNCHER_FILE,
-    ShimInfo, ShimKind, ShimLookup, ShimTargetError, StateError, UninstallBatchReport,
-    UninstallPackageResult, UpdateAvailability, UpdateBatchReport, UpdateOptions,
-    UpdatePackageOutcome, UpdatePackageResult, UpdateRequest, UpdateSkipReason,
-    check_available_updates, find_shim_readonly, list_shims_readonly, manifest_cookie_headers,
-    quote_shim_arguments, resolve_script_interpreter, resolve_shim_target,
+    AvailableUpdate, BucketSourceIdentity, CleanupInspection, CleanupPackageInspection,
+    CleanupPackageResult, CleanupReport, CookieError, CustomShim, EnvironmentChange,
+    EnvironmentScope, EnvironmentTarget, InstallBatchReport, InstallError, InstallOptions,
+    InstallPackageEvent, InstallPackageObserver, InstallPackageOutcome, InstallPackageResult,
+    InstallPhase, InstallPhaseObserver, InstallRecipe, InstallRequest, InstallScope, InstallStore,
+    InstalledModule, InstalledPackage, InstalledRecord, InstalledShim, InstalledShortcut,
+    IntegrationTargets, PackageInstallResult, PersistKind, PersistMapping, PortableInstaller,
+    RetainedBucketAssets, SHIM_CONFIG_LIMIT, SHIM_LAUNCHER_FILE, ShimInfo, ShimKind, ShimLookup,
+    ShimTargetError, StateError, UninstallBatchReport, UninstallPackageResult, UpdateAvailability,
+    UpdateBatchReport, UpdateOptions, UpdatePackageOutcome, UpdatePackageResult, UpdateRequest,
+    UpdateSkipReason, check_available_updates, find_shim_readonly, list_shims_readonly,
+    manifest_cookie_headers, quote_shim_arguments, resolve_script_interpreter, resolve_shim_target,
 };
 #[cfg(windows)]
 pub use install::{

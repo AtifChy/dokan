@@ -418,7 +418,7 @@ work. it is not implied by the parsing checkboxes above.
 - [x] Keep operation planning internal. do not add a plan command.
 - [x] Pin the everyday v0.1.0 command and flag forms to [Scoop f23697ec](https://github.com/ScoopInstaller/Scoop/tree/f23697ec060ddb91c72a3749aaff224fd86b84c6/libexec) in [parser tests](crates/dokan-cli/src/scoop_contract.rs). Accept case-insensitive architecture aliases for install, download and depends.
 - [ ] Track differences outside the tested forms: `shim update` and known-bucket search on local misses. Keep self-update explicit and global cleanup scoped to the global root.
-- [x] Register and implement `cleanup` named/all forms, optional stale-cache eviction, and elevated `--global` cleanup.
+- [x] Register and implement bare read-only `cleanup` listing, named/all removal forms, optional stale-cache eviction, and elevated `--global` cleanup.
 - [x] Accept a standalone `*` for `cache show`, `cache rm`, `cleanup`, `reset` and `update`. Reject mixed wildcard and named targets.
 - [x] Wire registered/local recipe info/cat with accurate help and a read-only,
   Scoop-style aligned info summary.

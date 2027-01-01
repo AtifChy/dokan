@@ -23,7 +23,7 @@ const REMOVALS_DIR: &str = "removals";
 const INSTALL_WORK_DIR: &str = "install";
 const JOURNAL_FILE: &str = "journal.json";
 const SHIM_SWITCH_JOURNAL: &str = "shim-switch.json";
-const LOCK_FILE: &str = "lock";
+pub(super) const LOCK_FILE: &str = "lock";
 pub(super) const PAYLOAD_DIR: &str = "payload";
 pub(super) const GENERATIONS_DIR: &str = "generations";
 pub(super) const MAX_GENERATIONS: usize = 6;
@@ -33,7 +33,7 @@ const STATE_SCHEMA: u32 = 4;
 pub(super) const RECORD_FILE: &str = "install.json";
 pub(super) const MANIFEST_FILE: &str = "manifest.json";
 const TRANSACTION_PREFIX: &str = "txn-";
-const OPERATION_LOCK: &str = "operation.lock";
+pub(super) const OPERATION_LOCK: &str = "operation.lock";
 pub(super) const RECORD_LIMIT: u64 = 64 * 1024;
 pub(super) const MANIFEST_LIMIT: u64 = 2 * 1024 * 1024;
 const MAX_RECORDED_DEPENDENCIES: usize = 1024;
@@ -851,7 +851,7 @@ impl InstallStore {
     }
 
     /// Share an existing lease file without creating it or changing recovery state.
-    fn shared_lock_if_present(&self, name: &str) -> Result<Option<File>, StateError> {
+    pub(super) fn shared_lock_if_present(&self, name: &str) -> Result<Option<File>, StateError> {
         let path = self.state().join(name);
         let Some(metadata) = metadata(&path)? else {
             return Ok(None);
@@ -951,7 +951,7 @@ impl InstallStore {
         Ok(())
     }
     /// Detect install state independently of the layout required by a specific operation.
-    fn detect_installation(path: &Path) -> Result<Option<Self>, StateError> {
+    pub(super) fn detect_installation(path: &Path) -> Result<Option<Self>, StateError> {
         if !optional_directory(path)? {
             return Ok(None);
         }
@@ -985,7 +985,7 @@ impl InstallStore {
         Ok(None)
     }
     /// Validate the package and journal paths read by installed-package queries.
-    fn validate_package_read_layout(&self) -> Result<(), StateError> {
+    pub(super) fn validate_package_read_layout(&self) -> Result<(), StateError> {
         directory(&self.apps())?;
         optional_directory(&self.activations())?;
         self.validate_update_journal_directory()
