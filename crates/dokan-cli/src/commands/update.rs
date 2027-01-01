@@ -28,13 +28,7 @@ pub(crate) fn update(
     progress: &Progress,
 ) -> Result<(), CliError> {
     let global = args.global;
-    let wildcard = args.apps.iter().any(|a| a == "*");
-    if (args.all && !args.apps.is_empty()) || (wildcard && args.apps.len() != 1) {
-        return Err(dokan_core::InstallError::Options {
-            reason: "use named apps or --all separately",
-        }
-        .into());
-    }
+    let update_all = super::select_all(&args.apps, args.all)?;
     let quiet = Progress::quiet()?;
     let progress = if args.quiet { &quiet } else { progress };
     if args.apps.is_empty() && !args.all {
@@ -49,7 +43,6 @@ pub(crate) fn update(
     if global {
         crate::scope::require_elevated("update")?;
     }
-    let update_all = args.all || wildcard;
     let requests = if update_all {
         vec![UpdateRequest::All]
     } else {

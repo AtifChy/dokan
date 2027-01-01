@@ -18,8 +18,12 @@ pub(crate) fn cleanup(
     progress: &Progress,
 ) -> Result<(), CliError> {
     let global = args.global;
-    let selected_all = args.all;
-    let names = package_names(&args.apps)?;
+    let selected_all = super::select_all(&args.apps, args.all)?;
+    let names = if selected_all {
+        Vec::new()
+    } else {
+        package_names(&args.apps)?
+    };
     let selected = if selected_all {
         None
     } else {

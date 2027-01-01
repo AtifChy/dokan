@@ -418,6 +418,7 @@ work. it is not implied by the parsing checkboxes above.
 - [x] Keep operation planning internal. do not add a plan command.
 - [ ] Check in a pinned Scoop command/flag contract and test parser parity.
 - [x] Register and implement `cleanup` named/all forms, optional stale-cache eviction, and elevated `--global` cleanup.
+- [x] Accept a standalone `*` for `cache show`, `cache rm`, `cleanup`, `reset` and `update`. Reject mixed wildcard and named targets.
 - [x] Wire registered/local recipe info/cat with accurate help and a read-only,
   Scoop-style aligned info summary.
 - [x] Describe native extraction, installer/uninstaller files, script/native shims, external references, global scope and user integrations accurately in CLI help. Keep unsupported dependency flags explicit.

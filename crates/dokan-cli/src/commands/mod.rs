@@ -42,6 +42,18 @@ pub(crate) use update::update;
 
 use crate::error::CliError;
 
+/// A wildcard selects the entire collection only when it is the sole operand.
+fn select_all(apps: &[std::ffi::OsString], all: bool) -> Result<bool, CliError> {
+    let wildcard = apps.iter().any(|app| app == "*");
+    if (all && !apps.is_empty()) || (wildcard && apps.len() != 1) {
+        return Err(dokan_core::InstallError::Options {
+            reason: "use '*' or --all separately from app names",
+        }
+        .into());
+    }
+    Ok(all || wildcard)
+}
+
 /// Resolve an explicit architecture flag or fall back to this binary's compile target.
 fn resolve_architecture(
     selected: Option<crate::cli::Architecture>,

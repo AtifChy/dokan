@@ -207,6 +207,14 @@ async fn active_cli_refreshes_then_updates_named_all_and_wildcard_with_truthful_
         success(cli(&root, &["reset".as_ref(), "app@2".as_ref()])),
         "Reset app to 2\n"
     );
+    let reset_all = success(cli(&root, &["reset".as_ref(), "*".as_ref()]));
+    assert!(reset_all.contains("Reset app"), "{reset_all}");
+    assert!(reset_all.contains("Reset dep"), "{reset_all}");
+    assert_eq!(
+        InstallStore::open(&root).unwrap().list().unwrap().len(),
+        4,
+        "reset * must keep all installed packages"
+    );
     let before = count.load(Ordering::SeqCst);
     let text = success(cli(&root, &["update".as_ref(), "*".as_ref()]));
     assert_eq!(text, "Everything is up to date\n");
@@ -308,6 +316,57 @@ async fn active_cli_refreshes_then_updates_named_all_and_wildcard_with_truthful_
     ));
     assert!(has_cache_row(&cached, "app", "2", "3 B"), "{cached}");
     assert!(!has_cache_row(&cached, "app", "2, 1", "3 B"), "{cached}");
+    let all_cached = success(cli(
+        &root,
+        &["cache".as_ref(), "show".as_ref(), "*".as_ref()],
+    ));
+    assert!(
+        has_cache_row(&all_cached, "app", "2", "3 B"),
+        "{all_cached}"
+    );
+    assert!(
+        has_cache_row(&all_cached, "dep", "2, 1", "3 B"),
+        "{all_cached}"
+    );
+    assert!(all_cached.contains("Total:"), "{all_cached}");
+
+    for args in [
+        vec!["reset", "app", "*"],
+        vec!["reset", "--all", "app"],
+        vec!["cleanup", "app", "*"],
+        vec!["cache", "show", "app", "*"],
+        vec!["cache", "rm", "app", "*"],
+    ] {
+        let output = cli(&root, &args.iter().map(OsStr::new).collect::<Vec<_>>());
+        assert!(!output.status.success(), "{args:?}");
+    }
+    assert_eq!(
+        success(cli(&root, &["cache".as_ref(), "show".as_ref()])),
+        all_cached
+    );
+    let removed = success(cli(&root, &["cache".as_ref(), "rm".as_ref(), "*".as_ref()]));
+    assert!(!removed.trim().is_empty(), "{removed:?}");
+    let all_cached = success(cli(
+        &root,
+        &["cache".as_ref(), "show".as_ref(), "*".as_ref()],
+    ));
+    assert!(
+        !has_cache_row(&all_cached, "app", "2", "3 B"),
+        "{all_cached}"
+    );
+    assert!(all_cached.contains("0 cached files"), "{all_cached}");
+    let cleaned_all = success(cli(&root, &["cleanup".as_ref(), "*".as_ref()]));
+    assert!(!cleaned_all.trim().is_empty(), "{cleaned_all:?}");
+    assert!(
+        InstallStore::open(&root)
+            .unwrap()
+            .find("app")
+            .unwrap()
+            .unwrap()
+            .payload
+            .is_dir(),
+        "cleanup * must retain the active installation"
+    );
     for args in [
         vec!["update", "--all", "app"],
         vec!["update", "*", "app"],
@@ -320,8 +379,6 @@ async fn active_cli_refreshes_then_updates_named_all_and_wildcard_with_truthful_
     for args in [
         vec!["cache", "rm"],
         vec!["cache", "rm", "--all", "app"],
-        vec!["cache", "rm", "*"],
-        vec!["cleanup", "*"],
         vec!["cleanup"],
         vec!["cleanup", "--all", "app"],
         vec!["cleanup", "--global", "app"],

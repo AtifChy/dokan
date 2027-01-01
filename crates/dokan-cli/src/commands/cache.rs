@@ -33,7 +33,11 @@ pub(crate) fn cache(
         .unwrap_or(CacheAction::Show { apps: Vec::new() })
     {
         CacheAction::Show { apps } => {
-            let apps = package_names(&apps)?;
+            let apps = if super::select_all(&apps, false)? {
+                Vec::new()
+            } else {
+                package_names(&apps)?
+            };
             if !present {
                 return show_entries(&[]);
             }
@@ -43,7 +47,12 @@ pub(crate) fn cache(
             show_unverified_entries(&unverified)
         }
         CacheAction::Rm { apps, all } => {
-            let apps = package_names(&apps)?;
+            let all = super::select_all(&apps, all)?;
+            let apps = if all {
+                Vec::new()
+            } else {
+                package_names(&apps)?
+            };
             let selected = (!all).then_some(apps.as_slice());
             let (removed, unverified) = if present {
                 (

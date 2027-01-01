@@ -10,10 +10,11 @@ use crate::{cli::ResetArgs, error::CliError};
 
 /// Restore each selected package's active native integrations without running hooks.
 pub(crate) fn reset(path: Option<PathBuf>, args: ResetArgs) -> Result<(), CliError> {
+    let all = super::select_all(&args.apps, args.all)?;
     let root = crate::root::path(path)?;
     let store = InstallStore::open_if_initialized(&root)?;
     let mut output = io::stdout().lock();
-    if args.all {
+    if all {
         if let Some(store) = &store {
             for package in store.list()? {
                 store.reset(&package.record.name)?;

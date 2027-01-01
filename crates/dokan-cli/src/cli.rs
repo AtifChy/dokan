@@ -67,7 +67,7 @@ pub(crate) enum Command {
     #[command(after_help = concat!(
         "Use `cache show` to list checked and unverified downloads.\n",
         "Use `cache rm APP...` to remove selected entries or `cache rm --all`\n",
-        "to clear the cache.\n\n",
+        "to clear the cache. Use '*' alone to show or remove all entries.\n\n",
         "Checked artifacts are reused by digest. Unverified downloads are retained\n",
         "for inspection but are always fetched again."
     ))]
@@ -76,7 +76,7 @@ pub(crate) enum Command {
     #[command(
         override_usage = "dokan cleanup <APP>... [OPTIONS] | --all",
         after_help = concat!(
-            "Use --all to clean every installed app. --cache also removes cached\n",
+            "Use '*' or --all to clean every installed app. --cache also removes cached\n",
             "downloads for outdated versions. Use --global for global installs\n",
             "(requires an elevated terminal)."
         )
@@ -155,7 +155,7 @@ pub(crate) enum Command {
     #[command(after_help = concat!(
         "Reapply owned commands and native integrations from the active\n",
         "generation, or select a retained version with APP@VERSION.\n",
-        "Recipe hooks are not run."
+        "Use '*' or --all to reset every app. Recipe hooks are not run."
     ))]
     Reset(ResetArgs),
     /// Search available apps.
@@ -422,7 +422,11 @@ pub(crate) struct InstallArgs {
 
 #[derive(Debug, Args)]
 pub(crate) struct ResetArgs {
-    #[arg(required_unless_present = "all", value_name = "APP[@VERSION]")]
+    #[arg(
+        required_unless_present = "all",
+        conflicts_with = "all",
+        value_name = "APP[@VERSION]"
+    )]
     pub apps: Vec<OsString>,
     #[arg(short = 'a', long)]
     pub all: bool,
