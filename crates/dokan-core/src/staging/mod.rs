@@ -45,7 +45,7 @@ const WRITE_QUEUE_CAPACITY: usize = 32;
 #[derive(Debug, Clone, Copy)]
 pub struct StagingLimits {
     pub max_artifacts: usize,
-    /// Maximum XZ dictionary and Zstd window memory per decoder in KiB.
+    /// Maximum LZMA/XZ decoder and Zstd window memory in KiB.
     pub max_decoder_memory_kib: u32,
     pub max_input_bytes: u64,
     pub max_total_input_bytes: u64,

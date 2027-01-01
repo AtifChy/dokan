@@ -1017,10 +1017,18 @@ fn compressed(body: &[u8]) -> Vec<(&'static str, Vec<u8>)> {
     let mut xz =
         lzma_rust2::XzWriter::new(Vec::new(), lzma_rust2::XzOptions::with_preset(0)).unwrap();
     xz.write_all(body).unwrap();
+    let mut lzma = lzma_rust2::LzmaWriter::new_use_header(
+        Vec::new(),
+        &lzma_rust2::LzmaOptions::with_preset(0),
+        None,
+    )
+    .unwrap();
+    lzma.write_all(body).unwrap();
     vec![
         ("gz", gzip.finish().unwrap()),
         ("bz2", bzip.finish().unwrap()),
         ("xz", xz.finish().unwrap()),
+        ("lzma", lzma.finish().unwrap()),
         ("zst", zstd::stream::encode_all(body, 1).unwrap()),
     ]
 }
@@ -1107,6 +1115,26 @@ fn compressed_streams_finish_checksums_and_enforce_decoded_budgets() {
         ),
         Err(StagingError::Limit { .. })
     ));
+    clean(parent.path());
+
+    let (_, bytes) = compressed(b"payload")
+        .into_iter()
+        .find(|(suffix, _)| *suffix == "lzma")
+        .unwrap();
+    let limits = StagingLimits {
+        max_decoder_memory_kib: 1,
+        ..StagingLimits::default()
+    };
+    assert!(
+        run(
+            document(&["stream.lzma"]),
+            &[bytes],
+            parent.path(),
+            limits,
+            &CancellationToken::new()
+        )
+        .is_err()
+    );
     clean(parent.path());
 }
 
@@ -2394,7 +2422,6 @@ fn zip_family_extensions_extract_and_unsupported_archive_extensions_fail_explici
         "pkg.deb",
         "pkg.rpm",
         "old.lzh",
-        "stream.lzma",
         "part.001",
         "split.z01",
     ] {

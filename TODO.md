@@ -271,7 +271,7 @@ work. it is not implied by the parsing checkboxes above.
 - [ ] Cover [renamed installer formats](docs/extraction-audit.md) separately from true 7z SFX. Prioritize NSIS, embedded CAB and self-extracting ZIP without executing installers.
 - [ ] Verify deflated empty ZIP directories before admitting them. Keep rejecting nonempty or corrupt directory streams.
 - [ ] Evaluate bounded ZIP Deflate64, BZip2, LZMA and PPMd decoding with independent fixtures and production features.
-- [ ] Add bounded `.tar.lzma` extraction for the MSYS recipes including `coreutils`.
+- [x] Decode `.lzma` and `.tar.lzma` with dictionary and decoded-byte limits for MSYS recipes including `coreutils`.
 - [x] Restrict ZIP detection to ZIP and 7-Zip helpers. Reject ZIP input to installer helpers before staging or source removal.
 - [x] Cover standalone compressed streams in `Expand-7zipArchive` alongside compound TAR archives.
 - [x] Extract native CAB and MSI source trees without executing installer actions. Strip the MSI `SourceDir` root and resolve `extract_dir` within it. Restrict external/loose media to declared, policy-verified handles and reject missing members.

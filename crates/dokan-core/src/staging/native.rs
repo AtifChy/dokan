@@ -20,6 +20,11 @@ fn decoder(
         Compression::None => Box::new(file),
         Compression::Gzip => Box::new(flate2::read::MultiGzDecoder::new(file)),
         Compression::Bzip2 => Box::new(bzip2::read::MultiBzDecoder::new(file)),
+        Compression::Lzma => Box::new(lzma_rust2::LzmaReader::new_mem_limit(
+            file,
+            limits.max_decoder_memory_kib,
+            None,
+        )?),
         Compression::Xz => Box::new(lzma_rust2::XzReader::new_mem_limit(
             file,
             true,

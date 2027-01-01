@@ -6,6 +6,7 @@ pub(super) enum Compression {
     None,
     Gzip,
     Bzip2,
+    Lzma,
     Xz,
     Zstd,
 }
@@ -28,6 +29,7 @@ pub(super) fn classify(filename: &str) -> Result<Format, StagingError> {
     for (suffixes, compression) in [
         (&[".tar.gz", ".tgz"][..], Compression::Gzip),
         (&[".tar.bz2", ".tbz2", ".tbz"][..], Compression::Bzip2),
+        (&[".tar.lzma"][..], Compression::Lzma),
         (&[".tar.xz", ".txz"][..], Compression::Xz),
         (&[".tar.zst", ".tzst"][..], Compression::Zstd),
         (&[".tar"][..], Compression::None),
@@ -62,6 +64,7 @@ pub(super) fn classify(filename: &str) -> Result<Format, StagingError> {
     for (suffix, compression) in [
         (".gz", Compression::Gzip),
         (".bz2", Compression::Bzip2),
+        (".lzma", Compression::Lzma),
         (".xz", Compression::Xz),
         (".zst", Compression::Zstd),
     ] {
@@ -71,7 +74,7 @@ pub(super) fn classify(filename: &str) -> Result<Format, StagingError> {
     }
     if [
         ".rar", ".lzh", ".lha", ".arj", ".iso", ".wim", ".esd", ".deb", ".rpm", ".dmg", ".pkg",
-        ".z", ".lz", ".lz4", ".lzma", ".001", ".z01",
+        ".z", ".lz", ".lz4", ".001", ".z01",
     ]
     .iter()
     .any(|suffix| name.ends_with(suffix))
