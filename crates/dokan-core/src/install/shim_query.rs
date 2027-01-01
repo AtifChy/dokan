@@ -48,6 +48,9 @@ pub struct ShimInfo {
 pub struct ShimLookup {
     pub shim: ShimInfo,
     pub alternatives: Vec<String>,
+    pub arguments: Option<String>,
+    /// Expected fingerprint recorded when the selected launcher was published.
+    pub launcher_sha256: Option<String>,
 }
 
 /// Errors produced when resolving shim targets, interpreters, or fixed arguments.
@@ -135,7 +138,16 @@ pub fn find_shim_readonly(
     {
         let shadow = ShadowIndex::for_one(&shim_directory, path_env, pathext);
         let shim = shim_info(package, record, &shadow);
-        return Ok(Some(ShimLookup { shim, alternatives }));
+        return Ok(Some(ShimLookup {
+            shim,
+            alternatives,
+            arguments: record.arguments.clone(),
+            launcher_sha256: record
+                .gui_launcher_sha256
+                .as_ref()
+                .or(package.record.shim_launcher_sha256.as_ref())
+                .cloned(),
+        }));
     }
     if let Some(record) = customs
         .iter()
@@ -143,7 +155,12 @@ pub fn find_shim_readonly(
     {
         let shadow = ShadowIndex::for_one(&shim_directory, path_env, pathext);
         let shim = custom_info(record, &shim_directory, &shadow);
-        return Ok(Some(ShimLookup { shim, alternatives }));
+        return Ok(Some(ShimLookup {
+            shim,
+            alternatives,
+            arguments: record.arguments.clone(),
+            launcher_sha256: Some(record.launcher_sha256.clone()),
+        }));
     }
     Ok(None)
 }

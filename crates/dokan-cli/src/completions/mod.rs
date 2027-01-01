@@ -299,7 +299,7 @@ fn context(mut request: Request) -> Option<(Option<PathBuf>, CompletionTarget, S
             _ => return None,
         },
         Command::Shim(args) => match args.action {
-            ShimAction::Info { name } if name == marker => CompletionTarget::Shims {
+            ShimAction::Info { name, .. } if name == marker => CompletionTarget::Shims {
                 global: args.global,
                 custom_only: false,
                 package_only: false,

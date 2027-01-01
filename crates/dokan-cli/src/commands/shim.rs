@@ -29,7 +29,7 @@ pub(crate) fn shim(root: Option<PathBuf>, args: ShimArgs) -> Result<(), CliError
     };
     match args.action {
         ShimAction::List { patterns } => list(target_root, global, &patterns),
-        ShimAction::Info { name } => info(target_root, global, &name),
+        ShimAction::Info { name, verbose } => info(target_root, global, &name, verbose),
         ShimAction::Add {
             name,
             command_path,
@@ -123,14 +123,15 @@ fn list(root: Option<PathBuf>, global: bool, patterns: &[String]) -> Result<(), 
     Ok(())
 }
 
-fn info(root: Option<PathBuf>, global: bool, name: &str) -> Result<(), CliError> {
+/// Keep fixed arguments out of the default summary unless verbose inspection is requested.
+fn info(root: Option<PathBuf>, global: bool, name: &str, verbose: bool) -> Result<(), CliError> {
     let root_path = crate::root::path(root)?;
     let path_env = env::var_os("PATH");
     let pathext = env::var_os("PATHEXT");
     let lookup = find_shim_readonly(&root_path, name, path_env.as_deref(), pathext.as_deref())?
         .ok_or_else(|| CliError::ShimNotFound(name.to_owned()))?;
     let shim = lookup.shim;
-    let rows = [
+    let mut rows = vec![
         ("Name", shim.name),
         ("Path", display_path(&shim.path)),
         ("Target", display_path(&shim.target)),
@@ -148,6 +149,13 @@ fn info(root: Option<PathBuf>, global: bool, name: &str) -> Result<(), CliError>
         ("IsGlobal", global.to_string()),
         ("IsHidden", shim.hidden.to_string()),
     ];
+    if verbose {
+        rows.push(("Arguments", lookup.arguments.unwrap_or_default()));
+        rows.push((
+            "Launcher SHA256",
+            lookup.launcher_sha256.unwrap_or_default(),
+        ));
+    }
     let output = crate::table::stdout_output();
     let terminal = output.is_terminal();
     let columns = output.summary_width();

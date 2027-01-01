@@ -456,6 +456,9 @@ pub(crate) enum ShimAction {
     },
     Info {
         name: String,
+        /// Show fixed arguments and the recorded launcher fingerprint.
+        #[arg(short, long)]
+        verbose: bool,
     },
     Alter {
         name: String,

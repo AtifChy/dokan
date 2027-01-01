@@ -168,6 +168,8 @@ async fn bucket_zip_install_run_aliases_conflict_and_uninstall_complete_the_nati
     assert!(details.contains("Source") && details.contains(": demo"));
     assert!(details.contains("Type") && details.contains("Application"));
     assert!(details.contains("Target"));
+    assert!(!details.contains("Arguments"));
+    assert!(!details.contains("Launcher"));
     let located = success(cli(&root, &["which".as_ref(), "DEMO".as_ref()]));
     assert_eq!(
         resolved(std::path::Path::new(located.trim())),
@@ -203,6 +205,23 @@ async fn bucket_zip_install_run_aliases_conflict_and_uninstall_complete_the_nati
     ));
     assert!(custom_info.contains("Source") && custom_info.contains("External"));
     assert!(custom_info.contains("custom-demo.exe"));
+    assert!(!custom_info.contains("Arguments"));
+    assert!(!custom_info.contains("Launcher"));
+    let custom_verbose = success(cli(
+        &root,
+        &[
+            "shim".as_ref(),
+            "info".as_ref(),
+            "custom-demo".as_ref(),
+            "-v".as_ref(),
+        ],
+    ));
+    assert!(custom_verbose.contains("Arguments"), "{custom_verbose}");
+    assert!(custom_verbose.contains("Launcher"), "{custom_verbose}");
+    assert!(
+        custom_verbose.contains(r#""--exact" "installed_program_fixture" "--nocapture""#),
+        "{custom_verbose}"
+    );
     let script_target = fixture.path().join("custom-target.cmd");
     fs::write(&script_target, "@echo off\r\nexit /b 0\r\n").unwrap();
     success(cli(
@@ -292,6 +311,19 @@ async fn bucket_zip_install_run_aliases_conflict_and_uninstall_complete_the_nati
     ));
     assert!(details.contains("Source") && details.contains(": conflict"));
     assert!(details.contains("Alternatives") && details.contains("demo"));
+    assert!(!details.contains("Arguments"));
+    assert!(!details.contains("Launcher"));
+    let verbose_details = success(cli(
+        &root,
+        &[
+            "shim".as_ref(),
+            "info".as_ref(),
+            "demo".as_ref(),
+            "--verbose".as_ref(),
+        ],
+    ));
+    assert!(verbose_details.contains("Arguments"), "{verbose_details}");
+    assert!(verbose_details.contains("Launcher"), "{verbose_details}");
     success(cli(
         &root,
         &[
