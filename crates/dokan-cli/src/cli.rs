@@ -80,7 +80,8 @@ pub(crate) enum Command {
             "and quarantined search cache files without changing anything. Use APP...,\n",
             "'*', or --all to remove inactive versions. --cache also removes outdated\n",
             "downloads. Use --global for global installs (mutation requires an elevated\n",
-            "terminal)."
+            "terminal). Close running apps and use 'dokan cleanup APP' to retry pending\n",
+            "cleanup for one app."
         )
     )]
     Cleanup(CleanupArgs),
@@ -89,7 +90,7 @@ pub(crate) enum Command {
     /// Check for potential problems.
     #[command(after_help = concat!(
         "Runs read-only local checks for Windows prerequisites, root layout,\n",
-        "buckets, recovery journals, and installed package integrity without\n",
+        "buckets, recovery journals, deferred cleanup and package integrity without\n",
         "creating storage or using the network."
     ))]
     Checkup(CheckupArgs),

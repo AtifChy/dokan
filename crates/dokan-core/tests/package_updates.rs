@@ -1779,12 +1779,12 @@ async fn inspect_cleanup_readonly_reports_retained_versions_and_outdated_cache()
     assert_eq!(cache.files, 1);
     assert_eq!(cache.bytes, v1.len() as u64);
 
-    // Mark a pending retirement journal and confirm inspection reports it without deleting anything.
+    // Invalid cleanup metadata must not be reported as a routine retry.
     let state_dir = f.root.path().join("state").join("install");
     fs::create_dir_all(&state_dir).unwrap();
     fs::write(state_dir.join("retire-app.json"), b"{}").unwrap();
-    let (pending, _) = dokan_core::InstallStore::inspect_cleanup_readonly(f.root.path()).unwrap();
-    assert!(pending.packages[0].pending_retirement);
+    assert!(dokan_core::InstallStore::inspect_cleanup_readonly(f.root.path()).is_err());
+    assert_eq!(fs::read(state_dir.join("retire-app.json")).unwrap(), b"{}");
     fs::remove_file(state_dir.join("retire-app.json")).unwrap();
 
     // Inspection stays read-only so cleanup still removes the old generation and cached blob.

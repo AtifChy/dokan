@@ -155,7 +155,7 @@ impl InstallStore {
         Ok(recovered)
     }
 
-    /// List pending update and retirement journals read-only without recovering them.
+    /// List interrupted update journals without recovering them.
     pub(in crate::install) fn pending_update_labels(&self) -> Result<Vec<String>, StateError> {
         let mut labels = Vec::new();
         if owned::metadata(&self.state().join(UPDATE_FILE))?.is_some() {
@@ -174,19 +174,59 @@ impl InstallStore {
                 }
             }
         }
-        if owned::metadata(&self.state())?.is_some() {
-            for entry in fs::read_dir(self.state())
-                .map_err(|e| owned::error("list retirement journals", &self.state(), e))?
-            {
-                let entry = entry
-                    .map_err(|e| owned::error("list retirement journals", &self.state(), e))?;
-                let name = entry.file_name().to_string_lossy().into_owned();
-                if name.starts_with(RETIRE_PREFIX) && name.ends_with(".json") {
-                    labels.push(format!("deferred cleanup journal {name}"));
+        Ok(labels)
+    }
+
+    /// Inspect all retirement records under shared locks. Keep valid rows if another app is corrupt.
+    pub(crate) fn inspect_deferred_readonly(
+        path: &Path,
+        global: bool,
+        rows: &mut Vec<super::DeferredCleanup>,
+        errors: &mut Vec<String>,
+    ) -> Result<(), StateError> {
+        let Some(root) = Self::detect_installation(path)? else {
+            return Ok(());
+        };
+        let _operation = root.shared_lock_if_present(OPERATION_LOCK)?;
+        let _writer = root.shared_lock_if_present(LOCK_FILE)?;
+        let dir = root.state();
+        if !optional_directory(&dir)? {
+            return Ok(());
+        }
+        for entry in
+            fs::read_dir(&dir).map_err(|e| owned::error("list retirement journals", &dir, e))?
+        {
+            let entry = entry.map_err(|e| owned::error("list retirement journals", &dir, e))?;
+            let file = entry.file_name();
+            let Some(name) = file
+                .to_str()
+                .and_then(|s| s.strip_prefix(RETIRE_PREFIX))
+                .and_then(|s| s.strip_suffix(".json"))
+            else {
+                continue;
+            };
+            let inspect = || {
+                if state::name(name)? != name {
+                    return Err(owned::invalid(
+                        &entry.path(),
+                        "noncanonical retirement journal name",
+                    ));
                 }
+                let (_, value) = load_retirement(&root, name)?
+                    .ok_or_else(|| owned::invalid(&entry.path(), "missing retirement journal"))?;
+                root.validate_package_read_layout()?;
+                let active = root.read_package(&root.apps().join(name), name)?;
+                root.deferred_summary(&value, &active.record.generation, global)
+            };
+            match inspect() {
+                Ok(row) => rows.push(row),
+                Err(error) => errors.push(format!(
+                    "{} {name}: {error}",
+                    if global { "global" } else { "user" }
+                )),
             }
         }
-        Ok(labels)
+        Ok(())
     }
 
     pub(in crate::install) fn has_pending_update(&self, name: &str) -> Result<bool, StateError> {
@@ -240,23 +280,12 @@ impl InstallStore {
         let Some((remaining, (path, source))) = self.prune_retirement(name)? else {
             return Ok(());
         };
-        let deferred_workspaces =
-            usize::from(owned::metadata(&workspace(self, &remaining.generation))?.is_some())
-                + remaining.workspaces.len();
-        let deferred_generations =
-            remaining.remove.len() + usize::from(remaining.restore.is_some());
-        let generations = self.apps().join(name).join(GENERATIONS_DIR);
-        let existing_generations = if owned::metadata(&generations)?.is_some() {
-            fs::read_dir(&generations)
-                .map_err(|e| owned::error("inspect retained generations", &generations, e))?
-                .count()
-        } else {
-            0
-        };
-        if deferred_workspaces >= MAX_DEFERRED_WORKSPACES
-            || deferred_generations >= MAX_DEFERRED_GENERATIONS
-            || existing_generations >= state::MAX_GENERATIONS
-        {
+        if self.retirement_at_limit(
+            name,
+            remaining.remove.len() + usize::from(remaining.restore.is_some()),
+            remaining.workspaces.len()
+                + usize::from(owned::metadata(&workspace(self, &remaining.generation))?.is_some()),
+        )? {
             return Err(StateError::DeferredCleanupLimit {
                 name: name.to_owned(),
                 path,
@@ -264,6 +293,80 @@ impl InstallStore {
             });
         }
         Ok(())
+    }
+
+    /// Apply the same admission bounds in diagnostics and after pruning for an update.
+    fn retirement_at_limit(
+        &self,
+        name: &str,
+        generations: usize,
+        workspaces: usize,
+    ) -> Result<bool, StateError> {
+        let dir = self.apps().join(name).join(GENERATIONS_DIR);
+        owned::directory(&dir)?;
+        let mut retained = 0;
+        for entry in fs::read_dir(&dir)
+            .map_err(|e| owned::error("inspect retained generations", &dir, e))?
+            .take(state::MAX_GENERATIONS)
+        {
+            entry.map_err(|e| owned::error("inspect retained generation", &dir, e))?;
+            retained += 1;
+        }
+        Ok(workspaces >= MAX_DEFERRED_WORKSPACES
+            || generations >= MAX_DEFERRED_GENERATIONS
+            || retained >= state::MAX_GENERATIONS)
+    }
+
+    /// Count surviving removals, the restore obligation and both primary and carried workspaces.
+    fn deferred_summary(
+        &self,
+        value: &Retirement,
+        active: &str,
+        global: bool,
+    ) -> Result<super::DeferredCleanup, StateError> {
+        let name = &value.name;
+        if value.remove.iter().any(|g| g == active) || value.restore.as_deref() == Some(active) {
+            return Err(owned::invalid(
+                &retirement_path(self, name),
+                "cannot retire the current generation",
+            ));
+        }
+        let mut generations = usize::from(value.restore.is_some());
+        for generation in &value.remove {
+            let path = self.generation_path(name, generation);
+            if optional_directory(&path)? {
+                remaining_record(&path, name, generation)?;
+                generations += 1;
+            }
+        }
+        let mut workspaces = 0;
+        let work = self.work();
+        if optional_directory(&self.path().join(crate::layout::TEMP_DIR))?
+            && optional_directory(&work)?
+        {
+            for generation in std::iter::once(&value.generation).chain(&value.workspaces) {
+                let path = workspace(self, generation);
+                if optional_directory(&path)? {
+                    let restore = if generation == &value.generation {
+                        value.restore.as_deref()
+                    } else {
+                        None
+                    };
+                    validate_workspace_owner(&path, name, generation, restore)?;
+                    workspaces += 1;
+                }
+            }
+        }
+        Ok(super::DeferredCleanup {
+            name: name.clone(),
+            global,
+            generations,
+            workspaces,
+            generation_limit: MAX_DEFERRED_GENERATIONS,
+            workspace_limit: MAX_DEFERRED_WORKSPACES,
+            restore: value.restore.is_some(),
+            at_limit: self.retirement_at_limit(name, generations, workspaces)?,
+        })
     }
 
     /// Attempt every deferred removal and restore entry, saving any still-busy subset.
@@ -288,16 +391,7 @@ impl InstallStore {
                     "cannot retire the current generation",
                 ));
             }
-            let record_path = base.join(RECORD_FILE);
-            if owned::metadata(&record_path)?.is_some() {
-                let record: InstalledRecord = owned::json(&record_path, RECORD_LIMIT)?;
-                state::validate_record(&record, name, &record_path)?;
-                if record.generation != *generation {
-                    return Err(owned::invalid(
-                        &base,
-                        "retired generation ownership mismatch",
-                    ));
-                }
+            if let Some(record) = remaining_record(&base, name, generation)? {
                 persist::unlink(
                     &base.join(PAYLOAD_DIR),
                     &self.persist().join(name),
@@ -440,6 +534,17 @@ impl InstallStore {
             apps.push(package.record.name.clone());
             active_versions.insert(package.record.name.clone(), package.record.version.clone());
             let generations = root.apps().join(&package.record.name).join(GENERATIONS_DIR);
+            let retirement = load_retirement(&root, &package.record.name)?;
+            let deferred = retirement
+                .as_ref()
+                .map(|(_, value)| {
+                    root.deferred_summary(
+                        value,
+                        &package.record.generation,
+                        package.record.scope == crate::InstallScope::Global,
+                    )
+                })
+                .transpose()?;
             let mut old_versions = Vec::new();
             let mut bytes = 0u64;
             for (count, entry) in fs::read_dir(&generations)
@@ -467,6 +572,20 @@ impl InstallStore {
                 if generation == package.record.generation {
                     continue;
                 }
+                // A partially deleted generation may have lost its payload or metadata.
+                if retirement.as_ref().is_some_and(|(_, value)| {
+                    value.remove.contains(&generation)
+                        || value.restore.as_deref() == Some(&generation)
+                }) {
+                    let path = entry.path();
+                    if let Some(record) =
+                        remaining_record(&path, &package.record.name, &generation)?
+                    {
+                        old_versions.push(record.version);
+                    }
+                    bytes = bytes.saturating_add(owned::tree_bytes(&path)?);
+                    continue;
+                }
                 let old = root.read_generation(&entry.path(), &package.record.name)?;
                 if old.record.generation != generation {
                     return Err(owned::invalid(&entry.path(), "generation record mismatch"));
@@ -474,7 +593,7 @@ impl InstallStore {
                 bytes = bytes.saturating_add(owned::tree_bytes(&entry.path())?);
                 old_versions.push(old.record.version);
             }
-            let pending_retirement = retirement_path(&root, &package.record.name).exists();
+            let pending_retirement = deferred.is_some();
             if !old_versions.is_empty() || pending_retirement {
                 inspection.packages.push(CleanupPackageInspection {
                     name: package.record.name,
@@ -482,6 +601,7 @@ impl InstallStore {
                     old_versions,
                     bytes,
                     pending_retirement,
+                    deferred,
                 });
             }
         }
@@ -556,6 +676,8 @@ impl InstallStore {
 
         let mut report = CleanupReport::default();
         for package in selected {
+            let completed_deferred =
+                owned::metadata(&retirement_path(self, &package.record.name))?.is_some();
             self.retry_retirement(&package.record.name)?;
             let generations = self.apps().join(&package.record.name).join(GENERATIONS_DIR);
             let mut remove = Vec::new();
@@ -613,6 +735,7 @@ impl InstallStore {
             report.packages.push(CleanupPackageResult {
                 name: package.record.name,
                 active_version: package.record.version,
+                completed_deferred,
                 removed_versions,
                 removed_bytes,
             });
@@ -1152,6 +1275,17 @@ fn publish_current(root: &InstallStore, record: &InstalledRecord) -> Result<(), 
 
 /// Admit partially retired directories only from durable cleanup intent, rejecting substituted metadata.
 fn validate_remaining(base: &Path, name: &str, generation: &str) -> Result<(), StateError> {
+    remaining_record(base, name, generation)?;
+    owned::tree(base)
+}
+
+/// Only journaled generations can be missing a record after a partial removal.
+fn remaining_record(
+    base: &Path,
+    name: &str,
+    generation: &str,
+) -> Result<Option<InstalledRecord>, StateError> {
+    owned::directory(base)?;
     let path = base.join(RECORD_FILE);
     if owned::metadata(&path)?.is_some() {
         let record: InstalledRecord = owned::json(&path, RECORD_LIMIT)?;
@@ -1162,8 +1296,9 @@ fn validate_remaining(base: &Path, name: &str, generation: &str) -> Result<(), S
                 "retired generation ownership mismatch",
             ));
         }
+        return Ok(Some(record));
     }
-    owned::tree(base)
+    Ok(None)
 }
 
 /// Return true when an I/O failure indicates files are busy or locked by another process.
@@ -1223,23 +1358,7 @@ fn try_remove_workspace(
     if owned::metadata(&work)?.is_none() {
         return Ok(Ok(()));
     }
-    let owner_path = work.join(OWNER_FILE);
-    if owned::metadata(&owner_path)?.is_some() {
-        let owner: Journal = owned::json(&owner_path, UPDATE_LIMIT)?;
-        validate_journal(&owner, &work)?;
-        if owner.old.name != name || owner.generation != generation {
-            return Err(owned::invalid(&work, "update workspace ownership mismatch"));
-        }
-    } else if fs::read_dir(&work)
-        .map_err(|e| owned::error("inspect retirement workspace", &work, e))?
-        .next()
-        .is_some()
-    {
-        return Err(owned::invalid(
-            &work,
-            "update workspace ownership metadata is missing",
-        ));
-    }
+    validate_workspace_owner(&work, name, generation, None)?;
     match remove_workspace(&work) {
         Ok(()) => Ok(Ok(())),
         Err(StateError::Io { path, source, .. }) if is_busy_io_error(&source) => {
@@ -1247,6 +1366,37 @@ fn try_remove_workspace(
         }
         Err(error) => Err(error),
     }
+}
+
+/// Verify the workspace belongs to the recorded update before counting or removing it.
+fn validate_workspace_owner(
+    work: &Path,
+    name: &str,
+    generation: &str,
+    restore: Option<&str>,
+) -> Result<(), StateError> {
+    let owner_path = work.join(OWNER_FILE);
+    if owned::metadata(&owner_path)?.is_some() {
+        let owner: Journal = owned::json(&owner_path, UPDATE_LIMIT)?;
+        validate_journal(&owner, work)?;
+        if owner.old.name != name
+            || owner.generation != generation
+            || restore.is_some_and(|old| old != owner.old.generation)
+        {
+            return Err(owned::invalid(work, "update workspace ownership mismatch"));
+        }
+    } else if restore.is_some()
+        || fs::read_dir(work)
+            .map_err(|e| owned::error("inspect retirement workspace", work, e))?
+            .next()
+            .is_some()
+    {
+        return Err(owned::invalid(
+            work,
+            "update workspace ownership metadata is missing",
+        ));
+    }
+    Ok(())
 }
 
 /// Capture the fixed set to retire while carrying forward any still-locked workspaces.
@@ -2532,6 +2682,70 @@ mod tests {
         drop(tx);
     }
 
+    /// Workspace-only journals can reach the update limit independently of old versions.
+    #[test]
+    fn deferred_checkup_counts_global_workspaces_and_isolates_invalid_journals() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = InstallStore::initialize(directory.path()).unwrap();
+        let (manifest, stage) = candidate(&root, "1");
+        let package = root
+            .activate(
+                root.prepare(
+                    stage,
+                    &manifest,
+                    root.path().join("source.json"),
+                    Architecture::X64,
+                    None,
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        let workspaces: Vec<_> = (1..MAX_DEFERRED_WORKSPACES)
+            .map(|i| format!("txn-{i:016}"))
+            .collect();
+        let intent = Retirement {
+            schema: UPDATE_SCHEMA,
+            name: "app".to_owned(),
+            generation: package.record.generation,
+            remove: Vec::new(),
+            restore: None,
+            workspaces,
+        };
+        for generation in std::iter::once(&intent.generation).chain(&intent.workspaces) {
+            fs::create_dir(workspace(&root, generation)).unwrap();
+        }
+        let journal = retirement_path(&root, "app");
+        owned::replace_json(&journal, &intent, &root.work()).unwrap();
+        let input = crate::CheckupInput {
+            user_root: directory.path().join("absent"),
+            global_root: Some(root.path().to_owned()),
+            shim_launcher: None,
+            powershell: None,
+            search_path: None,
+            user_environment: None,
+            machine_environment: None,
+        };
+        let inspect = || crate::checkup::run_checkup_with_probes(&input, &Default::default());
+        let report = inspect();
+        let row = &report.deferred_cleanup[0];
+        assert!(row.global && row.at_limit && !row.restore);
+        assert_eq!((row.generations, row.workspaces), (0, 4));
+        assert!(report.items.iter().any(|item| item.id == "state.deferred"
+            && item.severity == crate::CheckupSeverity::Warning
+            && item.remediation.as_deref().unwrap().contains("--global")));
+        let broken = retirement_path(&root, "broken");
+        fs::write(&broken, b"{}").unwrap();
+        let mixed = inspect();
+        assert_eq!(mixed.deferred_cleanup, report.deferred_cleanup);
+        assert!(mixed.items.iter().any(|item| item.id == "state.deferred"
+            && item.severity == crate::CheckupSeverity::Error
+            && item.message.contains("broken")));
+        fs::remove_file(broken).unwrap();
+        root.cleanup(Some(&["app".to_string()])).unwrap();
+        assert!(inspect().deferred_cleanup.is_empty());
+        assert!(!journal.exists());
+    }
+
     /// Repeated updates defer locked cleanups up to the bound, prune unlocked items, and preserve retirement on rollback.
     #[cfg(windows)]
     #[test]
@@ -2643,6 +2857,25 @@ mod tests {
         );
         assert!(message.contains("dokan cleanup app"), "{message}");
 
+        // The same locked generations must remain visible without a read retrying removal.
+        let inspect = || {
+            let mut rows = Vec::new();
+            let mut errors = Vec::new();
+            InstallStore::inspect_deferred_readonly(root.path(), false, &mut rows, &mut errors)
+                .unwrap();
+            assert!(errors.is_empty(), "{errors:?}");
+            let (listing, _) = InstallStore::inspect_cleanup_readonly(root.path()).unwrap();
+            assert_eq!(listing.packages[0].deferred.as_ref(), rows.first());
+            rows.remove(0)
+        };
+        let intent = retirement_path(&root, "app");
+        let before = fs::read(&intent).unwrap();
+        let row = inspect();
+        assert_eq!(row.generations, 3);
+        assert!(row.at_limit && row.restore);
+        assert_eq!(row.workspaces, 1);
+        assert_eq!(fs::read(&intent).unwrap(), before);
+
         drop(blocker_v1);
         let (manifest_v6, stage_v6) = candidate(&root, "6");
         let tx = Transaction::begin(
@@ -2658,12 +2891,17 @@ mod tests {
         assert!(!retired.remove.contains(&v1.record.generation));
         tx.rollback().unwrap();
         drop(tx);
+        let row = inspect();
+        assert_eq!(row.generations, 2);
+        assert!(!row.at_limit);
         assert!(retirement_path(&root, "app").exists());
         assert_eq!(root.find("app").unwrap().unwrap().record.version, "5");
 
         drop(blocker_v2);
         drop(blocker_v3);
-        root.cleanup(Some(&["app".to_owned()])).unwrap();
+        assert_eq!(inspect(), row);
+        let report = root.cleanup(Some(&["app".to_owned()])).unwrap();
+        assert!(report.packages[0].completed_deferred);
         assert!(!retirement_path(&root, "app").exists());
     }
 }

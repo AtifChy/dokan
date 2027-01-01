@@ -434,6 +434,13 @@ async fn bare_cleanup_lists_available_cleanup_read_only() {
         )
         .unwrap();
     success(cli(&root, &["install".as_ref(), "app".as_ref()]));
+    let old_generation = InstallStore::open(&root)
+        .unwrap()
+        .find("app")
+        .unwrap()
+        .unwrap()
+        .record
+        .generation;
     fs::write(
         bucket.join("app.json"),
         serde_json::to_vec(&json!({
@@ -445,8 +452,77 @@ async fn bare_cleanup_lists_available_cleanup_read_only() {
     )
     .unwrap();
     success(cli(&root, &["update".as_ref(), "app".as_ref()]));
+    let current_generation = InstallStore::open(&root)
+        .unwrap()
+        .find("app")
+        .unwrap()
+        .unwrap()
+        .record
+        .generation;
+
+    // A valid pending retirement references generations from this real install.
+    let retirement = root.join("state/install/retire-app.json");
+    fs::write(
+        &retirement,
+        serde_json::to_vec(&json!({
+            "schema": 1,
+            "name": "app",
+            "generation": current_generation,
+            "remove": [old_generation],
+            "restore": null,
+            "workspaces": [],
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let journal = fs::read(&retirement).unwrap();
+    let checkup = || cli(&root, &["checkup".as_ref(), "--json".as_ref()]);
+    let report: serde_json::Value = serde_json::from_slice(&checkup().stdout).unwrap();
+    let deferred = report["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["id"] == "state.deferred")
+        .unwrap();
+    assert_eq!(deferred["severity"], "warning");
+    let rows = report["deferred_cleanup"].as_array().unwrap();
+    let row = rows.iter().find(|row| row["name"] == "app").unwrap();
+    assert_eq!(row["global"], false);
+    assert_eq!(row["generations"], 1);
+    assert_eq!(row["generation_limit"], 3);
+    assert_eq!(row["workspaces"], 0);
+    assert_eq!(row["workspace_limit"], 4);
+    assert_eq!(row["restore"], false);
+    assert_eq!(row["at_limit"], false);
+    assert!(
+        report["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["id"] == "state.recovery" && item["severity"] == "ok"),
+        "{report}"
+    );
+    assert!(retirement.exists(), "checkup must not mutate the journal");
+
+    let text = cli(&root, &["checkup".as_ref()]);
+    let checkup_text = String::from_utf8_lossy(&text.stdout);
+    for label in [
+        "Deferred cleanup",
+        "Generations",
+        "Workspaces",
+        "1/3",
+        "0/4",
+        "Pending retry",
+    ] {
+        assert!(checkup_text.contains(label), "{checkup_text}");
+    }
 
     let listing = success(cli(&root, &["cleanup".as_ref()]));
+    assert!(
+        listing.contains("Pending retry") && listing.contains("1/3 generations"),
+        "{listing}"
+    );
     assert!(listing.contains("app"), "{listing}");
     assert!(
         listing.contains("Inactive versions: 1 package"),
@@ -466,12 +542,31 @@ async fn bare_cleanup_lists_available_cleanup_read_only() {
         "{still_pending}"
     );
 
+    assert_eq!(fs::read(&retirement).unwrap(), journal);
+    let retry = success(cli(&root, &["cleanup".as_ref(), "app".as_ref()]));
+    assert!(retry.contains("deferred cleanup completed"), "{retry}");
+    assert!(!retirement.exists(), "named cleanup must clear its journal");
+    let report: serde_json::Value = serde_json::from_slice(&checkup().stdout).unwrap();
+    assert_eq!(report["deferred_cleanup"], json!([]));
     success(cli(
         &root,
         &["cleanup".as_ref(), "--all".as_ref(), "--cache".as_ref()],
     ));
     let clean = success(cli(&root, &["cleanup".as_ref()]));
     assert!(clean.contains("Everything is already clean"), "{clean}");
+    fs::write(&retirement, b"{").unwrap();
+    let invalid = cli(&root, &["checkup".as_ref(), "--json".as_ref()]);
+    assert!(!invalid.status.success());
+    let report: serde_json::Value = serde_json::from_slice(&invalid.stdout).unwrap();
+    assert!(
+        report["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["id"] == "state.deferred" && item["severity"] == "error"),
+        "{report}"
+    );
+    assert!(retirement.exists());
     server.abort();
 }
 

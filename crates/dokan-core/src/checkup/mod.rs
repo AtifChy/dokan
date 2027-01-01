@@ -37,6 +37,7 @@ pub struct CheckupItem {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct CheckupReport {
     pub items: Vec<CheckupItem>,
+    pub deferred_cleanup: Vec<crate::DeferredCleanup>,
 }
 
 impl CheckupReport {
@@ -125,10 +126,79 @@ pub(crate) fn run_checkup_with_probes(
     items.push(check_global_root_acl(input.global_root.as_deref()));
     items.push(check_shims_on_path(input));
     items.push(check_pending_recovery(input));
+    let (deferred, deferred_cleanup) = check_deferred_cleanup(input);
+    items.push(deferred);
     items.extend(check_buckets(&input.user_root));
     items.push(check_search_quarantine(&input.user_root));
     items.push(check_package_integrity(input));
-    CheckupReport { items }
+    CheckupReport {
+        items,
+        deferred_cleanup,
+    }
+}
+
+/// Report committed cleanup separately from interrupted operations, retaining valid rows on errors.
+fn check_deferred_cleanup(input: &CheckupInput) -> (CheckupItem, Vec<crate::DeferredCleanup>) {
+    let mut rows = Vec::new();
+    let mut errors = Vec::new();
+    for (root, global) in [
+        (Some(&input.user_root), false),
+        (input.global_root.as_ref(), true),
+    ] {
+        let Some(root) = root else { continue };
+        if let Err(error) =
+            InstallStore::inspect_deferred_readonly(root, global, &mut rows, &mut errors)
+        {
+            let scope = if global { "global" } else { "user" };
+            errors.push(format!("{scope} inspection failed: {error}"));
+        }
+    }
+    rows.sort_by(|a, b| a.name.cmp(&b.name).then(a.global.cmp(&b.global)));
+    let (severity, message, remediation) = if !errors.is_empty() {
+        errors.sort();
+        (
+            CheckupSeverity::Error,
+            errors.join(", "),
+            Some(
+                "Inspect the reported state before retrying. Keep the cleanup journals intact."
+                    .to_owned(),
+            ),
+        )
+    } else if rows.is_empty() {
+        (CheckupSeverity::Ok, "No deferred cleanup".to_owned(), None)
+    } else {
+        let mut hint = "Close running apps.".to_owned();
+        for global in [false, true] {
+            let mut names = rows
+                .iter()
+                .filter(|row| row.global == global)
+                .map(|row| row.name.as_str());
+            let Some(first) = names.next() else { continue };
+            let target = if names.next().is_some() { "APP" } else { first };
+            if global {
+                hint.push_str(&format!(
+                    " Run 'dokan cleanup {target} --global' in an elevated terminal."
+                ));
+            } else {
+                hint.push_str(&format!(" Run 'dokan cleanup {target}' to retry."));
+            }
+        }
+        (
+            CheckupSeverity::Warning,
+            "Pending work remains until a retry succeeds".to_owned(),
+            Some(hint),
+        )
+    };
+    (
+        CheckupItem {
+            id: "state.deferred",
+            title: "Deferred cleanup".to_owned(),
+            severity,
+            message,
+            remediation,
+        },
+        rows,
+    )
 }
 
 fn check_filesystem(input: &CheckupInput, probes: &SystemProbes) -> CheckupItem {
@@ -533,7 +603,7 @@ fn check_pending_recovery(input: &CheckupInput) -> CheckupItem {
             id: "state.recovery",
             title: "Pending recovery".to_owned(),
             severity: CheckupSeverity::Ok,
-            message: "No interrupted transactions or recovery journals found".to_owned(),
+            message: "No interrupted transactions found".to_owned(),
             remediation: None,
         }
     } else {

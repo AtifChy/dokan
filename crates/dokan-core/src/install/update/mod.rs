@@ -83,6 +83,7 @@ pub struct CleanupReport {
 pub struct CleanupPackageResult {
     pub name: String,
     pub active_version: String,
+    pub completed_deferred: bool,
     pub removed_versions: Vec<String>,
     pub removed_bytes: u64,
 }
@@ -101,6 +102,21 @@ pub struct CleanupPackageInspection {
     pub old_versions: Vec<String>,
     pub bytes: u64,
     pub pending_retirement: bool,
+    pub deferred: Option<DeferredCleanup>,
+}
+
+/// Outstanding retirement work recorded for one app. Inspection never tests file locks.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct DeferredCleanup {
+    pub name: String,
+    pub global: bool,
+    pub generations: usize,
+    pub generation_limit: usize,
+    pub workspaces: usize,
+    pub workspace_limit: usize,
+    pub restore: bool,
+    /// An update must first prune enough entries to fall below every admission limit.
+    pub at_limit: bool,
 }
 
 impl UpdateBatchReport {

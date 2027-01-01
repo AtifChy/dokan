@@ -622,7 +622,7 @@ impl InstallStore {
         Ok(Some(root))
     }
 
-    /// Inspect leftover install, update, shim, and retirement journals without mutating state.
+    /// Inspect interrupted operations separately from committed updates awaiting cleanup.
     pub(crate) fn pending_recovery_readonly(path: &Path) -> Result<Vec<String>, StateError> {
         let Some(root) = Self::detect_installation(path)? else {
             return Ok(Vec::new());

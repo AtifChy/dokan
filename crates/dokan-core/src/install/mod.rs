@@ -197,8 +197,9 @@ pub use state::{InstallStore, InstalledPackage, InstalledRecord};
 pub use uninstall::{UninstallBatchReport, UninstallPackageResult};
 pub use update::{
     AvailableUpdate, CleanupInspection, CleanupPackageInspection, CleanupPackageResult,
-    CleanupReport, UpdateAvailability, UpdateBatchReport, UpdateOptions, UpdatePackageOutcome,
-    UpdatePackageResult, UpdateRequest, UpdateSkipReason, check_available_updates,
+    CleanupReport, DeferredCleanup, UpdateAvailability, UpdateBatchReport, UpdateOptions,
+    UpdatePackageOutcome, UpdatePackageResult, UpdateRequest, UpdateSkipReason,
+    check_available_updates,
 };
 
 /// Audience served by an installation store. Callers select matching native targets.

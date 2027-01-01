@@ -108,9 +108,13 @@ pub(crate) fn cleanup(
     let mut owned: Vec<(String, String, Option<u64>)> = Vec::new();
     let mut cleaned_packages = 0usize;
     let mut total_bytes = 0u64;
+    const RETRIED: &str = "deferred cleanup completed";
     for package in &report.packages {
         if package.removed_versions.is_empty() {
-            if !selected_all {
+            if package.completed_deferred {
+                cleaned_packages += 1;
+                owned.push((package.name.clone(), RETRIED.to_owned(), None));
+            } else if !selected_all {
                 owned.push((package.name.clone(), "already clean".to_owned(), None));
             }
         } else {
@@ -188,6 +192,8 @@ pub(crate) fn cleanup(
     for (name, detail, size) in &owned {
         if detail == "already clean" {
             writeln!(output, "{name} is already clean")?;
+        } else if detail == RETRIED {
+            writeln!(output, "{name}: {detail}")?;
         } else if let Some(bytes) = size {
             writeln!(output, "Removed {name}: {detail} ({})", size_text(*bytes))?;
         } else {
@@ -339,10 +345,10 @@ fn inspect_cleanup(
             };
             let mut info = Vec::new();
             if *is_global {
-                info.push("Global install");
+                info.push("Global install".to_owned());
             }
-            if package.pending_retirement {
-                info.push("Pending retry");
+            if let Some(deferred) = package.deferred.as_ref() {
+                info.push(deferred_info(deferred, true));
             }
             [
                 package.name.clone(),
@@ -358,6 +364,15 @@ fn inspect_cleanup(
             rows,
             output,
         )?;
+        if packages
+            .iter()
+            .any(|(package, _)| package.deferred.is_some())
+        {
+            writeln!(
+                stdout,
+                "Close running apps and retry with 'dokan cleanup APP' (add --global for global installs)."
+            )?;
+        }
     }
 
     if show_cache_detail && has_cache {
@@ -408,9 +423,17 @@ fn inspect_cleanup(
         } else {
             String::new()
         };
+        let label = if packages
+            .iter()
+            .any(|(package, _)| package.old_versions.is_empty())
+        {
+            "Packages awaiting cleanup"
+        } else {
+            "Inactive versions"
+        };
         writeln!(
             stdout,
-            "Inactive versions: {} {noun}, {}{scope_note}",
+            "{label}: {} {noun}, {}{scope_note}",
             packages.len(),
             size_text(package_bytes)
         )?;
@@ -467,6 +490,31 @@ fn inspect_cleanup(
     };
     writeln!(stdout, "{hint}")?;
     Ok(())
+}
+
+/// Format retry state and configured limits for deferred cleanup in table rows.
+pub(super) fn deferred_info(deferred: &dokan_core::DeferredCleanup, counts: bool) -> String {
+    if deferred.generations == 0 && deferred.workspaces == 0 {
+        return "Awaiting journal cleanup".to_owned();
+    }
+    let mut info = vec!["Pending retry".to_owned()];
+    if counts {
+        info.push(format!(
+            "{}/{} generations",
+            deferred.generations, deferred.generation_limit
+        ));
+        info.push(format!(
+            "{}/{} workspaces",
+            deferred.workspaces, deferred.workspace_limit
+        ));
+    }
+    if deferred.restore {
+        info.push("Restore".to_owned());
+    }
+    if deferred.at_limit {
+        info.push("At limit".to_owned());
+    }
+    info.join(", ")
 }
 
 /// Format an outdated cache count using file count when blobs can be reclaimed.

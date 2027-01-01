@@ -68,6 +68,17 @@ dokan list
 `dokan update ripgrep` to update one package or `dokan update --all` to apply
 available updates. Run `dokan --help` or `dokan install --help` for options.
 
+`dokan checkup` shows deferred cleanup by app and scope. The table counts
+old generations (including a pending restore) and temporary update workspaces
+against the retry limits of 3 and 4. **Pending retry** means Dokan recorded
+unfinished work. It does not mean the app is still running. `dokan checkup`
+and bare `dokan cleanup` are read-only.
+
+Close the app and run `dokan cleanup APP` to retry and remove that app's
+inactive versions. For global apps, add `--global` in an elevated terminal.
+Use `--all` only to clean every app in the selected scope. A subsequent package
+update also retries deferred work before enforcing the limits.
+
 ## Configure bucket updates and downloads
 
 Dokan normally waits 15 minutes between refreshes of the same Git bucket,

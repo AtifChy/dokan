@@ -45,6 +45,7 @@ pub(crate) fn checkup(
             &serde_json::json!({
                 "schema_version": 1,
                 "checks": report.items,
+                "deferred_cleanup": report.deferred_cleanup,
                 "warnings": report.warning_count(),
                 "errors": report.error_count(),
             }),
@@ -73,6 +74,23 @@ pub(crate) fn checkup(
                     CheckupSeverity::Error => err_style.apply_to("ERROR"),
                 };
                 writeln!(out, "{label} {}: {}", item.title, item.message)?;
+                if item.id == "state.deferred" && !report.deferred_cleanup.is_empty() {
+                    let rows = report.deferred_cleanup.iter().map(|entry| {
+                        [
+                            entry.name.clone(),
+                            if entry.global { "Global" } else { "User" }.to_owned(),
+                            format!("{}/{}", entry.generations, entry.generation_limit),
+                            format!("{}/{}", entry.workspaces, entry.workspace_limit),
+                            super::cleanup::deferred_info(entry, false),
+                        ]
+                    });
+                    crate::table::write_rows(
+                        &mut out,
+                        ["Name", "Scope", "Generations", "Workspaces", "Info"],
+                        rows,
+                        crate::table::stdout_output(),
+                    )?;
+                }
                 if let Some(remediation) = &item.remediation {
                     writeln!(out, "      {}", dim_style.apply_to(remediation))?;
                 }
