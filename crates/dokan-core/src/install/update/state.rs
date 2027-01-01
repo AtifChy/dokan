@@ -67,6 +67,8 @@ struct Retirement {
     name: String,
     generation: String,
     remove: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    restore: Option<String>,
 }
 
 pub(super) struct Transaction {
@@ -188,6 +190,9 @@ impl InstallStore {
         &self,
     ) -> Result<Vec<InstalledRecord>, StateError> {
         let directory = self.state().join(UPDATES_DIR);
+        if owned::metadata(&directory)?.is_none() {
+            return Ok(Vec::new());
+        }
         let mut records = Vec::new();
         for entry in fs::read_dir(&directory)
             .map_err(|e| owned::error("list update journals", &directory, e))?
@@ -212,7 +217,7 @@ impl InstallStore {
     }
 
     /// Retry only a selected package's bounded deferred cleanup before admitting another replacement.
-    pub(super) fn retry_retirement(&self, name: &str) -> Result<(), StateError> {
+    pub(in crate::install) fn retry_retirement(&self, name: &str) -> Result<(), StateError> {
         let intent = retirement_path(self, name);
         if owned::metadata(&intent)?.is_none() {
             return Ok(());
@@ -226,6 +231,11 @@ impl InstallStore {
                 .remove
                 .iter()
                 .any(|g| !state::generation(g) || *g == value.generation)
+            || value.restore.as_deref().is_some_and(|g| {
+                !state::generation(g)
+                    || g == value.generation
+                    || value.remove.iter().any(|r| r == g)
+            })
         {
             return Err(owned::invalid(
                 &intent,
@@ -264,22 +274,62 @@ impl InstallStore {
             owned::remove_tree(&base)?;
         }
         let work = workspace(self, &value.generation);
-        if owned::metadata(&work)?.is_some() {
-            if owned::metadata(&work.join(OWNER_FILE))?.is_some() {
-                let owner: Journal = owned::json(&work.join(OWNER_FILE), UPDATE_LIMIT)?;
+        let work_exists = owned::metadata(&work)?.is_some();
+        if let Some(restore_generation) = value.restore.as_deref() {
+            let old = self.generation_path(name, restore_generation);
+            if current::check(&current, &old.join(PAYLOAD_DIR)).is_ok() {
+                return Err(owned::invalid(
+                    &old,
+                    "cannot restore the current generation",
+                ));
+            }
+            if work_exists {
+                let owner_path = work.join(OWNER_FILE);
+                if owned::metadata(&owner_path)?.is_none() {
+                    return Err(owned::invalid(
+                        &work,
+                        "update workspace ownership metadata is missing",
+                    ));
+                }
+                let mut owner: Journal = owned::json(&owner_path, UPDATE_LIMIT)?;
                 validate_journal(&owner, &work)?;
-                if owner.old.name != name || owner.generation != value.generation {
+                if owner.old.name != name
+                    || owner.generation != value.generation
+                    || owner.old.generation != restore_generation
+                {
                     return Err(owned::invalid(&work, "update workspace ownership mismatch"));
                 }
-            } else if fs::read_dir(&work)
-                .map_err(|e| owned::error("inspect retirement workspace", &work, e))?
-                .next()
-                .is_some()
-            {
-                return Err(owned::invalid(
-                    &work,
-                    "update workspace ownership metadata is missing",
-                ));
+                owner.backup_ready = true;
+                owner.scripts_started = true;
+                restore_program(self, &owner)?;
+            } else {
+                let restored = self.read_generation(&old, name)?;
+                if restored.record.generation != restore_generation {
+                    return Err(owned::invalid(
+                        &old,
+                        "restored generation ownership mismatch",
+                    ));
+                }
+            }
+        }
+        if work_exists {
+            if value.restore.is_none() {
+                if owned::metadata(&work.join(OWNER_FILE))?.is_some() {
+                    let owner: Journal = owned::json(&work.join(OWNER_FILE), UPDATE_LIMIT)?;
+                    validate_journal(&owner, &work)?;
+                    if owner.old.name != name || owner.generation != value.generation {
+                        return Err(owned::invalid(&work, "update workspace ownership mismatch"));
+                    }
+                } else if fs::read_dir(&work)
+                    .map_err(|e| owned::error("inspect retirement workspace", &work, e))?
+                    .next()
+                    .is_some()
+                {
+                    return Err(owned::invalid(
+                        &work,
+                        "update workspace ownership metadata is missing",
+                    ));
+                }
             }
             remove_workspace(&work)?;
         }
@@ -393,6 +443,7 @@ impl InstallStore {
                     name: package.record.name.clone(),
                     generation: package.record.generation.clone(),
                     remove,
+                    restore: None,
                 };
                 owned::replace_json(
                     &retirement_path(self, &package.record.name),
@@ -764,15 +815,18 @@ impl Transaction {
         self.record.updated_at = Some(crate::Timestamp::now());
         owned::replace_bytes(&self.base.join(MANIFEST_FILE), &bytes, &self.root.work())?;
         write_record(&self.root, &self.base, &self.record)?;
-        restore_program(&self.root, &self.journal)?;
-        let old_base = self
-            .root
-            .generation_path(&self.record.name, &self.journal.old.generation);
-        persist::unlink(
-            &old_base.join(PAYLOAD_DIR),
-            &self.root.persist().join(&self.record.name),
-            &self.journal.old.persistence,
-        )?;
+        if self.journal.backup_ready && self.journal.scripts_started {
+            validate_restore_program(&self.root, &self.journal)?;
+        } else {
+            let old_base = self
+                .root
+                .generation_path(&self.record.name, &self.journal.old.generation);
+            persist::unlink(
+                &old_base.join(PAYLOAD_DIR),
+                &self.root.persist().join(&self.record.name),
+                &self.journal.old.persistence,
+            )?;
+        }
         prepare_retirement(&self.root, &self.journal)?;
         self.phase(Phase::Committed)?;
         settle(
@@ -985,8 +1039,41 @@ fn prepare_retirement(root: &InstallStore, j: &Journal) -> Result<(), StateError
         name: j.old.name.clone(),
         generation: j.generation.clone(),
         remove,
+        restore: (j.backup_ready && j.scripts_started).then(|| j.old.generation.clone()),
     };
     owned::replace_json(&retirement_path(root, &j.old.name), &intent, &root.work())
+}
+
+/// Validate rollback copy ownership without renaming a potentially busy old generation.
+fn validate_restore_program(root: &InstallStore, j: &Journal) -> Result<(), StateError> {
+    if !j.backup_ready || !j.scripts_started {
+        return Ok(());
+    }
+    let work = workspace(root, &j.generation);
+    let backup = work.join(BACKUP_DIR);
+    let displaced = work.join(DISPLACED_DIR);
+    let old = root.generation_path(&j.old.name, &j.old.generation);
+    if owned::metadata(&backup)?.is_some() {
+        let captured = root.read_generation(&backup, &j.old.name)?;
+        if captured.record.generation != j.old.generation
+            || captured.record.manifest_sha256 != j.old.manifest_sha256
+        {
+            return Err(owned::invalid(&backup, "rollback copy ownership mismatch"));
+        }
+        owned::tree(&backup)?;
+        if owned::metadata(&old)?.is_some() && owned::metadata(&displaced)?.is_some() {
+            return Err(owned::invalid(&displaced, "rollback displacement conflict"));
+        }
+    } else {
+        let restored = root.read_generation(&old, &j.old.name)?;
+        if restored.record.manifest_sha256 != j.old.manifest_sha256 {
+            return Err(owned::invalid(
+                &old,
+                "restored generation ownership mismatch",
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Restore program files with resumable renames, never copying or rewinding shared saved data.
@@ -1678,7 +1765,9 @@ mod tests {
             if at == "new_native" {
                 std::process::exit(87);
             }
-            restore_program(&root, &tx.journal).unwrap();
+            if at == "committed" {
+                restore_program(&root, &tx.journal).unwrap();
+            }
             prepare_retirement(&root, &tx.journal).unwrap();
             tx.phase(Phase::Committed).unwrap();
             std::process::exit(87);
@@ -1691,6 +1780,7 @@ mod tests {
             "new_hooks",
             "new_native",
             "committed",
+            "committed_deferred_restore",
         ] {
             let directory = tempfile::tempdir().unwrap();
             let root = InstallStore::initialize(directory.path()).unwrap();
@@ -1726,7 +1816,11 @@ mod tests {
             let active = root.find("app").unwrap().unwrap();
             assert_eq!(
                 active.record.version,
-                if at == "committed" { "2" } else { "1" },
+                if at.starts_with("committed") {
+                    "2"
+                } else {
+                    "1"
+                },
                 "{at}"
             );
             assert_eq!(fs::read(old.payload.join("app.txt")).unwrap(), b"1", "{at}");
@@ -1956,5 +2050,196 @@ mod tests {
             active.record.generation
         );
         assert!(!update_journal(&root, "app").exists());
+    }
+
+    /// Committing with a locked old generation preserves v2 and defers restoring v1.
+    #[cfg(windows)]
+    #[test]
+    fn commit_with_locked_old_generation_defers_restore_and_cleanup() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let directory = tempfile::tempdir().unwrap();
+        let root = InstallStore::initialize(directory.path()).unwrap();
+        let (manifest_v1, stage_v1) = candidate(&root, "1");
+        let old = root
+            .activate(
+                root.prepare(
+                    stage_v1,
+                    &manifest_v1,
+                    root.path().join("source.json"),
+                    Architecture::X64,
+                    None,
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        let (manifest_v2, stage_v2) = candidate(&root, "2");
+        let mut tx = Transaction::begin(
+            &root,
+            stage_v2,
+            &manifest_v2,
+            old.record.source_manifest.clone(),
+            &old,
+            InstallContext::default(),
+        )
+        .unwrap();
+        tx.backup(StagingLimits::default(), &CancellationToken::new())
+            .unwrap();
+        tx.phase(Phase::OldScripts).unwrap();
+        fs::write(old.payload.join("app.txt"), b"mutated by hook").unwrap();
+        tx.deactivate().unwrap();
+        root.lifecycle_commands(&mut tx.record, &tx.base, &manifest_v2, None)
+            .unwrap();
+        root.prepare_integrations(
+            &mut tx.record,
+            &tx.base,
+            &manifest_v2,
+            None,
+            None,
+            Default::default(),
+        )
+        .unwrap();
+        tx.expose().unwrap();
+
+        let blocker = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(1)
+            .open(old.payload.join("app.txt"))
+            .unwrap();
+        let installed = tx.commit(&manifest_v2).unwrap();
+        drop(tx);
+        assert_eq!(installed.record.version, "2");
+        assert!(
+            installed
+                .notices
+                .iter()
+                .any(|notice| notice.contains("deferred cleanup")),
+            "{:?}",
+            installed.notices
+        );
+        assert_eq!(root.find("app").unwrap().unwrap().record.version, "2");
+        assert!(retirement_path(&root, "app").exists());
+        assert!(!update_journal(&root, "app").exists());
+        assert!(root.select_generation("app", "1").is_err());
+
+        drop(blocker);
+        let selected = root.select_generation("app", "1").unwrap();
+        assert_eq!(selected.record.version, "1");
+        assert!(!retirement_path(&root, "app").exists());
+        assert_eq!(fs::read(old.payload.join("app.txt")).unwrap(), b"1");
+    }
+
+    /// Pending updates without current skip unrelated env scans while keeping ownership checks.
+    #[cfg(windows)]
+    #[test]
+    fn pending_update_without_current_does_not_block_unrelated_environment_install_and_preserves_env_ownership()
+     {
+        use winreg::{RegKey, enums::HKEY_CURRENT_USER};
+
+        use crate::EnvironmentTarget;
+
+        struct RegistryCleanup(String);
+        impl Drop for RegistryCleanup {
+            fn drop(&mut self) {
+                let _ = RegKey::predef(HKEY_CURRENT_USER).delete_subkey_all(&self.0);
+            }
+        }
+
+        let directory = tempfile::tempdir().unwrap();
+        let root = InstallStore::initialize(directory.path()).unwrap();
+        let key_path = format!(
+            r"Software\dokan\Tests\pending-env-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        );
+        let _cleanup = RegistryCleanup(key_path.clone());
+        let target = EnvironmentTarget::at_key(key_path).unwrap();
+
+        let (broken_v1, broken_stage_v1) = candidate_for(&root, "broken", "1");
+        let mut prepared_broken = root
+            .prepare(
+                broken_stage_v1,
+                &broken_v1,
+                root.path().join("broken.json"),
+                Architecture::X64,
+                None,
+            )
+            .unwrap();
+        let broken_base = prepared_broken.directory.path().to_owned();
+        root.prepare_integrations(
+            &mut prepared_broken.record,
+            &broken_base,
+            &broken_v1,
+            None,
+            Some(target.clone()),
+            BTreeMap::from([("DOKAN_PENDING_ENV".to_owned(), "owned".to_owned())]),
+        )
+        .unwrap();
+        let broken = root.activate(prepared_broken).unwrap();
+
+        let (broken_v2, broken_stage_v2) = candidate_for(&root, "broken", "2");
+        let mut tx = Transaction::begin(
+            &root,
+            broken_stage_v2,
+            &broken_v2,
+            broken.record.source_manifest.clone(),
+            &broken,
+            InstallContext::default(),
+        )
+        .unwrap();
+        tx.deactivate().unwrap();
+        assert!(!root.apps().join("broken").join(CURRENT_DIR).exists());
+
+        let (other_manifest, other_stage) = candidate_for(&root, "other", "1");
+        let mut other = root
+            .prepare(
+                other_stage,
+                &other_manifest,
+                root.path().join("other.json"),
+                Architecture::X64,
+                None,
+            )
+            .unwrap();
+        let other_base = other.directory.path().to_owned();
+        root.prepare_integrations(
+            &mut other.record,
+            &other_base,
+            &other_manifest,
+            None,
+            Some(target.clone()),
+            BTreeMap::from([("DOKAN_OTHER_ENV".to_owned(), "ok".to_owned())]),
+        )
+        .unwrap();
+
+        let (conflict_manifest, conflict_stage) = candidate_for(&root, "conflict", "1");
+        let mut conflict = root
+            .prepare(
+                conflict_stage,
+                &conflict_manifest,
+                root.path().join("conflict.json"),
+                Architecture::X64,
+                None,
+            )
+            .unwrap();
+        let conflict_base = conflict.directory.path().to_owned();
+        let err = root
+            .prepare_integrations(
+                &mut conflict.record,
+                &conflict_base,
+                &conflict_manifest,
+                None,
+                Some(target),
+                BTreeMap::from([("DOKAN_PENDING_ENV".to_owned(), "steal".to_owned())]),
+            )
+            .unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("environment variable is owned by another package"),
+            "{err}"
+        );
+        drop(tx);
     }
 }

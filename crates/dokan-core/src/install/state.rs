@@ -277,37 +277,29 @@ fn check_environment_owners(
     target: &super::EnvironmentTarget,
     changes: &[super::EnvironmentChange],
 ) -> Result<(), StateError> {
-    for (count, entry) in fs::read_dir(store.apps())
-        .map_err(|e| error("inspect environment owners", &store.apps(), e))?
-        .enumerate()
-    {
-        if count >= 1024 {
-            return Err(invalid(
-                &store.apps(),
-                "installed package count limit exceeded",
-            ));
-        }
-        let entry = entry.map_err(|e| error("inspect environment owners", &store.apps(), e))?;
-        if entry.file_name() == record.name.as_str() {
-            continue;
-        }
-        let name = entry
-            .file_name()
-            .into_string()
-            .map_err(|_| invalid(&entry.path(), "invalid package name"))?;
-        let installed = store.read_package(&entry.path(), &name)?;
-        if installed
-            .record
-            .environment_target
-            .as_ref()
-            .is_some_and(|owner| owner.same_key(target))
-            && installed.record.environment.iter().any(|owned| {
+    let conflicts = |other: &InstalledRecord| {
+        other.name != record.name
+            && other
+                .environment_target
+                .as_ref()
+                .is_some_and(|owner| owner.same_key(target))
+            && other.environment.iter().any(|owned| {
                 changes.iter().any(|change| {
                     change.name.eq_ignore_ascii_case(&owned.name)
                         && (change.added.is_empty() || owned.added.is_empty())
                 })
             })
-        {
+    };
+    for installed in store.list_locked()? {
+        if conflicts(&installed.record) {
+            return Err(invalid(
+                Path::new("env_set"),
+                "environment variable is owned by another package",
+            ));
+        }
+    }
+    for pending in store.pending_update_records()? {
+        if conflicts(&pending) {
             return Err(invalid(
                 Path::new("env_set"),
                 "environment variable is owned by another package",
@@ -1821,6 +1813,7 @@ impl InstallStore {
         if metadata(&active)?.is_none() {
             return Err(StateError::NotInstalled { name: package });
         }
+        self.retry_retirement(&package)?;
         let current = self.read_package(&active, &package)?;
         if current.record.version == version {
             return Ok(current);
@@ -3183,6 +3176,7 @@ impl InstallStore {
         if metadata(&active)?.is_none() {
             return Err(StateError::NotInstalled { name: package });
         }
+        self.retry_retirement(&package)?;
         let installed = self.read_package(&active, &package)?;
         if expected_scope.is_some_and(|scope| installed.record.scope != scope) {
             return Err(StateError::ScopeMismatch { name: package });
@@ -3329,10 +3323,14 @@ impl InstallStore {
         let _guard = self.lock()?;
         owned::recover_metadata(&self.work())?;
         self.recover_locked()?;
+        if self.has_pending_update(&package)? {
+            return Err(StateError::RecoveryPending { name: package });
+        }
         let active = self.apps().join(&package);
         if metadata(&active)?.is_none() {
             return Err(StateError::NotInstalled { name: package });
         }
+        self.retry_retirement(&package)?;
         let installed = self.read_package(&active, &package)?;
         let inventory = self.list_locked()?;
         self.check_dependents(&package, &inventory)?;
