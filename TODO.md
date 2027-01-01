@@ -104,7 +104,7 @@ work. it is not implied by the parsing checkboxes above.
 | `bin` | Owned native, batch and PowerShell aliases, fixed arguments and external references | Broader compatibility coverage |
 | `persist` | File hard links, directory junctions, saved-data precedence, updates and uninstall/purge, Scoop-shaped `persist_data` effective-recipe requests, and owned `unlink_persist_data` uninstall acknowledgments | Reset; broader upstream compatibility |
 | `env_add_path`, `env_set` | User and machine env_set expansion, individually owned PATH entries and conditional registry undo | None beyond broader compatibility fixtures |
-| `extract_dir`, `extract_to`, `innosetup` | Native ZIP/ZIP64, tar/streams, 7z, CAB, MSI and Inno staging with archive-indexed slots | Unsupported native variants and external fallback remain explicit boundaries |
+| `extract_dir`, `extract_to`, `innosetup` | Native ZIP/ZIP64, tar/streams, 7z, CAB, MSI, Inno and NSIS LZMA staging with archive-indexed slots | Unsupported native variants and external fallback remain explicit boundaries |
 | `installer`, `uninstaller` | File-before-script execution, substitutions, keep, native supervision and retained PowerShell scope | Broader compatibility fixtures |
 | `pre_install`, `post_install`, `pre_uninstall`, `post_uninstall` | Ordered execution with native integrations, stored context and interruption recovery | Native helper dispatch and broader compatibility coverage |
 | `shortcuts`, `psmodule` | CLI user and global destinations, owned shell-link files and module junctions, per-package PSModulePath entries | None beyond broader compatibility fixtures |
@@ -261,7 +261,7 @@ work. it is not implied by the parsing checkboxes above.
 - [x] Implement blocking classic ZIP Stored/Deflate and plain-file staging into owned temporary directories.
 - [x] Support bounded single-disk ZIP64 metadata and Unicode paths with Windows ordinal case-collision checks.
 - [x] Classify extended ZIP-family suffixes (`.msix`, `.vsix`, `.appx`, bundles) and explicitly reject recognized unsupported archive/multipart formats and encrypted ZIP entries without falling back to plain files.
-- [ ] Support encrypted/multipart/non-PE SFX archive decoding and additional archive formats.
+- [ ] Support encrypted archives, multipart sets (`.001`), non-PE SFX, RAR and other NSIS compression methods.
 - [x] Apply extract_dir/extract_to in archive order, including blank slots. plain files consume no slot.
 - [x] Reject traversal, absolute/drive/UNC paths, alternate streams, device names, ZIP links/special files and existing reparse-point roots within the private-root contract.
 - [x] Reject file/directory and case collisions, missing wrappers and duplicate archive names before creating a stage. Compare repeated Burn destinations during staging and never overwrite files.
