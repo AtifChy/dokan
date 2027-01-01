@@ -1225,7 +1225,8 @@ impl Progress {
         let cols = self.layout(name_max).install_columns(name_max, version_max);
         let verbose = self.verbose();
         for hook in hooks {
-            if !hook.succeeded || verbose {
+            let show_header = !hook.succeeded || verbose;
+            if show_header {
                 let mark = if hook.succeeded {
                     self.inner.palette.wrap(Style::new().green(), "✔")
                 } else {
@@ -1251,6 +1252,11 @@ impl Progress {
                 self.message(&line);
             }
             if !package_succeeded || !hook.succeeded || verbose {
+                let margin = if show_header {
+                    columns::NESTED_MARGIN
+                } else {
+                    columns::ROW_MARGIN
+                };
                 for (text, truncated) in hook.output {
                     for line in text.split('\n') {
                         let marker = self.inner.palette.dim("│");
@@ -1258,12 +1264,12 @@ impl Progress {
                             .inner
                             .palette
                             .dim(&sanitize(line.trim_end_matches('\r')));
-                        self.message(&format!("    {marker} {text}"));
+                        self.message(&format!("{margin}{marker} {text}"));
                     }
                     if truncated {
                         let marker = self.inner.palette.dim("│");
                         let warning = self.inner.palette.dim("warning: hook output was truncated");
-                        self.message(&format!("    {marker} {warning}"));
+                        self.message(&format!("{margin}{marker} {warning}"));
                     }
                 }
             }

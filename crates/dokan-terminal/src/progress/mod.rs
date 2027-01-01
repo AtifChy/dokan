@@ -797,15 +797,20 @@ impl Progress {
                 output::PrefixStyle::Failure
             },
             dim_text: succeeded,
-            margin: columns::NESTED_MARGIN,
+            margin: columns::ROW_MARGIN,
         };
         writer.raw(&self.inner.multi, &output.stdout.tail, false, style);
         writer.raw(&self.inner.multi, &output.stderr.tail, true, style);
         if truncated {
-            writer.line(
-                &self.inner.multi,
-                "    warning: script output was truncated",
+            let warning = output::render_detail(
+                "warning: script output was truncated",
+                output::BlockStyle {
+                    dim_text: true,
+                    ..style
+                },
+                self.width(),
             );
+            writer.line(&self.inner.multi, &warning);
         }
     }
 

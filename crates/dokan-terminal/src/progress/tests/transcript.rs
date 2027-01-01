@@ -461,13 +461,15 @@ fn output_blocks_preserve_long_lines() {
         assert_eq!(
             lines
                 .iter()
-                .filter(|line| line.starts_with("    │ "))
+                .filter(|line| line.starts_with("  │ The '")
+                    || line.starts_with("  │ Additional script"))
                 .count(),
             2,
             "{text}"
         );
         assert!(lines.iter().any(|line| line.starts_with("  │ error: ")));
         assert!(lines.iter().any(|line| line.starts_with("  │ warning: ")));
+        assert!(!lines.iter().any(|line| line.starts_with("    │ ")));
     }
 }
 
@@ -561,8 +563,8 @@ fn per_package_output_stays_ordered_and_is_not_replayed() {
         assert_eq!(text.matches(marker).count(), 1, "{text}");
     }
     assert!(!text.contains("script output:"), "{text}");
-    assert!(text.contains("    │ first stdout"), "{text}");
-    assert!(text.contains("    │ second stderr"), "{text}");
+    assert!(text.contains("  │ first stdout"), "{text}");
+    assert!(text.contains("  │ second stderr"), "{text}");
     assert!(!text.contains("— script output"), "{text}");
     assert_eq!(
         text.matches("warning: script output was truncated").count(),
@@ -934,6 +936,60 @@ fn failed_install_hook_is_reported_under_its_package() {
     assert!(hook < output, "{text}");
     assert!(text.contains("    ✘ pre-install"), "{text}");
     assert!(text.contains("    │ hook text"), "{text}");
+}
+
+/// Failed packages align script and unheaded hook output with the error gutter.
+#[test]
+fn failed_package_output_and_unheaded_hook_output_align_with_error_gutter() {
+    let (progress, term) = progress_with_size(24, 100);
+    let session = progress.session();
+    let observe = progress.package_observer().unwrap();
+    observe(InstallPackageEvent::Updating {
+        name: "git",
+        previous: "2.56.1.2",
+        version: "2.56.1.2",
+    });
+    observe(InstallPackageEvent::Hook {
+        name: "git",
+        phase: dokan_core::HookPhase::PreInstall,
+        running: true,
+    });
+    observe(InstallPackageEvent::HookOutput {
+        name: "git",
+        phase: dokan_core::HookPhase::PreInstall,
+        text: "restoring config",
+        truncated: false,
+    });
+    observe(InstallPackageEvent::Hook {
+        name: "git",
+        phase: dokan_core::HookPhase::PreInstall,
+        running: false,
+    });
+    let mut output = dokan_core::ProcessOutput::default();
+    output.stdout.tail = b"installer output\n".to_vec();
+    output.stdout.bytes_read = output.stdout.tail.len() as u64 + 1;
+    let error = dokan_core::InstallError::LifecycleOutput {
+        source: Box::new(dokan_core::InstallError::Unsupported {
+            reason: "cannot retain changed old program files",
+        }),
+        output: Box::new(output),
+    };
+    let result = Err(error);
+    observe(InstallPackageEvent::Report {
+        manifest: Path::new("git.json"),
+        result: &result,
+    });
+    session.finish_with(Outcome::Failed(BatchAction::UpdatePackages));
+    let text = term.contents();
+    assert!(text.contains("  │ restoring config"), "{text}");
+    assert!(text.contains("  │ installer output"), "{text}");
+    assert!(
+        text.contains("  │ warning: script output was truncated"),
+        "{text}"
+    );
+    assert!(text.contains("  │ error: "), "{text}");
+    assert!(!text.contains("    │ "), "{text}");
+    assert!(!text.contains("    warning: "), "{text}");
 }
 
 /// Hook results align their elapsed time with install rows when verbose mode is on.
@@ -1497,7 +1553,7 @@ fn failed_script_output_is_written_once_after_the_cross() {
         let text = term.contents();
         assert_eq!(text.matches("last recipe output").count(), 1, "{text}");
         assert_eq!(text.matches("✘ broken").count(), 1, "{text}");
-        assert!(text.contains("    │ last recipe output"), "{text}");
+        assert!(text.contains("  │ last recipe output"), "{text}");
         assert!(!text.contains("script output:"), "{text}");
         assert!(
             text.find("✘ broken").unwrap() < text.find("last recipe output").unwrap(),
@@ -1698,7 +1754,7 @@ fn successful_hook_timings_hide_by_default_and_show_when_verbose() {
         });
         let text = term.contents();
         assert_eq!(
-            text.contains("│ hello from hook"),
+            text.contains("    │ hello from hook"),
             verbose,
             "verbose={verbose}: {text}"
         );
