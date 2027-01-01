@@ -1770,6 +1770,103 @@ fn transient_phase_clears_without_leaving_empty_headings_and_sections_have_spaci
     );
 }
 
+/// Top-level transient phases align at column 0 while preparation indents under a single Fetching heading per batch.
+#[test]
+fn top_level_transient_phase_separates_from_prior_sections_and_subphase_indents() {
+    // Without a preceding section, a top-level discovery phase starts at column 0 with no leading blank line.
+    let (standalone, standalone_term) = progress_with_size(24, 120);
+    let session = standalone.session();
+    standalone.transient_phase("Checking for updates");
+    rows(&standalone).transient.as_ref().unwrap().force_draw();
+    let standalone_text = standalone_term.contents();
+    assert!(!standalone_text.starts_with('\n'), "{standalone_text:?}");
+    let standalone_line = term_line(&standalone_text, "Checking for updates…");
+    assert!(
+        !standalone_line.starts_with("  "),
+        "expected column 0 spinner: {standalone_line:?}"
+    );
+    drop(session);
+
+    // After a prior section, a top-level discovery phase renders after one blank line at column 0.
+    let (progress, term) = progress_with_size(24, 120);
+    let session = progress.session();
+    let phase = progress.phase_observer().unwrap();
+    let packages = progress.package_observer().unwrap();
+    progress.register_bucket_labels(["main"]);
+    progress.heading("Syncing buckets");
+    progress.live_start(0, "main", "connecting");
+    progress.live_finish(0, "main", Ok(()));
+    progress.transient_phase("Checking for updates");
+    rows(&progress).transient.as_ref().unwrap().force_draw();
+    let discovery_text = term.contents();
+    let bucket_pos = discovery_text.find("✔ main").unwrap();
+    let discovery_pos = discovery_text.find("Checking for updates…").unwrap();
+    let between = &discovery_text[bucket_pos..discovery_pos];
+    assert!(between.contains("\n\n"), "{discovery_text:?}");
+    let discovery_line = term_line(&discovery_text, "Checking for updates…");
+    assert!(
+        !discovery_line.starts_with("  "),
+        "expected column 0 spinner: {discovery_line:?}"
+    );
+
+    // Preparing clears the discovery spinner and gap, leaving one blank line before Fetching and an indented child spinner.
+    phase(InstallPhase::Preparing);
+    rows(&progress).transient.as_ref().unwrap().force_draw();
+    let preparing_text = term.contents();
+    assert!(
+        !preparing_text.contains("Checking for updates"),
+        "{preparing_text:?}"
+    );
+    assert!(
+        !preparing_text.contains("\n\n\n"),
+        "unexpected extra blank line: {preparing_text:?}"
+    );
+    assert!(
+        preparing_text.contains("\n\n:: Fetching packages…\n  "),
+        "{preparing_text:?}"
+    );
+    let preparing_line = term_line(&preparing_text, "Preparing packages…");
+    assert!(
+        preparing_line.starts_with("  "),
+        "expected indented sub-phase spinner: {preparing_line:?}"
+    );
+
+    // Fetching clears Preparing without duplicating the Fetching heading, then commits cached rows before Installing.
+    phase(InstallPhase::Fetching);
+    assert!(rows(&progress).transient.is_none());
+    let fetching_text = term.contents();
+    assert!(
+        !fetching_text.contains("Preparing packages"),
+        "{fetching_text:?}"
+    );
+    assert_eq!(
+        fetching_text.matches(":: Fetching packages…").count(),
+        1,
+        "{fetching_text:?}"
+    );
+    packages(InstallPackageEvent::Fetched {
+        name: "bat",
+        version: "0.26.1",
+        cached: 1,
+        downloads: 0,
+    });
+    phase(InstallPhase::Installing);
+
+    // A later scope after another heading prints Fetching packages again.
+    progress.heading("Updating global packages");
+    phase(InstallPhase::Preparing);
+    phase(InstallPhase::Fetching);
+    drop(session);
+
+    let text = term.contents();
+    assert!(!text.contains("Preparing packages"), "{text}");
+    assert_eq!(text.matches(":: Fetching packages…").count(), 2, "{text}");
+    let fetching = text.find(":: Fetching packages…").unwrap();
+    let cached = text.find("bat").unwrap();
+    let installing = text.find("\n\n:: Installing packages…").unwrap();
+    assert!(fetching < cached && cached < installing, "{text}");
+}
+
 /// Clearing a transient spinner explicitly removes it and stays safe when repeated.
 #[test]
 fn clear_transient_removes_active_spinner_and_is_idempotent() {

@@ -405,7 +405,16 @@ impl RowLayout {
     }
 
     /// Pad an active line to the trailing live timer slot when it fits on the rail.
-    pub fn reserve_live_timer(self, mut line: String) -> (String, bool) {
+    pub fn reserve_live_timer(self, line: String) -> (String, bool) {
+        self.reserve_live_timer_with_prefix(line, INDENT)
+    }
+
+    /// Pad an active line using an explicit single-line prefix width before the text.
+    pub fn reserve_live_timer_with_prefix(
+        self,
+        mut line: String,
+        prefix_width: usize,
+    ) -> (String, bool) {
         let rail = self.committed_width();
         if rail < 50 {
             return (line, false);
@@ -414,7 +423,7 @@ impl RowLayout {
             if line.contains('\n') {
                 console::measure_text_width(tail)
             } else {
-                INDENT + console::measure_text_width(tail)
+                prefix_width + console::measure_text_width(tail)
             }
         });
         let slot_start = rail.saturating_sub(2 + INSTALL_TIME_WIDTH);

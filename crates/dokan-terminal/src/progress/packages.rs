@@ -817,6 +817,7 @@ impl Progress {
             .rows
             .lock()
             .unwrap_or_else(|error| error.into_inner());
+        rows.fetch_heading_shown = false;
         self.prepare_fetch(&mut rows);
         let palette = self.inner.palette;
         let max_label = rows.max_label;
