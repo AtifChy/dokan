@@ -27,7 +27,10 @@ use windows::{
     },
     core::PCWSTR,
 };
-use windows_sys::Win32::System::Console::GetConsoleWindow;
+use windows_sys::Win32::System::{
+    Console::GetConsoleWindow,
+    Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE},
+};
 
 const REPORT_ENV: &str = "DOKAN_SHIM_TEST_REPORT";
 const CHECK_STDIN: &str = "expect-eof-on-stdin";
@@ -35,6 +38,7 @@ const CHECK_CONSOLE_WINDOW: &str = "check-no-console-window";
 const CHECK_HIDDEN_STARTUP: &str = "check-hidden-startup";
 const SPAWN_DETACHED: &str = "spawn-detached";
 const WAIT_FOR_INPUT: &str = "wait-for-input";
+const WAIT_AFTER_PARENT_EXIT: &str = "wait-after-parent-exit";
 
 /// Run the same tests against a packaged launcher when one is supplied.
 fn launcher() -> OsString {
@@ -52,6 +56,16 @@ fn target_fixture() {
         let mut byte = [0];
         io::stdin().read_exact(&mut byte).unwrap();
         return;
+    }
+    if env::args_os()
+        .last()
+        .is_some_and(|arg| arg == WAIT_AFTER_PARENT_EXIT)
+    {
+        let ready = env::var_os("DOKAN_SHIM_TEST_READY").unwrap();
+        fs::write(ready, std::process::id().to_le_bytes()).unwrap();
+        let mut byte = [0];
+        io::stdin().read_exact(&mut byte).unwrap();
+        std::process::exit(37);
     }
     if env::args_os()
         .last()
@@ -243,6 +257,7 @@ fn launcher_preserves_arguments_environment_directory_streams_and_exit_code() {
         "",
         "spaces inside",
         "日本語",
+        "𠮷野家🦀",
         "a\"b",
         "trailing\\",
         "$literal",
@@ -290,6 +305,69 @@ fn launcher_preserves_arguments_environment_directory_streams_and_exit_code() {
     );
     assert_eq!(report["value"], "inherited");
     assert_eq!(report["input"], "piped stdin");
+}
+
+/// Killing the shim must not kill its target or leave it blocked after release.
+#[test]
+fn target_outlives_killed_shim_and_exits_cleanly() {
+    let root = tempfile::tempdir().unwrap();
+    let alias = root.path().join("parent-exit.exe");
+    fs::copy(launcher(), &alias).unwrap();
+    let ready = root.path().join("target-ready");
+    fs::write(
+        alias.with_extension("shim"),
+        encode_config(
+            &env::current_exe().unwrap(),
+            Some(&format!(
+                "--exact target_fixture --nocapture -- {WAIT_AFTER_PARENT_EXIT}"
+            )),
+            None,
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let mut parent = Command::new(alias)
+        .env("DOKAN_SHIM_TEST_READY", &ready)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut release = parent.stdin.take().unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let pid = loop {
+        if let Ok(bytes) = fs::read(&ready)
+            && let Ok(id) = bytes.try_into()
+        {
+            break u32::from_le_bytes(id);
+        }
+        assert!(std::time::Instant::now() < deadline, "target did not start");
+        thread::sleep(Duration::from_millis(10));
+    };
+    // SAFETY: The fixture reports its own PID. Take ownership only on success.
+    let target = unsafe {
+        let handle = OpenProcess(
+            PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
+            0,
+            pid,
+        );
+        assert!(!handle.is_null());
+        OwnedHandle::from_raw_handle(handle)
+    };
+
+    parent.kill().unwrap();
+    parent.wait().unwrap();
+    release.write_all(&[1]).unwrap();
+    drop(release);
+
+    let mut code = 0;
+    // SAFETY: The owned handle remains open for the wait and exit-code query.
+    unsafe {
+        let handle = HANDLE(target.as_raw_handle());
+        assert_eq!(WaitForSingleObject(handle, 5000), WAIT_OBJECT_0);
+        GetExitCodeProcess(handle, &mut code).unwrap();
+    }
+    assert_eq!(code, 37);
 }
 
 /// Find and open a sidecar when the alias path exceeds the legacy Win32 limit.
