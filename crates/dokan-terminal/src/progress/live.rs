@@ -534,16 +534,14 @@ impl Progress {
         if let Err(Some(detail)) = result
             && !detail.is_empty()
         {
+            let style = output::BlockStyle {
+                colors: palette.colors,
+                prefix: output::PrefixStyle::Failure,
+                dim_text: false,
+                margin: super::columns::ROW_MARGIN,
+            };
             line.push('\n');
-            line.push_str(&output::render_detail(
-                detail,
-                output::BlockStyle {
-                    colors: palette.colors,
-                    prefix: output::PrefixStyle::Failure,
-                    dim_text: false,
-                },
-                self.block_columns(),
-            ));
+            line.push_str(&output::render_detail(detail, style, self.width()));
         }
         line
     }

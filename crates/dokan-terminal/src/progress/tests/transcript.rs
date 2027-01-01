@@ -463,10 +463,31 @@ fn output_blocks_preserve_long_lines() {
                 .iter()
                 .filter(|line| line.starts_with("    │ "))
                 .count(),
-            4,
+            2,
             "{text}"
         );
+        assert!(lines.iter().any(|line| line.starts_with("  │ error: ")));
+        assert!(lines.iter().any(|line| line.starts_with("  │ warning: ")));
     }
+}
+
+/// Top-level diagnostics use the result gutter and wrap to the actual prefix width.
+#[test]
+fn top_level_diagnostic_wraps_under_result_label() {
+    let (progress, term) = progress_with_size(24, 24);
+    progress.error("error: bucket: a long diagnostic with enough words to wrap cleanly");
+    let text = term.contents();
+    let lines: Vec<_> = text.lines().collect();
+    assert_eq!(
+        lines,
+        [
+            "  │ error: bucket: a",
+            "  │ long diagnostic with",
+            "  │ enough words to wrap",
+            "  │ cleanly",
+        ],
+        "{text}"
+    );
 }
 
 /// Script output follows each terminal row and never reappears after the summary.
@@ -869,7 +890,7 @@ fn borrowed_failure_report_uses_operand_and_commits_once() {
     session.finish_with(Outcome::Failed(BatchAction::Install));
     let text = term.contents();
     assert_eq!(text.matches("fixture blocker").count(), 1, "{text}");
-    assert!(text.contains("    │ error: main/app:"), "{text}");
+    assert!(text.contains("  │ error: main/app:"), "{text}");
     assert!(!text.contains("private/bucket"), "{text}");
     assert!(
         text.find("✘ app").unwrap() < text.find("fixture blocker").unwrap(),
@@ -1021,7 +1042,7 @@ fn installation_errors_keep_source_context_without_repeating_bare_names() {
         });
         session.finish_with(Outcome::Failed(BatchAction::Install));
         let text = term.contents();
-        assert!(text.contains(&format!("    │ {expected}")), "{text}");
+        assert!(text.contains(&format!("  │ {expected}")), "{text}");
         assert_eq!(text.matches("already installed").count(), 1, "{text}");
         assert!(!text.contains("private/bucket"), "{text}");
     }

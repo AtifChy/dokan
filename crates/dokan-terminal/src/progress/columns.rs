@@ -1,11 +1,17 @@
 use std::borrow::Cow;
 
 pub(super) const MAX_CONTENT: usize = 120;
+/// Margin shared by result rows and their top-level diagnostics.
+pub(super) const ROW_MARGIN: &str = "  ";
+/// Margin retained for nested hook and script output.
+pub(super) const NESTED_MARGIN: &str = "    ";
+const RESULT_MARKER_WIDTH: usize = 1;
+const RESULT_MARKER_GAP: usize = 1;
 /// Shared right rail width for committed scrollback rows across all phases.
 pub(super) const COMMITTED_WIDTH: usize = 80;
 /// Fixed width reserved for the status/action and elapsed columns on the rail.
 pub(super) const STATUS_WIDTH: usize = 20;
-pub(super) const INDENT: usize = 4;
+pub(super) const INDENT: usize = ROW_MARGIN.len() + RESULT_MARKER_WIDTH + RESULT_MARKER_GAP;
 pub(super) const LABEL_GAP: usize = 2;
 pub(super) const DETAIL_GAP: usize = 2;
 pub(super) const MIN_BAR: usize = 8;

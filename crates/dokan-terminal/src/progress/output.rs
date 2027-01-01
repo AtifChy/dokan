@@ -5,8 +5,6 @@ use std::{
 
 use indicatif::MultiProgress;
 
-pub(super) const PREFIX_COLUMNS: usize = 6;
-
 /// Color the block prefix independently from any styling embedded in its text.
 #[derive(Clone, Copy)]
 pub(super) enum PrefixStyle {
@@ -20,6 +18,23 @@ pub(super) struct BlockStyle {
     pub colors: bool,
     pub prefix: PrefixStyle,
     pub dim_text: bool,
+    pub margin: &'static str,
+}
+
+impl BlockStyle {
+    /// Return the visible width of this block's repeated gutter.
+    pub(super) fn prefix_columns(self) -> usize {
+        console::measure_text_width(self.margin) + console::measure_text_width("│ ")
+    }
+
+    /// Wrap block contents within the capped terminal rail after reserving this gutter.
+    pub(super) fn wrap(self, bytes: &[u8], terminal_width: usize) -> Cow<'_, [u8]> {
+        let width = terminal_width
+            .min(super::columns::COMMITTED_WIDTH)
+            .saturating_sub(self.prefix_columns())
+            .max(1);
+        wrap_block(bytes, width, self.prefix_columns())
+    }
 }
 
 /// Serialize command output with redraws and retain the first reporting failure.
@@ -76,8 +91,8 @@ impl Output {
 }
 
 /// Render a diagnostic for a multi-line transcript record.
-pub(super) fn render_detail(text: &str, style: BlockStyle, columns: usize) -> String {
-    let wrapped = wrap_block(text.as_bytes(), columns);
+pub(super) fn render_detail(text: &str, style: BlockStyle, terminal_width: usize) -> String {
+    let wrapped = style.wrap(text.as_bytes(), terminal_width);
     let mut bytes = Vec::new();
     // Vec's Write implementation is infallible.
     let _ = write_block(&mut bytes, &wrapped, style);
@@ -105,7 +120,7 @@ fn line_parts(line: &[u8]) -> (&[u8], &[u8]) {
 }
 
 /// Find a word boundary within the visible width without splitting ANSI codes.
-fn wrap_at(text: &str, limit: usize) -> usize {
+fn wrap_at(text: &str, limit: usize, prefix_columns: usize) -> usize {
     let mut used = 0;
     let mut offset = 0;
     let mut fitted = 0;
@@ -124,7 +139,7 @@ fn wrap_at(text: &str, limit: usize) -> usize {
             let end = start + character.len_utf8();
             let space = character.is_whitespace();
             let width = if character == '\t' {
-                8 - (PREFIX_COLUMNS + used) % 8
+                8 - (prefix_columns + used) % 8
             } else {
                 console::measure_text_width(character.encode_utf8(&mut utf8))
             };
@@ -151,12 +166,12 @@ fn wrap_at(text: &str, limit: usize) -> usize {
 }
 
 /// Add soft wraps while retaining authored lines and undecodable bytes.
-fn wrap_block(bytes: &[u8], columns: usize) -> Cow<'_, [u8]> {
+fn wrap_block(bytes: &[u8], columns: usize, prefix_columns: usize) -> Cow<'_, [u8]> {
     let columns = columns.max(1);
     let needs_wrap = bytes
         .split_inclusive(|byte| *byte == b'\n')
         .filter_map(|line| std::str::from_utf8(line_parts(line).0).ok())
-        .any(|line| wrap_at(line, columns) < line.len());
+        .any(|line| wrap_at(line, columns, prefix_columns) < line.len());
     if !needs_wrap {
         return Cow::Borrowed(bytes);
     }
@@ -173,7 +188,7 @@ fn wrap_block(bytes: &[u8], columns: usize) -> Cow<'_, [u8]> {
             continue;
         }
         while !rest.is_empty() {
-            let end = wrap_at(rest, columns);
+            let end = wrap_at(rest, columns, prefix_columns);
             wrapped.extend_from_slice(&rest.as_bytes()[..end]);
             let tail = &rest[end..];
             if tail.is_empty() {
@@ -197,7 +212,7 @@ fn write_block(output: &mut impl Write, bytes: &[u8], style: BlockStyle) -> io::
         return Ok(());
     }
     for line in bytes.split_inclusive(|byte| *byte == b'\n') {
-        output.write_all(b"    ")?;
+        output.write_all(style.margin.as_bytes())?;
         if style.colors {
             output.write_all(match style.prefix {
                 PrefixStyle::Success => b"\x1b[2m",
@@ -253,31 +268,34 @@ mod tests {
             ("  alpha beta gamma", "  alpha\nbeta gamma"),
         ] {
             assert_eq!(
-                wrap_block(input.as_bytes(), 10).as_ref(),
+                wrap_block(input.as_bytes(), 10, 0).as_ref(),
                 expected.as_bytes()
             );
         }
-        assert!(matches!(wrap_block(b"short\n", 10), Cow::Borrowed(_)));
-        assert!(wrap_block(b"", 0).is_empty());
+        assert!(matches!(wrap_block(b"short\n", 10, 0), Cow::Borrowed(_)));
+        assert!(wrap_block(b"", 0, 0).is_empty());
     }
 
     /// Width counts visible Unicode and tabs while retaining escape sequences and bytes.
     #[test]
     fn wrapping_handles_unicode_ansi_tabs_and_non_utf8() {
         assert_eq!(
-            wrap_block("你好世界你好".as_bytes(), 6).as_ref(),
+            wrap_block("你好世界你好".as_bytes(), 6, 0).as_ref(),
             "你好世\n界你好".as_bytes()
         );
         assert_eq!(
-            wrap_block(b"\x1b[32malpha beta gamma\x1b[0m", 10).as_ref(),
+            wrap_block(b"\x1b[32malpha beta gamma\x1b[0m", 10, 0).as_ref(),
             b"\x1b[32malpha beta\ngamma\x1b[0m"
         );
         assert_eq!(
-            wrap_block(b"bad\xff long line\nalpha beta gamma", 10).as_ref(),
+            wrap_block(b"bad\xff long line\nalpha beta gamma", 10, 0).as_ref(),
             b"bad\xff long line\nalpha beta\ngamma"
         );
-        assert_eq!(wrap_block(b"\talpha beta", 10).as_ref(), b"\talpha\nbeta");
-        assert_eq!(wrap_block(b"abc", 0).as_ref(), b"a\nb\nc");
+        assert_eq!(
+            wrap_block(b"\talpha beta", 10, 6).as_ref(),
+            b"\talpha\nbeta"
+        );
+        assert_eq!(wrap_block(b"abc", 0, 0).as_ref(), b"a\nb\nc");
     }
 
     /// Every authored line receives the same prefix reset and outcome text attributes.
@@ -318,6 +336,7 @@ mod tests {
                     colors,
                     prefix,
                     dim_text,
+                    margin: super::super::columns::NESTED_MARGIN,
                 },
             );
             assert_eq!(*capture.0.lock().unwrap(), expected.as_bytes());
@@ -341,6 +360,7 @@ mod tests {
                 colors: false,
                 prefix: PrefixStyle::Success,
                 dim_text: true,
+                margin: super::super::columns::NESTED_MARGIN,
             },
         );
         assert_eq!(
@@ -371,6 +391,7 @@ mod tests {
                     colors: false,
                     prefix: PrefixStyle::Success,
                     dim_text: true,
+                    margin: super::super::columns::NESTED_MARGIN,
                 },
             )
             .unwrap();
@@ -384,6 +405,7 @@ mod tests {
                 colors: true,
                 prefix: PrefixStyle::Success,
                 dim_text: true,
+                margin: super::super::columns::NESTED_MARGIN,
             },
         )
         .unwrap();
@@ -396,6 +418,7 @@ mod tests {
                 colors: true,
                 prefix: PrefixStyle::Failure,
                 dim_text: false,
+                margin: super::super::columns::NESTED_MARGIN,
             },
         )
         .unwrap();
@@ -411,6 +434,7 @@ mod tests {
                 colors: true,
                 prefix: PrefixStyle::Failure,
                 dim_text: true,
+                margin: super::super::columns::NESTED_MARGIN,
             },
         )
         .unwrap();

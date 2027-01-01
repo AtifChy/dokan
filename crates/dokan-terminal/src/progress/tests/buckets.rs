@@ -72,6 +72,25 @@ fn bucket_failure_commits_cross_row() {
     assert!(!text.contains("Done in"), "{text}");
 }
 
+/// Bucket-add failures align their diagnostic gutter with the cross and label.
+#[test]
+fn bucket_add_failure_diagnostic_aligns_beneath_result_label() {
+    let (progress, term) = progress();
+    let observe = progress.bucket_observer("broken").unwrap();
+    observe(BucketEvent::Connecting);
+    progress.finish_bucket("broken", false);
+    progress.error("error: broken: checkout failed");
+
+    let text = term.contents();
+    assert!(
+        text.lines()
+            .zip(text.lines().skip(1))
+            .any(|(row, detail)| row == "  ✘ broken"
+                && detail == "  │ error: broken: checkout failed"),
+        "{text}"
+    );
+}
+
 /// Clone and checkout each commit a line beneath their corresponding heading.
 #[test]
 fn bucket_clone_rows_track_phases_and_commit_one_line() {

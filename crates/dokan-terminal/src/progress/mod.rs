@@ -397,7 +397,11 @@ fn batch_success_line(
         };
         layout.committed_line(&left, &right)
     };
-    format!("  {} {body}", palette.wrap(Style::new().green(), "✔"))
+    format!(
+        "{}{} {body}",
+        columns::ROW_MARGIN,
+        palette.wrap(Style::new().green(), "✔")
+    )
 }
 
 /// Align a committed failure row onto the shared column grid or compact fallback.
@@ -432,7 +436,11 @@ fn batch_failure_line(
         };
         layout.committed_line(&left, &right)
     };
-    format!("  {} {body}", palette.wrap(Style::new().red(), "✘"))
+    format!(
+        "{}{} {body}",
+        columns::ROW_MARGIN,
+        palette.wrap(Style::new().red(), "✘")
+    )
 }
 
 impl Progress {
@@ -646,20 +654,14 @@ impl Progress {
                 output::PrefixStyle::Failure
             },
             dim_text: succeeded,
+            margin: columns::ROW_MARGIN,
         };
+        let detail = style.wrap(text.as_bytes(), self.width());
         self.inner
             .output
             .lock()
             .unwrap_or_else(|error| error.into_inner())
-            .raw(&self.inner.multi, text.as_bytes(), true, style);
-    }
-
-    /// Keep wrapped detail text within the committed right rail.
-    fn block_columns(&self) -> usize {
-        self.width()
-            .min(columns::COMMITTED_WIDTH)
-            .saturating_sub(output::PREFIX_COLUMNS)
-            .max(1)
+            .raw(&self.inner.multi, detail.as_ref(), true, style);
     }
 
     /// Capture original operands for contextual reports from a borrowed recipe result.
@@ -765,6 +767,7 @@ impl Progress {
                 output::PrefixStyle::Failure
             },
             dim_text: succeeded,
+            margin: columns::NESTED_MARGIN,
         };
         writer.raw(&self.inner.multi, &output.stdout.tail, false, style);
         writer.raw(&self.inner.multi, &output.stderr.tail, true, style);
