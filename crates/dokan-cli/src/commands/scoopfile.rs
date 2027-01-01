@@ -251,7 +251,7 @@ pub(crate) fn import(
                 diagnostic(
                     progress,
                     &format!(
-                        "error: {}: installed package has a different source or architecture",
+                        "error: {}: installed package has a different source, requested version or architecture",
                         app.name
                     ),
                 )?;
@@ -275,6 +275,9 @@ pub(crate) fn import(
                 .apps
                 .iter()
                 .map(|item| match &item.source {
+                    ImportAppSource::Historical(version) => {
+                        OsString::from(format!("{}@{version}", item.name))
+                    }
                     ImportAppSource::Bucket(bucket) => {
                         OsString::from(format!("{bucket}/{}", item.name))
                     }
