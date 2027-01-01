@@ -145,16 +145,28 @@ fn ascii_extension(extension: &[u16], expected: &[u8; 4]) -> bool {
     })
 }
 
+/// Compare UTF-16 slices inline so the linker does not pull in CRT memcmp.
+fn eq_units(left: &[u16], right: &[u16]) -> bool {
+    left.len() == right.len() && left.iter().zip(right).all(|(a, b)| a == b)
+}
+
+/// Remove a leading UTF-16 prefix inline without pulling in CRT memcmp.
+fn strip_units<'a>(units: &'a [u16], prefix: &[u16]) -> Option<&'a [u16]> {
+    let (head, tail) = units.split_at_checked(prefix.len())?;
+    eq_units(head, prefix).then_some(tail)
+}
+
 /// Construct an adjacent sidecar path, including a verbatim prefix for long paths.
 fn sidecar_path<'a>(module: &[u16], buffer: &'a mut [u16]) -> Option<&'a [u16]> {
     let (name, extension) = split_extension(module)?;
     if !ascii_extension(extension, b".exe") {
         return None;
     }
-    let spare = if module.len() + 2 <= LEGACY_PATH_LIMIT || module.starts_with(VERBATIM) {
+    let spare = if module.len() + 2 <= LEGACY_PATH_LIMIT || strip_units(module, VERBATIM).is_some()
+    {
         let spare = append(buffer, name)?;
         append(spare, SHIM_EXTENSION)?
-    } else if let Some(tail) = name.strip_prefix(&[SLASH, SLASH]) {
+    } else if let Some(tail) = strip_units(name, &[SLASH, SLASH]) {
         let spare = append(buffer, VERBATIM_UNC)?;
         let spare = append(spare, tail)?;
         append(spare, SHIM_EXTENSION)?
@@ -183,7 +195,11 @@ fn application_name<'a>(target: &'a [u16], candidate: &'a mut [u16]) -> &'a [u16
         )
     } as usize;
     // Keep the verbatim path if dropping the prefix changes what it resolves to.
-    if length != 0 && full.get(..length + 1) == Some(short) {
+    if length != 0
+        && full
+            .get(..length + 1)
+            .is_some_and(|path| eq_units(path, short))
+    {
         short
     } else {
         target
@@ -192,11 +208,11 @@ fn application_name<'a>(target: &'a [u16], candidate: &'a mut [u16]) -> &'a [u16
 
 /// Form a conventional path from a short verbatim DOS or UNC name for validation.
 fn short_application_name<'a>(target: &[u16], candidate: &'a mut [u16]) -> Option<&'a [u16]> {
-    let spare = if let Some(tail) = target.strip_prefix(VERBATIM_UNC) {
+    let spare = if let Some(tail) = strip_units(target, VERBATIM_UNC) {
         let spare = append(candidate, &[SLASH, SLASH])?;
         append(spare, tail)?
     } else {
-        let tail = target.strip_prefix(VERBATIM)?;
+        let tail = strip_units(target, VERBATIM)?;
         if !matches!(tail, [_, COLON, SLASH, ..]) {
             return None;
         }
@@ -489,6 +505,7 @@ fn launch() -> Result<u32, &'static [u8]> {
 }
 
 /// Write a short diagnostic without pulling in formatting or console I/O support.
+#[inline(never)]
 pub(super) fn run() -> u32 {
     match launch() {
         Ok(code) => code,

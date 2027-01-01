@@ -13,7 +13,13 @@ pub fn parse_config(units: &[u16]) -> Option<Config<'_>> {
     if units.len() > SHIM_CONFIG_LIMIT as usize / 2 {
         return None;
     }
-    let mut fields = units.strip_prefix(&HEADER)?.split(|&unit| unit == 0);
+    let [magic, version, rest @ ..] = units else {
+        return None;
+    };
+    if *magic != HEADER[0] || *version != HEADER[1] {
+        return None;
+    }
+    let mut fields = rest.split(|&unit| unit == 0);
     let target = fields.next()?;
     let prefix = fields.next()?;
     let suffix = fields.next()?;

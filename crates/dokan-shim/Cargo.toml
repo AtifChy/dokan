@@ -3,6 +3,11 @@ name = "dokan-shim"
 version.workspace = true
 edition.workspace = true
 
+[[bin]]
+name = "dokan-shim"
+path = "src/main.rs"
+test = false
+
 [dev-dependencies]
 serde_json.workspace = true
 tempfile.workspace = true
