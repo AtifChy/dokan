@@ -695,7 +695,7 @@ pub(super) fn extract<R: Read + Seek>(
 
 /// Extract a standalone cabinet using the same member collector as MSI embedded cabinets.
 pub(super) fn prepare(
-    file: File,
+    file: impl Read + Seek,
     parent: &Path,
     budget: &mut Budget,
     limits: &StagingLimits,

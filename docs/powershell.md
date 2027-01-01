@@ -176,8 +176,9 @@ over `innounp` and `dark` over `wixtoolset`; Git prefers Dokan's installed
 PATH. Missing helpers return `$null`. Pipeline input is handled one helper at a
 time. The helper never downloads or installs tools, executes them, or consults
 Scoop global state.
-`Expand-7zipArchive` accepts 7z, ZIP-family (`.zip`, `.nupkg`, `.msix`), or native
-cabinet (`MSCF`) archive bytes, detected from content rather than the filename.
+`Expand-7zipArchive` accepts 7z, ZIP-family (`.zip`, `.nupkg`, `.msix`), native
+cabinet (`MSCF`) archive bytes, or PE images with an embedded `CABINET`
+RCDATA resource, detected from content rather than the filename.
 It also accepts plain TAR and recognized compound TAR suffixes (`.tar.gz`,
 `.tgz`, `.tar.bz2`, `.tbz2`, `.tbz`, `.tar.lzma`, `.tar.xz`, `.txz`, `.tar.zst`, `.tzst`).
 The validated source basename selects the decoder. Standalone `.gz`, `.bz2`, `.lzma`,

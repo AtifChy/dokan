@@ -16,12 +16,12 @@ fn sfx_unsupported() -> StagingError {
 /// Locate a single CRC-validated 7z archive inside a bounded PE SFX overlay.
 fn locate_sfx_archive(
     file: &mut File,
+    image: &pe::PeImage,
     budget: &mut Budget,
     limits: &StagingLimits,
     cancel: &CancellationToken,
 ) -> Result<pe::Range, StagingError> {
     check_cancel(cancel)?;
-    let image = pe::inspect(file, MAX_SFX_SECTIONS).map_err(|_| sfx_unsupported())?;
     let payload_limit = if let Some(cert) = image.certificate {
         if cert.offset < image.image_end
             || cert.offset.checked_add(cert.size) != Some(image.file_size)
@@ -140,7 +140,25 @@ pub(super) fn prepare(
     let read = file.read(&mut prefix).map_err(StagingError::Input)?;
     file.seek(SeekFrom::Start(0)).map_err(StagingError::Input)?;
     if read == 2 && &prefix == b"MZ" {
-        let range = locate_sfx_archive(&mut file, budget, limits, cancel)?;
+        let image = pe::inspect(&mut file, MAX_SFX_SECTIONS).map_err(|_| sfx_unsupported())?;
+        let end = image
+            .certificate
+            .map_or(image.file_size, |cert| cert.offset);
+        if end == image.image_end
+            && let Some(range) =
+                pe::cabinet_resource(&mut file, &image).map_err(|_| sfx_unsupported())?
+        {
+            if let Some(cert) = image.certificate {
+                if cert.offset.checked_add(cert.size) != Some(image.file_size) {
+                    return Err(sfx_unsupported());
+                }
+                pe::validate_certificate(&mut file, cert, image.file_size)
+                    .map_err(|_| sfx_unsupported())?;
+            }
+            let reader = pe::RangeReader::new(&file, range).map_err(StagingError::Input)?;
+            return cabinet::prepare(reader, parent, budget, limits, cancel);
+        }
+        let range = locate_sfx_archive(&mut file, &image, budget, limits, cancel)?;
         let mut reader = io::BufReader::with_capacity(
             SFX_READ_BUFFER,
             pe::RangeReader::new(&file, range).map_err(StagingError::Input)?,

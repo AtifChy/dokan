@@ -787,6 +787,60 @@ fn pe_seven_zip_sfx(
     }
 }
 
+/// Wrap a cabinet in a PE32 resource tree with a named `CABINET` RCDATA resource.
+fn pe_rcdata_cabinet(cabinet: &[u8]) -> Vec<u8> {
+    let nt_offset = 64usize;
+    let optional_size = 0xe0usize;
+    let optional_offset = nt_offset + 24;
+    let section_table = optional_offset + optional_size;
+    let raw_offset = section_table + 40;
+    let resource_rva = 0x1000u32;
+    let data_offset = 104usize;
+    let mut resource = vec![0u8; data_offset + cabinet.len()];
+
+    // Root -> numeric type 10 -> named CABINET -> language 0 -> data entry.
+    resource[14..16].copy_from_slice(&1u16.to_le_bytes());
+    resource[16..20].copy_from_slice(&10u32.to_le_bytes());
+    resource[20..24].copy_from_slice(&(0x8000_0018u32).to_le_bytes());
+    resource[36..38].copy_from_slice(&1u16.to_le_bytes());
+    resource[40..44].copy_from_slice(&(0x8000_0030u32).to_le_bytes());
+    resource[44..48].copy_from_slice(&(0x8000_0040u32).to_le_bytes());
+    resource[78..80].copy_from_slice(&1u16.to_le_bytes());
+    resource[80..84].copy_from_slice(&0u32.to_le_bytes());
+    resource[84..88].copy_from_slice(&88u32.to_le_bytes());
+    resource[48..50].copy_from_slice(&7u16.to_le_bytes());
+    for (index, unit) in "CABINET".encode_utf16().enumerate() {
+        resource[50 + index * 2..52 + index * 2].copy_from_slice(&unit.to_le_bytes());
+    }
+    resource[88..92].copy_from_slice(&(resource_rva + data_offset as u32).to_le_bytes());
+    resource[92..96].copy_from_slice(&(cabinet.len() as u32).to_le_bytes());
+    resource[data_offset..].copy_from_slice(cabinet);
+
+    let mut bytes = vec![0u8; raw_offset + resource.len()];
+    bytes[..2].copy_from_slice(b"MZ");
+    bytes[60..64].copy_from_slice(&(nt_offset as u32).to_le_bytes());
+    bytes[nt_offset..nt_offset + 4].copy_from_slice(b"PE\0\0");
+    bytes[nt_offset + 4..nt_offset + 6].copy_from_slice(&0x014cu16.to_le_bytes());
+    bytes[nt_offset + 6..nt_offset + 8].copy_from_slice(&1u16.to_le_bytes());
+    bytes[nt_offset + 20..nt_offset + 22].copy_from_slice(&(optional_size as u16).to_le_bytes());
+    bytes[optional_offset..optional_offset + 2].copy_from_slice(&0x10bu16.to_le_bytes());
+    bytes[optional_offset + 92..optional_offset + 96].copy_from_slice(&16u32.to_le_bytes());
+    bytes[optional_offset + 96 + 16..optional_offset + 96 + 20]
+        .copy_from_slice(&resource_rva.to_le_bytes());
+    bytes[optional_offset + 96 + 20..optional_offset + 96 + 24]
+        .copy_from_slice(&(resource.len() as u32).to_le_bytes());
+    bytes[section_table..section_table + 5].copy_from_slice(b".rsrc");
+    bytes[section_table + 8..section_table + 12]
+        .copy_from_slice(&(resource.len() as u32).to_le_bytes());
+    bytes[section_table + 12..section_table + 16].copy_from_slice(&resource_rva.to_le_bytes());
+    bytes[section_table + 16..section_table + 20]
+        .copy_from_slice(&(resource.len() as u32).to_le_bytes());
+    bytes[section_table + 20..section_table + 24]
+        .copy_from_slice(&(raw_offset as u32).to_le_bytes());
+    bytes[raw_offset..].copy_from_slice(&resource);
+    bytes
+}
+
 /// Convert a synthetic ZIP into the offset convention used by PE-prefixed ZIP SFX files.
 fn pe_zip_sfx(archive: &[u8]) -> SfxFixture {
     let mut sfx = pe_seven_zip_sfx(false, false, &[], archive, false);
@@ -952,6 +1006,47 @@ fn seven_zip_sfx_extracts_pe32_pe64_config_coff_and_signed_overlays() {
     );
     assert!(!stage.path().join("outside.txt").exists());
     assert_eq!(stage.report().archives, 1);
+}
+
+#[test]
+fn pe32_named_rcdata_cabinet_resource_is_staged_as_dl_7z() {
+    let parent = tempfile::tempdir().unwrap();
+    let cab = cabinet_bytes(&[("payload1", b"resource payload")]);
+    let mut sfx = pe_rcdata_cabinet(&cab);
+    let staged = run(
+        document(&["dl.7z"]),
+        std::slice::from_ref(&sfx),
+        parent.path(),
+        StagingLimits::default(),
+        &CancellationToken::new(),
+    )
+    .unwrap();
+    assert_eq!(
+        fs::read(staged.path().join("payload1")).unwrap(),
+        b"resource payload"
+    );
+    assert_eq!(staged.report().archives, 1);
+    drop(staged);
+
+    // The resource data RVA must map wholly into the section's raw bytes.
+    let section_table = 64 + 24 + 0xe0;
+    let raw_offset = u32::from_le_bytes(
+        sfx[section_table + 20..section_table + 24]
+            .try_into()
+            .unwrap(),
+    ) as usize;
+    sfx[raw_offset + 88..raw_offset + 92].copy_from_slice(&0x7fff_0000u32.to_le_bytes());
+    assert!(
+        run(
+            document(&["dl.7z"]),
+            &[sfx],
+            parent.path(),
+            StagingLimits::default(),
+            &CancellationToken::new()
+        )
+        .is_err()
+    );
+    clean(parent.path());
 }
 
 #[test]

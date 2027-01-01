@@ -7,6 +7,8 @@ use std::{
 const MAX_CERTIFICATE_RECORDS: usize = 64;
 const MAX_OPTIONAL_HEADER_SIZE: u64 = 4096;
 const COFF_SYMBOL_SIZE: u64 = 18;
+const MAX_RESOURCE_ENTRIES: u64 = 4096;
+const MAX_RESOURCE_SCAN_ENTRIES: u64 = 16384;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Range {
@@ -17,6 +19,7 @@ pub(super) struct Range {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Section {
     pub name: [u8; 8],
+    pub virtual_address: u64,
     pub raw_size: u64,
     pub raw_offset: u64,
 }
@@ -28,6 +31,7 @@ pub(super) struct PeImage {
     pub image_end: u64,
     pub has_security_directory: bool,
     pub certificate: Option<Range>,
+    pub resources: Option<Range>,
     pub sections: Vec<Section>,
 }
 
@@ -141,10 +145,23 @@ pub(super) fn inspect(file: &mut File, max_sections: u64) -> io::Result<PeImage>
         return Err(invalid());
     }
     read_at(file, nt_end, &mut optional)?;
-    let security_directory = match u16_at(&optional, 0) {
-        0x10b => 128,
-        0x20b => 144,
+    let (directory_count, directory_start, security_directory) = match u16_at(&optional, 0) {
+        0x10b => (92, 96, 128),
+        0x20b => (108, 112, 144),
         _ => return Err(invalid()),
+    };
+    let resources = if optional.len() >= directory_count + 4
+        && u32_at(&optional, directory_count) > 2
+        && optional.len() >= directory_start + 24
+    {
+        let rva = u64::from(u32_at(&optional, directory_start + 16));
+        let size = u64::from(u32_at(&optional, directory_start + 20));
+        if (rva == 0) != (size == 0) {
+            return Err(invalid());
+        }
+        (rva != 0).then_some(Range { offset: rva, size })
+    } else {
+        None
     };
     let (has_security_directory, certificate) = if optional.len() >= security_directory + 8 {
         let offset = u64::from(u32_at(&optional, security_directory));
@@ -164,6 +181,7 @@ pub(super) fn inspect(file: &mut File, max_sections: u64) -> io::Result<PeImage>
         read_at(file, table + index * 40, &mut header)?;
         let mut name = [0; 8];
         name.copy_from_slice(&header[..8]);
+        let virtual_address = u64::from(u32_at(&header, 12));
         let raw_size = u64::from(u32_at(&header, 16));
         let raw_offset = u64::from(u32_at(&header, 20));
         if raw_size > 0 {
@@ -175,6 +193,7 @@ pub(super) fn inspect(file: &mut File, max_sections: u64) -> io::Result<PeImage>
         }
         sections.push(Section {
             name,
+            virtual_address,
             raw_size,
             raw_offset,
         });
@@ -214,8 +233,170 @@ pub(super) fn inspect(file: &mut File, max_sections: u64) -> io::Result<PeImage>
         image_end,
         has_security_directory,
         certificate,
+        resources,
         sections,
     })
+}
+
+/// Find the unique RCDATA resource whose PE resource name is `CABINET`.
+pub(super) fn cabinet_resource(file: &mut File, image: &PeImage) -> io::Result<Option<Range>> {
+    let Some(directory) = image.resources else {
+        return Ok(None);
+    };
+    if directory.size < 16 {
+        return Err(invalid());
+    }
+    let rsrc = image
+        .sections
+        .iter()
+        .find(|section| section.name == *b".rsrc\0\0\0")
+        .ok_or_else(invalid)?;
+    let delta = directory
+        .offset
+        .checked_sub(rsrc.virtual_address)
+        .ok_or_else(invalid)?;
+    if delta
+        .checked_add(directory.size)
+        .is_none_or(|end| end > rsrc.raw_size)
+    {
+        return Err(invalid());
+    }
+    let resource = Range {
+        offset: rsrc.raw_offset.checked_add(delta).ok_or_else(invalid)?,
+        size: directory.size,
+    };
+
+    fn read_resource(
+        file: &mut File,
+        resource: Range,
+        offset: u64,
+        bytes: &mut [u8],
+    ) -> io::Result<()> {
+        let end = offset.checked_add(bytes.len() as u64).ok_or_else(invalid)?;
+        if end > resource.size {
+            return Err(invalid());
+        }
+        read_at(
+            file,
+            resource.offset.checked_add(offset).ok_or_else(invalid)?,
+            bytes,
+        )
+    }
+
+    fn entries(
+        file: &mut File,
+        resource: Range,
+        offset: u64,
+        remaining: &mut u64,
+    ) -> io::Result<Vec<(u32, u32)>> {
+        let mut header = [0; 16];
+        read_resource(file, resource, offset, &mut header)?;
+        let count = u64::from(u16_at(&header, 12)) + u64::from(u16_at(&header, 14));
+        if count > MAX_RESOURCE_ENTRIES || count > *remaining {
+            return Err(invalid());
+        }
+        *remaining -= count;
+        let size = count.checked_mul(8).ok_or_else(invalid)?;
+        if offset
+            .checked_add(16)
+            .and_then(|start| start.checked_add(size))
+            .is_none_or(|end| end > resource.size)
+        {
+            return Err(invalid());
+        }
+        let mut result = Vec::with_capacity(usize::try_from(count).map_err(|_| invalid())?);
+        for index in 0..count {
+            let mut entry = [0; 8];
+            read_resource(file, resource, offset + 16 + index * 8, &mut entry)?;
+            result.push((u32_at(&entry, 0), u32_at(&entry, 4)));
+        }
+        Ok(result)
+    }
+
+    fn name_is_cabinet(file: &mut File, resource: Range, name: u32) -> io::Result<bool> {
+        if name & 0x8000_0000 == 0 {
+            return Ok(false);
+        }
+        let offset = u64::from(name & 0x7fff_ffff);
+        let mut length = [0; 2];
+        read_resource(file, resource, offset, &mut length)?;
+        if u16::from_le_bytes(length) != 7 {
+            return Ok(false);
+        }
+        let mut text = [0; 14];
+        read_resource(file, resource, offset + 2, &mut text)?;
+        Ok(text
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|pair| u16::from_le_bytes(*pair))
+            .eq("CABINET".encode_utf16()))
+    }
+
+    let mut found = None;
+    let mut remaining = MAX_RESOURCE_SCAN_ENTRIES;
+    for (kind, type_target) in entries(file, resource, 0, &mut remaining)? {
+        if kind != 10 {
+            continue;
+        }
+        if type_target & 0x8000_0000 == 0 {
+            return Err(invalid());
+        }
+        for (name, name_target) in entries(
+            file,
+            resource,
+            u64::from(type_target & 0x7fff_ffff),
+            &mut remaining,
+        )? {
+            if !name_is_cabinet(file, resource, name)? {
+                continue;
+            }
+            if name_target & 0x8000_0000 == 0 {
+                return Err(invalid());
+            }
+            for (_, data_target) in entries(
+                file,
+                resource,
+                u64::from(name_target & 0x7fff_ffff),
+                &mut remaining,
+            )? {
+                if data_target & 0x8000_0000 != 0 {
+                    return Err(invalid());
+                }
+                let mut data = [0; 16];
+                read_resource(file, resource, u64::from(data_target), &mut data)?;
+                let rva = u64::from(u32_at(&data, 0));
+                let size = u64::from(u32_at(&data, 4));
+                let section = image
+                    .sections
+                    .iter()
+                    .find(|section| {
+                        rva >= section.virtual_address
+                            && rva - section.virtual_address < section.raw_size
+                    })
+                    .ok_or_else(invalid)?;
+                let payload_delta = rva - section.virtual_address;
+                if size == 0
+                    || payload_delta
+                        .checked_add(size)
+                        .is_none_or(|end| end > section.raw_size)
+                {
+                    return Err(invalid());
+                }
+                let range = Range {
+                    offset: section
+                        .raw_offset
+                        .checked_add(payload_delta)
+                        .ok_or_else(invalid)?,
+                    size,
+                };
+                if found.replace(range).is_some() {
+                    return Err(invalid());
+                }
+            }
+        }
+    }
+    Ok(found)
 }
 
 pub(super) struct RangeReader {
