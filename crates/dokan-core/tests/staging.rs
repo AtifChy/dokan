@@ -1204,6 +1204,200 @@ fn seven_zip_sfx_rejects_invalid_envelopes_limits_and_unsafe_paths() {
     clean(parent.path());
 }
 
+/// Compress a raw NSIS LZMA stream with an end marker.
+fn nsis_lzma(bytes: &[u8]) -> Vec<u8> {
+    let options = lzma_rust2::LzmaOptions::with_preset(0);
+    let mut writer = lzma_rust2::LzmaWriter::new_no_header(Vec::new(), &options, true).unwrap();
+    let properties = writer.props();
+    writer.write_all(bytes).unwrap();
+    let mut compressed = vec![properties];
+    compressed.extend_from_slice(&options.dict_size.to_le_bytes());
+    compressed.extend_from_slice(&writer.finish().unwrap());
+    compressed
+}
+
+/// Build the minimal NSIS header, file table, and payload used by staging tests.
+fn nsis_sfx(pe64: bool, solid: bool, name: &str, payload: &[u8]) -> Vec<u8> {
+    let mut table = [0u8; 56];
+    table[..4].copy_from_slice(&11u32.to_le_bytes());
+    table[4..8].copy_from_slice(&1u32.to_le_bytes());
+    table[8..12].copy_from_slice(&1u32.to_le_bytes());
+    table[28..32].copy_from_slice(&20u32.to_le_bytes());
+    let (strings, name_offset) = if pe64 {
+        let text = format!("\0\u{3}\u{8095}\\bin\0{name}\0");
+        (
+            text.encode_utf16()
+                .flat_map(u16::to_le_bytes)
+                .collect::<Vec<_>>(),
+            8u32,
+        )
+    } else {
+        let mut text = b"\0\xfd\x95\x80\\bin\0".to_vec();
+        text.extend_from_slice(name.as_bytes());
+        text.push(0);
+        (text, 9u32)
+    };
+    table[36..40].copy_from_slice(&name_offset.to_le_bytes());
+    let mut header = vec![0u8; 4 + 5 * if pe64 { 12 } else { 8 }];
+    let descriptor = |header: &mut [u8], idx: usize, offset: usize, count: u32| {
+        let stride = if pe64 { 12 } else { 8 };
+        let at = 4 + idx * stride;
+        header[at..at + 4].copy_from_slice(&(offset as u32).to_le_bytes());
+        header[at + stride - 4..at + stride].copy_from_slice(&count.to_le_bytes());
+    };
+    let entries_offset = header.len();
+    header.extend_from_slice(&table);
+    let strings_offset = header.len();
+    header.extend_from_slice(&strings);
+    let lang_offset = header.len();
+    header.extend_from_slice(&[0, 0, 0, 0]);
+    descriptor(&mut header, 2, entries_offset, 2);
+    descriptor(&mut header, 3, strings_offset, 0);
+    descriptor(&mut header, 4, lang_offset, 0);
+
+    let mut decoded = Vec::new();
+    if solid {
+        decoded.extend_from_slice(&(header.len() as u32).to_le_bytes());
+        decoded.extend_from_slice(&header);
+        decoded.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        decoded.extend_from_slice(payload);
+        decoded = nsis_lzma(&decoded);
+    } else {
+        let compressed_header = nsis_lzma(&header);
+        decoded.extend_from_slice(&(compressed_header.len() as u32 | 0x8000_0000).to_le_bytes());
+        decoded.extend_from_slice(&compressed_header);
+        if pe64 {
+            let compressed = nsis_lzma(payload);
+            decoded.extend_from_slice(&(compressed.len() as u32 | 0x8000_0000).to_le_bytes());
+            decoded.extend_from_slice(&compressed);
+        } else {
+            decoded.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+            decoded.extend_from_slice(payload);
+        }
+    }
+    let mut bytes = pe_seven_zip_sfx(pe64, false, &[], &[], false).bytes;
+    let section_table = 64 + 24 + if pe64 { 0xf0 } else { 0xe0 };
+    let raw_offset = section_table + 40;
+    bytes[section_table + 16..section_table + 20]
+        .copy_from_slice(&((512 - raw_offset) as u32).to_le_bytes());
+    bytes.resize(512, 0);
+    let mut nsis = Vec::new();
+    nsis.extend_from_slice(&0u32.to_le_bytes());
+    nsis.extend_from_slice(&0xdead_beefu32.to_le_bytes());
+    nsis.extend_from_slice(b"NullsoftInst");
+    nsis.extend_from_slice(&(header.len() as u32).to_le_bytes());
+    let total_size = 28 + decoded.len() + 4;
+    nsis.extend_from_slice(&(total_size as u32).to_le_bytes());
+    nsis.extend_from_slice(&decoded);
+    let crc = crc32fast::hash(&nsis);
+    nsis.extend_from_slice(&crc.to_le_bytes());
+    bytes.extend_from_slice(&nsis);
+    bytes
+}
+
+#[test]
+fn nsis_lzma_sfx_stages_32_and_64_bit_solid_and_non_solid_payloads() {
+    for pe64 in [false, true] {
+        for solid in [false, true] {
+            let parent = tempfile::tempdir().unwrap();
+            let bytes = nsis_sfx(pe64, solid, "tool.exe", b"synthetic nsis payload");
+            let stage = run(
+                document(&["setup.exe#/dl.7z"]),
+                &[bytes],
+                parent.path(),
+                StagingLimits::default(),
+                &CancellationToken::new(),
+            )
+            .unwrap();
+            assert_eq!(
+                fs::read(stage.path().join("bin/tool.exe")).unwrap(),
+                b"synthetic nsis payload"
+            );
+        }
+    }
+}
+
+#[test]
+fn nsis_lzma_sfx_rejects_crc_traversal_limits_and_truncation() {
+    let parent = tempfile::tempdir().unwrap();
+    let valid = nsis_sfx(false, false, "tool.exe", b"payload");
+    for limits in [
+        StagingLimits {
+            max_metadata_bytes: 1,
+            ..Default::default()
+        },
+        StagingLimits {
+            max_decoder_memory_kib: 1,
+            ..Default::default()
+        },
+        StagingLimits {
+            max_entries: 0,
+            ..Default::default()
+        },
+    ] {
+        assert!(matches!(
+            run(
+                document(&["dl.7z"]),
+                std::slice::from_ref(&valid),
+                parent.path(),
+                limits,
+                &CancellationToken::new()
+            ),
+            Err(StagingError::Limit { .. })
+        ));
+    }
+    let mut bad_crc = valid.clone();
+    let last = bad_crc.len() - 1;
+    bad_crc[last] ^= 1;
+    assert!(
+        run(
+            document(&["dl.7z"]),
+            &[bad_crc],
+            parent.path(),
+            StagingLimits::default(),
+            &CancellationToken::new()
+        )
+        .is_err()
+    );
+    let traversal = nsis_sfx(false, false, "../escape", b"payload");
+    assert!(matches!(
+        run(
+            document(&["dl.7z"]),
+            &[traversal],
+            parent.path(),
+            StagingLimits::default(),
+            &CancellationToken::new()
+        ),
+        Err(StagingError::UnsafePath { .. })
+    ));
+    let limited = StagingLimits {
+        max_total_bytes: 4,
+        ..StagingLimits::default()
+    };
+    assert!(matches!(
+        run(
+            document(&["dl.7z"]),
+            std::slice::from_ref(&valid),
+            parent.path(),
+            limited,
+            &CancellationToken::new()
+        ),
+        Err(StagingError::Limit { .. })
+    ));
+    let truncated = valid[..valid.len() - 8].to_vec();
+    assert!(
+        run(
+            document(&["dl.7z"]),
+            &[truncated],
+            parent.path(),
+            StagingLimits::default(),
+            &CancellationToken::new()
+        )
+        .is_err()
+    );
+    clean(parent.path());
+}
+
 /// Build deterministic TAR data without invoking an archiver or using local files.
 fn tar_archive() -> Vec<u8> {
     let mut builder = tar::Builder::new(Vec::new());

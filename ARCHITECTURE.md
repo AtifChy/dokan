@@ -56,8 +56,9 @@ archive entries, output paths, collisions, and configured resource limits before
 activation.
 
 The current native staging backends cover ZIP/ZIP64, TAR and compressed streams,
-7z, CAB, MSI, Inno user-file payloads, and plain files. Each backend has its own
-format and resource limits; unsupported archive features fail explicitly.
+7z, CAB, MSI, Inno user-file payloads, static NSIS LZMA payloads and plain files.
+The 7-Zip route also recognizes selected PE wrappers for ZIP, CAB and 7z.
+Each backend has its own format and resource limits.
 Extraction does not run installer programs or recipe scripts.
 
 ## Sources and search

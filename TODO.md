@@ -270,7 +270,7 @@ work. it is not implied by the parsing checkboxes above.
 - [x] Stage native 7z solid/independent blocks, encoded headers and bounded Windows PE 7z SFX overlays using the unmodified upstream decoder, with path/count/output checks and checksum completion.
 - [x] Stage absolute-offset ZIP overlays and WinZip sections via the 7-Zip route without executing PE stubs.
 - [x] Extract PE `CABINET` resources through the bounded CAB decoder for PortQry.
-- [ ] Cover [renamed NSIS installers](docs/extraction-audit.md).
+- [x] Extract CRC-protected solid and non-solid NSIS LZMA payloads from renamed PE32 and PE32+ installers. Verify Elm, GnuPG 1, 7+ Taskbar Tweaker and foobar2000.
 - [x] Verify deflated empty ZIP directories before admitting them. Keep rejecting nonempty or corrupt directory streams.
 - [x] Decode ZIP Deflate64, BZip2, LZMA and PPMd with independent fixtures and preflight variable decoder memory.
 - [x] Decode `.lzma` and `.tar.lzma` with dictionary and decoded-byte limits for MSYS recipes including `coreutils`.

@@ -6,6 +6,18 @@ use std::{collections::BTreeMap, path::PathBuf};
 use super::{StagingError, StagingLimits};
 pub(super) use crate::fs_checks::ordinal_eq as same_name;
 
+/// Add an installer duplicate ordinal before the final extension, or at the end.
+pub(super) fn add_suffix(name: &str, ordinal: usize) -> String {
+    let split = name.rfind(['/', '\\']).map_or(0, |index| index + 1);
+    match name[split..].rfind('.') {
+        Some(extension) if extension > 0 => {
+            let point = split + extension;
+            format!("{},{}{}", &name[..point], ordinal, &name[point..])
+        }
+        _ => format!("{name},{}", ordinal),
+    }
+}
+
 /// Reject Windows namespace aliases and paths outside the private output tree.
 pub(super) fn components(
     value: &str,

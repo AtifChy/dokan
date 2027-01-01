@@ -1,7 +1,7 @@
 //! Read embedded Inno payloads without executing setup logic or discovering adjacent slices.
 use std::collections::{BTreeMap, HashMap};
 
-use super::*;
+use super::{path::add_suffix, *};
 
 /// Validate every user-file record and finish its checksum while retaining authored constant paths.
 pub(super) fn prepare(
@@ -260,18 +260,6 @@ fn plan_entries(
         )?;
     }
     planner.finish(budget, limits, cancel)
-}
-
-/// Add an Inno duplicate ordinal before the final extension, or at the end.
-fn add_suffix(name: &str, ordinal: usize) -> String {
-    let split = name.rfind(['/', '\\']).map_or(0, |index| index + 1);
-    match name[split..].rfind('.') {
-        Some(extension) if extension > 0 => {
-            let point = split + extension;
-            format!("{},{}{}", &name[..point], ordinal, &name[point..])
-        }
-        _ => format!("{name},{}", ordinal),
-    }
 }
 
 /// Map only a leading Inno code constant to a literal Windows-safe root.

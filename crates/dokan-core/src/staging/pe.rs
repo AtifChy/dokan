@@ -26,6 +26,7 @@ pub(super) struct Section {
 
 #[derive(Debug)]
 pub(super) struct PeImage {
+    pub pe64: bool,
     pub file_size: u64,
     pub section_table_end: u64,
     pub image_end: u64,
@@ -228,6 +229,7 @@ pub(super) fn inspect(file: &mut File, max_sections: u64) -> io::Result<PeImage>
     }
 
     Ok(PeImage {
+        pe64: u16_at(&optional, 0) == 0x20b,
         file_size,
         section_table_end,
         image_end,

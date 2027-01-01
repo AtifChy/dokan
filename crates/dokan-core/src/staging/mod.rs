@@ -8,6 +8,7 @@ mod format;
 mod inno;
 mod msi;
 mod native;
+mod nsis;
 mod output;
 mod path;
 mod pe;

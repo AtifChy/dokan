@@ -43,7 +43,7 @@ fn decoder(
 }
 
 /// Consume through decoder EOF so trailer checks complete even for unselected archive entries.
-fn spool(
+pub(super) fn spool(
     mut input: Box<dyn Read>,
     parent: &Path,
     budget: &mut Budget,

@@ -179,6 +179,14 @@ Scoop global state.
 `Expand-7zipArchive` accepts 7z, ZIP-family (`.zip`, `.nupkg`, `.msix`), native
 cabinet (`MSCF`) archive bytes, or PE images with an embedded `CABINET`
 RCDATA resource, detected from content rather than the filename.
+The same route handles ZIP overlays with absolute offsets, final WinZip sections
+and CRC-protected NSIS LZMA installers (solid or non-solid, PE32 or PE32+).
+NSIS extraction reads static file and directory records. It accepts UTF-16 and
+ASCII paths, preserves `$PLUGINSDIR` literally and maps the install root to the
+destination. For repeated destinations, the last distinct payload retains the
+original name and earlier variants receive numbered suffixes such as `tool,1.exe`.
+It does not run setup logic or generate uninstallers. Other NSIS compression
+methods and dynamic path expressions remain unsupported.
 It also accepts plain TAR and recognized compound TAR suffixes (`.tar.gz`,
 `.tgz`, `.tar.bz2`, `.tbz2`, `.tbz`, `.tar.lzma`, `.tar.xz`, `.txz`, `.tar.zst`, `.tzst`).
 The validated source basename selects the decoder. Standalone `.gz`, `.bz2`, `.lzma`,

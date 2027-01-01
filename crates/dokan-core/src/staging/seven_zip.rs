@@ -144,6 +144,13 @@ pub(super) fn prepare(
         let end = image
             .certificate
             .map_or(image.file_size, |cert| cert.offset);
+        if end >= image.image_end + 28 {
+            let mut header = [0; 28];
+            pe::read_at(&mut file, image.image_end, &mut header).map_err(StagingError::Input)?;
+            if &header[4..20] == b"\xef\xbe\xad\xdeNullsoftInst" {
+                return nsis::prepare(file, &image, header, parent, budget, limits, cancel);
+            }
+        }
         if end == image.image_end
             && let Some(range) =
                 pe::cabinet_resource(&mut file, &image).map_err(|_| sfx_unsupported())?
