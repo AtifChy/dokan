@@ -40,6 +40,7 @@ pub use cache::{
 pub use catalog::{
     CachedSearch, CatalogCacheStats, CatalogLimits, SearchCacheError, SearchCacheEvent,
     SearchCacheMaintenance, SearchCacheObserver, SearchMatch, SearchReport,
+    compile_query as compile_package_query,
 };
 pub use checkup::{CheckupInput, CheckupItem, CheckupReport, CheckupSeverity, run_checkup};
 pub use digest::{DigestAlgorithm, DigestParseError, ExpectedDigest};

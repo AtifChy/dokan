@@ -727,6 +727,8 @@ pub(crate) fn uninstall(
 
 /// Render installed packages from user and global scopes as a table.
 pub(crate) fn list(path: Option<PathBuf>, query: Option<String>) -> Result<(), CliError> {
+    let query = query.filter(|text| !text.is_empty());
+    let pattern = dokan_core::compile_package_query(query.as_deref())?;
     let global_entries = crate::scope::global_packages_readonly().map(|(_, packages)| packages);
     let selected = crate::root::path(path)?;
     let mut entries: Vec<(dokan_core::InstalledPackage, bool)> =
@@ -747,16 +749,13 @@ pub(crate) fn list(path: Option<PathBuf>, query: Option<String>) -> Result<(), C
             .cmp(&right.record.name)
             .then_with(|| left_global.cmp(right_global))
     });
-    let query = query
-        .map(|query| query.to_ascii_lowercase())
-        .unwrap_or_default();
     let output = table::stdout_output();
     let mut stdout = io::stdout().lock();
 
     let headers = ["Name", "Version", "Source", "Updated", "Info"];
     let mut rows = entries
         .into_iter()
-        .filter(|(package, _)| package.record.name.contains(&query))
+        .filter(|(package, _)| pattern.is_match(&package.record.name))
         .map(|(package, is_global)| {
             let mut info = Vec::new();
             if is_global || package.record.scope == dokan_core::InstallScope::Global {
@@ -784,7 +783,7 @@ pub(crate) fn list(path: Option<PathBuf>, query: Option<String>) -> Result<(), C
         writeln!(
             stdout,
             "{}",
-            if query.is_empty() {
+            if query.is_none() {
                 "No apps installed"
             } else {
                 "No matching apps installed"

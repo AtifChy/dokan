@@ -315,7 +315,8 @@ pub(super) fn sort_matches(matches: &mut [SearchMatch], regex: &Regex) {
     });
 }
 
-fn compile_query(query: Option<&str>) -> Result<Regex, Error> {
+/// Compile a bounded, case-insensitive expression for catalog or installed package queries.
+pub fn compile_query(query: Option<&str>) -> Result<Regex, Error> {
     let pattern = query.unwrap_or("");
     if pattern.len() > 4096 {
         return Err(limit("query bytes", 4096));

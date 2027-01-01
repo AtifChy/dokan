@@ -431,6 +431,7 @@ work. it is not implied by the parsing checkboxes above.
 - [x] Test text/JSON broken-pipe classification without masking core read failures.
 - [x] Test help/version, invalid arguments, pending operations and closed JSON output.
 - [x] Test bucket/discovery and portable CLI workflows through the binary.
+- [x] Exercise the v0.1.0 everyday workflow on Windows: search a local bucket, install, run a shim, update, filter installed apps, export settings and holds, import into a fresh root, run the restored shim and uninstall.
 
 The table records runtime support, not just whether Clap recognizes a name.
 Every unchecked runtime row needs implementation and command-level tests.
@@ -455,7 +456,7 @@ Every unchecked runtime row needs implementation and command-level tests.
 | `import` | Defined | Merge supported bucket and download preferences, register buckets and import supported apps in bounded batches from a local Scoopfile |
 | `info` | Defined | Aligned text/JSON summaries for registered/local manifests, matching installed state, and verbose details |
 | `install` | Defined | Explicit dependency graphs using supported ZIP, TAR/stream, 7z, CAB, MSI, Inno and plain-file staging, auto-adds the `main` bucket when empty, `--independent` to skip dependencies, historical `APP@VERSION` installs and non-retained replacement from Git bucket history, installed dependency reuse and owned command providers |
-| `list` | Defined | Portable installed records with held-package status |
+| `list` | Defined | Installed records, held-package status and case-insensitive regex matching on names |
 | `prefix` | Defined | Verified current link to the stable package payload |
 | `reset` | Defined | Reapply active integrations or select an exact locally retained generation without running hooks |
 | `search` | Defined | Cached metadata search with text/JSON output |
