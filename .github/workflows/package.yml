@@ -31,7 +31,7 @@ jobs:
       - name: Test the size-optimized launcher
         run: |
           $env:DOKAN_SHIM_TEST_LAUNCHER = (Resolve-Path target/release/dokan-shim.exe).Path
-          cargo +stable nextest run -p dokan-shim --test launcher --locked
+          cargo +stable nextest run -p dokan-shim --tests --locked
       - name: Package and bootstrap the archive
         id: pack
         run: |
