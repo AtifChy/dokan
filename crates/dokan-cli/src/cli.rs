@@ -346,7 +346,7 @@ pub(crate) enum ConfigAction {
 pub(crate) struct DependsArgs {
     pub app: OsString,
     /// Architecture for Scoop CLI compatibility. Dependency lists are currently architecture-independent.
-    #[arg(short, long)]
+    #[arg(short, long, value_enum, ignore_case = true)]
     pub arch: Option<Architecture>,
 }
 
@@ -364,7 +364,7 @@ pub(crate) struct DownloadArgs {
     #[arg(short = 'n', long, short_alias = 'u')]
     pub no_update_scoop: bool,
     /// Select the manifest architecture.
-    #[arg(short, long)]
+    #[arg(short, long, value_enum, ignore_case = true)]
     pub arch: Option<Architecture>,
 }
 
@@ -545,6 +545,10 @@ pub(crate) struct VirustotalArgs {
     #[arg(short, long)]
     pub passthru: bool,
 }
+
+#[cfg(test)]
+#[path = "scoop_contract.rs"]
+mod scoop_contract;
 
 #[cfg(test)]
 mod tests {
