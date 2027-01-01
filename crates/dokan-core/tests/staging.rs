@@ -1247,6 +1247,64 @@ fn stored_and_deflated_zips_stage_into_owned_directories_and_drop_cleans_up() {
 }
 
 #[test]
+fn deflated_empty_zip_directories_are_validated() {
+    let fixture = hex::decode(
+        "504b03041400000008001880215e0000000002000000000000000400000062696e2f
+         0300504b03041400000008001880215e86a6103607000000050000000d00000062696e2f68656c6c6f2e747874cb48cdc9c90700
+         504b010214001400000008001880215e000000000200000000000000040000000000000000001000fd410000000062696e2f
+         504b010214001400000008001880215e86a6103607000000050000000d000000000000000000000080012400000062696e2f68656c6c6f2e747874
+         504b050600000000020002006d000000560000000000"
+            .split_whitespace()
+            .collect::<String>(),
+    )
+    .unwrap();
+    let parent = tempfile::tempdir().unwrap();
+    let staged = run(
+        document(&["app.zip"]),
+        std::slice::from_ref(&fixture),
+        parent.path(),
+        StagingLimits::default(),
+        &CancellationToken::new(),
+    )
+    .unwrap();
+    assert_eq!(
+        fs::read(staged.path().join("bin/hello.txt")).unwrap(),
+        b"hello"
+    );
+    drop(staged);
+
+    let mut corrupt = fixture.clone();
+    corrupt[34..36].copy_from_slice(&[0xff, 0xff]);
+    assert!(
+        run(
+            document(&["app.zip"]),
+            &[corrupt],
+            parent.path(),
+            StagingLimits::default(),
+            &CancellationToken::new(),
+        )
+        .is_err()
+    );
+    clean(parent.path());
+
+    let mut nonempty_directory = fixture;
+    nonempty_directory[22..26].copy_from_slice(&1u32.to_le_bytes());
+    let center = central(&nonempty_directory);
+    nonempty_directory[center + 24..center + 28].copy_from_slice(&1u32.to_le_bytes());
+    assert!(
+        run(
+            document(&["app.zip"]),
+            &[nonempty_directory],
+            parent.path(),
+            StagingLimits::default(),
+            &CancellationToken::new(),
+        )
+        .is_err()
+    );
+    clean(parent.path());
+}
+
+#[test]
 fn plain_files_do_not_consume_extraction_slots_and_blank_placeholders_remain_positional() {
     let parent = tempfile::tempdir().unwrap();
     let bodies = vec![

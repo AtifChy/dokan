@@ -346,10 +346,10 @@ pub(crate) fn stage_hook_archive(
         extract_to: None,
     };
     if is_zip {
-        let archive = open_zip(input, 0, &mut budget, &limits)?;
+        let mut archive = open_zip(input, 0, &mut budget, &limits)?;
         let mut paths = Paths::default();
         let entries = prepare_zip(
-            &archive,
+            &mut archive,
             0,
             extraction,
             &mut paths,
@@ -675,9 +675,9 @@ fn stage_inner(
         check_cancel(cancel)?;
         file.seek(SeekFrom::Start(0)).map_err(StagingError::Input)?;
         if matches!(format, format::Format::Zip) {
-            let archive = open_zip(file, index, &mut budget, &limits)?;
+            let mut archive = open_zip(file, index, &mut budget, &limits)?;
             let entries = prepare_zip(
-                &archive,
+                &mut archive,
                 index,
                 plan.extraction.for_archive(archive_index),
                 &mut paths,
@@ -1217,9 +1217,45 @@ fn open_zip(
     Ok(archive)
 }
 
+/// Directories bypass file copying, so verify their raw DEFLATE stream here.
+fn verify_empty_directory(
+    archive: &mut ZipArchive<io::BufReader<File>>,
+    artifact: usize,
+    index: usize,
+    cancel: &CancellationToken,
+) -> Result<(), StagingError> {
+    let invalid = StagingError::UnsupportedZip {
+        reason: "invalid compressed ZIP directory",
+    };
+    let mut raw = archive
+        .by_index_raw(index)
+        .map_err(|source| StagingError::Zip { artifact, source })?;
+    let mut decoder = flate2::Decompress::new(false);
+    let mut buffer = [0; 4096];
+    loop {
+        check_cancel(cancel)?;
+        let n = raw.read(&mut buffer).map_err(StagingError::Input)?;
+        if n == 0 {
+            return Err(invalid);
+        }
+        let before = decoder.total_in();
+        let status = decoder.decompress(&buffer[..n], &mut [0], flate2::FlushDecompress::None);
+        if decoder.total_out() != 0 || decoder.total_in() - before != n as u64 {
+            return Err(invalid);
+        }
+        match status {
+            Ok(flate2::Status::StreamEnd) if decoder.total_in() == raw.compressed_size() => {
+                return Ok(());
+            }
+            Ok(flate2::Status::Ok) => {}
+            _ => return Err(invalid),
+        }
+    }
+}
+
 /// Validate ZIP-specific entry kinds before handing names to common layout admission.
 fn prepare_zip(
-    archive: &ZipArchive<io::BufReader<File>>,
+    archive: &mut ZipArchive<io::BufReader<File>>,
     artifact: usize,
     extraction: ArchiveExtraction<'_>,
     paths: &mut Paths,
@@ -1256,7 +1292,12 @@ fn prepare_zip(
                 reason: "links, reparse points and special files are not supported",
             });
         }
-        if directory && (file.size() != 0 || file.compressed_size() != 0) {
+        let compressed_dir = directory && file.compressed_size() != 0;
+        if directory
+            && (file.size() != 0
+                || file.crc32() != 0
+                || (compressed_dir && file.compression() != CompressionMethod::Deflated))
+        {
             return Err(StagingError::UnsupportedZip {
                 reason: "directory entry contains data",
             });
@@ -1264,7 +1305,11 @@ fn prepare_zip(
         let name = file
             .name()
             .map_err(|source| StagingError::Zip { artifact, source })?;
-        Ok((index, name.into_owned(), directory, file.size()))
+        let entry = (index, name.into_owned(), directory, file.size());
+        if compressed_dir {
+            verify_empty_directory(archive, artifact, index, cancel)?;
+        }
+        Ok(entry)
     });
     selection::prepare(
         entries,
