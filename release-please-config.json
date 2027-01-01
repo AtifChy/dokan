@@ -12,8 +12,6 @@
     { "type": "perf", "section": "Performance" }
   ],
   "packages": {
-    ".": {
-      "release-as": "0.1.0"
-    }
+    ".": {}
   }
 }
