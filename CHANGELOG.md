@@ -1,5 +1,43 @@
 # Changelog
 
+## v0.1.0-rc6
+
+### Features
+
+- Add the main bucket automatically on first install
+- Support BZip2 and duplicate Inno destinations
+- Show live progress during Dokan self-update
+- Reuse package update visuals for self-update
+- Expand standalone streams through the 7-Zip helper
+- Decode bounded LZMA streams and tar archives
+- Support Deflate64, BZip2, LZMA and PPMd ZIP entries
+- Recognize PE ZIP overlays and WinZip sections
+- Extract PE embedded CABINET resources
+- Extract CRC-verified NSIS LZMA installers without running setup
+- Accept Scoop wildcard targets for reset, cleanup and cache
+- Match installed apps by regex and test the daily package lifecycle
+- Show recorded launcher and arguments in verbose shim info
+- Read bounded HTTP and HTTPS Scoopfiles
+- Resolve generated Scoopfile entries from bucket history
+- Let users choose a provider with shim alter
+- Show preparing packages under fetching packages
+- Settle live phase headings with animated ellipses
+- Allow bounded multi-deferral and clarify busy cleanup errors
+
+### Fixes
+
+- Align top-level diagnostics beneath result rows
+- Reject ZIP input to installer-specific helpers
+- Validate deflated empty ZIP directories
+- Align architecture aliases and pin everyday Scoop command forms
+- Wrap Scoopfile help within 80 columns
+- Defer locked old-generation restore and skip pending updates in env checks
+- Align package output and unheaded hook gutters with row diagnostics
+
+### Performance
+
+- Use CRT-free Windows entry point and shrink release launcher
+
 ## v0.1.0-rc5
 
 ### Features
