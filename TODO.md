@@ -270,10 +270,14 @@ work. it is not implied by the parsing checkboxes above.
 - [x] Stage native 7z solid/independent blocks, encoded headers and bounded Windows PE 7z SFX overlays using the unmodified upstream decoder, with path/count/output checks and checksum completion.
 - [x] Extract native CAB and MSI source trees without executing installer actions. Strip the MSI `SourceDir` root and resolve `extract_dir` within it. Restrict external/loose media to declared, policy-verified handles and reject missing members.
 - [x] Extract embedded Inno user files through native checksum-verifying streams with `{app}` and explicit constant-directory selection. Exercise shared locations, unsafe paths, saved-cache installation and explicit unsupported slices.
+- [x] Decode embedded BZip2 Inno payloads in native staging and `Expand-InnoArchive`. Verify the x64 OpenSSL Light and LTS Light extraction recipes.
+- [x] Number distinct payloads at identical authored Inno paths in entry order (`file,1.ext`, `file,2.ext`). Collapse matching shared-location repeats after checksum verification. Reject aliases and generated-name collisions without overwriting files or evaluating installer conditions.
+- [ ] Replace the temporary `inno` Git pin with a crates.io release containing upstream PR #226.
 - [ ] Expand Burn compatibility beyond contiguous v2 UX/optional attached CABs. Certificate framing is structural only, not Authenticode or publisher verification. Split and non-v2 variants remain unsupported; external payloads are intentionally omitted without probing.
 - [x] Reuse a Burn destination only when separate cabinet members decode to identical bytes. Python installers can list duplicate names for per-user and all-users variants.
 - [x] Expose synchronous cache/staging APIs for caller-bounded blocking workers. never spawn extraction on network pollers implicitly.
 - [x] Attempt owned TempDir cleanup on errors, token cancellation and owner drop. preserve input/cache/active installation paths.
+- [x] Return distinct typed Inno staging diagnostics for external slices, split/encrypted/reparse members while preserving upstream Inno errors.
 
 ## Installation state, updates, and recovery
 

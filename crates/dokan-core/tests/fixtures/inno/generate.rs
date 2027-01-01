@@ -14,10 +14,14 @@ fn main() {
         });
         while let Some(entry) = files.next() {
             let (entry, mut reader) = entry.unwrap();
-            let relative = entry.file().normalized_destination().unwrap();
-            assert!(Path::new(&relative)
-                .components()
-                .all(|part| matches!(part, std::path::Component::Normal(_))));
+            let destination = entry.file().destination().unwrap();
+            let normalized_destination = destination.to_relative_path(inno::path::ByName).unwrap();
+            let relative = normalized_destination.as_path();
+            assert!(
+                relative
+                    .components()
+                    .all(|part| matches!(part, std::path::Component::Normal(_)))
+            );
             let path = Path::new("work/inno-fixture/compiler").join(relative);
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             let mut output = fs::File::create(path).unwrap();
@@ -75,7 +79,11 @@ fn main() {
             reader.read_to_end(&mut bytes).unwrap();
             println!(
                 "{} {}",
-                entry.file().destination().unwrap_or(""),
+                entry
+                    .file()
+                    .destination()
+                    .map(|destination| destination.as_str())
+                    .unwrap_or(""),
                 bytes.len()
             );
         }

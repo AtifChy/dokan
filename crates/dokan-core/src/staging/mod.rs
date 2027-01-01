@@ -120,6 +120,14 @@ impl StagedPackage {
 
 #[derive(Debug, thiserror::Error)]
 pub enum StagingError {
+    #[error("Inno installer uses external slices")]
+    InnoExternalSlices,
+    #[error("Inno member '{name}' uses split slices")]
+    InnoSplitMember { name: String },
+    #[error("Inno member '{name}' is encrypted")]
+    InnoEncryptedMember { name: String },
+    #[error("Inno member '{name}' has reparse attributes")]
+    InnoReparseMember { name: String },
     #[error("Inno decoding failed: {0}")]
     Inno(#[source] ::inno::error::InnoError),
     #[error("7z decoding failed: {0}")]

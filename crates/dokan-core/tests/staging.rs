@@ -65,6 +65,8 @@ fn clean(parent: &Path) {
 fn inno_fixture(kind: &str) -> Vec<u8> {
     let text = match kind {
         "stored" => include_str!("fixtures/inno/stored.hex"),
+        "bzip2" => include_str!("fixtures/inno/bzip2.hex"),
+        "duplicate" => include_str!("fixtures/inno/duplicate.hex"),
         "solid" => include_str!("fixtures/inno/solid.hex"),
         "unsafe" => include_str!("fixtures/inno/unsafe.hex"),
         _ => unreachable!("known fixture"),
@@ -73,8 +75,64 @@ fn inno_fixture(kind: &str) -> Vec<u8> {
 }
 
 #[test]
+fn native_inno_numbers_duplicate_destinations_and_counts_repeated_members() {
+    let fixture = inno_fixture("duplicate");
+    let mut doc = document(&["setup.exe"]);
+    doc["innosetup"] = json!(true);
+    doc["extract_dir"] = json!([]);
+    doc["extract_to"] = json!("dest");
+    let parent = tempfile::tempdir().unwrap();
+    let stage = run(
+        doc.clone(),
+        std::slice::from_ref(&fixture),
+        parent.path(),
+        StagingLimits::default(),
+        &CancellationToken::new(),
+    )
+    .unwrap();
+    let destination = stage.path().join("dest");
+    assert_eq!(fs::read_dir(&destination).unwrap().count(), 7);
+    for (name, contents) in [
+        ("dupe,1.txt", b"TEXT_A\n".as_slice()),
+        ("dupe,2.txt", b"TEXT_B\n".as_slice()),
+        ("dupe,1", b"EXT_A\n".as_slice()),
+        ("dupe,2", b"EXT_B\n".as_slice()),
+        ("dupe.tar,1.gz", b"MULTI_A\n".as_slice()),
+        ("dupe.tar,2.gz", b"MULTI_B\n".as_slice()),
+        ("repeat.dat", b"REPEAT\n".as_slice()),
+    ] {
+        assert_eq!(
+            fs::read(destination.join(name)).unwrap(),
+            contents,
+            "{name}"
+        );
+    }
+    assert_eq!(stage.report().files, 7);
+    assert_eq!(stage.report().archives, 1);
+
+    let budget_parent = tempfile::tempdir().unwrap();
+    let limits = StagingLimits {
+        max_total_bytes: 55,
+        ..StagingLimits::default()
+    };
+    assert!(matches!(
+        run(
+            doc,
+            &[fixture],
+            budget_parent.path(),
+            limits,
+            &CancellationToken::new()
+        ),
+        Err(StagingError::Limit {
+            resource: "decoded installer bytes"
+        })
+    ));
+    clean(budget_parent.path());
+}
+
+#[test]
 fn native_inno_preserves_shared_payloads_and_maps_app_and_explicit_constants() {
-    for kind in ["stored", "solid"] {
+    for kind in ["stored", "solid", "bzip2"] {
         for (wrapper, outputs) in [
             (None, vec!["bin/tool.txt", "shared/copy.txt"]),
             (Some("bin"), vec!["tool.txt"]),
@@ -121,18 +179,23 @@ fn inno_unsafe_paths_checksums_slices_and_decoded_budgets_fail_without_output() 
         ),
         Err(StagingError::UnsafePath { .. })
     ));
-    let mut corrupt = inno_fixture("stored");
-    corrupt[132] ^= 255;
-    assert!(
-        run(
-            doc.clone(),
-            &[corrupt],
-            parent.path(),
-            StagingLimits::default(),
-            &CancellationToken::new()
-        )
-        .is_err()
-    );
+    for kind in ["stored", "bzip2"] {
+        let mut corrupt = inno_fixture(kind);
+        if kind == "bzip2" {
+            assert_eq!(&corrupt[132..135], b"BZh");
+        }
+        corrupt[132] ^= 255;
+        assert!(
+            run(
+                doc.clone(),
+                &[corrupt],
+                parent.path(),
+                StagingLimits::default(),
+                &CancellationToken::new()
+            )
+            .is_err()
+        );
+    }
     let mut split = inno_fixture("stored");
     split[100..104].fill(0);
     let crc = crc32fast::hash(&split[64..104]);
@@ -145,7 +208,7 @@ fn inno_unsafe_paths_checksums_slices_and_decoded_budgets_fail_without_output() 
             StagingLimits::default(),
             &CancellationToken::new()
         ),
-        Err(StagingError::UnsupportedArchive { .. })
+        Err(StagingError::InnoExternalSlices)
     ));
     let limits = StagingLimits {
         max_total_bytes: 40,

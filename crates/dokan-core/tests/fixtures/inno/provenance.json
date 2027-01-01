@@ -22,6 +22,18 @@
       "compiler_version": "Inno Setup 7.1.1",
       "decoded_bytes": 20309,
       "sha256": "3408ff63aeaa2bca7640c7ba005dfb2479b0b865f837cc20088351d9588f8980"
+    },
+    {
+      "name": "duplicate",
+      "compiler_version": "Inno Setup 7.1.1",
+      "decoded_bytes": 20432,
+      "sha256": "c93c71f58ee5184b9ee913238679b86e7d7fa474e331141b003b1723e9961b4f"
+    },
+    {
+      "name": "bzip2",
+      "compiler_version": "Inno Setup 7.1.1",
+      "decoded_bytes": 37580,
+      "sha256": "cd2036daf8e25830be24cf985c8fe8d8b962a9627285e21a91dde97a08b1398b"
     }
   ]
 }

@@ -1069,10 +1069,10 @@ dependencies = [
 [[package]]
 name = "inno"
 version = "0.7.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4e6ae455bd03f7d8291d205c0f9850800fdc841697ec57f37aaeae4404c906de"
+source = "git+https://github.com/russellbanks/inno?rev=f2333f9db7b96ddbedf41b3aa2a1f1baa2a22540#f2333f9db7b96ddbedf41b3aa2a1f1baa2a22540"
 dependencies = [
  "bitflags",
+ "bzip2",
  "codepage",
  "crc32fast",
  "encoding_rs",

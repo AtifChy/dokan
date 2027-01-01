@@ -2017,21 +2017,43 @@ async fn msi_archive_helper_flattens_selects_removes_and_rejects_external_media(
 #[tokio::test]
 async fn inno_archive_helper_selects_flattens_removes_and_rejects_switches() {
     let fixture = hex::decode(
-        include_str!("fixtures/inno/stored.hex")
+        include_str!("fixtures/inno/bzip2.hex")
+            .split_whitespace()
+            .collect::<String>(),
+    )
+    .unwrap();
+    let duplicate_fixture = hex::decode(
+        include_str!("fixtures/inno/duplicate.hex")
             .split_whitespace()
             .collect::<String>(),
     )
     .unwrap();
     for engine in engines() {
-        for (selector, expected) in [
-            (None, "bin/tool.txt"),
-            (Some("bin"), "tool.txt"),
-            (Some("{tmp}"), "outside.txt"),
+        for (selector, archive, expected) in [
+            (
+                None,
+                &duplicate_fixture,
+                &[
+                    ("dupe,1.txt", "TEXT_A\n"),
+                    ("dupe,2.txt", "TEXT_B\n"),
+                    ("repeat.dat", "REPEAT\n"),
+                ][..],
+            ),
+            (
+                Some("bin"),
+                &fixture,
+                &[("tool.txt", "dokan-inno-payload\n")][..],
+            ),
+            (
+                Some("{tmp}"),
+                &fixture,
+                &[("outside.txt", "dokan-inno-payload\n")][..],
+            ),
         ] {
             let root = TempDir::new().unwrap();
             let payload = root.path().join("apps/fixture/generation");
             fs::create_dir_all(&payload).unwrap();
-            fs::write(payload.join("setup.exe"), &fixture).unwrap();
+            fs::write(payload.join("setup.exe"), archive).unwrap();
             let script = match selector {
                 Some(selector) => format!(
                     "Expand-InnoArchive (Join-Path $dir 'setup.exe') -ExtractDir '{selector}' -Removal"
@@ -2067,10 +2089,9 @@ async fn inno_archive_helper_selects_flattens_removes_and_rejects_switches() {
                 )
                 .await
                 .unwrap();
-            assert_eq!(
-                fs::read(payload.join(expected)).unwrap(),
-                b"dokan-inno-payload\n"
-            );
+            for (name, contents) in expected {
+                assert_eq!(fs::read_to_string(payload.join(name)).unwrap(), *contents);
+            }
             assert!(!payload.join("setup.exe").exists());
             session.shutdown().await.unwrap();
         }
