@@ -272,7 +272,7 @@ work. it is not implied by the parsing checkboxes above.
 - [ ] Verify deflated empty ZIP directories before admitting them. Keep rejecting nonempty or corrupt directory streams.
 - [ ] Evaluate bounded ZIP Deflate64, BZip2, LZMA and PPMd decoding with independent fixtures and production features.
 - [ ] Add bounded `.tar.lzma` extraction for the MSYS recipes including `coreutils`.
-- [ ] Restrict ZIP detection in archive helpers to ZIP and 7-Zip requests. Test that Inno and Dark reject ZIP input without removing it.
+- [x] Restrict ZIP detection to ZIP and 7-Zip helpers. Reject ZIP input to installer helpers before staging or source removal.
 - [ ] Cover standalone compressed streams in `Expand-7zipArchive` alongside compound TAR archives.
 - [x] Extract native CAB and MSI source trees without executing installer actions. Strip the MSI `SourceDir` root and resolve `extract_dir` within it. Restrict external/loose media to declared, policy-verified handles and reject missing members.
 - [x] Extract embedded Inno user files through native checksum-verifying streams with `{app}` and explicit constant-directory selection. Exercise shared locations, unsafe paths, saved-cache installation and explicit unsupported slices.

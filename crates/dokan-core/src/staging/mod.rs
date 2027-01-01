@@ -319,9 +319,9 @@ pub(crate) fn stage_hook_archive(
         );
     let is_cabinet = signature_len >= 4 && &signature[..4] == b"MSCF";
     let is_seven_zip = signature_len >= 6 && &signature == b"7z\xBC\xAF'\x1C";
-    if format == HookArchiveFormat::Msi && is_zip {
+    if is_zip && !matches!(format, HookArchiveFormat::Zip | HookArchiveFormat::SevenZip) {
         return Err(StagingError::UnsupportedArchive {
-            filename: "MSI package bytes required".to_owned(),
+            filename: filename.to_owned(),
         });
     }
     if format == HookArchiveFormat::Zip && !is_zip {
@@ -346,9 +346,6 @@ pub(crate) fn stage_hook_archive(
         extract_to: None,
     };
     if is_zip {
-        if format == HookArchiveFormat::Msi {
-            unreachable!("MSI ZIP signatures were rejected above");
-        }
         let archive = open_zip(input, 0, &mut budget, &limits)?;
         let mut paths = Paths::default();
         let entries = prepare_zip(
@@ -1449,5 +1446,55 @@ mod tests {
         .unwrap_err();
         // verify_reader retries Interrupted; using that kind here would spin.
         assert_ne!(error.kind(), io::ErrorKind::Interrupted);
+    }
+
+    #[test]
+    fn hook_archive_format_admission_matches_zip_signature() {
+        let work = tempfile::tempdir().unwrap();
+        let zip_path = work.path().join("archive.zip");
+        let mut buffer = io::Cursor::new(Vec::new());
+        {
+            let mut writer = zip::ZipWriter::new(&mut buffer);
+            writer
+                .start_file("payload.txt", zip::write::SimpleFileOptions::default())
+                .unwrap();
+            writer.write_all(b"payload").unwrap();
+            writer.finish().unwrap();
+        }
+        fs::write(&zip_path, buffer.into_inner()).unwrap();
+
+        for format in [HookArchiveFormat::Inno, HookArchiveFormat::Burn] {
+            let input = File::open(&zip_path).unwrap();
+            assert!(
+                stage_hook_archive(
+                    input,
+                    "archive.exe",
+                    work.path(),
+                    None,
+                    format,
+                    StagingLimits::default(),
+                    &CancellationToken::new(),
+                )
+                .is_err(),
+                "{format:?} must reject ZIP bytes"
+            );
+        }
+
+        for format in [HookArchiveFormat::SevenZip, HookArchiveFormat::Zip] {
+            let input = File::open(&zip_path).unwrap();
+            assert!(
+                stage_hook_archive(
+                    input,
+                    "archive.zip",
+                    work.path(),
+                    None,
+                    format,
+                    StagingLimits::default(),
+                    &CancellationToken::new(),
+                )
+                .is_ok(),
+                "{format:?} must accept ZIP bytes"
+            );
+        }
     }
 }
