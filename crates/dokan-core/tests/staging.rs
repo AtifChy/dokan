@@ -787,6 +787,123 @@ fn pe_seven_zip_sfx(
     }
 }
 
+/// Convert a synthetic ZIP into the offset convention used by PE-prefixed ZIP SFX files.
+fn pe_zip_sfx(archive: &[u8]) -> SfxFixture {
+    let mut sfx = pe_seven_zip_sfx(false, false, &[], archive, false);
+    let prefix = sfx.archive_offset;
+    let mut cursor = prefix + central(archive);
+    while sfx.bytes.get(cursor..cursor + 4) == Some(b"PK\x01\x02") {
+        let local_offset =
+            u32::from_le_bytes(sfx.bytes[cursor + 42..cursor + 46].try_into().unwrap());
+        sfx.bytes[cursor + 42..cursor + 46]
+            .copy_from_slice(&(local_offset + prefix as u32).to_le_bytes());
+        let name =
+            u16::from_le_bytes(sfx.bytes[cursor + 28..cursor + 30].try_into().unwrap()) as usize;
+        let extra =
+            u16::from_le_bytes(sfx.bytes[cursor + 30..cursor + 32].try_into().unwrap()) as usize;
+        let comment =
+            u16::from_le_bytes(sfx.bytes[cursor + 32..cursor + 34].try_into().unwrap()) as usize;
+        cursor += 46 + name + extra + comment;
+    }
+    let eocd = sfx
+        .bytes
+        .windows(4)
+        .rposition(|value| value == b"PK\x05\x06")
+        .unwrap();
+    let central_offset = u32::from_le_bytes(sfx.bytes[eocd + 16..eocd + 20].try_into().unwrap());
+    sfx.bytes[eocd + 16..eocd + 20]
+        .copy_from_slice(&(central_offset + prefix as u32).to_le_bytes());
+    sfx
+}
+
+#[test]
+fn pe_prefixed_zip_sfx_is_recognized_only_for_dl_7z() {
+    let parent = tempfile::tempdir().unwrap();
+    let bytes = archive(
+        &[("wrapper/tool.exe", b"payload")],
+        CompressionMethod::Stored,
+    );
+    let sfx = pe_zip_sfx(&bytes);
+    let mut doc = document(&["dl.7z"]);
+    doc["extract_dir"] = json!("wrapper");
+    let staged = run(
+        doc,
+        std::slice::from_ref(&sfx.bytes),
+        parent.path(),
+        StagingLimits::default(),
+        &CancellationToken::new(),
+    )
+    .unwrap();
+    assert_eq!(
+        fs::read(staged.path().join("tool.exe")).unwrap(),
+        b"payload"
+    );
+    assert_eq!(staged.report().archives, 1);
+    drop(staged);
+
+    let mut into_stub = pe_zip_sfx(&bytes);
+    let central = central(&into_stub.bytes);
+    into_stub.bytes[central + 42..central + 46].fill(0);
+    assert!(matches!(
+        run(
+            document(&["dl.7z"]),
+            &[into_stub.bytes],
+            parent.path(),
+            StagingLimits::default(),
+            &CancellationToken::new()
+        ),
+        Err(StagingError::UnsupportedZip { .. })
+    ));
+    clean(parent.path());
+
+    let unsafe_zip = archive(&[("../escape", b"bad")], CompressionMethod::Stored);
+    let unsafe_sfx = pe_zip_sfx(&unsafe_zip);
+    assert!(matches!(
+        run(
+            document(&["dl.7z"]),
+            &[unsafe_sfx.bytes],
+            parent.path(),
+            StagingLimits::default(),
+            &CancellationToken::new()
+        ),
+        Err(StagingError::UnsafePath { .. })
+    ));
+    clean(parent.path());
+
+    let plain_zip_sfx = pe_zip_sfx(&bytes);
+    assert!(matches!(
+        run(
+            document(&["app.zip"]),
+            &[plain_zip_sfx.bytes],
+            parent.path(),
+            StagingLimits::default(),
+            &CancellationToken::new()
+        ),
+        Err(StagingError::UnsupportedZip { .. })
+    ));
+    clean(parent.path());
+
+    // WinZip places its archive in the final section with zero alignment padding.
+    let mut winzip = sfx.bytes;
+    let section = 64 + 24 + 0xe0;
+    winzip[section..section + 8].copy_from_slice(b"_winzip_");
+    winzip.extend_from_slice(&[0; 32]);
+    let size = (winzip.len() - section - 40) as u32;
+    winzip[section + 16..section + 20].copy_from_slice(&size.to_le_bytes());
+    let staged = run(
+        document(&["dl.7z"]),
+        &[winzip],
+        parent.path(),
+        StagingLimits::default(),
+        &CancellationToken::new(),
+    )
+    .unwrap();
+    assert_eq!(
+        fs::read(staged.path().join("wrapper/tool.exe")).unwrap(),
+        b"payload"
+    );
+}
+
 #[test]
 fn seven_zip_sfx_extracts_pe32_pe64_config_coff_and_signed_overlays() {
     let parent = tempfile::tempdir().unwrap();

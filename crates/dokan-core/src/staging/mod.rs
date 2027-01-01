@@ -345,8 +345,15 @@ pub(crate) fn stage_hook_archive(
         extract_dir: extract_dir.filter(|value| !value.is_empty()),
         extract_to: None,
     };
-    if is_zip {
-        let mut archive = open_zip(input, 0, &mut budget, &limits)?;
+    let zip_start = if is_zip {
+        Some(0)
+    } else if format == HookArchiveFormat::SevenZip && signature.starts_with(b"MZ") {
+        envelope::sfx_start(&mut input)?
+    } else {
+        None
+    };
+    if let Some(start) = zip_start {
+        let mut archive = open_zip(input, 0, &mut budget, &limits, start)?;
         let mut paths = Paths::default();
         let entries = prepare_zip(
             &mut archive,
@@ -674,8 +681,13 @@ fn stage_inner(
     for (index, ((mut file, outcome), &format)) in verified.into_iter().zip(&formats).enumerate() {
         check_cancel(cancel)?;
         file.seek(SeekFrom::Start(0)).map_err(StagingError::Input)?;
-        if matches!(format, format::Format::Zip) {
-            let mut archive = open_zip(file, index, &mut budget, &limits)?;
+        let zip_start = match format {
+            format::Format::Zip => Some(0),
+            format::Format::SevenZip => envelope::sfx_start(&mut file)?,
+            _ => None,
+        };
+        if let Some(start) = zip_start {
+            let mut archive = open_zip(file, index, &mut budget, &limits, start)?;
             let entries = prepare_zip(
                 &mut archive,
                 index,
@@ -1179,8 +1191,9 @@ fn open_zip(
     artifact: usize,
     budget: &mut Budget,
     limits: &StagingLimits,
+    start: u64,
 ) -> Result<ZipArchive<io::BufReader<File>>, StagingError> {
-    let envelope = envelope::inspect(&mut file, limits)?;
+    let envelope = envelope::inspect(&mut file, limits, start)?;
     tracing::debug!(entries = envelope.entries, "ZIP envelope inspected");
     add(
         &mut budget.metadata,

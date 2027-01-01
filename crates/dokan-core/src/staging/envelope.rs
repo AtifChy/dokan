@@ -1,14 +1,14 @@
 //! Bound classic and ZIP64 metadata before the library allocates its directory index.
 //! zip 9 has no public entry/allocation limit. This small envelope guard does
 //! not decompress or extract; the zip crate performs full archive validation.
-//! Split archives, prepended executables and ambiguous end records are rejected.
+//! Only the 7-Zip extraction route admits validated self-extracting PE layouts.
 
 use std::{
     fs::File,
     io::{Read, Seek, SeekFrom},
 };
 
-use super::{StagingError, StagingLimits};
+use super::{StagingError, StagingLimits, pe};
 
 pub(super) struct Envelope {
     pub entries: usize,
@@ -18,12 +18,55 @@ pub(super) struct Envelope {
 
 fn invalid() -> StagingError {
     StagingError::UnsupportedZip {
-        reason: "requires an unambiguous, single-disk ZIP without a prepended executable",
+        reason: "requires an unambiguous single-disk ZIP layout",
     }
 }
 
+/// Locate a ZIP at the PE overlay boundary or inside a final WinZip section.
+pub(super) fn sfx_start(file: &mut File) -> Result<Option<u64>, StagingError> {
+    let mut magic = [0; 4];
+    if file.metadata().map_err(StagingError::Input)?.len() < 4 {
+        return Ok(None);
+    }
+    pe::read_at(file, 0, &mut magic).map_err(StagingError::Input)?;
+    if &magic[..2] != b"MZ" {
+        return Ok(None);
+    }
+    let Ok(image) = pe::inspect(file, 96) else {
+        return Ok(None);
+    };
+    if image.certificate.is_some() {
+        return Ok(None);
+    }
+    if image.image_end + 4 <= image.file_size {
+        pe::read_at(file, image.image_end, &mut magic).map_err(StagingError::Input)?;
+        if magic == *b"PK\x03\x04" {
+            return Ok(Some(image.image_end));
+        }
+    }
+    if let Some((section, preceding)) = image.sections.split_last()
+        && &section.name == b"_winzip_"
+        && section.raw_offset >= image.section_table_end
+        && section.raw_offset + section.raw_size == image.file_size
+        && preceding
+            .iter()
+            .all(|s| s.raw_offset + s.raw_size <= section.raw_offset)
+    {
+        let mut prefix = vec![0; section.raw_size.min(4096) as usize];
+        pe::read_at(file, section.raw_offset, &mut prefix).map_err(StagingError::Input)?;
+        if let Some(i) = prefix.windows(4).position(|w| w == b"PK\x03\x04") {
+            return Ok(Some(section.raw_offset + i as u64));
+        }
+    }
+    Ok(None)
+}
+
 /// Bound end records and central headers before the ZIP library allocates its index.
-pub(super) fn inspect(file: &mut File, limits: &StagingLimits) -> Result<Envelope, StagingError> {
+pub(super) fn inspect(
+    file: &mut File,
+    limits: &StagingLimits,
+    start: u64,
+) -> Result<Envelope, StagingError> {
     let size = file.seek(SeekFrom::End(0)).map_err(StagingError::Input)?;
     let tail_len = size.min(22 + 65_536) as usize;
     file.seek(SeekFrom::Start(size - tail_len as u64))
@@ -41,7 +84,11 @@ pub(super) fn inspect(file: &mut File, limits: &StagingLimits) -> Result<Envelop
     let end = &tail[position..];
     let u16_at = |offset| u16::from_le_bytes([end[offset], end[offset + 1]]);
     let u32_at = |offset| u32::from_le_bytes(end[offset..offset + 4].try_into().unwrap());
-    if end.len() != 22 + usize::from(u16_at(20))
+    let padding = end
+        .get(22 + usize::from(u16_at(20))..)
+        .ok_or_else(invalid)?;
+    if (!padding.is_empty()
+        && (start == 0 || padding.len() >= 4096 || padding.iter().any(|&b| b != 0)))
         || u16_at(4) != 0
         || u16_at(6) != 0
         || u16_at(8) != u16_at(10)
@@ -116,7 +163,7 @@ pub(super) fn inspect(file: &mut File, limits: &StagingLimits) -> Result<Envelop
             resource: "ZIP directory bytes",
         });
     }
-    if central_start.checked_add(metadata_bytes) != Some(end_position) {
+    if central_start < start || central_start.checked_add(metadata_bytes) != Some(end_position) {
         return Err(invalid());
     }
 
@@ -145,6 +192,12 @@ pub(super) fn inspect(file: &mut File, limits: &StagingLimits) -> Result<Envelop
             if &header[..4] != b"PK\x01\x02" || u16_at(34) != 0 || u16_at(6) > version {
                 return Err(invalid());
             }
+            if start != 0 {
+                let local = u64::from(pe::u32_at(&header, 42));
+                if !(start..central_start).contains(&local) {
+                    return Err(invalid());
+                }
+            }
             let variable = u64::from(u16_at(28)) + u64::from(u16_at(30)) + u64::from(u16_at(32));
             position = position
                 .checked_add(46 + variable)
@@ -158,7 +211,8 @@ pub(super) fn inspect(file: &mut File, limits: &StagingLimits) -> Result<Envelop
     if position != end_position {
         return Err(invalid());
     }
-    file.seek(SeekFrom::Start(0)).map_err(StagingError::Input)?;
+    file.seek(SeekFrom::Start(start))
+        .map_err(StagingError::Input)?;
     let mut magic = [0; 4];
     file.read_exact(&mut magic).map_err(StagingError::Input)?;
     if (entries == 0 && magic != *b"PK\x05\x06") || (entries != 0 && magic != *b"PK\x03\x04") {
@@ -198,7 +252,7 @@ mod tests {
         end[16..20].copy_from_slice(&(central_start as u32).to_le_bytes());
         file.write_all(&end).unwrap();
 
-        let envelope = inspect(&mut file, &StagingLimits::default()).unwrap();
+        let envelope = inspect(&mut file, &StagingLimits::default(), 0).unwrap();
         assert_eq!(envelope.entries, entries);
     }
 
@@ -237,7 +291,7 @@ mod tests {
         end[16..20].copy_from_slice(&u32::MAX.to_le_bytes());
         file.write_all(&end).unwrap();
 
-        let envelope = inspect(&mut file, &StagingLimits::default()).unwrap();
+        let envelope = inspect(&mut file, &StagingLimits::default(), 0).unwrap();
         assert_eq!(envelope.entries, entries);
     }
 }

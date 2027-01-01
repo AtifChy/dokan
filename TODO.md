@@ -268,7 +268,8 @@ work. it is not implied by the parsing checkboxes above.
 - [x] Bound input/expanded bytes, classic ZIP directory allocation, entry/node counts, path bytes and depth across a package.
 - [x] Classify compound TAR suffixes and compressed streams explicitly without treating recognized unsupported archives as plain files.
 - [x] Stage native 7z solid/independent blocks, encoded headers and bounded Windows PE 7z SFX overlays using the unmodified upstream decoder, with path/count/output checks and checksum completion.
-- [ ] Cover [renamed installer formats](docs/extraction-audit.md) separately from true 7z SFX. Prioritize NSIS, embedded CAB and self-extracting ZIP without executing installers.
+- [x] Stage absolute-offset ZIP overlays and WinZip sections via the 7-Zip route without executing PE stubs.
+- [ ] Cover [renamed installer formats](docs/extraction-audit.md) for NSIS and embedded CAB.
 - [x] Verify deflated empty ZIP directories before admitting them. Keep rejecting nonempty or corrupt directory streams.
 - [x] Decode ZIP Deflate64, BZip2, LZMA and PPMd with independent fixtures and preflight variable decoder memory.
 - [x] Decode `.lzma` and `.tar.lzma` with dictionary and decoded-byte limits for MSYS recipes including `coreutils`.
