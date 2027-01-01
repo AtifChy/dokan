@@ -170,7 +170,8 @@ impl Progress {
                 // A new checkout row attaches below its heading before this
                 // callback returns, even if no further callback arrives.
                 if !existing.attached && heading.is_none() {
-                    self.clear_transient_locked(&mut rows);
+                    self.settle_phase_locked(&mut rows);
+                    self.preserve_finished(&mut rows);
                     existing.timed = timed;
                     existing.bar.set_message(line);
                     self.attach_bucket_bar(existing);

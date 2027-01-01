@@ -397,7 +397,11 @@ async fn update_scope(
         .update_requests(root, repository, requests, update_options, cancel)
         .await
         .map_err(CliError::from);
-    progress.clear_transient();
+    if cancel.is_cancelled() {
+        progress.clear_transient();
+    } else {
+        progress.finish_phase();
+    }
     result
 }
 
@@ -624,7 +628,7 @@ pub(super) fn write_available_report(
     };
     rows.extend(unknown);
     rows.extend(held);
-    progress.clear_transient();
+    progress.finish_phase();
     let mut stdout = io::stdout().lock();
     if !rows.is_empty() {
         crate::table::write_rows(

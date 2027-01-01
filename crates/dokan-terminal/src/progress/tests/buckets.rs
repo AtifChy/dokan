@@ -373,7 +373,7 @@ fn live_timers_render_across_bucket_standard_clone_and_transient_rows() {
 
     // Transient phase spinners render the live timer on wide terminals.
     progress.transient_phase("Checking for updates");
-    let transient_bar = rows(&progress).transient.clone().unwrap();
+    let transient_bar = rows(&progress).transient.as_ref().unwrap().bar.clone();
     transient_bar.set_elapsed(Duration::from_millis(5_700));
     transient_bar.force_draw();
     let transient_text = term.contents();
@@ -390,7 +390,7 @@ fn live_timers_render_across_bucket_standard_clone_and_transient_rows() {
     let (narrow, narrow_term) = progress_with_size(24, 40);
     let session = narrow.session();
     narrow.transient_phase("Checking for updates");
-    let narrow_bar = rows(&narrow).transient.clone().unwrap();
+    let narrow_bar = rows(&narrow).transient.as_ref().unwrap().bar.clone();
     narrow_bar.set_elapsed(Duration::from_millis(6_800));
     narrow_bar.force_draw();
     let narrow_text = narrow_term.contents();

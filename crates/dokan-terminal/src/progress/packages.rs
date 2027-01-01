@@ -262,7 +262,8 @@ impl Progress {
         if rows.fetch_ready {
             return;
         }
-        self.clear_transient_locked(rows);
+        self.settle_phase_locked(rows);
+        self.preserve_finished(rows);
         rows.fetch_ready = true;
         if !self.verbose() && rows.labels.len() > 1 {
             rows.dashboard.mode = FetchMode::Dashboard;
@@ -817,7 +818,6 @@ impl Progress {
             .rows
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        rows.fetch_heading_shown = false;
         self.prepare_fetch(&mut rows);
         let palette = self.inner.palette;
         let max_label = rows.max_label;

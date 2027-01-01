@@ -1807,43 +1807,129 @@ fn extracting_and_activating_events_preserve_package_action_verb() {
     drop(session);
 }
 
-/// Transient phase spinners disappear cleanly and permanent headings separate with blank lines.
+/// Phase spinners transform into permanent headings with aligned elapsed times and single blank lines.
 #[test]
-fn transient_phase_clears_without_leaving_empty_headings_and_sections_have_spacing() {
+fn phase_spinners_settle_into_headings_with_spacing() {
     let (progress, term) = progress_with_size(24, 120);
     let session = progress.session();
     progress.transient_phase("Checking for updates");
+    rows(&progress)
+        .transient
+        .as_ref()
+        .unwrap()
+        .bar
+        .set_elapsed(Duration::from_millis(300));
     progress.transient_phase("Preparing packages");
+    rows(&progress)
+        .transient
+        .as_ref()
+        .unwrap()
+        .bar
+        .set_elapsed(Duration::from_millis(1_400));
     progress.heading("Fetching packages");
     progress.heading("Installing packages");
     drop(session);
     let text = term.contents();
-    assert!(!text.contains("Checking for updates"), "{text}");
-    assert!(!text.contains("Preparing packages"), "{text}");
+    assert!(!text.contains("\n\n\n"), "{text:?}");
+    let checking = term_line(&text, ":: Checking for updates…");
+    assert!(checking.contains("0.3s"), "{checking:?}");
+    assert_eq!(
+        console::measure_text_width(&checking[..checking.find("0.3s").unwrap() + 4]),
+        columns::COMMITTED_WIDTH,
+        "{checking:?}"
+    );
+    let preparing = term_line(&text, ":: Preparing packages…");
+    assert!(preparing.contains("1.4s"), "{preparing:?}");
+    assert_eq!(
+        console::measure_text_width(&preparing[..preparing.find("1.4s").unwrap() + 4]),
+        columns::COMMITTED_WIDTH,
+        "{preparing:?}"
+    );
     assert!(
-        text.contains(":: Fetching packages…\n\n:: Installing packages…"),
-        "{text}"
+        text.contains(":: Checking for updates…")
+            && text.contains("\n\n:: Preparing packages…")
+            && text.contains("\n\n:: Fetching packages…\n\n:: Installing packages…"),
+        "{text:?}"
     );
 }
 
-/// Top-level transient phases align at column 0 while preparation indents under a single Fetching heading per batch.
+/// Phase spinners start at column 0 with a gap after prior sections and settle into `::` headings.
 #[test]
-fn top_level_transient_phase_separates_from_prior_sections_and_subphase_indents() {
-    // Without a preceding section, a top-level discovery phase starts at column 0 with no leading blank line.
+fn top_level_phase_spinners_settle_with_elapsed_time_and_section_spacing() {
+    // Without a preceding section, a phase heading animates its trailing dots at column 0 and settles with elapsed time.
     let (standalone, standalone_term) = progress_with_size(24, 120);
     let session = standalone.session();
-    standalone.transient_phase("Checking for updates");
-    rows(&standalone).transient.as_ref().unwrap().force_draw();
-    let standalone_text = standalone_term.contents();
-    assert!(!standalone_text.starts_with('\n'), "{standalone_text:?}");
-    let standalone_line = term_line(&standalone_text, "Checking for updates…");
+    standalone.transient_phase("Preparing packages");
+    let bar = rows(&standalone).transient.as_ref().unwrap().bar.clone();
+    bar.disable_steady_tick();
+    bar.set_elapsed(Duration::from_millis(1_200));
+    bar.force_draw();
+    let live_text = standalone_term.contents();
+    assert!(!live_text.starts_with('\n'), "{live_text:?}");
+    let frame_one = term_line(&live_text, ":: Preparing packages.");
     assert!(
-        !standalone_line.starts_with("  "),
-        "expected column 0 spinner: {standalone_line:?}"
+        frame_one.starts_with(":: Preparing packages."),
+        "{frame_one:?}"
+    );
+    assert_eq!(
+        console::measure_text_width(&frame_one[..frame_one.find("1.2s").unwrap() + 4]),
+        columns::COMMITTED_WIDTH,
+        "{frame_one:?}"
+    );
+    for _ in 0..3 {
+        bar.tick();
+    }
+    bar.force_draw();
+    let frame_two_text = standalone_term.contents();
+    let frame_two = term_line(&frame_two_text, ":: Preparing packages..");
+    assert!(
+        frame_two.starts_with(":: Preparing packages.."),
+        "{frame_two:?}"
+    );
+    assert_eq!(
+        console::measure_text_width(&frame_two[..frame_two.find("1.2s").unwrap() + 4]),
+        columns::COMMITTED_WIDTH,
+        "{frame_two:?}"
+    );
+    for _ in 0..3 {
+        bar.tick();
+    }
+    bar.force_draw();
+    let frame_three_text = standalone_term.contents();
+    let frame_three = term_line(&frame_three_text, ":: Preparing packages...");
+    assert!(
+        frame_three.starts_with(":: Preparing packages..."),
+        "{frame_three:?}"
+    );
+    assert_eq!(
+        console::measure_text_width(&frame_three[..frame_three.find("1.2s").unwrap() + 4]),
+        columns::COMMITTED_WIDTH,
+        "{frame_three:?}"
+    );
+    standalone.finish_phase();
+    let settled_text = standalone_term.contents();
+    let settled_line = term_line(&settled_text, ":: Preparing packages…");
+    assert!(settled_line.contains("1.2s"), "{settled_line:?}");
+    assert_eq!(
+        console::measure_text_width(&settled_line[..settled_line.find("1.2s").unwrap() + 4]),
+        columns::COMMITTED_WIDTH,
+        "{settled_line:?}"
     );
     drop(session);
 
-    // After a prior section, a top-level discovery phase renders after one blank line at column 0.
+    // Narrow terminals omit elapsed time both while animating and after settling.
+    let (narrow, narrow_term) = progress_with_size(24, 40);
+    let session = narrow.session();
+    narrow.transient_phase("Preparing packages");
+    let bar = rows(&narrow).transient.as_ref().unwrap().bar.clone();
+    bar.set_elapsed(Duration::from_millis(1_200));
+    narrow.finish_phase();
+    let narrow_text = narrow_term.contents();
+    let narrow_line = term_line(&narrow_text, ":: Preparing packages…");
+    assert!(!narrow_line.contains("1.2s"), "{narrow_line:?}");
+    drop(session);
+
+    // After Syncing buckets, each phase settles into a `::` heading separated by exactly one blank line.
     let (progress, term) = progress_with_size(24, 120);
     let session = progress.session();
     let phase = progress.phase_observer().unwrap();
@@ -1853,53 +1939,35 @@ fn top_level_transient_phase_separates_from_prior_sections_and_subphase_indents(
     progress.live_start(0, "main", "connecting");
     progress.live_finish(0, "main", Ok(()));
     progress.transient_phase("Checking for updates");
-    rows(&progress).transient.as_ref().unwrap().force_draw();
+    rows(&progress)
+        .transient
+        .as_ref()
+        .unwrap()
+        .bar
+        .set_elapsed(Duration::from_millis(300));
+    rows(&progress).transient.as_ref().unwrap().bar.force_draw();
     let discovery_text = term.contents();
     let bucket_pos = discovery_text.find("✔ main").unwrap();
-    let discovery_pos = discovery_text.find("Checking for updates…").unwrap();
-    let between = &discovery_text[bucket_pos..discovery_pos];
-    assert!(between.contains("\n\n"), "{discovery_text:?}");
-    let discovery_line = term_line(&discovery_text, "Checking for updates…");
+    let discovery_pos = discovery_text.find(":: Checking for updates.").unwrap();
     assert!(
-        !discovery_line.starts_with("  "),
-        "expected column 0 spinner: {discovery_line:?}"
+        discovery_text[bucket_pos..discovery_pos].contains("\n\n"),
+        "{discovery_text:?}"
+    );
+    let discovery_line = term_line(&discovery_text, ":: Checking for updates.");
+    assert!(
+        discovery_line.starts_with(":: Checking for updates."),
+        "{discovery_line:?}"
     );
 
-    // Preparing clears the discovery spinner and gap, leaving one blank line before Fetching and an indented child spinner.
     phase(InstallPhase::Preparing);
-    rows(&progress).transient.as_ref().unwrap().force_draw();
-    let preparing_text = term.contents();
-    assert!(
-        !preparing_text.contains("Checking for updates"),
-        "{preparing_text:?}"
-    );
-    assert!(
-        !preparing_text.contains("\n\n\n"),
-        "unexpected extra blank line: {preparing_text:?}"
-    );
-    assert!(
-        preparing_text.contains("\n\n:: Fetching packages…\n  "),
-        "{preparing_text:?}"
-    );
-    let preparing_line = term_line(&preparing_text, "Preparing packages…");
-    assert!(
-        preparing_line.starts_with("  "),
-        "expected indented sub-phase spinner: {preparing_line:?}"
-    );
-
-    // Fetching clears Preparing without duplicating the Fetching heading, then commits cached rows before Installing.
+    rows(&progress)
+        .transient
+        .as_ref()
+        .unwrap()
+        .bar
+        .set_elapsed(Duration::from_millis(1_400));
     phase(InstallPhase::Fetching);
     assert!(rows(&progress).transient.is_none());
-    let fetching_text = term.contents();
-    assert!(
-        !fetching_text.contains("Preparing packages"),
-        "{fetching_text:?}"
-    );
-    assert_eq!(
-        fetching_text.matches(":: Fetching packages…").count(),
-        1,
-        "{fetching_text:?}"
-    );
     packages(InstallPackageEvent::Fetched {
         name: "bat",
         version: "0.26.1",
@@ -1907,20 +1975,32 @@ fn top_level_transient_phase_separates_from_prior_sections_and_subphase_indents(
         downloads: 0,
     });
     phase(InstallPhase::Installing);
-
-    // A later scope after another heading prints Fetching packages again.
-    progress.heading("Updating global packages");
-    phase(InstallPhase::Preparing);
-    phase(InstallPhase::Fetching);
     drop(session);
 
     let text = term.contents();
-    assert!(!text.contains("Preparing packages"), "{text}");
-    assert_eq!(text.matches(":: Fetching packages…").count(), 2, "{text}");
-    let fetching = text.find(":: Fetching packages…").unwrap();
+    assert!(!text.contains("\n\n\n"), "{text:?}");
+    let syncing = text.find(":: Syncing buckets…").unwrap();
+    let checking = text.find("\n\n:: Checking for updates…").unwrap();
+    let preparing = text.find("\n\n:: Preparing packages…").unwrap();
+    let fetching = text.find("\n\n:: Fetching packages…").unwrap();
     let cached = text.find("bat").unwrap();
     let installing = text.find("\n\n:: Installing packages…").unwrap();
-    assert!(fetching < cached && cached < installing, "{text}");
+    assert!(
+        syncing < checking
+            && checking < preparing
+            && preparing < fetching
+            && fetching < cached
+            && cached < installing,
+        "{text:?}"
+    );
+    assert!(
+        term_line(&text, ":: Checking for updates…").contains("0.3s"),
+        "{text:?}"
+    );
+    assert!(
+        term_line(&text, ":: Preparing packages…").contains("1.4s"),
+        "{text:?}"
+    );
 }
 
 /// Clearing a transient spinner explicitly removes it and stays safe when repeated.
@@ -1938,14 +2018,17 @@ fn clear_transient_removes_active_spinner_and_is_idempotent() {
     assert!(!text.contains("Checking for updates"), "{text}");
 }
 
-/// Checking or recovering alone should leave no download headings in history.
+/// Checking or recovering settles into its phase heading without leaving download headings.
 #[test]
-fn self_update_checks_are_transient() {
+fn self_update_checks_settle_into_headings_without_fetch_rows() {
     use dokan_core::self_update::Event;
-    for event in [
-        Event::CheckingInstallation,
-        Event::CheckingReleases,
-        Event::Recovering,
+    for (event, heading) in [
+        (
+            Event::CheckingInstallation,
+            ":: Checking Dokan installation…",
+        ),
+        (Event::CheckingReleases, ":: Checking for Dokan updates…"),
+        (Event::Recovering, ":: Recovering Dokan installation…"),
     ] {
         let (progress, term) = progress_with_size(24, 80);
         let session = progress.session();
@@ -1954,7 +2037,9 @@ fn self_update_checks_are_transient() {
         progress.finish_self_update(true);
         assert!(rows(&progress).transient.is_none());
         drop(session);
-        assert!(term.contents().trim().is_empty());
+        let text = term.contents();
+        assert!(text.contains(heading), "{text:?}");
+        assert!(!text.contains("Fetching Dokan"), "{text:?}");
     }
 }
 

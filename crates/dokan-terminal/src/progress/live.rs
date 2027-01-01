@@ -111,7 +111,8 @@ impl Progress {
         if !rows.live.contains_key(&id) && rows.live.is_empty() {
             self.preserve_finished(rows);
         }
-        self.clear_transient_locked(rows);
+        self.settle_phase_locked(rows);
+        self.preserve_finished(rows);
         let label = sanitize(label);
         let max_label = match format {
             LiveFormat::BucketBatch => {

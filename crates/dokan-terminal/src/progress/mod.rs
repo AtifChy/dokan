@@ -41,11 +41,11 @@ const TICK_INTERVAL: Duration = Duration::from_millis(100);
 const TICK_CHARS: &str = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏ ";
 const SPINNER_TEMPLATE: &str = "  {spinner:.cyan} {msg}";
 const TIMED_SPINNER_TEMPLATE: &str = "  {spinner:.cyan} {msg}{elapsed_col}";
-const PHASE_SPINNER_TEMPLATE: &str = "{spinner:.cyan} {msg}";
-const TIMED_PHASE_SPINNER_TEMPLATE: &str = "{spinner:.cyan} {msg}{elapsed_col}";
-const GAP_PHASE_SPINNER_TEMPLATE: &str = "\n{spinner:.cyan} {msg}";
-const TIMED_GAP_PHASE_SPINNER_TEMPLATE: &str = "\n{spinner:.cyan} {msg}{elapsed_col}";
-const PHASE_PREFIX_WIDTH: usize = 2;
+const PHASE_SPINNER_TEMPLATE: &str = "{prefix}{spinner}";
+const TIMED_PHASE_SPINNER_TEMPLATE: &str = "{prefix}{spinner}{msg}{elapsed_col}";
+const GAP_PHASE_SPINNER_TEMPLATE: &str = "\n{prefix}{spinner}";
+const TIMED_GAP_PHASE_SPINNER_TEMPLATE: &str = "\n{prefix}{spinner}{msg}{elapsed_col}";
+const PHASE_ELLIPSIS_WIDTH: usize = 3;
 const WAITING_TEMPLATE: &str = "    {msg}";
 const COMMIT_TEMPLATE: &str = "{msg}";
 /// Template constants for live and committed progress rows.
@@ -106,9 +106,15 @@ struct Rows {
     reported: HashSet<PathBuf>,
     bucket: HashMap<String, BucketRow>,
     finished: Vec<ProgressBar>,
-    transient: Option<ProgressBar>,
+    transient: Option<PhaseSpinner>,
     has_section: bool,
-    fetch_heading_shown: bool,
+}
+
+struct PhaseSpinner {
+    bar: ProgressBar,
+    label: String,
+    gap: bool,
+    timed: bool,
 }
 
 impl Rows {
@@ -161,6 +167,16 @@ impl Palette {
     }
 }
 
+/// Write the flush-right dim elapsed time column shared by live timed rows.
+fn write_elapsed_col(palette: Palette, state: &ProgressState, w: &mut dyn std::fmt::Write) {
+    let text = summary::elapsed_text(state.elapsed());
+    let slot = 2 + layout::INSTALL_TIME_WIDTH;
+    let lead = slot
+        .saturating_sub(console::measure_text_width(&text))
+        .max(1);
+    let _ = write!(w, "{}{}", " ".repeat(lead), palette.dim(&text));
+}
+
 /// Build a timed spinner style sharing the flush-right elapsed time column.
 fn timed_spinner_style(
     template: &str,
@@ -171,14 +187,39 @@ fn timed_spinner_style(
         .with_key(
             "elapsed_col",
             move |state: &ProgressState, w: &mut dyn std::fmt::Write| {
-                let text = summary::elapsed_text(state.elapsed());
-                let slot = 2 + layout::INSTALL_TIME_WIDTH;
-                let lead = slot
-                    .saturating_sub(console::measure_text_width(&text))
-                    .max(1);
-                let _ = write!(w, "{}{}", " ".repeat(lead), palette.dim(&text));
+                write_elapsed_col(palette, state, w);
             },
         ))
+}
+
+/// Build a heading style with fixed-width animated dots ending in an ellipsis.
+fn phase_spinner_style(
+    template: &str,
+    palette: Palette,
+    timed: bool,
+) -> Result<ProgressStyle, indicatif::style::TemplateError> {
+    let frames = [
+        palette.bold(".  "),
+        palette.bold(".. "),
+        palette.bold("..."),
+        palette.bold("…"),
+    ];
+    let mut ticks = Vec::with_capacity(10);
+    for frame in &frames[..3] {
+        ticks.extend(std::iter::repeat_n(frame.as_str(), 3));
+    }
+    ticks.push(frames[3].as_str());
+    let style = ProgressStyle::with_template(template)?.tick_strings(&ticks);
+    if timed {
+        Ok(style.with_key(
+            "elapsed_col",
+            move |state: &ProgressState, w: &mut dyn std::fmt::Write| {
+                write_elapsed_col(palette, state, w);
+            },
+        ))
+    } else {
+        Ok(style)
+    }
 }
 
 /// Strip control characters from borrowed manifest strings before display.
@@ -533,7 +574,8 @@ impl Progress {
                     .rows
                     .lock()
                     .unwrap_or_else(|error| error.into_inner());
-                self.clear_transient_locked(&mut rows);
+                self.settle_phase_locked(&mut rows);
+                self.preserve_finished(&mut rows);
             }
             let line = format!(
                 "  {} {}",
@@ -555,7 +597,8 @@ impl Progress {
                 .rows
                 .lock()
                 .unwrap_or_else(|error| error.into_inner());
-            self.clear_transient_locked(&mut state);
+            self.settle_phase_locked(&mut state);
+            self.preserve_finished(&mut state);
         }
         let palette = self.inner.palette;
         let width = self.width().min(columns::COMMITTED_WIDTH);
@@ -673,8 +716,8 @@ impl Progress {
                 .rows
                 .lock()
                 .unwrap_or_else(|error| error.into_inner());
+            self.settle_phase_locked(&mut rows);
             self.preserve_finished(&mut rows);
-            self.clear_transient_locked(&mut rows);
         }
         let style = output::BlockStyle {
             colors: self.inner.palette.colors,
@@ -919,9 +962,13 @@ impl Progress {
     ) -> Result<Self, indicatif::style::TemplateError> {
         let palette = Palette { colors };
         let timed_active_style = timed_spinner_style(TIMED_SPINNER_TEMPLATE, palette)?;
-        let timed_phase_active_style = timed_spinner_style(TIMED_PHASE_SPINNER_TEMPLATE, palette)?;
+        let phase_active_style = phase_spinner_style(PHASE_SPINNER_TEMPLATE, palette, false)?;
+        let timed_phase_active_style =
+            phase_spinner_style(TIMED_PHASE_SPINNER_TEMPLATE, palette, true)?;
+        let gap_phase_active_style =
+            phase_spinner_style(GAP_PHASE_SPINNER_TEMPLATE, palette, false)?;
         let timed_gap_phase_active_style =
-            timed_spinner_style(TIMED_GAP_PHASE_SPINNER_TEMPLATE, palette)?;
+            phase_spinner_style(TIMED_GAP_PHASE_SPINNER_TEMPLATE, palette, true)?;
         Ok(Self {
             inner: Arc::new(Inner {
                 multi: MultiProgress::with_draw_target(target()),
@@ -935,11 +982,9 @@ impl Progress {
                 active_style: ProgressStyle::with_template(SPINNER_TEMPLATE)?
                     .tick_chars(TICK_CHARS),
                 timed_active_style,
-                phase_active_style: ProgressStyle::with_template(PHASE_SPINNER_TEMPLATE)?
-                    .tick_chars(TICK_CHARS),
+                phase_active_style,
                 timed_phase_active_style,
-                gap_phase_active_style: ProgressStyle::with_template(GAP_PHASE_SPINNER_TEMPLATE)?
-                    .tick_chars(TICK_CHARS),
+                gap_phase_active_style,
                 timed_gap_phase_active_style,
                 waiting_style: ProgressStyle::with_template(WAITING_TEMPLATE)?,
                 committed_style: ProgressStyle::with_template(COMMIT_TEMPLATE)?,
@@ -960,12 +1005,8 @@ impl Progress {
         self.inner.enabled.then(|| {
             let progress = self.clone();
             Arc::new(move |phase| match phase {
-                InstallPhase::Preparing => {
-                    progress.reset_fetch_heading();
-                    progress.ensure_fetch_heading();
-                    progress.transient_subphase("Preparing packages");
-                }
-                InstallPhase::Fetching => progress.ensure_fetch_heading(),
+                InstallPhase::Preparing => progress.transient_phase("Preparing packages"),
+                InstallPhase::Fetching => progress.heading("Fetching packages"),
                 InstallPhase::Installing => {
                     progress.finish_fetch();
                     progress.heading("Installing packages");
@@ -1038,7 +1079,7 @@ impl Progress {
         self.preserve_finished(&mut rows);
     }
 
-    /// Show a top-level transient phase spinner separated from prior sections.
+    /// Show a top-level live phase spinner that settles into a permanent heading.
     pub fn transient_phase(&self, label: &str) {
         if !self.inner.enabled {
             return;
@@ -1048,13 +1089,20 @@ impl Progress {
             .rows
             .lock()
             .unwrap_or_else(|error| error.into_inner());
+        self.settle_phase_locked(&mut rows);
         self.preserve_finished(&mut rows);
-        self.clear_transient_locked(&mut rows);
-        let (line, timed) = self.layout(0).reserve_live_timer_with_prefix(
-            self.inner.palette.dim(&format!("{label}…")),
-            PHASE_PREFIX_WIDTH,
+        let label = sanitize(label);
+        let gap = rows.has_section;
+        let prefix = format!(
+            "{} {}",
+            self.inner.palette.wrap(Style::new().cyan(), "::"),
+            self.inner.palette.bold(&label)
         );
-        let style = match (rows.has_section, timed) {
+        let prefix_width = console::measure_text_width(&prefix) + PHASE_ELLIPSIS_WIDTH;
+        let (pad, timed) = self
+            .layout(0)
+            .reserve_live_timer_with_prefix(String::new(), prefix_width);
+        let style = match (gap, timed) {
             (true, true) => &self.inner.timed_gap_phase_active_style,
             (true, false) => &self.inner.gap_phase_active_style,
             (false, true) => &self.inner.timed_phase_active_style,
@@ -1062,13 +1110,19 @@ impl Progress {
         };
         let bar = self.inner.multi.add(ProgressBar::new_spinner());
         bar.set_style(style.clone());
-        bar.set_message(line);
+        bar.set_prefix(prefix);
+        bar.set_message(pad);
         bar.enable_steady_tick(TICK_INTERVAL);
-        rows.transient = Some(bar);
+        rows.transient = Some(PhaseSpinner {
+            bar,
+            label,
+            gap,
+            timed,
+        });
     }
 
-    /// Show an indented transient phase spinner beneath the active section heading.
-    fn transient_subphase(&self, label: &str) {
+    /// Transform the active phase spinner into a permanent heading with elapsed time.
+    pub fn finish_phase(&self) {
         if !self.inner.enabled {
             return;
         }
@@ -1077,15 +1131,47 @@ impl Progress {
             .rows
             .lock()
             .unwrap_or_else(|error| error.into_inner());
+        self.settle_phase_locked(&mut rows);
         self.preserve_finished(&mut rows);
-        self.clear_transient_locked(&mut rows);
-        let bar = self.new_bar();
-        let (line, timed) = self
-            .layout(0)
-            .reserve_live_timer(self.inner.palette.dim(&format!("{label}…")));
-        let mut state = false;
-        self.set_live_bar(&bar, &mut state, line, timed);
-        rows.transient = Some(bar);
+    }
+
+    /// Replace the active phase spinner with its settled `::` heading and final duration.
+    fn settle_phase_locked(&self, rows: &mut Rows) {
+        let Some(phase) = rows.transient.take() else {
+            return;
+        };
+        let heading = format!(
+            "{} {}",
+            self.inner.palette.wrap(Style::new().cyan(), "::"),
+            self.inner.palette.bold(&format!("{}…", phase.label))
+        );
+        let line = if phase.timed {
+            let elapsed = summary::elapsed_text(phase.bar.elapsed());
+            let (padded, fits) = self
+                .layout(0)
+                .reserve_live_timer_with_prefix(heading.clone(), 0);
+            if fits {
+                let slot = 2 + layout::INSTALL_TIME_WIDTH;
+                let lead = slot
+                    .saturating_sub(console::measure_text_width(&elapsed))
+                    .max(1);
+                format!(
+                    "{padded}{}{}",
+                    " ".repeat(lead),
+                    self.inner.palette.dim(&elapsed)
+                )
+            } else {
+                heading
+            }
+        } else {
+            heading
+        };
+        let committed = if phase.gap { format!("\n{line}") } else { line };
+        phase.bar.disable_steady_tick();
+        phase.bar.set_style(self.inner.committed_style.clone());
+        phase.bar.finish_with_message(committed);
+        rows.finished.push(phase.bar);
+        rows.has_section = true;
     }
 
     /// Adapt self-update events to the shared fetch and package row renderers.
@@ -1187,7 +1273,8 @@ impl Progress {
             .rows
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        self.clear_transient_locked(&mut rows);
+        self.settle_phase_locked(&mut rows);
+        self.preserve_finished(&mut rows);
         if rows.active_package.as_deref() == Some("dokan") {
             let result = if success { Ok(()) } else { Err(None) };
             self.settle_install(&mut rows, "dokan", result, false);
@@ -1212,10 +1299,10 @@ impl Progress {
 
     /// Clear any active transient spinner without leaving a permanent heading line.
     fn clear_transient_locked(&self, rows: &mut Rows) {
-        if let Some(bar) = rows.transient.take() {
-            bar.disable_steady_tick();
-            bar.finish_and_clear();
-            self.inner.multi.remove(&bar);
+        if let Some(phase) = rows.transient.take() {
+            phase.bar.disable_steady_tick();
+            phase.bar.finish_and_clear();
+            self.inner.multi.remove(&phase.bar);
         }
     }
 
@@ -1228,9 +1315,8 @@ impl Progress {
                     .rows
                     .lock()
                     .unwrap_or_else(|error| error.into_inner());
+                self.settle_phase_locked(&mut rows);
                 self.preserve_finished(&mut rows);
-                self.clear_transient_locked(&mut rows);
-                rows.fetch_heading_shown = false;
                 std::mem::replace(&mut rows.has_section, true)
             };
             if need_gap {
@@ -1242,48 +1328,6 @@ impl Progress {
                 self.inner.palette.bold(&format!("{label}…"))
             ));
         }
-    }
-
-    /// Show the fetch section heading once per batch and clear any active transient spinner.
-    fn ensure_fetch_heading(&self) {
-        if !self.inner.enabled {
-            return;
-        }
-        let need_gap = {
-            let mut rows = self
-                .inner
-                .rows
-                .lock()
-                .unwrap_or_else(|error| error.into_inner());
-            if rows.fetch_heading_shown {
-                self.clear_transient_locked(&mut rows);
-                return;
-            }
-            self.preserve_finished(&mut rows);
-            self.clear_transient_locked(&mut rows);
-            rows.fetch_heading_shown = true;
-            std::mem::replace(&mut rows.has_section, true)
-        };
-        if need_gap {
-            self.message("");
-        }
-        self.message(&format!(
-            "{} {}",
-            self.inner.palette.wrap(Style::new().cyan(), "::"),
-            self.inner.palette.bold("Fetching packages…")
-        ));
-    }
-
-    /// Allow the next fetch phase to print its heading in a subsequent batch.
-    fn reset_fetch_heading(&self) {
-        if !self.inner.enabled {
-            return;
-        }
-        self.inner
-            .rows
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .fetch_heading_shown = false;
     }
 
     /// Style footer titles separately from phase headings, which end in an ellipsis.
@@ -1382,7 +1426,7 @@ impl Progress {
         self.preserve_finished(&mut rows);
     }
 
-    /// Commit completed rows and clear transient spinners before a heading enters history.
+    /// Settle any active phase spinner and commit completed rows before a heading enters history.
     fn write_heading(&self, heading: &str) {
         {
             let mut rows = self
@@ -1390,8 +1434,8 @@ impl Progress {
                 .rows
                 .lock()
                 .unwrap_or_else(|error| error.into_inner());
+            self.settle_phase_locked(&mut rows);
             self.preserve_finished(&mut rows);
-            self.clear_transient_locked(&mut rows);
         }
         self.message(heading);
     }
@@ -1541,6 +1585,7 @@ impl Session {
                 std::mem::take(&mut rows.warned_names),
             )
         };
+        self.progress.finish_phase();
         self.progress.clear();
         if self.progress.inner.enabled {
             let palette = self.progress.inner.palette;
