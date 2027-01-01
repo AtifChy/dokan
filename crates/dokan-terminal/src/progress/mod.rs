@@ -227,36 +227,11 @@ fn sanitize(value: &str) -> String {
     value.chars().filter(|c| !c.is_control()).collect()
 }
 
-const SUMMARY_PREFIX: usize = 14;
-
-/// Sort, deduplicate and wrap summary package names to fit beside the row prefix.
-fn summary_name_lines(names: &[String], max_width: usize) -> Vec<String> {
-    let mut sorted: Vec<String> = names.to_vec();
-    sorted.sort();
-    sorted.dedup();
-    let budget = max_width.saturating_sub(SUMMARY_PREFIX).max(1);
-    let mut lines = Vec::new();
-    let mut current = String::new();
-    let mut used = 0usize;
-    for name in sorted {
-        let name_width = console::measure_text_width(&name);
-        if current.is_empty() {
-            current.push_str(&name);
-            used = name_width;
-        } else if used + 2 + name_width <= budget {
-            current.push_str(", ");
-            current.push_str(&name);
-            used += 2 + name_width;
-        } else {
-            lines.push(std::mem::take(&mut current));
-            current.push_str(&name);
-            used = name_width;
-        }
-    }
-    if !current.is_empty() {
-        lines.push(current);
-    }
-    lines
+/// Emit a single sorted list for each summary category.
+fn summary_names(mut names: Vec<String>) -> String {
+    names.sort_unstable();
+    names.dedup();
+    names.join(", ")
 }
 
 /// Merge package suggestion groups into stable target rows and one install command.
@@ -616,68 +591,23 @@ impl Progress {
             .map(|(_, detail, _)| console::measure_text_width(detail))
             .max()
             .unwrap_or(0);
-        let has_size = prepared.iter().any(|(_, _, size)| size.is_some());
-        let max_name = if width >= 70 { 28 } else { 20 };
-        let name_col = name_need.clamp(6, max_name);
-        let show_size =
-            has_size && width >= 50 && columns::INDENT + name_col + 2 + RESULT_SIZE_WIDTH <= width;
-        let size_reserve = if show_size { 2 + RESULT_SIZE_WIDTH } else { 0 };
-        let avail_detail = width.saturating_sub(columns::INDENT + name_col + 2 + size_reserve);
-        let detail_col =
-            (detail_need > 0 && width >= 50 && avail_detail >= 8).then_some(avail_detail);
+        let name_col = name_need.max(6);
+        let size_col = width
+            .saturating_sub(RESULT_SIZE_WIDTH)
+            .max(columns::INDENT + name_col + 2 + detail_need + 2);
         let check = palette.wrap(Style::new().green(), "✔");
         for (name, detail, size) in prepared {
-            let name_width = console::measure_text_width(&name);
-            let mut line = if name_width <= name_col {
-                let mut text = format!("  {check} {}", palette.bold(&name));
-                text.push_str(&" ".repeat(name_col - name_width));
-                text
-            } else {
-                format!(
-                    "  {check} {}\n    {}",
-                    palette.bold(&name),
-                    " ".repeat(name_col)
-                )
-            };
-            if let Some(d_col) = detail_col {
-                let short = columns::truncate_middle(&detail, d_col);
-                let short_width = console::measure_text_width(&short);
-                line.push_str("  ");
-                line.push_str(&palette.dim(&short));
-                if show_size && size.is_some() {
-                    line.push_str(&" ".repeat(d_col.saturating_sub(short_width)));
-                }
-            } else if !detail.is_empty() {
-                let current = line
-                    .rsplit('\n')
-                    .next()
-                    .map_or(0, console::measure_text_width);
-                let detail_width = console::measure_text_width(&detail);
-                if !show_size && current + 2 + detail_width <= width {
-                    line.push_str("  ");
-                    line.push_str(&palette.dim(&detail));
-                } else {
-                    line.push_str("\n    ");
-                    line.push_str(&palette.dim(&detail));
-                }
+            let mut line = format!("  {check} {}", palette.bold(&name));
+            if !detail.is_empty() {
+                line.push_str(&" ".repeat(name_col + 2 - console::measure_text_width(&name)));
+                line.push_str(&palette.dim(&detail));
             }
-            if show_size && let Some(bytes) = size {
+            if let Some(bytes) = size {
                 let formatted = format!("{:>RESULT_SIZE_WIDTH$}", size_text(bytes));
-                let current = line
-                    .rsplit('\n')
-                    .next()
-                    .map_or(0, console::measure_text_width);
-                if current + 2 + RESULT_SIZE_WIDTH <= width {
-                    line.push_str(&" ".repeat(width - current - RESULT_SIZE_WIDTH));
-                    line.push_str(&palette.dim(&formatted));
-                } else {
-                    line.push_str("  ");
-                    line.push_str(&palette.dim(&formatted));
-                }
-            } else if size.is_none() {
-                while line.ends_with(' ') {
-                    line.pop();
-                }
+                line.push_str(
+                    &" ".repeat(size_col.saturating_sub(console::measure_text_width(&line))),
+                );
+                line.push_str(&palette.dim(&formatted));
             }
             self.message(&line);
         }
@@ -729,12 +659,11 @@ impl Progress {
             dim_text: succeeded,
             margin: columns::ROW_MARGIN,
         };
-        let detail = style.wrap(text.as_bytes(), self.width());
         self.inner
             .output
             .lock()
             .unwrap_or_else(|error| error.into_inner())
-            .raw(&self.inner.multi, detail.as_ref(), true, style);
+            .raw(&self.inner.multi, text.as_bytes(), true, style);
     }
 
     /// Capture original operands for contextual reports from a borrowed recipe result.
@@ -857,7 +786,6 @@ impl Progress {
                     dim_text: true,
                     ..style
                 },
-                self.width(),
             );
             writer.line(&self.inner.multi, &warning);
         }
@@ -1638,37 +1566,21 @@ impl Session {
             if has_summary_items {
                 self.progress.message("");
                 self.progress.section_heading("Summary");
-                let max_width = self.progress.width().min(columns::COMMITTED_WIDTH);
-                let indent = " ".repeat(SUMMARY_PREFIX);
                 if !failed_names.is_empty() {
                     let glyph = palette.wrap(Style::new().red(), "✘");
                     let label = palette.wrap(Style::new().red(), "failed  ");
-                    for (index, chunk) in summary_name_lines(&failed_names, max_width)
-                        .into_iter()
-                        .enumerate()
-                    {
-                        let line = if index == 0 {
-                            format!("  {glyph} {label}  {chunk}")
-                        } else {
-                            format!("{indent}{chunk}")
-                        };
-                        self.progress.message(&line);
-                    }
+                    self.progress.message(&format!(
+                        "  {glyph} {label}  {}",
+                        summary_names(failed_names)
+                    ));
                 }
                 if !warned_names.is_empty() {
                     let glyph = palette.wrap(Style::new().yellow(), "⚠");
                     let label = palette.wrap(Style::new().yellow(), "warnings");
-                    for (index, chunk) in summary_name_lines(&warned_names, max_width)
-                        .into_iter()
-                        .enumerate()
-                    {
-                        let line = if index == 0 {
-                            format!("  {glyph} {label}  {chunk}")
-                        } else {
-                            format!("{indent}{chunk}")
-                        };
-                        self.progress.message(&line);
-                    }
+                    self.progress.message(&format!(
+                        "  {glyph} {label}  {}",
+                        summary_names(warned_names)
+                    ));
                 }
             } else if has_notes_or_suggestions {
                 self.progress.message("");

@@ -79,9 +79,9 @@ fn update_transition_keeps_the_shared_detail_column() {
     drop(session);
 }
 
-/// Batch rows align gauges across short, medium and overflowing labels at wide and narrow widths.
+/// Batch rows keep overflowing labels on one line without changing gauge sizing.
 #[test]
-fn adaptive_batch_rows_align_gauges_and_wrap_long_labels() {
+fn adaptive_batch_rows_align_gauges_without_wrapping_long_labels() {
     let entries = [
         ("bat", "0.27.0"),
         ("vcredist2022", "14.44.35211"),
@@ -126,28 +126,18 @@ fn adaptive_batch_rows_align_gauges_and_wrap_long_labels() {
             messages.push(bar.message());
         }
         for (index, message) in messages.iter().enumerate() {
-            let (gauge_line, gauge_offset) = if index == 2 {
-                let mut lines = message.lines();
-                let first = lines.next().unwrap();
-                assert!(
-                    first.contains(entries[2].0),
-                    "width={width} missing name: {message:?}"
-                );
-                let second = lines.next().unwrap();
-                assert!(
-                    second.starts_with("    "),
-                    "width={width} missing continuation indent: {message:?}"
-                );
-                (second, 4)
-            } else {
-                (message.as_str(), 0)
-            };
+            assert_eq!(message.lines().count(), 1, "width={width} {message:?}");
+            let gauge_line = message.as_str();
             if cols.bar.is_some() {
                 let pos = gauge_line.find(['━', '╸']).unwrap_or_else(|| {
                     panic!("width={width} missing gauge: {message:?}");
                 });
-                let col = console::measure_text_width(&gauge_line[gauge_offset..pos]);
-                assert_eq!(col, expected_gauge, "width={width} {message:?}");
+                let col = console::measure_text_width(&gauge_line[..pos]);
+                if index == 2 {
+                    assert!(col >= expected_gauge, "width={width} {message:?}");
+                } else {
+                    assert_eq!(col, expected_gauge, "width={width} {message:?}");
+                }
             }
         }
         let rendered = term.contents();

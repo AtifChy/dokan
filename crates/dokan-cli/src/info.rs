@@ -26,7 +26,6 @@ struct Row {
 pub(crate) fn render_summary_rows(
     out: &mut impl Write,
     rows: &[(&'static str, String)],
-    columns: usize,
     colors: bool,
 ) -> io::Result<()> {
     let rows = rows
@@ -36,7 +35,7 @@ pub(crate) fn render_summary_rows(
             value: value.clone(),
         })
         .collect::<Vec<_>>();
-    render_rows(out, &rows, columns, colors)
+    render_rows(out, &rows, colors)
 }
 
 /// Render a Scoop-style summary without evaluating recipe values or writing tables.
@@ -44,7 +43,6 @@ pub(crate) fn render_info(
     out: &mut impl Write,
     info: &ManifestInfo,
     details: InfoDetails<'_>,
-    columns: usize,
     colors: bool,
 ) -> io::Result<()> {
     let mut rows = Vec::new();
@@ -196,7 +194,7 @@ pub(crate) fn render_info(
         });
     }
 
-    render_rows(out, &rows, columns, colors)
+    render_rows(out, &rows, colors)
 }
 
 /// Report an update only when Dokan can compare both version strings.
@@ -440,85 +438,29 @@ fn architecture_names(architectures: &BTreeSet<String>) -> String {
     }
 }
 
-/// Align labels and wrap values, keeping continuation lines under the value column.
-fn render_rows(out: &mut impl Write, rows: &[Row], columns: usize, colors: bool) -> io::Result<()> {
+/// Align labels while preserving complete values and authored line breaks.
+fn render_rows(out: &mut impl Write, rows: &[Row], colors: bool) -> io::Result<()> {
     let label_width = rows
         .iter()
         .map(|row| console::measure_text_width(row.label))
         .max()
         .unwrap_or(0);
     let label_style = Style::new().bold().green().force_styling(colors);
-    let separator_width = label_width + 3;
-    let value_width = columns.saturating_sub(separator_width).max(12);
-
+    let continuation = " ".repeat(label_width + 3);
     for row in rows {
-        if columns <= separator_width + 12 {
-            writeln!(out, "{}:", label_style.apply_to(row.label))?;
-            let width = columns.saturating_sub(2).max(1);
-            for line in wrap_value(&row.value, width) {
-                writeln!(out, "  {line}")?;
-            }
-            continue;
-        }
         let label_padding = label_width.saturating_sub(console::measure_text_width(row.label));
         let prefix = format!(
             "{}{} : ",
             label_style.apply_to(row.label),
             " ".repeat(label_padding)
         );
-        let continuation = " ".repeat(separator_width);
-        let lines = wrap_value(&row.value, value_width);
-        if let Some((first, rest)) = lines.split_first() {
-            writeln!(out, "{prefix}{first}")?;
-            for line in rest {
-                writeln!(out, "{continuation}{line}")?;
-            }
+        let mut lines = row.value.split('\n');
+        writeln!(out, "{prefix}{}", lines.next().unwrap_or_default())?;
+        for line in lines {
+            writeln!(out, "{continuation}{line}")?;
         }
     }
     Ok(())
-}
-
-/// Wrap on whitespace first and split long URLs or paths only when required.
-fn wrap_value(value: &str, width: usize) -> Vec<String> {
-    let mut result = Vec::new();
-    for paragraph in value.split('\n') {
-        let mut line = String::new();
-        for word in paragraph.split_whitespace() {
-            let separator = usize::from(!line.is_empty());
-            if !line.is_empty()
-                && console::measure_text_width(&line)
-                    + separator
-                    + console::measure_text_width(word)
-                    > width
-            {
-                result.push(std::mem::take(&mut line));
-            }
-            if console::measure_text_width(word) > width {
-                if !line.is_empty() {
-                    result.push(std::mem::take(&mut line));
-                }
-                let mut part = String::new();
-                for character in word.chars() {
-                    if !part.is_empty()
-                        && console::measure_text_width(&part)
-                            + console::measure_text_width(&character.to_string())
-                            > width
-                    {
-                        result.push(std::mem::take(&mut part));
-                    }
-                    part.push(character);
-                }
-                line = part;
-            } else {
-                if !line.is_empty() {
-                    line.push(' ');
-                }
-                line.push_str(word);
-            }
-        }
-        result.push(line);
-    }
-    result
 }
 
 /// Keep ordinary Windows paths readable without changing the stored path.
@@ -526,13 +468,13 @@ fn display_path(path: &Path) -> String {
     dunce::simplified(path).display().to_string()
 }
 
-/// Read-only package summary rendering must preserve literals and wrap values.
+/// Read-only package summary rendering must preserve literals and authored line breaks.
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn rows_align_labels_wrap_long_values_and_keep_redirects_unstyled() {
+    fn rows_align_labels_preserve_long_values_and_keep_redirects_unstyled() {
         let rows = [
             Row {
                 label: "Name",
@@ -544,14 +486,13 @@ mod tests {
             },
         ];
         let mut output = Vec::new();
-        render_rows(&mut output, &rows, 34, false).unwrap();
+        render_rows(&mut output, &rows, false).unwrap();
         let output = String::from_utf8(output).unwrap();
         assert!(output.starts_with("Name        : bat\n"), "{output}");
         assert!(
-            output.contains("Description : A cat clone with\n"),
+            output.contains("Description : A cat clone with long details\n"),
             "{output}"
         );
-        assert!(output.contains("              long details\n"), "{output}");
         assert!(!output.contains('\x1b'), "{output}");
     }
 
@@ -562,7 +503,7 @@ mod tests {
             value: "bat".to_owned(),
         }];
         let mut output = Vec::new();
-        render_rows(&mut output, &rows, 80, true).unwrap();
+        render_rows(&mut output, &rows, true).unwrap();
         let output = String::from_utf8(output).unwrap();
         assert!(output.contains("\x1b[32m"), "{output:?}");
         assert!(output.contains("\x1b[1m"), "{output:?}");
@@ -570,26 +511,18 @@ mod tests {
     }
 
     #[test]
-    fn narrow_terminals_put_the_label_above_the_wrapped_value() {
+    fn values_keep_long_urls_and_explicit_breaks() {
+        let url = format!("https://example.test/{}", "a".repeat(200));
         let rows = [Row {
             label: "Description",
-            value: "a very long description".to_owned(),
+            value: format!("{url}\nsecond line"),
         }];
         let mut output = Vec::new();
-        render_rows(&mut output, &rows, 20, false).unwrap();
+        render_rows(&mut output, &rows, false).unwrap();
         let output = String::from_utf8(output).unwrap();
-        assert!(output.starts_with("Description:\n"), "{output}");
-        assert!(
-            output.contains("  a very long\n  description\n"),
-            "{output}"
-        );
-    }
-
-    #[test]
-    fn wraps_unbroken_urls_and_preserves_explicit_line_breaks() {
         assert_eq!(
-            wrap_value("abcdefghi\nsecond line", 4),
-            ["abcd", "efgh", "i", "seco", "nd", "line"]
+            output,
+            format!("Description : {url}\n              second line\n")
         );
     }
 

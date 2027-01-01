@@ -542,7 +542,7 @@ impl Progress {
                 margin: super::columns::ROW_MARGIN,
             };
             line.push('\n');
-            line.push_str(&output::render_detail(detail, style, self.width()));
+            line.push_str(&output::render_detail(detail, style));
         }
         line
     }

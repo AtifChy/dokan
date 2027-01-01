@@ -145,7 +145,12 @@ fn progress() -> (Progress, TestTerm) {
 
 /// Give command-flow checks enough terminal history without depending on a real console.
 fn progress_with_size(height: u16, width: u16) -> (Progress, TestTerm) {
-    let term = TestTerm::new(height, width);
+    progress_with_layout(height, width, width)
+}
+
+/// Allow a wider capture surface to distinguish emitted newlines from terminal reflow.
+fn progress_with_layout(height: u16, width: u16, capture_width: u16) -> (Progress, TestTerm) {
+    let term = TestTerm::new(height, capture_width);
     let progress = Progress::with_flags(
         {
             let term = term.clone();

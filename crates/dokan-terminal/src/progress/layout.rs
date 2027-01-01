@@ -93,14 +93,8 @@ impl RowLayout {
         let rail = self.committed_width();
         let left_w = console::measure_text_width(left);
         let right_w = console::measure_text_width(right);
-        if INDENT + left_w + 2 + right_w <= rail {
-            let pad = rail - INDENT - left_w - right_w;
-            format!("{left}{}{right}", " ".repeat(pad))
-        } else if INDENT + left_w + 2 + right_w <= self.terminal.min(columns::MAX_CONTENT) {
-            format!("{left}  {right}")
-        } else {
-            format!("{left}\n    {right}")
-        }
+        let pad = rail.saturating_sub(INDENT + left_w + right_w).max(2);
+        format!("{left}{}{right}", " ".repeat(pad))
     }
 
     /// Render a live bucket or single-row status anchored to the shared status column.
@@ -127,26 +121,11 @@ impl RowLayout {
                 };
                 let bar_width = base_bar - shrink;
                 let name_width = console::measure_text_width(name);
-                let mut line = if name_width <= label_col {
-                    let mut text = palette.bold(name);
-                    text.push_str(&" ".repeat(label_col - name_width));
-                    text
-                } else {
-                    format!("{}\n    {}", palette.bold(name), " ".repeat(label_col))
-                };
-                line.push_str("  ");
+                let mut line = palette.bold(name);
+                line.push_str(&" ".repeat(label_col.saturating_sub(name_width) + 2));
                 line.push_str(&bar_text(palette, worked, total, bar_width));
                 line.push_str("  ");
-                if gauge_start + bar_width + 2 + detail_w <= self.terminal.min(columns::MAX_CONTENT)
-                {
-                    line.push_str(detail);
-                } else {
-                    while line.ends_with(' ') {
-                        line.pop();
-                    }
-                    line.push_str("\n    ");
-                    line.push_str(detail);
-                }
+                line.push_str(detail);
                 return line;
             }
         }
@@ -217,8 +196,6 @@ impl RowLayout {
             if !version.is_empty() {
                 overflow.push_str(&palette.dim(&format!(" {version}")));
             }
-            overflow.push_str("\n    ");
-            overflow.push_str(&" ".repeat(cols.label));
             overflow
         };
 
@@ -266,20 +243,7 @@ impl RowLayout {
             line.push_str(&" ".repeat(DETAIL_GAP));
         }
 
-        let detail_columns = console::measure_text_width(detail);
-        let used = INDENT
-            + cols.label
-            + match cols.bar {
-                Some(bar_width) => LABEL_GAP + bar_width + DETAIL_GAP,
-                None => DETAIL_GAP,
-            };
-        let available = cols.width.saturating_sub(used);
-        if detail_columns <= available {
-            line.push_str(detail);
-        } else {
-            line.push_str("\n    ");
-            line.push_str(detail);
-        }
+        line.push_str(detail);
     }
 
     /// Compute adaptive install columns for this terminal width and batch needs.
@@ -301,25 +265,8 @@ impl RowLayout {
         };
         let action_col = cols.width.saturating_sub(ACTION_WIDTH + time_reserve);
         let name_width = console::measure_text_width(row.name);
-        let single_line_long_name = cols.version.is_none()
-            && ((cols.show_action && INDENT + name_width + 2 <= action_col)
-                || (!cols.show_action
-                    && row.status.is_empty()
-                    && cols.show_time
-                    && INDENT + name_width + 2 + INSTALL_TIME_WIDTH <= cols.width)
-                || (row.status.is_empty() && row.elapsed.is_none()));
-        let mut line = if name_width <= cols.name {
-            let mut text = palette.bold(row.name);
-            text.push_str(&" ".repeat(cols.name - name_width));
-            text
-        } else if single_line_long_name {
-            palette.bold(row.name)
-        } else {
-            let mut text = palette.bold(row.name);
-            text.push_str("\n    ");
-            text.push_str(&" ".repeat(cols.name));
-            text
-        };
+        let mut line = palette.bold(row.name);
+        line.push_str(&" ".repeat(cols.name.saturating_sub(name_width)));
 
         if let Some(version_width) = cols.version {
             let short = truncate_middle(row.version, version_width);
@@ -341,39 +288,16 @@ impl RowLayout {
             if cols.version.is_some() {
                 line.push_str("  ");
             } else {
-                let current = line.rsplit('\n').next().map_or(0, |tail| {
-                    if line.contains('\n') {
-                        console::measure_text_width(tail)
-                    } else {
-                        INDENT + console::measure_text_width(tail)
-                    }
-                });
+                let current = INDENT + console::measure_text_width(&line);
                 line.push_str(&" ".repeat(action_col.saturating_sub(current).max(2)));
             }
-            if action_col + status_width <= self.terminal.min(columns::MAX_CONTENT) {
-                line.push_str(&styled_status);
-                if cols.show_time && row.elapsed.is_some() {
-                    line.push_str(&" ".repeat(ACTION_WIDTH.saturating_sub(status_width)));
-                }
-            } else {
-                while line.ends_with(' ') {
-                    line.pop();
-                }
-                line.push_str("\n    ");
-                line.push_str(&styled_status);
+            line.push_str(&styled_status);
+            if cols.show_time && row.elapsed.is_some() {
+                line.push_str(&" ".repeat(ACTION_WIDTH.saturating_sub(status_width)));
             }
         } else if row.status_red && !row.status.is_empty() {
-            let current = line
-                .rsplit('\n')
-                .next()
-                .map_or(0, |tail| INDENT + console::measure_text_width(tail));
-            if current + 2 + status_width <= cols.width {
-                line.push_str("  ");
-                line.push_str(&styled_status);
-            } else {
-                line.push_str("\n    ");
-                line.push_str(&styled_status);
-            }
+            line.push_str("  ");
+            line.push_str(&styled_status);
         }
 
         if cols.show_time
@@ -381,13 +305,7 @@ impl RowLayout {
         {
             let text = super::summary::elapsed_text(elapsed);
             let padded = format!("{text:>INSTALL_TIME_WIDTH$}");
-            let current = line.rsplit('\n').next().map_or(0, |tail| {
-                if line.contains('\n') {
-                    console::measure_text_width(tail)
-                } else {
-                    INDENT + console::measure_text_width(tail)
-                }
-            });
+            let current = INDENT + console::measure_text_width(&line);
             let time_width = console::measure_text_width(&padded);
             if current + 2 + time_width <= cols.width {
                 let pad = cols.width - current - time_width;
@@ -419,13 +337,7 @@ impl RowLayout {
         if rail < 50 {
             return (line, false);
         }
-        let current = line.rsplit('\n').next().map_or(0, |tail| {
-            if line.contains('\n') {
-                console::measure_text_width(tail)
-            } else {
-                prefix_width + console::measure_text_width(tail)
-            }
-        });
+        let current = prefix_width + console::measure_text_width(&line);
         let slot_start = rail.saturating_sub(2 + INSTALL_TIME_WIDTH);
         if current <= slot_start {
             line.push_str(&" ".repeat(slot_start - current));

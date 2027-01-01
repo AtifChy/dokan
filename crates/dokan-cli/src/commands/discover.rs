@@ -335,7 +335,6 @@ pub(crate) fn info(root: Option<PathBuf>, args: InfoArgs) -> Result<(), CliError
         let source = recipe.bucket.as_deref().unwrap_or("local manifest");
         let output = crate::table::stdout_output();
         let terminal = output.is_terminal();
-        let columns = output.summary_width();
         render_info(
             &mut out,
             &info,
@@ -348,7 +347,6 @@ pub(crate) fn info(root: Option<PathBuf>, args: InfoArgs) -> Result<(), CliError
                 cached_bytes,
                 modified,
             },
-            columns,
             terminal && console::colors_enabled(),
         )?;
     }

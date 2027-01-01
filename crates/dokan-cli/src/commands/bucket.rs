@@ -30,8 +30,7 @@ pub(crate) fn bucket(
         let output = table::stdout_output();
         let mut out = io::stdout().lock();
 
-        let colors =
-            matches!(output, table::TableOutput::Terminal { .. }) && console::colors_enabled();
+        let colors = output.is_terminal() && console::colors_enabled();
         let truecolor = colors && super::discover::terminal_supports_truecolor();
         let headers = ["Name", "Source"];
         let rows = KNOWN_BUCKETS.iter().map(|(name, url)| {
@@ -106,8 +105,7 @@ pub(crate) fn bucket(
                     .into_iter()
                     .collect();
                 let output = table::stdout_output();
-                let colors = matches!(output, table::TableOutput::Terminal { .. })
-                    && console::colors_enabled();
+                let colors = output.is_terminal() && console::colors_enabled();
                 let truecolor = colors && super::discover::terminal_supports_truecolor();
                 let headers = ["Name", "Source", "Manifests", "Updated"];
                 let rows = records.into_iter().map(|record| {

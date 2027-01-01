@@ -473,21 +473,18 @@ fn output_blocks_preserve_long_lines() {
     }
 }
 
-/// Top-level diagnostics use the result gutter and wrap to the actual prefix width.
+/// Top-level diagnostics preserve logical lines instead of wrapping to the layout width.
 #[test]
-fn top_level_diagnostic_wraps_under_result_label() {
-    let (progress, term) = progress_with_size(24, 24);
-    progress.error("error: bucket: a long diagnostic with enough words to wrap cleanly");
+fn top_level_diagnostic_preserves_long_logical_lines() {
+    let (progress, term) = progress_with_layout(24, 24, 200);
+    let first = "error: bucket: a long diagnostic with enough words to exceed the narrow layout";
+    let second = "second explicit diagnostic line that also exceeds the narrow layout";
+    progress.error(&format!("{first}\n{second}"));
     let text = term.contents();
     let lines: Vec<_> = text.lines().collect();
     assert_eq!(
         lines,
-        [
-            "  │ error: bucket: a",
-            "  │ long diagnostic with",
-            "  │ enough words to wrap",
-            "  │ cleanly",
-        ],
+        [format!("  │ {first}"), format!("  │ {second}")],
         "{text}"
     );
 }
@@ -711,7 +708,7 @@ fn large_bucket_counts_keep_the_bar_in_its_original_column() {
     progress.finish_bucket("extras", true);
 }
 
-/// Width thresholds drop gauges before falling back to compact inline or wrapped status.
+/// Width thresholds drop gauges before falling back to compact inline status.
 #[test]
 fn row_layout_preserves_columns_at_terminal_width_boundaries() {
     let palette = Palette { colors: false };
@@ -832,7 +829,7 @@ fn active_checkout_reuses_elapsed_space_with_fixed_gauge_start() {
 
 /// Neither wide Unicode identities nor long failure details are truncated to fit a row.
 #[test]
-fn compact_rows_preserve_unicode_and_move_long_details_below_the_label() {
+fn compact_rows_preserve_unicode_and_long_details_inline() {
     let palette = Palette { colors: false };
     let name = "工具-alpha";
     let version = "构建版2026";
@@ -846,15 +843,7 @@ fn compact_rows_preserve_unicode_and_move_long_details_below_the_label() {
         version,
         Some(reason),
     );
-    let lines: Vec<_> = message.lines().collect();
-    assert_eq!(lines.len(), 2, "{message}");
-    assert_eq!(lines[0], format!("  ✘ {name} {version}"));
-    assert_eq!(lines[1], format!("    {reason}"));
-    assert!(
-        lines
-            .iter()
-            .all(|line| console::measure_text_width(line) <= 40)
-    );
+    assert_eq!(message, format!("  ✘ {name} {version}  {reason}"));
 }
 
 /// Successful scripts with no captured content do not leave an empty output heading.
@@ -1435,10 +1424,10 @@ fn clean_run_without_notes_omits_summary_heading() {
     assert!(!text.contains(":: Summary"), "{text:?}");
 }
 
-/// Long summary name lists sort alphabetically and wrap aligned under the first name.
+/// Long summary name lists sort alphabetically on one logical line.
 #[test]
-fn summary_wraps_long_name_lists_aligned_under_first_name() {
-    let (progress, term) = progress_with_size(24, 50);
+fn summary_keeps_sorted_names_on_one_line() {
+    let (progress, term) = progress_with_layout(24, 50, 160);
     let session = progress.session();
     let names = [
         "zeta", "alpha", "epsilon", "delta", "gamma", "beta", "eta", "theta",
@@ -1455,37 +1444,9 @@ fn summary_wraps_long_name_lists_aligned_under_first_name() {
         failed: names.len(),
     });
     let text = term.contents();
-    let lines: Vec<&str> = text.lines().collect();
-    let start = lines
-        .iter()
-        .position(|line| line.contains("✘ failed"))
-        .unwrap();
-    let end = lines
-        .iter()
-        .position(|line| line.contains("Failed to install"))
-        .unwrap();
-    assert!(end - start >= 2, "{text}");
-    let joined: Vec<&str> = lines[start..end]
-        .iter()
-        .flat_map(|line| {
-            assert!(
-                console::measure_text_width(line) <= 50,
-                "overflow: {line:?}"
-            );
-            let body = if line.contains("✘ failed") {
-                &line[line.find("alpha").unwrap()..]
-            } else {
-                assert!(line.starts_with(&" ".repeat(14)), "{line:?}");
-                line.trim_start()
-            };
-            body.split(", ").filter(|item| !item.is_empty())
-        })
-        .collect();
-    assert_eq!(
-        joined,
-        vec![
-            "alpha", "beta", "delta", "epsilon", "eta", "gamma", "theta", "zeta"
-        ],
+    assert!(
+        term_line(&text, "✘ failed")
+            .contains("alpha, beta, delta, epsilon, eta, gamma, theta, zeta"),
         "{text}"
     );
 }
@@ -2247,9 +2208,9 @@ fn quiet_success_hides_script_output_while_keeping_warnings_and_failure_output()
     drop(session);
 }
 
-/// Long package names stay unbroken on line 1 while version, action and time wrap aligned.
+/// Long names and their version stay together.
 #[test]
-fn install_rows_wrap_long_names_without_truncation() {
+fn install_rows_keep_long_names_and_versions_together() {
     let long_name = "extremely-long-package-name-for-overflow-test";
     let (progress, term) = progress_with_size(24, 100);
     let session = progress.session();
@@ -2272,27 +2233,17 @@ fn install_rows_wrap_long_names_without_truncation() {
     packages(InstallPackageEvent::Installing { name: long_name });
     packages(InstallPackageEvent::Installed { name: long_name });
     let text = term.contents();
-    let bat = term_line(&text, "bat");
-    let lines: Vec<&str> = text.lines().collect();
-    let long_idx = lines
-        .iter()
-        .position(|line| line.contains(long_name))
-        .unwrap();
-    assert!(lines[long_idx].contains(long_name), "{text}");
-    let cont = lines[long_idx + 1];
-    assert!(cont.starts_with("    "), "{text}");
-    let bat_ver = console::measure_text_width(&bat[..bat.find("0.27.0").unwrap()]);
-    let cont_ver = console::measure_text_width(&cont[..cont.find("1.0.0").unwrap()]);
-    assert_eq!(bat_ver, cont_ver, "{text}");
+    assert!(term_line(&text, "bat").contains("0.27.0"), "{text}");
+    assert!(term_line(&text, long_name).contains("1.0.0"), "{text}");
     drop(session);
 }
 
-/// Result rows align detail and right-aligned size columns and wrap overflowing names.
+/// Keep package details and sizes aligned even when a row exceeds the layout width.
 #[test]
-fn result_rows_align_columns_and_wrap_long_names() {
+fn result_rows_align_columns_and_preserve_long_names() {
     let long_name = "extremely-long-package-name-for-overflow-test";
     for width in [100u16, 60] {
-        let (progress, term) = progress_with_size(24, width);
+        let (progress, term) = progress_with_layout(24, width, 160);
         let session = progress.session();
         progress.heading("Cleaning up packages");
         progress.result_rows(&[
@@ -2321,19 +2272,10 @@ fn result_rows_align_columns_and_wrap_long_names() {
         let text = term.contents();
         let bat = term_line(&text, "0.26.0");
         let codex = term_line(&text, "0.176.0");
-        if width == 100 {
-            let bat_size_end = console::measure_text_width(&bat[..bat.find("MiB").unwrap() + 3]);
-            let codex_size_end =
-                console::measure_text_width(&codex[..codex.find("MiB").unwrap() + 3]);
-            assert_eq!(bat_size_end, codex_size_end, "{text}");
-            let lines: Vec<&str> = text.lines().collect();
-            let idx = lines.iter().position(|l| l.contains(long_name)).unwrap();
-            assert!(lines[idx].contains(long_name), "{text}");
-            assert!(lines[idx + 1].starts_with("    "), "{text}");
-        } else {
-            assert!(text.contains("14.20 MiB"), "{text}");
-            assert!(text.contains("188.50 MiB"), "{text}");
-        }
+        assert_eq!(bat.find("MiB"), codex.find("MiB"), "{text}");
+        assert!(term_line(&text, long_name).contains("1.0.0"), "{text}");
+        assert!(bat.contains("14.20 MiB"), "{text}");
+        assert!(codex.contains("188.50 MiB"), "{text}");
     }
 }
 
@@ -2432,7 +2374,7 @@ fn cache_rm_and_cleanup_render_interactive_transcripts() {
 /// Cleanup failures settle the heading, commit a failed row once, and emit the summary block.
 #[test]
 fn cleanup_failure_settles_heading_and_renders_failed_row_with_summary() {
-    let (progress, term) = progress_with_size(24, 100);
+    let (progress, term) = progress_with_layout(24, 80, 200);
     let session = progress.session();
     progress.transient_phase("Cleaning up packages");
     rows(&progress)
@@ -2441,7 +2383,7 @@ fn cleanup_failure_settles_heading_and_renders_failed_row_with_summary() {
         .unwrap()
         .bar
         .set_elapsed(Duration::from_millis(8_800));
-    let detail = "error: previous files for 'gpg4win' are still in use";
+    let detail = "error: previous files for 'gpg4win' are still in use because a very long diagnostic exceeds the narrow layout";
     progress.failed_row("gpg4win", detail);
     session.finish_with(Outcome::Failed(BatchAction::Clean));
 
@@ -2454,6 +2396,13 @@ fn cleanup_failure_settles_heading_and_renders_failed_row_with_summary() {
         "{heading:?}"
     );
     assert_eq!(text.matches(detail).count(), 1, "{text}");
+    assert_eq!(
+        text.lines()
+            .filter(|line| line.starts_with("  │ error: previous files"))
+            .collect::<Vec<_>>(),
+        [format!("  │ {detail}")],
+        "{text}"
+    );
     let heading_pos = text.find(":: Cleaning up packages…").unwrap();
     let row_pos = text.find("✘ gpg4win").unwrap();
     let detail_pos = text.find(detail).unwrap();

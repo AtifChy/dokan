@@ -221,11 +221,9 @@ fn info(root: Option<PathBuf>, global: bool, name: &str, verbose: bool) -> Resul
     }
     let output = crate::table::stdout_output();
     let terminal = output.is_terminal();
-    let columns = output.summary_width();
     crate::info::render_summary_rows(
         &mut io::stdout().lock(),
         &rows,
-        columns,
         terminal && console::colors_enabled(),
     )?;
     Ok(())

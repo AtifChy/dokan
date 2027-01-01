@@ -1,7 +1,4 @@
-use std::{
-    borrow::Cow,
-    io::{self, Write},
-};
+use std::io::{self, Write};
 
 use indicatif::MultiProgress;
 
@@ -19,22 +16,6 @@ pub(super) struct BlockStyle {
     pub prefix: PrefixStyle,
     pub dim_text: bool,
     pub margin: &'static str,
-}
-
-impl BlockStyle {
-    /// Return the visible width of this block's repeated gutter.
-    pub(super) fn prefix_columns(self) -> usize {
-        console::measure_text_width(self.margin) + console::measure_text_width("│ ")
-    }
-
-    /// Wrap block contents within the capped terminal rail after reserving this gutter.
-    pub(super) fn wrap(self, bytes: &[u8], terminal_width: usize) -> Cow<'_, [u8]> {
-        let width = terminal_width
-            .min(super::columns::COMMITTED_WIDTH)
-            .saturating_sub(self.prefix_columns())
-            .max(1);
-        wrap_block(bytes, width, self.prefix_columns())
-    }
 }
 
 /// Serialize command output with redraws and retain the first reporting failure.
@@ -91,11 +72,10 @@ impl Output {
 }
 
 /// Render a diagnostic for a multi-line transcript record.
-pub(super) fn render_detail(text: &str, style: BlockStyle, terminal_width: usize) -> String {
-    let wrapped = style.wrap(text.as_bytes(), terminal_width);
+pub(super) fn render_detail(text: &str, style: BlockStyle) -> String {
     let mut bytes = Vec::new();
     // Vec's Write implementation is infallible.
-    let _ = write_block(&mut bytes, &wrapped, style);
+    let _ = write_block(&mut bytes, text.as_bytes(), style);
     let mut text = String::from_utf8_lossy(&bytes).into_owned();
     if text.ends_with('\n') {
         text.pop();
@@ -106,104 +86,6 @@ pub(super) fn render_detail(text: &str, style: BlockStyle, terminal_width: usize
         text = format!("{}\x1b[0m", body.strip_suffix('\r').unwrap_or(body));
     }
     text
-}
-
-/// Separate authored line endings without normalizing their bytes.
-fn line_parts(line: &[u8]) -> (&[u8], &[u8]) {
-    if let Some(body) = line.strip_suffix(b"\r\n") {
-        (body, b"\r\n")
-    } else if let Some(body) = line.strip_suffix(b"\n") {
-        (body, b"\n")
-    } else {
-        (line, b"")
-    }
-}
-
-/// Find a word boundary within the visible width without splitting ANSI codes.
-fn wrap_at(text: &str, limit: usize, prefix_columns: usize) -> usize {
-    let mut used = 0;
-    let mut offset = 0;
-    let mut fitted = 0;
-    let mut last_space = None;
-    let mut has_word = false;
-    let mut utf8 = [0; 4];
-
-    for (part, ansi) in console::AnsiCodeIterator::new(text) {
-        if ansi {
-            offset += part.len();
-            fitted = offset;
-            continue;
-        }
-        for (index, character) in part.char_indices() {
-            let start = offset + index;
-            let end = start + character.len_utf8();
-            let space = character.is_whitespace();
-            let width = if character == '\t' {
-                8 - (prefix_columns + used) % 8
-            } else {
-                console::measure_text_width(character.encode_utf8(&mut utf8))
-            };
-
-            if used + width > limit {
-                if space && has_word {
-                    return start;
-                }
-                return last_space.unwrap_or(if used == 0 { end } else { fitted });
-            }
-            used += width;
-            fitted = end;
-            if space {
-                if has_word {
-                    last_space = Some(start);
-                }
-            } else if width > 0 {
-                has_word = true;
-            }
-        }
-        offset += part.len();
-    }
-    text.len()
-}
-
-/// Add soft wraps while retaining authored lines and undecodable bytes.
-fn wrap_block(bytes: &[u8], columns: usize, prefix_columns: usize) -> Cow<'_, [u8]> {
-    let columns = columns.max(1);
-    let needs_wrap = bytes
-        .split_inclusive(|byte| *byte == b'\n')
-        .filter_map(|line| std::str::from_utf8(line_parts(line).0).ok())
-        .any(|line| wrap_at(line, columns, prefix_columns) < line.len());
-    if !needs_wrap {
-        return Cow::Borrowed(bytes);
-    }
-
-    let mut wrapped = Vec::with_capacity(bytes.len());
-    for line in bytes.split_inclusive(|byte| *byte == b'\n') {
-        let (body, ending) = line_parts(line);
-        let Ok(mut rest) = std::str::from_utf8(body) else {
-            wrapped.extend_from_slice(line);
-            continue;
-        };
-        if rest.is_empty() {
-            wrapped.extend_from_slice(ending);
-            continue;
-        }
-        while !rest.is_empty() {
-            let end = wrap_at(rest, columns, prefix_columns);
-            wrapped.extend_from_slice(&rest.as_bytes()[..end]);
-            let tail = &rest[end..];
-            if tail.is_empty() {
-                wrapped.extend_from_slice(ending);
-                break;
-            }
-            rest = tail.trim_start_matches(char::is_whitespace);
-            if rest.is_empty() {
-                wrapped.extend_from_slice(ending);
-                break;
-            }
-            wrapped.extend_from_slice(if ending.is_empty() { b"\n" } else { ending });
-        }
-    }
-    Cow::Owned(wrapped)
 }
 
 /// Keep authored lines intact inside their block and terminate partial final lines.
@@ -256,48 +138,6 @@ mod tests {
         }
     }
 
-    /// Soft wraps retain authored indentation, empty lines and original line endings.
-    #[test]
-    fn wrapped_blocks_preserve_authored_lines() {
-        for (input, expected) in [
-            ("alpha beta gamma", "alpha beta\ngamma"),
-            ("alpha beta gamma\r\n", "alpha beta\r\ngamma\r\n"),
-            ("alpha beta gamma\n\n  foo", "alpha beta\ngamma\n\n  foo"),
-            ("0123456789x", "0123456789\nx"),
-            ("alpha beta ", "alpha beta"),
-            ("  alpha beta gamma", "  alpha\nbeta gamma"),
-        ] {
-            assert_eq!(
-                wrap_block(input.as_bytes(), 10, 0).as_ref(),
-                expected.as_bytes()
-            );
-        }
-        assert!(matches!(wrap_block(b"short\n", 10, 0), Cow::Borrowed(_)));
-        assert!(wrap_block(b"", 0, 0).is_empty());
-    }
-
-    /// Width counts visible Unicode and tabs while retaining escape sequences and bytes.
-    #[test]
-    fn wrapping_handles_unicode_ansi_tabs_and_non_utf8() {
-        assert_eq!(
-            wrap_block("你好世界你好".as_bytes(), 6, 0).as_ref(),
-            "你好世\n界你好".as_bytes()
-        );
-        assert_eq!(
-            wrap_block(b"\x1b[32malpha beta gamma\x1b[0m", 10, 0).as_ref(),
-            b"\x1b[32malpha beta\ngamma\x1b[0m"
-        );
-        assert_eq!(
-            wrap_block(b"bad\xff long line\nalpha beta gamma", 10, 0).as_ref(),
-            b"bad\xff long line\nalpha beta\ngamma"
-        );
-        assert_eq!(
-            wrap_block(b"\talpha beta", 10, 6).as_ref(),
-            b"\talpha\nbeta"
-        );
-        assert_eq!(wrap_block(b"abc", 0, 0).as_ref(), b"a\nb\nc");
-    }
-
     /// Every authored line receives the same prefix reset and outcome text attributes.
     #[test]
     fn raw_output_preserves_lines_and_repeats_outcome_styles() {
@@ -341,6 +181,38 @@ mod tests {
             );
             assert_eq!(*capture.0.lock().unwrap(), expected.as_bytes());
         }
+    }
+
+    #[test]
+    fn detail_keeps_long_warning_and_failure_lines_unbroken() {
+        let long_line = "this warning or failure remains on one line ".repeat(8);
+        for (prefix, text) in [
+            (PrefixStyle::Success, format!("warning: {long_line}")),
+            (PrefixStyle::Failure, format!("failure: {long_line}")),
+        ] {
+            let rendered = render_detail(
+                &text,
+                BlockStyle {
+                    colors: false,
+                    prefix,
+                    dim_text: false,
+                    margin: "",
+                },
+            );
+            assert_eq!(rendered, format!("│ {text}"));
+            assert!(!rendered.contains('\n'));
+        }
+
+        let rendered = render_detail(
+            "warning: first line\nfailure: second line",
+            BlockStyle {
+                colors: false,
+                prefix: PrefixStyle::Failure,
+                dim_text: false,
+                margin: "",
+            },
+        );
+        assert_eq!(rendered, "│ warning: first line\n│ failure: second line");
     }
 
     #[test]

@@ -169,17 +169,13 @@ impl FetchRow {
     }
 
     /// Count how many terminal lines this active row occupies, including children.
-    fn line_count(&self, cols: Columns, dashboard: bool) -> usize {
-        let own = label_width(&self.label, &self.version);
-        let name_width = console::measure_text_width(&self.label);
-        let overflows =
-            own > cols.label && (self.version.is_empty() || name_width + 1 + 2 > cols.label);
-        let children = if dashboard && cols.bar.is_some() && self.has_multiple_artifacts() {
+    fn line_count(&self, cols: Columns) -> usize {
+        let children = if cols.bar.is_some() && self.has_multiple_artifacts() {
             self.artifacts.len()
         } else {
             0
         };
-        1 + usize::from(overflows) + children
+        1 + children
     }
 
     /// Keep the aggregate counter and render child tree rows consistently across fetch modes.
@@ -336,7 +332,7 @@ impl Progress {
             .visible
             .iter()
             .filter_map(|key| rows.fetch.get(key))
-            .map(|row| row.line_count(cols, true))
+            .map(|row| row.line_count(cols))
             .sum()
     }
 
@@ -412,7 +408,7 @@ impl Progress {
             let need = rows
                 .fetch
                 .get(&next_key)
-                .map(|row| row.line_count(cols, true))
+                .map(|row| row.line_count(cols))
                 .unwrap_or(1);
             let used = self.dashboard_used_lines(rows, cols);
             if used + need <= budget || rows.dashboard.visible.is_empty() {
@@ -564,7 +560,7 @@ impl Progress {
                             let need = rows
                                 .fetch
                                 .get(&key)
-                                .map(|row| row.line_count(cols, true))
+                                .map(|row| row.line_count(cols))
                                 .unwrap_or(1);
                             if used + need <= budget || rows.dashboard.visible.is_empty() {
                                 self.attach_dashboard_row(&mut rows, &key);
