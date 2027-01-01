@@ -516,7 +516,7 @@ implemented, while release-discovery execution is not an installation prerequisi
 - [x] Prepare releases after successful main CI, share version edit rules with PR validation, and reuse the exact base commit's tested binaries for PR smoke tests.
 - [x] Reconcile pending merged release PRs against published assets and annotated tags before running Release Please.
 - [ ] Configure release PR credentials and main branch protection. Verify the first automated publication and its downloaded archive on a clean Windows machine.
-- [ ] Keep `<root>/bin` outside root reset, cache/temp cleanup and recovery. the installer and self-update own those files.
+- [x] Keep `<root>/bin` outside cache/temp cleanup, package removal and recovery. The installer and self-update own those files, and no command resets the root.
 - [x] Treat fresh roots as empty without initializing installation storage. Keep `list` and `status` usable before the first install and report missing apps by name.
 - [x] Cover bootstrap files, bucket-only roots, global-only packages, first install and final uninstall in offline CLI tests.
 - [x] Exercise local and global installs of 7-Zip, Git, ripgrep and Notepad++ in disposable Windows containers. Verify protected global root creation, user bucket assets in global hooks, shims, GUI startup and removal.

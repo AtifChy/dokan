@@ -871,6 +871,33 @@ async fn cli_install_list_prefix_uninstall_and_offline_reinstall_complete_the_po
         "portable".as_ref(),
     ]));
     check_empty();
+    success(cli(&[
+        "--root".as_ref(),
+        root.as_os_str(),
+        "cleanup".as_ref(),
+        "--all".as_ref(),
+        "--cache".as_ref(),
+    ]));
+    success(cli(&[
+        "--root".as_ref(),
+        root.as_os_str(),
+        "cache".as_ref(),
+        "rm".as_ref(),
+        "--all".as_ref(),
+    ]));
+    if let Some(store) = dokan_core::InstallStore::open_if_initialized(&root).unwrap() {
+        store.recover().unwrap();
+    }
+    dokan_core::BucketStore::new(&root).recover().unwrap();
+    let mut bin_entries: Vec<_> = fs::read_dir(&bin)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    bin_entries.sort();
+    assert_eq!(
+        bin_entries,
+        ["dokan-shim.exe", "dokan.exe", "installed.json"]
+    );
     for file in ["dokan.exe", "dokan-shim.exe", "installed.json"] {
         assert_eq!(fs::read(bin.join(file)).unwrap(), file.as_bytes());
     }
