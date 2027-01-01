@@ -1304,6 +1304,82 @@ fn deflated_empty_zip_directories_are_validated() {
     clean(parent.path());
 }
 
+/// Independent fixtures from 7-Zip: `7z a -tzip -mm=METHOD -mtc=off -mta=off -mtm=off`.
+fn zip_method_fixture(method: &str) -> Vec<u8> {
+    let text = match method {
+        "Deflate64" => include_str!("fixtures/zip/Deflate64.hex"),
+        "BZip2" => include_str!("fixtures/zip/BZip2.hex"),
+        "LZMA" => include_str!("fixtures/zip/LZMA.hex"),
+        "PPMd" => include_str!("fixtures/zip/PPMd.hex"),
+        _ => unreachable!("known ZIP compression method"),
+    };
+    hex::decode(text.split_whitespace().collect::<String>()).unwrap()
+}
+
+#[test]
+fn additional_zip_compression_methods_decode_check_crc_and_bound_memory() {
+    let expected = b"Dokan fixture ".repeat(300);
+    let parent = tempfile::tempdir().unwrap();
+
+    for method in ["Deflate64", "BZip2", "LZMA", "PPMd"] {
+        let bytes = zip_method_fixture(method);
+        let staged = run(
+            document(&["fixture.zip"]),
+            std::slice::from_ref(&bytes),
+            parent.path(),
+            StagingLimits::default(),
+            &CancellationToken::new(),
+        )
+        .unwrap_or_else(|error| panic!("{method} fixture failed: {error}"));
+        assert_eq!(
+            fs::read(staged.path().join("payload.txt")).unwrap(),
+            expected,
+            "{method}"
+        );
+        drop(staged);
+
+        let mut corrupt_crc = bytes.clone();
+        let central = central(&corrupt_crc);
+        corrupt_crc[14] ^= 0xff;
+        corrupt_crc[central + 16] ^= 0xff;
+        assert!(
+            run(
+                document(&["fixture.zip"]),
+                &[corrupt_crc],
+                parent.path(),
+                StagingLimits::default(),
+                &CancellationToken::new(),
+            )
+            .is_err(),
+            "{method} accepted a corrupted CRC"
+        );
+        clean(parent.path());
+    }
+
+    let limits = StagingLimits {
+        max_decoder_memory_kib: 1,
+        ..StagingLimits::default()
+    };
+    for method in ["LZMA", "PPMd"] {
+        assert!(
+            matches!(
+                run(
+                    document(&["fixture.zip"]),
+                    &[zip_method_fixture(method)],
+                    parent.path(),
+                    limits,
+                    &CancellationToken::new(),
+                ),
+                Err(StagingError::Limit {
+                    resource: "ZIP decoder memory"
+                })
+            ),
+            "{method} exceeded the decoder memory limit"
+        );
+        clean(parent.path());
+    }
+}
+
 #[test]
 fn plain_files_do_not_consume_extraction_slots_and_blank_placeholders_remain_positional() {
     let parent = tempfile::tempdir().unwrap();

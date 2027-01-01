@@ -205,6 +205,13 @@ fn extract(archive: impl Read + Seek, directory: &Path, version: Version) -> Res
     let mut build = None;
     let mut binaries = [false; 2];
     for index in 0..zip.len() {
+        // Release assets only use fixed-memory methods, independently of package features.
+        if !matches!(
+            zip.by_index_data(index)?.compression(),
+            zip::CompressionMethod::Stored | zip::CompressionMethod::Deflated
+        ) {
+            return Err(Error::Invalid("unsupported release compression method"));
+        }
         let mut entry = zip.by_index(index)?;
         let name = entry.name()?.into_owned();
         if name == BUILD {

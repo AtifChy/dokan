@@ -136,7 +136,13 @@ pub(super) fn inspect(file: &mut File, limits: &StagingLimits) -> Result<Envelop
                 .read_exact(&mut header)
                 .map_err(StagingError::Input)?;
             let u16_at = |offset| u16::from_le_bytes([header[offset], header[offset + 1]]);
-            if &header[..4] != b"PK\x01\x02" || u16_at(34) != 0 || u16_at(6) > 45 {
+            // BZip2 requires ZIP 4.6 and LZMA/PPMd require 6.3.
+            let version = match u16_at(10) {
+                12 => 46,
+                14 | 98 => 63,
+                _ => 45,
+            };
+            if &header[..4] != b"PK\x01\x02" || u16_at(34) != 0 || u16_at(6) > version {
                 return Err(invalid());
             }
             let variable = u64::from(u16_at(28)) + u64::from(u16_at(30)) + u64::from(u16_at(32));

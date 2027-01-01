@@ -45,7 +45,7 @@ const WRITE_QUEUE_CAPACITY: usize = 32;
 #[derive(Debug, Clone, Copy)]
 pub struct StagingLimits {
     pub max_artifacts: usize,
-    /// Maximum LZMA/XZ decoder and Zstd window memory in KiB.
+    /// Maximum LZMA/XZ decoder, ZIP PPMd model and Zstd window memory in KiB.
     pub max_decoder_memory_kib: u32,
     pub max_input_bytes: u64,
     pub max_total_input_bytes: u64,
@@ -1253,6 +1253,48 @@ fn verify_empty_directory(
     }
 }
 
+/// Check attacker-controlled dictionary and model sizes before zip opens a decoder.
+fn check_zip_memory(
+    archive: &mut ZipArchive<io::BufReader<File>>,
+    artifact: usize,
+    index: usize,
+    method: CompressionMethod,
+    limit: u32,
+) -> Result<(), StagingError> {
+    let mut raw = archive
+        .by_index_raw(index)
+        .map_err(|source| StagingError::Zip { artifact, source })?;
+    let needed = match method {
+        CompressionMethod::Lzma => {
+            let mut header = [0; 9];
+            raw.read_exact(&mut header).map_err(StagingError::Input)?;
+            if header[2..4] != [5, 0] {
+                return Err(StagingError::UnsupportedZip {
+                    reason: "invalid LZMA properties",
+                });
+            }
+            lzma_rust2::lzma_get_memory_usage_by_props(
+                u32::from_le_bytes(header[5..9].try_into().unwrap()),
+                header[4],
+            )
+            .map_err(StagingError::Input)?
+        }
+        CompressionMethod::Ppmd => {
+            let mut header = [0; 2];
+            raw.read_exact(&mut header).map_err(StagingError::Input)?;
+            // APPNOTE 5.13: bits 4..11 store the model size in MiB minus one.
+            (u32::from((u16::from_le_bytes(header) >> 4) & 0xff) + 1) * 1024
+        }
+        _ => return Ok(()),
+    };
+    if needed > limit {
+        return Err(StagingError::Limit {
+            resource: "ZIP decoder memory",
+        });
+    }
+    Ok(())
+}
+
 /// Validate ZIP-specific entry kinds before handing names to common layout admission.
 fn prepare_zip(
     archive: &mut ZipArchive<io::BufReader<File>>,
@@ -1272,9 +1314,15 @@ fn prepare_zip(
                 reason: "encrypted ZIP entries are not supported",
             });
         }
+        let method = file.compression();
         if !matches!(
-            file.compression(),
-            CompressionMethod::Stored | CompressionMethod::Deflated
+            method,
+            CompressionMethod::Stored
+                | CompressionMethod::Deflated
+                | CompressionMethod::Deflate64
+                | CompressionMethod::Bzip2
+                | CompressionMethod::Lzma
+                | CompressionMethod::Ppmd
         ) {
             return Err(StagingError::UnsupportedZip {
                 reason: "unsupported compression method",
@@ -1308,6 +1356,14 @@ fn prepare_zip(
         let entry = (index, name.into_owned(), directory, file.size());
         if compressed_dir {
             verify_empty_directory(archive, artifact, index, cancel)?;
+        } else if matches!(method, CompressionMethod::Lzma | CompressionMethod::Ppmd) {
+            check_zip_memory(
+                archive,
+                artifact,
+                index,
+                method,
+                limits.max_decoder_memory_kib,
+            )?;
         }
         Ok(entry)
     });
