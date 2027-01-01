@@ -808,17 +808,23 @@ impl Progress {
         rows.batch_pending = indices.into_iter().collect();
     }
 
+    /// Commit a failed named row before placing its diagnostic beneath it.
+    pub fn failed_row(&self, name: &str, detail: &str) {
+        if !self.inner.enabled {
+            return;
+        }
+        self.inner
+            .rows
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .record_failed(name);
+        self.live_start_named(name, name, "", "failed");
+        self.live_finish_named(name, name, Err(Some(detail)));
+    }
+
     /// Commit a preflight install failure row before placing its diagnostic beneath it.
     pub fn failed_install(&self, name: &str, detail: &str) {
-        if self.inner.enabled {
-            self.inner
-                .rows
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .record_failed(name);
-        }
-        self.live_start_named(name, name, "", "installing");
-        self.live_finish_named(name, name, Err(Some(detail)));
+        self.failed_row(name, detail);
     }
 
     /// Show captured script text without hiding authored messages or blank lines.

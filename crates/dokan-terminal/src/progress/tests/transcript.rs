@@ -2429,6 +2429,47 @@ fn cache_rm_and_cleanup_render_interactive_transcripts() {
     );
 }
 
+/// Cleanup failures settle the heading, commit a failed row once, and emit the summary block.
+#[test]
+fn cleanup_failure_settles_heading_and_renders_failed_row_with_summary() {
+    let (progress, term) = progress_with_size(24, 100);
+    let session = progress.session();
+    progress.transient_phase("Cleaning up packages");
+    rows(&progress)
+        .transient
+        .as_ref()
+        .unwrap()
+        .bar
+        .set_elapsed(Duration::from_millis(8_800));
+    let detail = "error: previous files for 'gpg4win' are still in use";
+    progress.failed_row("gpg4win", detail);
+    session.finish_with(Outcome::Failed(BatchAction::Clean));
+
+    let text = term.contents();
+    let heading = term_line(&text, ":: Cleaning up packages…");
+    assert!(heading.contains("8.8s"), "{heading:?}");
+    assert_eq!(
+        console::measure_text_width(&heading[..heading.find("8.8s").unwrap() + 4]),
+        columns::COMMITTED_WIDTH,
+        "{heading:?}"
+    );
+    assert_eq!(text.matches(detail).count(), 1, "{text}");
+    let heading_pos = text.find(":: Cleaning up packages…").unwrap();
+    let row_pos = text.find("✘ gpg4win").unwrap();
+    let detail_pos = text.find(detail).unwrap();
+    let summary_pos = text.find(":: Summary").unwrap();
+    let failed_pos = text.find("✘ failed    gpg4win").unwrap();
+    let footer_pos = text.find("Failed to clean packages in ").unwrap();
+    assert!(
+        heading_pos < row_pos
+            && row_pos < detail_pos
+            && detail_pos < summary_pos
+            && summary_pos < failed_pos
+            && failed_pos < footer_pos,
+        "{text}"
+    );
+}
+
 /// Fetch rows announce, transfer and commit as one aligned line per package.
 #[test]
 fn failed_packages_commit_visible_cross_rows_with_reasons() {

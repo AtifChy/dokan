@@ -58,6 +58,9 @@ pub(crate) fn cleanup(
     };
 
     let session = progress.enabled().then(|| progress.session());
+    if session.is_some() {
+        progress.transient_phase("Cleaning up packages");
+    }
     let (report, cache_result) = match if args.cache {
         store.cleanup_with_cache(selected)
     } else {
@@ -67,20 +70,33 @@ pub(crate) fn cleanup(
     } {
         Ok(result) => result,
         Err(error) => {
+            if let Some(session) = session {
+                let failed_name = match &error {
+                    dokan_core::StateError::DeferredCleanupBusy { name, .. }
+                    | dokan_core::StateError::DeferredCleanupLimit { name, .. }
+                    | dokan_core::StateError::NotInstalled { name } => Some(name.as_str()),
+                    _ => None,
+                };
+                if let Some(name) = failed_name {
+                    progress.failed_row(name, &format!("error: {error}"));
+                } else {
+                    progress.error(&format!("error: {error}"));
+                }
+                if !global
+                    && let dokan_core::StateError::NotInstalled { name } = &error
+                    && let Some(hint) = crate::scope::global_hint(name)
+                {
+                    progress.warning(&hint);
+                }
+                session.finish_with(Outcome::Failed(BatchAction::Clean));
+                let _ = progress.take_output_error();
+                return Err(CliError::Partial { count: 1 });
+            }
             if !global
                 && let dokan_core::StateError::NotInstalled { name } = &error
                 && let Some(hint) = crate::scope::global_hint(name)
             {
-                if session.is_some() {
-                    progress.error(&hint);
-                } else {
-                    eprintln!("{hint}");
-                }
-            }
-            if let Some(session) = session {
-                progress.error(&format!("error: {error}"));
-                session.finish_with(Outcome::Failed(BatchAction::Clean));
-                let _ = progress.take_output_error();
+                eprintln!("{hint}");
             }
             return Err(error.into());
         }
@@ -116,10 +132,10 @@ pub(crate) fn cleanup(
             Ok(removal) => removal,
             Err(error) => {
                 emit_result_rows(progress, &owned);
-                progress.error(&format!("error: {error}"));
+                progress.failed_row("cache", &format!("error: {error}"));
                 session.finish_with(Outcome::Failed(BatchAction::Clean));
                 let _ = progress.take_output_error();
-                return Err(error.into());
+                return Err(CliError::Partial { count: 1 });
             }
         };
         if args.cache && (cache_removal.files > 0 || cache_removal.references > 0) {
@@ -220,7 +236,6 @@ pub(crate) fn cleanup(
     Ok(())
 }
 
-/// Remove quarantined search cache databases without failing completed cleanup work.
 fn report_quarantine_prune(root_path: &std::path::Path, progress: &Progress) -> io::Result<()> {
     match dokan_core::BucketStore::new(root_path).prune_search_cache_quarantine(None, 0) {
         Ok(0) => Ok(()),
@@ -244,12 +259,11 @@ fn report_quarantine_prune(root_path: &std::path::Path, progress: &Progress) -> 
     }
 }
 
-/// Emit collected cleanup rows beneath their heading when at least one row exists.
+/// Emit collected cleanup rows beneath the active phase heading when at least one row exists.
 fn emit_result_rows(progress: &Progress, owned: &[(String, String, Option<u64>)]) {
     if owned.is_empty() {
         return;
     }
-    progress.heading("Cleaning up packages");
     let rows: Vec<ResultRow<'_>> = owned
         .iter()
         .map(|(name, detail, size)| ResultRow {
