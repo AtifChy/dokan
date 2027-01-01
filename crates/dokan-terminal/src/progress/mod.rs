@@ -98,8 +98,6 @@ struct Rows {
     bucket: HashMap<String, BucketRow>,
     finished: Vec<ProgressBar>,
     transient: Option<ProgressBar>,
-    transient_timed: bool,
-    last_download_draw: Option<Instant>,
     has_section: bool,
 }
 
@@ -1020,14 +1018,102 @@ impl Progress {
         let (line, timed) = self
             .layout(0)
             .reserve_live_timer(self.inner.palette.dim(&format!("{label}…")));
-        self.set_live_bar(&bar, &mut rows.transient_timed, line, timed);
+        let mut state = false;
+        self.set_live_bar(&bar, &mut state, line, timed);
         rows.transient = Some(bar);
     }
 
-    /// Update one interactive self-update row without retaining phase history.
+    /// Adapt self-update events to the shared fetch and package row renderers.
     pub fn self_update(&self, event: dokan_core::self_update::Event) {
         use dokan_core::self_update::Event;
 
+        if !self.inner.enabled {
+            return;
+        }
+        match event {
+            Event::CheckingInstallation => self.transient_phase("Checking Dokan installation"),
+            Event::Recovering => self.transient_phase("Recovering Dokan installation"),
+            Event::CheckingReleases => self.transient_phase("Checking for Dokan updates"),
+            Event::FetchingChecksum(version) => {
+                self.heading("Fetching Dokan");
+                self.on_package(InstallPackageEvent::Fetched {
+                    name: "dokan",
+                    version: &version,
+                    cached: 0,
+                    downloads: 1,
+                });
+                self.self_update_transfer(DownloadState::Started);
+                self.self_update_fetch_status("fetching checksum");
+            }
+            Event::Downloading { received, total } => {
+                self.self_update_transfer(DownloadState::Receiving {
+                    bytes: received,
+                    total,
+                });
+            }
+            Event::VerifyingChecksum => self.self_update_fetch_status("verifying checksum"),
+            Event::Extracting => {
+                self.self_update_transfer(DownloadState::Complete);
+                let Some(target) = self
+                    .inner
+                    .rows
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .fetch
+                    .get("dokan")
+                    .map(|row| row.version.clone())
+                else {
+                    return;
+                };
+                self.heading("Updating Dokan");
+                self.on_package(InstallPackageEvent::Updating {
+                    name: "dokan",
+                    previous: env!("CARGO_PKG_VERSION"),
+                    version: &target,
+                });
+                self.on_package(InstallPackageEvent::Extracting { name: "dokan" });
+            }
+            Event::CheckingVersion => self.live_update_named("dokan", "checking version", None),
+            Event::Installing(_) => {
+                self.on_package(InstallPackageEvent::Activating { name: "dokan" })
+            }
+        }
+    }
+
+    /// The release archive is the only artifact in the self-update fetch.
+    fn self_update_transfer(&self, state: DownloadState) {
+        self.update(DownloadEvent {
+            index: 0,
+            filename: "dokan",
+            package: Some("dokan"),
+            state,
+        });
+    }
+
+    /// Replace a live fetch row's detail while retaining the shared fetch layout.
+    fn self_update_fetch_status(&self, status: &str) {
+        let mut rows = self
+            .inner
+            .rows
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let max_label = rows.max_label;
+        if let Some(row) = rows.fetch.get_mut("dokan")
+            && !row.committed
+        {
+            row.bar.set_message(self.layout(max_label).batch_line(
+                self.inner.palette,
+                &row.label,
+                &row.version,
+                max_label,
+                None,
+                &self.inner.palette.dim(status),
+            ));
+        }
+    }
+
+    /// Settle the self-update row only after the updater returns its actual outcome.
+    pub fn finish_self_update(&self, success: bool) {
         if !self.inner.enabled {
             return;
         }
@@ -1036,68 +1122,13 @@ impl Progress {
             .rows
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        // Avoid terminal size queries per chunk, but draw the first bytes and completion.
-        if let Event::Downloading { received, total } = event {
-            if received > 0
-                && Some(received) != total
-                && rows
-                    .last_download_draw
-                    .is_some_and(|last| last.elapsed() < TICK_INTERVAL)
-            {
-                return;
-            }
-            rows.last_download_draw = (received > 0).then(Instant::now);
-        }
-        let layout = self.layout(0);
-        let palette = self.inner.palette;
-        let line = match event {
-            Event::CheckingInstallation => "Checking Dokan installation…".to_owned(),
-            Event::Recovering => "Recovering Dokan installation…".to_owned(),
-            Event::CheckingReleases => "Checking for Dokan updates…".to_owned(),
-            Event::FetchingChecksum(version) => {
-                format!("Fetching checksum for Dokan {}…", sanitize(&version))
-            }
-            Event::VerifyingChecksum => "Verifying checksum…".to_owned(),
-            Event::Extracting => "Extracting Dokan…".to_owned(),
-            Event::CheckingVersion => "Checking downloaded version…".to_owned(),
-            Event::Installing(version) => format!("Installing Dokan {}…", sanitize(&version)),
-            Event::Downloading { received, total } => {
-                let (detail, counts) = match total.filter(|total| *total > 0) {
-                    Some(total) => (
-                        format!(
-                            "{} ({}%)",
-                            ratio_text(received, total),
-                            (received as u128 * 100 / total as u128).min(100)
-                        ),
-                        Some((received, total)),
-                    ),
-                    None => (size_text(received), None),
-                };
-                let label = "Downloading";
-                layout.batch_line(
-                    palette,
-                    label,
-                    "",
-                    label_width(label, ""),
-                    counts,
-                    &palette.dim(&detail),
-                )
-            }
-        };
-        if rows.transient.is_none() {
-            self.preserve_finished(&mut rows);
-            let bar = self.new_bar();
-            rows.transient = Some(bar);
-            rows.transient_timed = false;
-        }
-        let (line, timed) = layout.reserve_live_timer(line);
-        let Rows {
-            transient,
-            transient_timed,
-            ..
-        } = &mut *rows;
-        if let Some(bar) = transient.as_ref() {
-            self.set_live_bar(bar, transient_timed, line, timed);
+        self.clear_transient_locked(&mut rows);
+        if rows.active_package.as_deref() == Some("dokan") {
+            let result = if success { Ok(()) } else { Err(None) };
+            self.settle_install(&mut rows, "dokan", result, false);
+        } else if !success && rows.fetch.get("dokan").is_some_and(|row| !row.committed) {
+            drop(rows);
+            self.self_update_transfer(DownloadState::Failed { reason: "failed" });
         }
     }
 
@@ -1121,8 +1152,6 @@ impl Progress {
             bar.finish_and_clear();
             self.inner.multi.remove(&bar);
         }
-        rows.last_download_draw = None;
-        rows.transient_timed = false;
     }
 
     /// Append an in-progress phase heading separated from prior sections by one blank line.

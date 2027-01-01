@@ -1785,70 +1785,124 @@ fn clear_transient_removes_active_spinner_and_is_idempotent() {
     assert!(!text.contains("Checking for updates"), "{text}");
 }
 
-/// Self-update callbacks reuse one transient row and clear it without history.
+/// Checking or recovering alone should leave no download headings in history.
 #[test]
-fn self_update_status_updates_one_live_row_and_clears() {
-    let (progress, term) = progress_with_size(24, 120);
-    let session = progress.session();
-    progress.self_update(dokan_core::self_update::Event::CheckingInstallation);
-    rows(&progress)
-        .transient
-        .as_ref()
-        .unwrap()
-        .set_elapsed(Duration::from_millis(2_300));
-    progress.self_update(dokan_core::self_update::Event::Downloading {
-        received: 0,
-        total: None,
-    });
-    progress.self_update(dokan_core::self_update::Event::Downloading {
-        received: 512,
-        total: Some(1024),
-    });
-    let message = rows(&progress).transient.as_ref().unwrap().message();
-    assert!(message.contains("Downloading"), "{message}");
-    assert!(message.contains("0.5/1.0 KiB"), "{message}");
-    assert!(message.contains("50%"), "{message}");
-    assert!(rows(&progress).transient.as_ref().unwrap().elapsed() >= Duration::from_millis(2_300));
-    progress.self_update(dokan_core::self_update::Event::Installing(
-        "1.2.3".to_owned(),
-    ));
-    let message = rows(&progress).transient.as_ref().unwrap().message();
-    assert!(message.contains("Installing Dokan 1.2.3"), "{message}");
-    assert!(rows(&progress).transient.as_ref().unwrap().elapsed() >= Duration::from_millis(2_300));
-    progress.clear_transient();
-    assert!(rows(&progress).transient.is_none());
-    drop(session);
-    assert!(!term.contents().contains("Downloading"));
-    assert!(!term.contents().contains("Installing"));
-}
-
-/// Self-update progress remains hidden when progress rendering is disabled.
-#[test]
-fn self_update_status_is_hidden_when_disabled() {
-    let progress = Progress::quiet().unwrap();
-    progress.self_update(dokan_core::self_update::Event::CheckingReleases);
-    assert!(rows(&progress).transient.is_none());
-}
-
-/// Self-update rows obey the capped shared terminal width.
-#[test]
-fn self_update_status_respects_terminal_width() {
-    for width in [40, 80, 160] {
-        let (progress, _) = progress_with_size(24, width);
+fn self_update_checks_are_transient() {
+    use dokan_core::self_update::Event;
+    for event in [
+        Event::CheckingInstallation,
+        Event::CheckingReleases,
+        Event::Recovering,
+    ] {
+        let (progress, term) = progress_with_size(24, 80);
         let session = progress.session();
-        progress.self_update(dokan_core::self_update::Event::Downloading {
-            received: 1024 * 1024,
-            total: None,
+        progress.self_update(event);
+        assert!(rows(&progress).transient.is_some());
+        progress.finish_self_update(true);
+        assert!(rows(&progress).transient.is_none());
+        drop(session);
+        assert!(term.contents().trim().is_empty());
+    }
+}
+
+/// A complete self-update commits one fetch row and one versioned update row.
+#[test]
+fn self_update_transcript_commits_the_fetch_and_update() {
+    use dokan_core::self_update::Event;
+    for width in [30, 40, 80, 120, 160] {
+        let (progress, term) = progress_with_size(24, width);
+        let session = progress.session();
+        progress.self_update(Event::CheckingInstallation);
+        progress.self_update(Event::CheckingReleases);
+        progress.self_update(Event::FetchingChecksum("2.0.0".to_owned()));
+        progress.self_update(Event::Downloading {
+            received: 512,
+            total: Some(1024),
         });
-        let message = rows(&progress).transient.as_ref().unwrap().message();
-        for line in message.lines() {
+        let fetch = rows(&progress).fetch["dokan"].bar.message();
+        assert!(fetch.contains("dokan"), "{fetch}");
+        assert!(fetch.contains("2.0.0"), "{fetch}");
+        if width >= 80 {
+            assert!(fetch.contains("0.5/1.0 KiB"), "{fetch}");
+        }
+        assert!(fetch.contains("50%"), "{fetch}");
+        for line in fetch.lines() {
             assert!(
                 console::measure_text_width(line) <= usize::from(width).min(columns::MAX_CONTENT),
                 "width={width}, line={line:?}"
             );
         }
-        progress.clear_transient();
+        progress.self_update(Event::Downloading {
+            received: 1024,
+            total: Some(1024),
+        });
+        progress.self_update(Event::VerifyingChecksum);
+        progress.self_update(Event::Extracting);
+        progress.self_update(Event::CheckingVersion);
+        progress.self_update(Event::Installing("2.0.0".to_owned()));
+        progress.finish_self_update(true);
+        session.finish_with(Outcome::SelfUpdate(Some("Updated Dokan to 2.0.0")));
+
+        let text = term.contents();
+        assert!(text.contains("Fetching Dokan"), "{text}");
+        assert!(text.contains("Updating Dokan"), "{text}");
+        if width >= 80 {
+            assert!(text.contains(" → 2.0.0"), "{text}");
+        }
+        assert_eq!(text.matches("✔ dokan").count(), 2, "{text}");
+        assert_eq!(
+            text.matches("Updated Dokan to 2.0.0 in ").count(),
+            1,
+            "{text}"
+        );
+    }
+}
+
+/// Quiet progress does not render self-update events or final rows.
+#[test]
+fn self_update_transcript_is_hidden_when_disabled() {
+    let progress = Progress::quiet().unwrap();
+    progress.self_update(dokan_core::self_update::Event::CheckingReleases);
+    progress.self_update(dokan_core::self_update::Event::Downloading {
+        received: 512,
+        total: Some(1024),
+    });
+    progress.finish_self_update(true);
+    assert!(rows(&progress).transient.is_none());
+    assert!(rows(&progress).fetch.is_empty());
+}
+
+/// A failed update preserves the verified fetch while a failed fetch has no success row.
+#[test]
+fn self_update_failure_commits_only_a_failure_row() {
+    for fail_during_update in [false, true] {
+        let (progress, term) = progress_with_size(24, 80);
+        let session = progress.session();
+        progress.self_update(dokan_core::self_update::Event::FetchingChecksum(
+            "2.0.0".to_owned(),
+        ));
+        progress.self_update(dokan_core::self_update::Event::Downloading {
+            received: 512,
+            total: Some(1024),
+        });
+        if fail_during_update {
+            progress.self_update(dokan_core::self_update::Event::VerifyingChecksum);
+            progress.self_update(dokan_core::self_update::Event::Extracting);
+            progress.self_update(dokan_core::self_update::Event::CheckingVersion);
+            progress.self_update(dokan_core::self_update::Event::Installing(
+                "2.0.0".to_owned(),
+            ));
+        }
+        progress.finish_self_update(false);
         drop(session);
+        let text = term.contents();
+        assert!(text.contains("✘ dokan"), "{text}");
+        assert_eq!(
+            text.matches("✔ dokan").count(),
+            usize::from(fail_during_update),
+            "{text}"
+        );
+        assert!(!text.contains("Updated Dokan"), "{text}");
     }
 }
 

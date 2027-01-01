@@ -98,6 +98,7 @@ pub enum Outcome<'a> {
         count: usize,
     },
     Sources,
+    SelfUpdate(Option<&'a str>),
 }
 
 impl Outcome<'_> {
@@ -155,6 +156,7 @@ impl Outcome<'_> {
             Self::Cleanup { .. } => Self::Failed(BatchAction::Clean),
             Self::NoBuckets => Self::Failed(BatchAction::UpdateBuckets),
             Self::Sources => Self::Failed(BatchAction::UpdateBuckets),
+            Self::SelfUpdate(_) => Self::SelfUpdate(None),
             _ => self,
         }
     }
@@ -374,6 +376,8 @@ impl Outcome<'_> {
                 );
             }
             Self::Sources => ("Source refresh finished".to_owned(), false, None),
+            Self::SelfUpdate(Some(message)) => (sanitize(message), false, None),
+            Self::SelfUpdate(None) => ("Self-update reporting failed".to_owned(), true, None),
         };
         let style = if failed {
             Style::new().red()
@@ -573,6 +577,14 @@ mod tests {
     fn outcomes_render_actions_counts_and_compact_elapsed_time() {
         let palette = Palette { colors: false };
         for (outcome, expected) in [
+            (
+                Outcome::SelfUpdate(Some("Updated Dokan to 1.2.3")),
+                "Updated Dokan to 1.2.3 in 2.4s",
+            ),
+            (
+                Outcome::SelfUpdate(Some("Dokan is up to date")).reporting_failed(),
+                "Self-update reporting failed in 2.4s",
+            ),
             (
                 Outcome::Batch {
                     action: BatchAction::Install,
