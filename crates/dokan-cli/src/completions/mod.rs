@@ -15,10 +15,7 @@ use dokan_core::{
 mod nushell;
 
 use crate::{
-    cli::{
-        BucketAction, CacheAction, Cli, Command, CompletionShell, ConfigAction, ShimAction,
-        ShimArgs,
-    },
+    cli::{BucketAction, CacheAction, Cli, Command, CompletionShell, ConfigAction, ShimAction},
     error::CliError,
     root,
 };
@@ -109,36 +106,6 @@ fn take_marker<T: AsRef<std::ffi::OsStr>>(values: &mut Vec<T>, marker: &str) -> 
     true
 }
 
-/// Parse an incomplete `shim alter <name>` request before `--provider` is typed.
-fn parse_incomplete_shim_alter(
-    words: &[OsString],
-    marker: &str,
-) -> Option<(Option<PathBuf>, bool)> {
-    if words
-        .iter()
-        .any(|word| word == "--provider" || word.to_string_lossy().starts_with("--provider="))
-    {
-        return None;
-    }
-    let mut placeholder = String::from("__dokan_provider");
-    while placeholder == marker || words.iter().any(|word| word == placeholder.as_str()) {
-        placeholder.push('_');
-    }
-    let cli = Cli::try_parse_from(
-        std::iter::once(OsString::from("dokan"))
-            .chain(words.iter().cloned())
-            .chain([OsString::from("--provider"), OsString::from(&placeholder)]),
-    )
-    .ok()?;
-    match cli.command {
-        Some(Command::Shim(ShimArgs {
-            global,
-            action: ShimAction::Alter { name, provider },
-        })) if name == marker && provider == placeholder => Some((cli.root, global)),
-        _ => None,
-    }
-}
-
 /// Let Clap classify the active token while preserving flags and operands on both sides.
 fn context(mut request: Request) -> Option<(Option<PathBuf>, CompletionTarget, String)> {
     let include_subcommands = request.subcommands;
@@ -151,24 +118,8 @@ fn context(mut request: Request) -> Option<(Option<PathBuf>, CompletionTarget, S
     if current.starts_with('-') {
         return None;
     }
-    let cli = match Cli::try_parse_from(
-        std::iter::once(OsString::from("dokan")).chain(request.words.iter().cloned()),
-    ) {
-        Ok(cli) => cli,
-        Err(_) => {
-            let (cli_root, global) = parse_incomplete_shim_alter(&request.words, &marker)?;
-            return Some((
-                cli_root,
-                CompletionTarget::Shims {
-                    global,
-                    custom_only: false,
-                    package_only: true,
-                    previous: Vec::new(),
-                },
-                current,
-            ));
-        }
-    };
+    let cli =
+        Cli::try_parse_from(std::iter::once(OsString::from("dokan")).chain(request.words)).ok()?;
     let cli_root = cli.root;
     let target = match cli.command? {
         Command::Install(mut args) if !is_path_or_url(&current) => {
@@ -327,12 +278,13 @@ fn context(mut request: Request) -> Option<(Option<PathBuf>, CompletionTarget, S
                 package_only: true,
                 previous: Vec::new(),
             },
-            ShimAction::Alter { name, provider } if provider == marker => {
-                CompletionTarget::ShimProviders {
-                    global: args.global,
-                    shim: name,
-                }
-            }
+            ShimAction::Alter {
+                name,
+                provider: Some(provider),
+            } if provider == marker => CompletionTarget::ShimProviders {
+                global: args.global,
+                shim: name,
+            },
             _ => return None,
         },
         Command::Which { command } if command == marker.as_str() => CompletionTarget::AllShims,

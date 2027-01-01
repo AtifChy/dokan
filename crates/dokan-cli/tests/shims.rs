@@ -324,16 +324,29 @@ async fn bucket_zip_install_run_aliases_conflict_and_uninstall_complete_the_nati
     ));
     assert!(verbose_details.contains("Arguments"), "{verbose_details}");
     assert!(verbose_details.contains("Launcher"), "{verbose_details}");
-    success(cli(
-        &root,
-        &[
-            "shim".as_ref(),
-            "alter".as_ref(),
-            "demo".as_ref(),
-            "--provider".as_ref(),
-            "demo".as_ref(),
-        ],
-    ));
+    let choose = |answer: &[u8]| {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_dokan"))
+            .arg("--root")
+            .arg(&root)
+            .args(["shim", "alter", "demo"])
+            .stdin(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(answer).unwrap();
+        child.wait_with_output().unwrap()
+    };
+    assert!(!choose(b"0\n").status.success());
+    assert!(!choose(b"").status.success());
+    assert!(success(choose(b"\n")).contains("already uses 'conflict'"));
+    let output = choose(b"2\n");
+    let choices = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        choices.contains("1) conflict") && choices.contains("2) demo"),
+        "{choices}"
+    );
+    success(output);
     let located = success(cli(&root, &["which".as_ref(), "demo".as_ref()]));
     assert_eq!(
         resolved(std::path::Path::new(located.trim())),

@@ -363,7 +363,7 @@ work. it is not implied by the parsing checkboxes above.
 - [x] Reject incompatible schema-3 installed records without removing data. Schema 4 records wrapper fingerprints and external references.
 - [x] Add read-only shim listing/details and custom EXE/COM/BAT/CMD/PowerShell aliases with owned, recoverable add/removal.
 - [x] Let a newly installed package take over an installed package's aliases while retaining the previous provider.
-- [x] Add journaled `shim alter NAME --provider APP`, expose package alternatives in shim details and restore an alternative when the selected provider is removed.
+- [x] Add journaled `shim alter NAME` with a numbered choice or explicit `--provider APP`, expose package alternatives in shim details and restore an alternative when the selected provider is removed.
 - [x] Preserve provider selection through package updates and alias changes, and recover interrupted provider transitions.
 - [x] Implement persistent file/directory mappings, saved-data precedence, backups and uninstall/purge.
 - [x] Support lifecycle `persist_permission` as a scope-matched hook validation, leaving user-scope permissions unchanged and adding an idempotent inheritable Users modify ACE on global `persist/<app>` directories.
@@ -417,7 +417,7 @@ work. it is not implied by the parsing checkboxes above.
 - [x] Use typed architecture values and a separate core architecture type.
 - [x] Keep operation planning internal. do not add a plan command.
 - [x] Pin the everyday v0.1.0 command and flag forms to [Scoop f23697ec](https://github.com/ScoopInstaller/Scoop/tree/f23697ec060ddb91c72a3749aaff224fd86b84c6/libexec) in [parser tests](crates/dokan-cli/src/scoop_contract.rs). Accept case-insensitive architecture aliases for install, download and depends.
-- [ ] Track differences outside the tested forms: `shim update`, interactive `shim alter`, and known-bucket search on local misses. Keep self-update explicit and global cleanup scoped to the global root.
+- [ ] Track differences outside the tested forms: `shim update` and known-bucket search on local misses. Keep self-update explicit and global cleanup scoped to the global root.
 - [x] Register and implement `cleanup` named/all forms, optional stale-cache eviction, and elevated `--global` cleanup.
 - [x] Accept a standalone `*` for `cache show`, `cache rm`, `cleanup`, `reset` and `update`. Reject mixed wildcard and named targets.
 - [x] Wire registered/local recipe info/cat with accurate help and a read-only,

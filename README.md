@@ -143,6 +143,9 @@ Native shims forward standard input, output and error and return the program's
 exit code. They avoid passing extra pipe handles to background processes.
 Windows GUI programs launch without opening a console window.
 
+If multiple packages provide a command, run `dokan shim alter NAME` to choose
+one. Use `dokan shim alter NAME --provider APP` in scripts.
+
 After upgrading Dokan, use `dokan update APP --force` to regenerate an installed
 package's shims. For an existing custom shim, remove it and add it again.
 

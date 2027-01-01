@@ -463,10 +463,12 @@ pub(crate) enum ShimAction {
         #[arg(short, long)]
         verbose: bool,
     },
+    /// Choose which installed app provides a command.
     Alter {
         name: String,
+        /// Select the app without prompting.
         #[arg(long, value_name = "APP")]
-        provider: String,
+        provider: Option<String>,
     },
 }
 

@@ -121,6 +121,12 @@ pub(crate) enum CliError {
     #[error("shim '{0}' was not found")]
     ShimNotFound(String),
 
+    #[error("no alternative providers for shim '{0}'")]
+    NoShimAlternatives(String),
+
+    #[error("choose a listed provider number or use --provider APP")]
+    ShimSelection,
+
     #[error("invalid shim pattern '{0}'")]
     InvalidShimPattern(String),
 

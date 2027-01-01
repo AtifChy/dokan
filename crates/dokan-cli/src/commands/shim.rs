@@ -1,7 +1,7 @@
 use std::{
     env,
     ffi::{OsStr, OsString},
-    io::{self, IsTerminal, Write},
+    io::{self, BufRead, IsTerminal, Read, Write},
     path::{Path, PathBuf},
 };
 
@@ -50,13 +50,18 @@ pub(crate) fn shim(root: Option<PathBuf>, args: ShimArgs) -> Result<(), CliError
             if global {
                 crate::scope::require_elevated("modify shims for")?;
             }
-            alter(target_root, global, &name, &provider)
+            alter(target_root, global, &name, provider)
         }
     }
 }
 
 /// Switch a command alias to one of its installed package providers.
-fn alter(root: Option<PathBuf>, global: bool, name: &str, provider: &str) -> Result<(), CliError> {
+fn alter(
+    root: Option<PathBuf>,
+    global: bool,
+    name: &str,
+    provider: Option<String>,
+) -> Result<(), CliError> {
     let store = if global {
         crate::scope::existing_global_store()?
     } else {
@@ -64,12 +69,70 @@ fn alter(root: Option<PathBuf>, global: bool, name: &str, provider: &str) -> Res
         InstallStore::open_if_initialized(&root_path)?
     }
     .ok_or_else(|| CliError::ShimNotFound(name.to_owned()))?;
-    store.set_shim_provider(name, provider)?;
+    let provider = match provider {
+        Some(provider) => provider,
+        None => {
+            let current = store
+                .selected_shim_provider(name)?
+                .ok_or_else(|| CliError::ShimNotFound(name.to_owned()))?;
+            let mut providers = vec![current];
+            for package in store.list()? {
+                if package.record.name != providers[0]
+                    && package
+                        .record
+                        .shims
+                        .iter()
+                        .any(|shim| shim.name.eq_ignore_ascii_case(name))
+                {
+                    providers.push(package.record.name);
+                }
+            }
+            if providers.len() == 1 {
+                return Err(CliError::NoShimAlternatives(name.to_owned()));
+            }
+            let selection = choose_provider(name, &providers)?;
+            if selection == 0 {
+                writeln!(
+                    io::stdout().lock(),
+                    "Shim '{name}' already uses '{}'",
+                    providers[0]
+                )?;
+                return Ok(());
+            }
+            providers.swap_remove(selection)
+        }
+    };
+    store.set_shim_provider(name, &provider)?;
     writeln!(
         io::stdout().lock(),
         "Selected '{provider}' for shim '{name}'"
     )?;
     Ok(())
+}
+
+/// Show the active provider first. Only a submitted blank line accepts the default.
+fn choose_provider(name: &str, providers: &[String]) -> Result<usize, CliError> {
+    let mut output = io::stderr().lock();
+    for (index, provider) in providers.iter().enumerate() {
+        writeln!(output, "{}) {provider}", index + 1)?;
+    }
+    write!(output, "Choose a provider for '{name}' [1]: ")?;
+    output.flush()?;
+    let mut answer = String::new();
+    let size = io::stdin().lock().take(64).read_line(&mut answer)?;
+    if size == 0 || size == 64 {
+        return Err(CliError::ShimSelection);
+    }
+    if answer.trim().is_empty() {
+        return Ok(0);
+    }
+    answer
+        .trim()
+        .parse::<usize>()
+        .ok()
+        .and_then(|value| value.checked_sub(1))
+        .filter(|index| *index < providers.len())
+        .ok_or(CliError::ShimSelection)
 }
 
 /// Print the resolved target for an installed shim or a command on PATH.

@@ -1,7 +1,7 @@
 //! Everyday parser forms from ScoopInstaller/Scoop@f23697ec060ddb91c72a3749aaff224fd86b84c6
 //! (`libexec/scoop-*.ps1` and `lib/core.ps1` Format-ArchitectureString).
 //! Runtime coverage lives in the CLI integration tests. Excludes alias, VirusTotal,
-//! shim update and interactive shim alter. Dokan selects providers with --provider.
+//! shim update. Dokan accepts interactive shim alter and explicit --provider selection.
 
 use clap::Parser;
 
@@ -60,6 +60,8 @@ fn everyday_commands_and_flags_parse() {
         "shim rm git",
         "shim info git -v",
         "shim info git --verbose --global",
+        "shim alter git",
+        "shim alter git --provider git",
     ] {
         Cli::try_parse_from(std::iter::once("dokan").chain(form.split_ascii_whitespace()))
             .unwrap_or_else(|error| panic!("{form}: {error}"));
