@@ -1,6 +1,6 @@
 use std::{
     io::{self, Write},
-    path::PathBuf,
+    path::{Path, PathBuf},
 };
 
 use dokan_core::{
@@ -16,6 +16,7 @@ use crate::{
     table,
 };
 
+pub(super) const DEFAULT_BUCKET: &str = "main";
 pub(super) const NO_BUCKETS: &str = "No buckets registered. Add one with 'dokan bucket add main'.";
 
 /// Manage bucket sources and render their paths for the terminal.
@@ -56,34 +57,14 @@ pub(crate) fn bucket(
             // Add frames like install, ending with the action and elapsed time.
             let session = progress.session();
             let key = name.to_ascii_lowercase();
-            // Clone rows key by the lowercase name the core will confirm anyway.
-            let observed = if local {
-                progress.heading("Registering bucket");
-                progress.live_start_named(&key, &key, "", "registering");
-                None
-            } else {
-                progress.bucket_observer(&key)
-            };
-            let added = add(store, name, repo, local, observed);
-            match added {
-                Ok((store, record)) => {
-                    if local {
-                        progress.live_finish_named(&key, &key, Ok(()));
-                    } else {
-                        progress.finish_bucket(&key, true);
-                    }
-                    progress.heading("Updating search index");
-                    progress.live_start_named(&key, &key, "", "indexing");
-                    let notices = refresh_catalog(&store, &record.name);
-                    progress.live_finish_named(&key, &key, Ok(()));
+            match add_and_index(store, name, repo, local, &progress) {
+                Ok((store, record, notices)) => {
                     if progress.enabled() {
                         for notice in notices {
                             progress.warning(&notice);
                         }
                     } else {
                         warnings(notices)?;
-                    }
-                    if !progress.enabled() {
                         writeln!(
                             out,
                             "Added bucket '{}' ({}).",
@@ -101,11 +82,6 @@ pub(crate) fn bucket(
                     }
                 }
                 Err(error) => {
-                    if local {
-                        progress.live_finish_named(&key, &key, Err(None));
-                    } else {
-                        progress.finish_bucket(&key, false);
-                    }
                     return Err(failure(
                         &progress,
                         session,
@@ -201,6 +177,68 @@ pub(crate) fn bucket(
     }
 
     Ok(())
+}
+
+/// Add the default `main` bucket when an install starts with an empty registry.
+pub(super) fn add_default(
+    root: &Path,
+    progress: &crate::progress::Progress,
+) -> Result<(), CliError> {
+    let store = BucketStore::new(root);
+    let (_, record, notices) =
+        add_and_index(store, DEFAULT_BUCKET.to_owned(), None, false, progress)?;
+    if progress.enabled() {
+        for notice in notices {
+            progress.warning(&notice);
+        }
+    } else {
+        for notice in notices {
+            let _ = writeln!(io::stderr().lock(), "warning: {notice}");
+        }
+        let _ = writeln!(io::stderr().lock(), "Added bucket '{}'.", record.name);
+    }
+    Ok(())
+}
+
+/// Clone or register a bucket and refresh its search index with shared progress rows.
+fn add_and_index(
+    store: BucketStore,
+    name: String,
+    repo: Option<PathBuf>,
+    local: bool,
+    progress: &crate::progress::Progress,
+) -> Result<(BucketStore, BucketRecord, Vec<String>), CliError> {
+    let key = name.to_ascii_lowercase();
+    // Clone rows key by the lowercase name the core will confirm anyway.
+    let observed = if local {
+        progress.heading("Registering bucket");
+        progress.live_start_named(&key, &key, "", "registering");
+        None
+    } else {
+        progress.bucket_observer(&key)
+    };
+    match add(store, name, repo, local, observed) {
+        Ok((store, record)) => {
+            if local {
+                progress.live_finish_named(&key, &key, Ok(()));
+            } else {
+                progress.finish_bucket(&key, true);
+            }
+            progress.heading("Updating search index");
+            progress.live_start_named(&key, &key, "", "indexing");
+            let notices = refresh_catalog(&store, &record.name);
+            progress.live_finish_named(&key, &key, Ok(()));
+            Ok((store, record, notices))
+        }
+        Err(error) => {
+            if local {
+                progress.live_finish_named(&key, &key, Err(None));
+            } else {
+                progress.finish_bucket(&key, false);
+            }
+            Err(error)
+        }
+    }
 }
 
 /// Register Ctrl+C before starting blocking Git work, then await cleanup after cancellation.

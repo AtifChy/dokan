@@ -54,13 +54,13 @@ Run `dokan list` or `dokan status` right after installation. If you have no
 local or global apps, both commands print `No apps installed`. They leave
 the fresh installation directory unchanged.
 
-A bucket is a collection of package manifests. Add Scoop's `main` bucket and
-install ripgrep from it:
+A bucket is a collection of package manifests. The first `dokan install` adds
+Scoop's `main` bucket automatically when no buckets are registered. You can also
+add it explicitly before searching:
 
 ```powershell
-dokan bucket add main
-dokan search ripgrep
-dokan install main/ripgrep
+dokan install ripgrep
+dokan search git
 dokan list
 ```
 

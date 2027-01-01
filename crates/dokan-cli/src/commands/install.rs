@@ -89,6 +89,23 @@ pub(super) fn hook_settings(config: &dokan_core::config::Config) -> serde_json::
     })
 }
 
+/// Check whether any install operand is a valid package request from registered buckets.
+fn needs_default_bucket(apps: &[std::ffi::OsString]) -> bool {
+    apps.iter().any(|app| {
+        let Some(text) = app.to_str() else {
+            return false;
+        };
+        if super::discover::local_manifest_operand(text) || text.contains("://") {
+            return false;
+        }
+        match super::discover::parse_versioned_operand(text) {
+            Ok(Some(_)) => true,
+            Ok(None) => text.parse::<dokan_core::PackageSpec>().is_ok(),
+            Err(_) => false,
+        }
+    })
+}
+
 /// Resolve requested recipes and run the core installer with cancellation and reporting.
 pub(crate) fn install(
     path: Option<PathBuf>,
@@ -151,6 +168,25 @@ pub(crate) fn install(
     let mut rejected = Vec::new();
     progress.set_verbose(args.verbose);
     let session = progress.session();
+    if needs_default_bucket(&args.apps)
+        && BucketStore::new(&bucket_root).list()?.is_empty()
+        && let Err(error) = super::bucket::add_default(&bucket_root, progress)
+    {
+        if matches!(
+            &error,
+            CliError::Bucket(inner) if matches!(inner.as_ref(), dokan_core::BucketError::Cancelled)
+        ) {
+            let _ = super::report_cancelled(progress, true);
+            session.finish_cancelled();
+            return Err(error);
+        }
+        let message = format!("Could not add the main bucket: {error}");
+        if progress.enabled() {
+            progress.warning(&message);
+        } else {
+            eprintln!("{message}");
+        }
+    }
     let runtime = super::build_runtime()?;
     let cancel = CancellationToken::new();
 
@@ -863,6 +899,24 @@ pub(crate) fn prefix(path: Option<PathBuf>, args: AppArgs) -> Result<(), CliErro
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Only bucket package operands trigger automatic `main` bucket setup.
+    #[test]
+    fn needs_default_bucket_skips_local_and_remote_manifests() {
+        let os = |value: &str| std::ffi::OsString::from(value);
+
+        assert!(needs_default_bucket(&[os("git")]));
+        assert!(needs_default_bucket(&[os("main/git")]));
+        assert!(needs_default_bucket(&[os("git@2.0")]));
+        assert!(needs_default_bucket(&[os(r".\x.json"), os("ripgrep")]));
+
+        assert!(!needs_default_bucket(&[os(r".\x.json")]));
+        assert!(!needs_default_bucket(&[os(r"C:\x.json")]));
+        assert!(!needs_default_bucket(&[os("x.json")]));
+        assert!(!needs_default_bucket(&[os("https://example.test/x.json")]));
+        assert!(!needs_default_bucket(&[os("app@")]));
+        assert!(!needs_default_bucket(&[]));
+    }
 
     /// Hook configuration contains only resolved, allowlisted Dokan settings.
     #[test]

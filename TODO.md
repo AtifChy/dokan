@@ -441,7 +441,7 @@ Every unchecked runtime row needs implementation and command-level tests.
 | `home` | Defined | Open the selected manifest's validated HTTP(S) homepage on Windows |
 | `import` | Defined | Merge supported bucket and download preferences, register buckets and import supported apps in bounded batches from a local Scoopfile |
 | `info` | Defined | Aligned text/JSON summaries for registered/local manifests, matching installed state, and verbose details |
-| `install` | Defined | Explicit dependency graphs using supported ZIP, TAR/stream, 7z, CAB, MSI, Inno and plain-file staging, `--independent` to skip dependencies, historical `APP@VERSION` installs and non-retained replacement from Git bucket history, installed dependency reuse and owned command providers |
+| `install` | Defined | Explicit dependency graphs using supported ZIP, TAR/stream, 7z, CAB, MSI, Inno and plain-file staging, auto-adds the `main` bucket when empty, `--independent` to skip dependencies, historical `APP@VERSION` installs and non-retained replacement from Git bucket history, installed dependency reuse and owned command providers |
 | `list` | Defined | Portable installed records with held-package status |
 | `prefix` | Defined | Verified current link to the stable package payload |
 | `reset` | Defined | Reapply active integrations or select an exact locally retained generation without running hooks |

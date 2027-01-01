@@ -146,3 +146,23 @@ fn malformed_local_layout_fails_even_when_global_root_is_readable() {
         "malformed local layout should produce a diagnostic"
     );
 }
+
+#[test]
+fn local_manifest_install_on_fresh_root_does_not_create_buckets() {
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path().join("root");
+    let global = fixture.path().join("global");
+    let manifest = fixture.path().join("local.json");
+    // Missing url fails before any network call while still exercising operand classification.
+    fs::write(&manifest, br#"{"version":"1"}"#).unwrap();
+
+    let output = cli(&root, &global, &["install", manifest.to_str().unwrap()]);
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !stderr.contains("Could not add the main bucket"),
+        "local manifest must not trigger default bucket setup: {stderr}"
+    );
+    assert!(!root.join("buckets").exists());
+    assert!(!root.join("state").join("buckets").exists());
+}
