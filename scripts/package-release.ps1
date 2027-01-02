@@ -53,8 +53,8 @@ try {
         if ($size -eq 0) {
             Fail "empty release input: $source"
         }
-        if ($files[$source] -eq 'dokan-shim.exe' -and $size -gt 25KB) {
-            Fail "shim launcher exceeds its 25 KiB size budget: $size bytes"
+        if ($files[$source] -eq 'dokan-shim.exe' -and $size -gt 8192) {
+            Fail "shim launcher exceeds its 8 KiB size budget: $size bytes"
         }
         Copy-Item -LiteralPath $path -Destination (Join-Path $content $files[$source])
     }

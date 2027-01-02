@@ -73,37 +73,9 @@ const PYTHON_MARKER: &[u16] = &[
     b'n' as u16,
     b'3' as u16,
 ];
-const PYTHON_NAMES: [&[u16]; 2] = [
-    &[
-        b'p' as u16,
-        b'y' as u16,
-        b't' as u16,
-        b'h' as u16,
-        b'o' as u16,
-        b'n' as u16,
-        b'3' as u16,
-        DOT,
-        b'e' as u16,
-        b'x' as u16,
-        b'e' as u16,
-    ],
-    &[
-        b'p' as u16,
-        b'y' as u16,
-        b't' as u16,
-        b'h' as u16,
-        b'o' as u16,
-        b'n' as u16,
-        DOT,
-        b'e' as u16,
-        b'x' as u16,
-        b'e' as u16,
-    ],
-];
 const INVALID_CONFIG: &[u8] = b"dokan-shim: invalid native shim config\r\n";
 const START_FAILED: &[u8] = b"dokan-shim: could not start target\r\n";
-const PYTHON_MISSING: &[u8] =
-    b"dokan-shim: Python was not found on PATH (python3.exe or python.exe)\r\n";
+const PYTHON_MISSING: &[u8] = b"dokan-shim: Python was not found on PATH\r\n";
 
 struct Handle(HANDLE);
 
@@ -158,15 +130,7 @@ fn raw_arguments() -> Option<&'static [u16]> {
 
 /// Check that CreateProcessW receives an absolute executable path, not a lookup name.
 fn absolute_executable(path: &[u16]) -> bool {
-    let separator = |unit| matches!(unit, SLASH | FORWARD_SLASH);
-    let absolute = match path {
-        [drive, COLON, root, ..] => {
-            u8::try_from(*drive).is_ok_and(|drive| drive.is_ascii_alphabetic()) && separator(*root)
-        }
-        [first, second, next, ..] => separator(*first) && separator(*second) && *next != DOT,
-        _ => false,
-    };
-    absolute
+    absolute_path(path)
         && split_extension(path)
             .is_some_and(|(_, ext)| ascii_extension(ext, b".exe") || ascii_extension(ext, b".com"))
         && !path.contains(&QUOTE)
@@ -186,30 +150,48 @@ fn python_target<'a>(path: &mut [u16], resolved: &'a mut [u16]) -> Option<&'a [u
         return None;
     }
     let search = path.get(..length)?;
-    for name in PYTHON_NAMES {
-        let mut start = 0;
-        while start < search.len() {
-            let mut quoted = false;
-            let mut end = start;
-            while end < search.len() {
-                match search[end] {
-                    QUOTE => quoted = !quoted,
-                    unit if unit == b';' as u16 && !quoted => break,
-                    _ => (),
-                }
-                end += 1;
+    for prefer in 0..2 {
+        let name: &[u16] = if prefer == 0 {
+            &[
+                b'p' as u16,
+                b'y' as u16,
+                b't' as u16,
+                b'h' as u16,
+                b'o' as u16,
+                b'n' as u16,
+                b'3' as u16,
+                DOT,
+                b'e' as u16,
+                b'x' as u16,
+                b'e' as u16,
+            ]
+        } else {
+            &[
+                b'p' as u16,
+                b'y' as u16,
+                b't' as u16,
+                b'h' as u16,
+                b'o' as u16,
+                b'n' as u16,
+                DOT,
+                b'e' as u16,
+                b'x' as u16,
+                b'e' as u16,
+            ]
+        };
+        let mut quoted = false;
+        for entry in search.split(|&unit| match unit {
+            QUOTE => {
+                quoted = !quoted;
+                false
             }
-            let mut directory = search.get(start..end)?;
-            let balanced_quotes = !quoted;
-            if directory.first() == Some(&QUOTE) && directory.last() == Some(&QUOTE) {
-                directory = directory.get(1..directory.len().checked_sub(1)?)?;
-            }
-            if !balanced_quotes {
-                start = end.saturating_add(1);
-                continue;
-            }
-            if directory.is_empty() || !absolute_directory(directory) {
-                start = end.saturating_add(1);
+            unit => unit == b';' as u16 && !quoted,
+        }) {
+            let directory = match entry {
+                [QUOTE, directory @ .., QUOTE] => directory,
+                directory => directory,
+            };
+            if !absolute_path(directory) || directory.contains(&QUOTE) {
                 continue;
             }
             let capacity = resolved.len();
@@ -221,24 +203,22 @@ fn python_target<'a>(path: &mut [u16], resolved: &'a mut [u16]) -> Option<&'a [u
             remaining = append(remaining, name)?;
             *remaining.first_mut()? = 0;
             let length = capacity.checked_sub(remaining.len())?;
-            if absolute_executable(resolved.get(..length)?) {
-                // SAFETY: Resolved contains a NUL-terminated absolute candidate path.
-                let attributes = unsafe { GetFileAttributesW(resolved.as_ptr()) };
-                if attributes != u32::MAX && attributes & FILE_ATTRIBUTE_DIRECTORY == 0 {
-                    return resolved.get(..length);
-                }
+            // SAFETY: Resolved contains a NUL-terminated path in an absolute directory
+            // with a fixed executable name.
+            let attributes = unsafe { GetFileAttributesW(resolved.as_ptr()) };
+            if attributes != u32::MAX && attributes & FILE_ATTRIBUTE_DIRECTORY == 0 {
+                return resolved.get(..=length);
             }
-            start = end.saturating_add(1);
         }
     }
     None
 }
 
-/// Accept drive-rooted and UNC search directories, never relative PATH entries.
-fn absolute_directory(path: &[u16]) -> bool {
-    matches!(path, [drive, COLON, SLASH | FORWARD_SLASH, ..]
-        if u8::try_from(*drive).is_ok_and(|drive| drive.is_ascii_alphabetic()))
-        || matches!(path, [SLASH, SLASH, next, ..] if *next != DOT)
+/// Accept drive-rooted and UNC paths, never relative lookup names.
+fn absolute_path(path: &[u16]) -> bool {
+    matches!(path, [drive, COLON, root, ..]
+        if matches!(*drive | 32, 97..=122) && matches!(*root, SLASH | FORWARD_SLASH))
+        || matches!(path, [SLASH | FORWARD_SLASH, SLASH | FORWARD_SLASH, next, ..] if *next != DOT)
 }
 
 /// Split off a candidate native executable extension.
@@ -246,11 +226,11 @@ fn split_extension(path: &[u16]) -> Option<(&[u16], &[u16])> {
     path.split_at_checked(path.len().checked_sub(4)?)
 }
 
-/// Compare an extension without narrowing non-ASCII Windows path units.
+/// Compare an ASCII extension without narrowing UTF-16 path units.
 fn ascii_extension(extension: &[u16], expected: &[u8; 4]) -> bool {
-    extension.iter().zip(expected).all(|(&unit, expected)| {
-        u8::try_from(unit).is_ok_and(|unit| unit.eq_ignore_ascii_case(expected))
-    })
+    matches!(extension.split_first(), Some((&DOT, suffix))
+        if suffix.iter().zip(expected.iter().skip(1))
+            .all(|(&unit, &expected)| unit | 32 == expected as u16))
 }
 
 /// Compare UTF-16 slices inline so the linker does not pull in CRT memcmp.
@@ -270,19 +250,17 @@ fn sidecar_path<'a>(module: &[u16], buffer: &'a mut [u16]) -> Option<&'a [u16]> 
     if !ascii_extension(extension, b".exe") {
         return None;
     }
-    let spare = if module.len() + 2 <= LEGACY_PATH_LIMIT || strip_units(module, VERBATIM).is_some()
-    {
-        let spare = append(buffer, name)?;
-        append(spare, SHIM_EXTENSION)?
-    } else if let Some(tail) = strip_units(name, &[SLASH, SLASH]) {
-        let spare = append(buffer, VERBATIM_UNC)?;
-        let spare = append(spare, tail)?;
-        append(spare, SHIM_EXTENSION)?
-    } else {
-        let spare = append(buffer, VERBATIM)?;
-        let spare = append(spare, name)?;
-        append(spare, SHIM_EXTENSION)?
-    };
+    let (prefix, name) =
+        if module.len() + 2 <= LEGACY_PATH_LIMIT || strip_units(module, VERBATIM).is_some() {
+            (&[][..], name)
+        } else if let Some(tail) = strip_units(name, &[SLASH, SLASH]) {
+            (VERBATIM_UNC, tail)
+        } else {
+            (VERBATIM, name)
+        };
+    let spare = append(buffer, prefix)?;
+    let spare = append(spare, name)?;
+    let spare = append(spare, SHIM_EXTENSION)?;
     let unused = spare.len();
     buffer.get(..buffer.len() - unused)
 }
@@ -305,7 +283,7 @@ fn application_name<'a>(target: &'a [u16], candidate: &'a mut [u16]) -> &'a [u16
     // Keep the verbatim path if dropping the prefix changes what it resolves to.
     if length != 0
         && full
-            .get(..length + 1)
+            .get(..=length)
             .is_some_and(|path| eq_units(path, short))
     {
         short
@@ -345,7 +323,7 @@ fn read_config(path: &[u16], buffer: &mut [u16]) -> Result<usize, &'static [u8]>
         )
     });
     if file.0 == INVALID_HANDLE_VALUE {
-        return Err(b"dokan-shim: could not open shim config\r\n");
+        return Err(INVALID_CONFIG);
     }
     // SAFETY: u16 has no invalid bit patterns and the byte view stays within buffer.
     let capacity = size_of_val(buffer);
@@ -365,7 +343,7 @@ fn read_config(path: &[u16], buffer: &mut [u16]) -> Result<usize, &'static [u8]>
             )
         } == 0
         {
-            return Err(b"dokan-shim: could not read shim config\r\n");
+            return Err(INVALID_CONFIG);
         }
         if read == 0 {
             let bytes = capacity - remaining.len();
@@ -442,9 +420,8 @@ fn command_line(buffer: &mut [u16], target: &[u16], segments: [&[u16]; 3]) -> Op
         remaining = append(remaining, part)?;
     }
     for part in segments.into_iter().filter(|part| !part.is_empty()) {
-        let (separator, rest) = remaining.split_first_mut()?;
-        *separator = SPACE;
-        remaining = append(rest, part)?;
+        remaining = append(remaining, &[SPACE])?;
+        remaining = append(remaining, part)?;
     }
     *remaining.first_mut()? = 0;
     Some(())
@@ -460,29 +437,27 @@ fn start(target: &[u16], command: &mut [u16]) -> Option<u32> {
     let mut stream_count = 0;
     for handle in [input.0, output.0, error.0] {
         if !handle.is_null() {
-            streams[stream_count] = handle;
+            *streams.get_mut(stream_count)? = handle;
             stream_count += 1;
         }
     }
     let has_streams = stream_count != 0;
-    let mut parent_startup = STARTUPINFOW {
-        cb: size_of::<STARTUPINFOW>() as u32,
-        ..Default::default()
-    };
+    let mut extended_startup = STARTUPINFOEXW::default();
+    let startup = &mut extended_startup.StartupInfo;
+    startup.cb = size_of::<STARTUPINFOW>() as u32;
     // SAFETY: Windows fills the initialized startup structure.
-    unsafe { GetStartupInfoW(&mut parent_startup) };
-    let hide_window =
-        parent_startup.dwFlags & STARTF_USESHOWWINDOW != 0 && parent_startup.wShowWindow == SW_HIDE;
-    let startup = STARTUPINFOW {
+    unsafe { GetStartupInfoW(startup) };
+    let hide_window = startup.dwFlags & STARTF_USESHOWWINDOW != 0 && startup.wShowWindow == SW_HIDE;
+    *startup = STARTUPINFOW {
         cb: size_of::<STARTUPINFOW>() as u32,
-        dwFlags: (if has_streams { STARTF_USESTDHANDLES } else { 0 })
-            | if hide_window { STARTF_USESHOWWINDOW } else { 0 },
-        wShowWindow: SW_HIDE,
-        hStdInput: input.0,
-        hStdOutput: output.0,
-        hStdError: error.0,
         ..Default::default()
     };
+    startup.dwFlags = (if has_streams { STARTF_USESTDHANDLES } else { 0 })
+        | if hide_window { STARTF_USESHOWWINDOW } else { 0 };
+    startup.wShowWindow = SW_HIDE;
+    startup.hStdInput = input.0;
+    startup.hStdOutput = output.0;
+    startup.hStdError = error.0;
     let mut child = PROCESS_INFORMATION::default();
     // A launcher without a console must not cause Windows to open one for the target.
     // SAFETY: GetConsoleCP queries the calling process and takes no arguments.
@@ -494,10 +469,6 @@ fn start(target: &[u16], command: &mut [u16]) -> Option<u32> {
     // Bound the opaque list to aligned stack storage. Fail closed if Windows needs more.
     let mut attribute_storage = [0usize; 64];
     let mut attribute_size = size_of_val(&attribute_storage);
-    let mut extended_startup = STARTUPINFOEXW {
-        StartupInfo: startup,
-        lpAttributeList: null_mut(),
-    };
     if has_streams {
         creation_flags |= EXTENDED_STARTUPINFO_PRESENT;
         extended_startup.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
@@ -582,11 +553,14 @@ fn launch() -> Result<u32, &'static [u8]> {
     let config = parse_config(units).ok_or(INVALID_CONFIG)?;
     let is_python = eq_units(config.target, PYTHON_MARKER);
     let mut python_path = [0; WIDE_LIMIT];
-    let resolved = if is_python {
+    let terminated = if is_python {
         python_target(&mut scratch, &mut python_path).ok_or(PYTHON_MISSING)?
     } else {
-        config.target
+        units
+            .get(HEADER.len()..HEADER.len() + config.target.len() + 1)
+            .ok_or(INVALID_CONFIG)?
     };
+    let resolved = terminated.strip_suffix(&[0]).ok_or(INVALID_CONFIG)?;
     // SAFETY: Both paths are readable for the specified lengths.
     let is_self = unsafe {
         CompareStringOrdinal(
@@ -612,19 +586,7 @@ fn launch() -> Result<u32, &'static [u8]> {
     )
     .ok_or(START_FAILED)?;
     let mut launch_path = [0; LEGACY_PATH_LIMIT];
-    if is_python {
-        let terminated = resolved
-            .len()
-            .checked_add(1)
-            .and_then(|n| python_path.get(..n))
-            .ok_or(START_FAILED)?;
-        start(terminated, command).ok_or(START_FAILED)
-    } else {
-        let terminated = units
-            .get(HEADER.len()..HEADER.len() + config.target.len() + 1)
-            .ok_or(INVALID_CONFIG)?;
-        start(application_name(terminated, &mut launch_path), command).ok_or(START_FAILED)
-    }
+    start(application_name(terminated, &mut launch_path), command).ok_or(START_FAILED)
 }
 
 /// Write a short diagnostic without pulling in formatting or console I/O support.

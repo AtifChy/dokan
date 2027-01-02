@@ -358,7 +358,7 @@ work. it is not implied by the parsing checkboxes above.
 - [x] Preserve valid Windows shim stdio and redirect stale standard handles to NUL.
 - [x] Limit native shim handle inheritance to the target's standard streams so detached descendants that redirect output do not keep extra pipe writers open.
 - [x] Forward hidden-window requests and keep detached console shims from opening a console when starting their targets.
-- [x] Package the Windows shim under 25 KiB with a bounded launch-only UTF-16 sidecar.
+- [x] Cap the packaged Windows shim at 8 KiB (8192 bytes) with a bounded launch-only UTF-16 sidecar.
 - [x] Track native command ownership, reject foreign conflicts and remove only matching command files.
 - [x] Test abrupt exits, partial shim pairs, changed command files and redirected current links.
 - [x] Exercise bucket ZIP install, two native aliases, conflicts, uninstall and offline cache reinstall through the CLI.
