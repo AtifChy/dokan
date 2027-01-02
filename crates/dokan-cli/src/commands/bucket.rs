@@ -1,10 +1,12 @@
 use std::{
     io::{self, Write},
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 use dokan_core::{
     BucketRecord, BucketSource, BucketStore, CancellationToken, CatalogLimits, KNOWN_BUCKETS,
+    SearchCacheEvent,
 };
 
 use crate::{
@@ -222,10 +224,16 @@ fn add_and_index(
             } else {
                 progress.finish_bucket(&key, true);
             }
-            progress.heading("Updating search index");
-            progress.live_start_named(&key, &key, "", "indexing");
-            let notices = refresh_catalog(&store, &record.name);
-            progress.live_finish_named(&key, &key, Ok(()));
+            let observer: dokan_core::SearchCacheObserver = {
+                let progress = progress.clone();
+                Arc::new(move |event| match event {
+                    SearchCacheEvent::Started { .. } => {
+                        progress.transient_phase("Updating search index")
+                    }
+                    SearchCacheEvent::Completed { .. } => progress.finish_phase(),
+                })
+            };
+            let notices = refresh_catalog(&store, &record.name, Some(observer));
             Ok((store, record, notices))
         }
         Err(error) => {

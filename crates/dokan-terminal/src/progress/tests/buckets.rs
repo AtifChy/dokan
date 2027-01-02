@@ -263,7 +263,7 @@ fn bucket_success_prints_action_outcome() {
     assert!(text.contains("Added bucket 'main' in "), "{text}");
 }
 
-/// Bucket sync, search-index, clone/checkout and transient rows share the live 0.1s timer.
+/// Bucket sync, named rows, clone/checkout and transient rows share the live timer.
 #[test]
 fn live_timers_render_across_bucket_standard_clone_and_transient_rows() {
     let (progress, term) = progress_with_size(30, 120);
@@ -307,10 +307,9 @@ fn live_timers_render_across_bucket_standard_clone_and_transient_rows() {
     );
     progress.live_remove(0);
 
-    // Standard named rows such as search indexing also render the live timer.
-    progress.heading("Updating search index");
-    progress.live_start_named("search-index", "main", "", "indexing");
-    let index_bar = rows(&progress).live[&live::LiveId::Named("search-index".to_owned())]
+    // Generic named rows still render the live timer.
+    progress.live_start_named("named-row", "main", "", "indexing");
+    let index_bar = rows(&progress).live[&live::LiveId::Named("named-row".to_owned())]
         .bar
         .clone();
     index_bar.set_elapsed(Duration::from_millis(2_600));
@@ -323,7 +322,30 @@ fn live_timers_render_across_bucket_standard_clone_and_transient_rows() {
         columns::COMMITTED_WIDTH,
         "{index_line:?}"
     );
-    progress.live_remove_named("search-index");
+    progress.live_remove_named("named-row");
+
+    // Search indexing is a transient phase with no bucket child rows and settles in place.
+    progress.transient_phase("Updating search index");
+    let search_bar = rows(&progress).transient.as_ref().unwrap().bar.clone();
+    search_bar.set_elapsed(Duration::from_millis(2_600));
+    search_bar.force_draw();
+    {
+        let snapshot = rows(&progress);
+        assert!(snapshot.bucket.is_empty());
+        assert!(snapshot.live.is_empty());
+    }
+    let search_text = term.contents();
+    let search_line = term_line(&search_text, "Updating search index");
+    assert!(search_line.contains("2.6s"), "{search_line:?}");
+    progress.finish_phase();
+    let settled_text = term.contents();
+    let settled_line = term_line(&settled_text, ":: Updating search index");
+    assert!(settled_line.contains("2.6s"), "{settled_line:?}");
+    {
+        let snapshot = rows(&progress);
+        assert!(snapshot.bucket.is_empty());
+        assert!(snapshot.live.is_empty());
+    }
 
     // Bucket clone rows show the live timer on short phases and hide it on wide counters.
     let observe = progress.bucket_observer("extras").unwrap();

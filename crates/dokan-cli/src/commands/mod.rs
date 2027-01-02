@@ -80,8 +80,13 @@ fn complete(report: Result<(), CliError>, failure: Option<CliError>) -> Result<(
     failure.map_or(Ok(()), Err)
 }
 
-fn refresh_catalog(store: &BucketStore, name: &str) -> Vec<String> {
-    match store.maintain_search_cache(name, CatalogLimits::default()) {
+/// Refresh one bucket's search index and collect notices for display after indexing.
+fn refresh_catalog(
+    store: &BucketStore,
+    name: &str,
+    notify: Option<dokan_core::SearchCacheObserver>,
+) -> Vec<String> {
+    match store.maintain_search_cache_observed(name, CatalogLimits::default(), notify) {
         Ok(cached) => cached
             .notices
             .into_iter()

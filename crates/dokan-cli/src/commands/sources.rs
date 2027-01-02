@@ -51,7 +51,20 @@ pub(super) fn refresh(
     progress: &Progress,
 ) -> Result<SourceRefreshReport, BucketError> {
     let options = refresh_options(config, force);
-    store.refresh_sources(selected, options, cancel, Some(refresh_observer(progress)))
+    let report =
+        store.refresh_sources(selected, options, cancel, Some(refresh_observer(progress)))?;
+    if report.index_started {
+        progress.finish_phase();
+    }
+    // Printing a warning settles the active heading, so wait until all buckets finish.
+    if progress.enabled() {
+        for entry in &report.entries {
+            for notice in entry_warnings(entry) {
+                progress.warning(&notice);
+            }
+        }
+    }
+    Ok(report)
 }
 
 /// Resolve configured worker and rest policies uniformly for every source refresh.
@@ -73,7 +86,7 @@ fn refresh_options(config: &Config, force: bool) -> SourceRefreshOptions {
 fn refresh_observer(progress: &Progress) -> SourceRefreshObserver {
     let progress = progress.clone();
     let sync_heading_shown = Arc::new(AtomicBool::new(false));
-    let index_heading_shown = Arc::new(AtomicBool::new(false));
+    let index_phase_shown = Arc::new(AtomicBool::new(false));
     Arc::new(move |event: SourceRefreshEvent<'_>| match event {
         SourceRefreshEvent::ManagedTargets { names } => {
             progress.register_bucket_labels(names.iter().map(String::as_str));
@@ -127,20 +140,14 @@ fn refresh_observer(progress: &Progress) -> SourceRefreshObserver {
             progress.error(&sync_error(name, error));
         }
         SourceRefreshEvent::SearchCache(event) => match event {
-            SearchCacheEvent::Started { bucket } => {
-                if !index_heading_shown.swap(true, Ordering::SeqCst) {
-                    progress.heading("Updating search index");
+            SearchCacheEvent::Started { .. } => {
+                if !index_phase_shown.swap(true, Ordering::SeqCst) {
+                    progress.transient_phase("Updating search index");
                 }
-                // Indexing is sequential and starts after all sync rows have settled.
-                progress.live_start_named("search-index", bucket, "", "indexing");
             }
-            SearchCacheEvent::Completed { .. } => progress.live_remove_named("search-index"),
+            SearchCacheEvent::Completed { .. } => (),
         },
-        SourceRefreshEvent::IndexFinished { name, result } => {
-            for notice in index_warnings(name, result) {
-                progress.warning(&notice);
-            }
-        }
+        SourceRefreshEvent::IndexFinished { .. } => (),
     })
 }
 

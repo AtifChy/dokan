@@ -81,9 +81,8 @@ fn live_results_append_while_other_rows_keep_updating() {
         assert!(term.contents().contains("checking 4 entries"));
         assert!(!main.message().contains('━'));
         progress.live_finish(0, "main", Ok(()));
-        progress.heading("Updating search index");
-        progress.live_start(0, "main", "indexing");
-        progress.live_remove(0);
+        progress.transient_phase("Updating search index");
+        progress.finish_phase();
         progress.live_start(0, "abandoned", "connecting");
         drop(session);
         let text = term.contents();
@@ -104,6 +103,7 @@ fn live_results_append_while_other_rows_keep_updating() {
                 .unwrap_or_else(|| panic!("missing {marker}: {text}"));
             previous += position + marker.len();
         }
+        assert!(rows(&progress).bucket.is_empty());
     }
 }
 
@@ -2191,27 +2191,18 @@ fn self_update_failure_commits_only_a_failure_row() {
     }
 }
 
-/// Search index and bucket sync rows anchor live statuses onto the same column 60.
+/// Bucket sync rows anchor live statuses onto column 60.
 #[test]
-fn search_index_and_bucket_sync_share_status_column_60() {
+fn bucket_sync_uses_status_column_60() {
     let (progress, _term) = progress_with_size(24, 120);
     let session = progress.session();
     progress.live_start(0, "main", "connecting");
-    progress.live_start_named("search-index", "main", "", "indexing");
     let rows = rows(&progress);
     let sync = rows.live[&live::LiveId::Batch(0)].bar.message();
-    let index = rows.live[&live::LiveId::Named("search-index".to_owned())]
-        .bar
-        .message();
     assert_eq!(
         columns::INDENT + console::measure_text_width(&sync[..sync.find("connecting").unwrap()]),
         60,
         "{sync:?}"
-    );
-    assert_eq!(
-        columns::INDENT + console::measure_text_width(&index[..index.find("indexing").unwrap()]),
-        60,
-        "{index:?}"
     );
     drop(rows);
     drop(session);

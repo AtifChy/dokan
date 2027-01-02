@@ -125,7 +125,7 @@ pub(crate) fn import(
         let source = bucket_source_from_export(&bucket.source);
         match store.add(&bucket.name, source) {
             Ok(record) => {
-                super::warnings(super::refresh_catalog(&store, &record.name))?;
+                super::warnings(super::refresh_catalog(&store, &record.name, None))?;
                 buckets.push(record);
             }
             Err(error) => {
