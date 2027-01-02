@@ -112,7 +112,7 @@ impl SessionOptions {
             environment: Vec::new(),
             execution_policy: PowerShellExecutionPolicy::Inherit,
             process_limits: ProcessLimits::default(),
-            startup_timeout: Duration::from_secs(15),
+            startup_timeout: Duration::from_secs(30),
             phase_timeout: Duration::from_secs(15 * 60),
             event_capacity: DEFAULT_EVENT_CAPACITY,
             max_event_bytes: DEFAULT_EVENT_BYTES,

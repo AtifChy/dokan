@@ -499,7 +499,7 @@ async fn extensionless_python_bin_uses_native_shim_and_rejects_shebang_arguments
         PathBuf::from(":python3")
     );
     let prefix = String::from_utf16(config.prefix).unwrap();
-    let script = root
+    let script = PathBuf::from(resolved(&root))
         .join("apps")
         .join("python-bin")
         .join("current")
