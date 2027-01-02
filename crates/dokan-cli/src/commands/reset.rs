@@ -12,10 +12,6 @@ use crate::{cli::ResetArgs, error::CliError};
 pub(crate) fn reset(path: Option<PathBuf>, args: ResetArgs) -> Result<(), CliError> {
     let all = super::select_all(&args.apps, args.all)?;
     let root = crate::root::path(path)?;
-    let use_dokan_path = dokan_core::config::ConfigStore::new(&root)
-        .load()?
-        .resolve()
-        .use_dokan_path;
     let store = InstallStore::open_if_initialized(&root)?;
     let mut output = io::stdout().lock();
     let mut reset_user = false;
@@ -23,7 +19,7 @@ pub(crate) fn reset(path: Option<PathBuf>, args: ResetArgs) -> Result<(), CliErr
     if all {
         if let Some(store) = &store {
             for package in store.list()? {
-                store.reset_with_path_mode(&package.record.name, use_dokan_path)?;
+                store.reset(&package.record.name)?;
                 reset_user = true;
                 writeln!(output, "Reset {}", package.record.name)?;
             }
@@ -32,7 +28,7 @@ pub(crate) fn reset(path: Option<PathBuf>, args: ResetArgs) -> Result<(), CliErr
             if crate::scope::require_elevated("reset").is_ok() {
                 let global_store = crate::scope::global_store(false)?;
                 for package in global_store.list()? {
-                    global_store.reset_with_path_mode(&package.record.name, use_dokan_path)?;
+                    global_store.reset(&package.record.name)?;
                     reset_global_root = Some(global_store.path().to_owned());
                     writeln!(output, "Reset {} (global)", package.record.name)?;
                 }
@@ -61,7 +57,7 @@ pub(crate) fn reset(path: Option<PathBuf>, args: ResetArgs) -> Result<(), CliErr
                 target_store.select_generation(&name, &version)?;
                 writeln!(output, "Reset {name} to {version}")?;
             } else {
-                target_store.reset_with_path_mode(&name, use_dokan_path)?;
+                target_store.reset(&name)?;
                 if is_global {
                     reset_global_root = Some(target_store.path().to_owned());
                 } else {
@@ -78,7 +74,6 @@ pub(crate) fn reset(path: Option<PathBuf>, args: ResetArgs) -> Result<(), CliErr
                 &root,
                 &dokan_core::EnvironmentTarget::current_user(),
                 false,
-                use_dokan_path,
             );
         }
         if let Some(global_root) = &reset_global_root {
@@ -86,7 +81,6 @@ pub(crate) fn reset(path: Option<PathBuf>, args: ResetArgs) -> Result<(), CliErr
                 global_root,
                 &dokan_core::EnvironmentTarget::machine(),
                 true,
-                use_dokan_path,
             );
         }
     }

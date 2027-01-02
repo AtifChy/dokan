@@ -112,7 +112,6 @@ pub(crate) fn publish_root_paths(
     root: &Path,
     environment: &dokan_core::EnvironmentTarget,
     global: bool,
-    use_dokan_path: bool,
 ) {
     if !std::io::stdin().is_terminal() {
         return;
@@ -127,7 +126,7 @@ pub(crate) fn publish_root_paths(
             }
         }
     }
-    if !global && use_dokan_path {
+    if !global {
         let bin_dir = root.join("bin");
         if bin_dir.join("installed.json").is_file()
             && let Ok(bin) = bin_dir.canonicalize()
@@ -138,12 +137,7 @@ pub(crate) fn publish_root_paths(
     if dirs.is_empty() {
         return;
     }
-    let result = if use_dokan_path {
-        environment.add_dokan_paths(dirs)
-    } else {
-        environment.add_paths("PATH", dirs)
-    };
-    if let Err(error) = result {
+    if let Err(error) = environment.add_dokan_paths(dirs) {
         eprintln!("warning: could not add the dokan shims directory to PATH: {error}");
     }
 }
@@ -184,8 +178,6 @@ pub(crate) fn install(
     let config = dokan_core::config::ConfigStore::new(bucket_root.as_path()).load()?;
     let resolved_config = config.resolve();
     resolved_config.apply_download_options(&mut options.downloads);
-    options.use_dokan_path = resolved_config.use_dokan_path;
-    let use_dokan_path = resolved_config.use_dokan_path;
     options.powershell_config = hook_settings(&config);
     #[cfg(windows)]
     let environment_target = options.environment_target.clone();
@@ -417,7 +409,7 @@ pub(crate) fn install(
     if installed + reused > 0
         && let Some(environment) = environment_target
     {
-        publish_root_paths(&publish_root, &environment, global, use_dokan_path);
+        publish_root_paths(&publish_root, &environment, global);
     }
     let mut package_labels = std::collections::HashMap::new();
     for (label, request) in labels.iter().zip(&results.requests) {

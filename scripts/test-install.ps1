@@ -296,20 +296,41 @@ try {
     $pathVar = Get-TestEnvRaw 'Path'
     Assert ($null -ne $pathVar -and $pathVar.Value -eq 'C:\Existing') "uninstall did not restore Path: $($pathVar | ConvertTo-Json -Compress)"
 
-    # Opt-out via config.json writes directly to Path without creating DOKAN_PATH
-    $directRoot = Join-Path $work 'root-direct-path'
-    $directBin = Join-Path $directRoot 'bin'
-    New-Item -ItemType Directory -Path $directRoot -Force | Out-Null
-    Write-Utf8File (Join-Path $directRoot 'config.json') '{"use_dokan_path": false}'
-    $result = Invoke-Installer @('-Version', '0.1.0', '-Root', $directRoot, '-BaseUrl', $release010, '-EnvironmentKey', $testEnvKey)
-    Assert ($result.Code -eq 0) "direct PATH install exited $($result.Code): $($result.Output)"
-    Assert ($null -eq (Get-TestEnvRaw 'DOKAN_PATH')) 'opt-out install created DOKAN_PATH'
-    $pathVar = Get-TestEnvRaw 'Path'
-    Assert ($null -ne $pathVar -and $pathVar.Value -eq "C:\Existing;$directBin") "unexpected opt-out Path: $($pathVar | ConvertTo-Json -Compress)"
-    $result = Invoke-Installer @('-Root', $directRoot, '-Uninstall', '-EnvironmentKey', $testEnvKey)
-    Assert ($result.Code -eq 0) "direct PATH uninstall exited $($result.Code): $($result.Output)"
-    $pathVar = Get-TestEnvRaw 'Path'
-    Assert ($null -ne $pathVar -and $pathVar.Value -eq 'C:\Existing') "opt-out uninstall did not restore Path: $($pathVar | ConvertTo-Json -Compress)"
+    [Console]::Out.WriteLine('dokan-refreshenv preserves User-over-Machine precedence')
+    $refreshMachineKey = "$testEnvKey\machine"
+    $refreshUserKey = "$testEnvKey\user"
+    $machineReg = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey($refreshMachineKey)
+    $userReg = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey($refreshUserKey)
+    try {
+        $machineReg.SetValue('DOKAN_PRECEDENCE_TEST', '%TEMP%\machine', [Microsoft.Win32.RegistryValueKind]::ExpandString)
+        $machineReg.SetValue('DOKAN_GLOBAL_PATH', 'C:\GlobalTools', [Microsoft.Win32.RegistryValueKind]::String)
+        $machineReg.SetValue('Path', 'C:\Windows;%DOKAN_GLOBAL_PATH%', [Microsoft.Win32.RegistryValueKind]::ExpandString)
+        $userReg.SetValue('DOKAN_PRECEDENCE_TEST', 'user-wins', [Microsoft.Win32.RegistryValueKind]::String)
+        $userReg.SetValue('DOKAN_PATH', 'C:\UserTools', [Microsoft.Win32.RegistryValueKind]::String)
+        $userReg.SetValue('Path', '%DOKAN_PATH%;C:\UserBin', [Microsoft.Win32.RegistryValueKind]::ExpandString)
+    }
+    finally {
+        $machineReg.Close()
+        $userReg.Close()
+    }
+    $savedPrecedence = $env:DOKAN_PRECEDENCE_TEST
+    $savedProcessPath = $env:PATH
+    $savedDokanPath = $env:DOKAN_PATH
+    $savedDokanGlobalPath = $env:DOKAN_GLOBAL_PATH
+    try {
+        . (Join-Path $repo 'scripts\dokan-refreshenv.ps1')
+        Refresh-DokanEnvironment -MachineHive ([Microsoft.Win32.Registry]::CurrentUser) -MachineKey $refreshMachineKey -UserHive ([Microsoft.Win32.Registry]::CurrentUser) -UserKey $refreshUserKey
+        Assert ($env:DOKAN_PRECEDENCE_TEST -eq 'user-wins') "User REG_SZ lost to Machine REG_EXPAND_SZ: $($env:DOKAN_PRECEDENCE_TEST)"
+        $parts = @($env:PATH -split ';')
+        Assert ($parts -contains 'C:\GlobalTools') "PATH missing expanded DOKAN_GLOBAL_PATH: $($env:PATH)"
+        Assert ($parts -contains 'C:\UserTools') "PATH missing expanded DOKAN_PATH: $($env:PATH)"
+    }
+    finally {
+        $env:DOKAN_PRECEDENCE_TEST = $savedPrecedence
+        $env:PATH = $savedProcessPath
+        $env:DOKAN_PATH = $savedDokanPath
+        $env:DOKAN_GLOBAL_PATH = $savedDokanGlobalPath
+    }
 
     $finalUserPath = [Environment]::GetEnvironmentVariable('Path', 'User')
     $finalUserDokanPath = [Environment]::GetEnvironmentVariable('DOKAN_PATH', 'User')

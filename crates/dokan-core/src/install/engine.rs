@@ -26,8 +26,6 @@ pub struct InstallOptions {
     /// Optional bucket registry root used by Find-BucketDirectory instead of the install root.
     pub bucket_root: Option<PathBuf>,
     pub environment_target: Option<super::EnvironmentTarget>,
-    /// Route Dokan-managed PATH entries through `DOKAN_PATH` or `DOKAN_GLOBAL_PATH`.
-    pub use_dokan_path: bool,
     pub integrations: super::IntegrationTargets,
     pub environment: Vec<(std::ffi::OsString, std::ffi::OsString)>,
     pub execution_policy: crate::PowerShellExecutionPolicy,
@@ -52,7 +50,6 @@ impl InstallOptions {
             powershell: None,
             bucket_root: None,
             environment_target: None,
-            use_dokan_path: true,
             integrations: super::IntegrationTargets::default(),
             environment: Vec::new(),
             execution_policy: crate::PowerShellExecutionPolicy::Inherit,

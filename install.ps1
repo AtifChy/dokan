@@ -28,7 +28,7 @@ Release asset base used by tests. Accepts an HTTP(S) base or a local directory.
 Replaces unmanaged files in bin, reinstalls the same version, or downgrades.
 
 .PARAMETER NoPath
-Skips adding <root>\bin to DOKAN_PATH and PATH (or directly to PATH when use_dokan_path is false).
+Skips adding <root>\bin to DOKAN_PATH and PATH.
 
 .PARAMETER EnvironmentKey
 HKCU registry subkey holding user environment variables. Intended for isolated tests.
@@ -309,23 +309,6 @@ function Test-PathListContainsRaw {
     return $false
 }
 
-function Use-DokanPathVariable {
-    param([string]$Root)
-    $configPath = Join-Path $Root 'config.json'
-    if (-not (Test-Path -LiteralPath $configPath -PathType Leaf)) { return $true }
-    try {
-        $config = Get-Content -LiteralPath $configPath -Raw | ConvertFrom-Json
-        if ($null -ne $config -and $config.PSObject.Properties.Name -contains 'use_dokan_path') {
-            if ($config.use_dokan_path -is [bool] -and -not $config.use_dokan_path) {
-                return $false
-            }
-        }
-    }
-    catch {
-    }
-    return $true
-}
-
 function Get-UserEnvironmentVariable {
     param([string]$Name)
     $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($EnvironmentKey, $false)
@@ -428,28 +411,6 @@ function Remove-ProcessPathEntry {
     }
     $wanted = Get-PathComparisonKey $Entry
     $env:Path = (@(Split-PathValue $env:Path | Where-Object { -not [string]::Equals((Get-PathComparisonKey $_), $wanted, [StringComparison]::OrdinalIgnoreCase) }) -join ';')
-}
-
-function Add-UserPath {
-    param([string]$Entry)
-    if (Test-UserPathContains $Entry) {
-        Add-ProcessPathEntry $Entry
-        return $false
-    }
-    $state = Get-UserEnvironmentVariable 'Path'
-    if ([string]::IsNullOrWhiteSpace($state.Value)) {
-        $updated = $Entry
-    }
-    else {
-        $updated = $state.Value.TrimEnd(';') + ';' + $Entry
-    }
-    # Preserve REG_EXPAND_SZ so existing %VAR% entries keep expanding
-    Set-UserEnvironmentVariable 'Path' $updated $state.Kind
-    if (-not (Test-UserPathContains $Entry)) {
-        Fail 1 "could not add $Entry to the user PATH"
-    }
-    Add-ProcessPathEntry $Entry
-    return $true
 }
 
 function Add-UserDokanPath {
@@ -740,21 +701,12 @@ function Invoke-Install {
         Write-Step "Add $bin to PATH to run dokan"
         return
     }
-    if (Use-DokanPathVariable $Root) {
-        if (Add-UserDokanPath $bin) {
-            Write-Step "Added $bin to DOKAN_PATH and ensured %DOKAN_PATH% is on your user PATH"
-            Write-Step 'Open a new shell to use dokan'
-        }
-        else {
-            Write-Step "$bin is already on DOKAN_PATH and %DOKAN_PATH% is on your user PATH"
-        }
-    }
-    elseif (Add-UserPath $bin) {
-        Write-Step "Added $bin to your user PATH"
+    if (Add-UserDokanPath $bin) {
+        Write-Step "Added $bin to DOKAN_PATH and ensured %DOKAN_PATH% is on your user PATH"
         Write-Step 'Open a new shell to use dokan'
     }
     else {
-        Write-Step "$bin is already on your user PATH"
+        Write-Step "$bin is already on DOKAN_PATH and %DOKAN_PATH% is on your user PATH"
     }
 }
 

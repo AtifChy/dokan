@@ -100,10 +100,7 @@ pub(crate) enum Command {
         shell: CompletionShell,
     },
     /// Read, set, or remove configuration values.
-    #[command(after_help = concat!(
-        "Use header_gap (true or false) to space progress headings.\n",
-        "Use use_dokan_path (true or false) to manage PATH entries via DOKAN_PATH."
-    ))]
+    #[command(after_help = "Use header_gap (true or false) to space progress headings.")]
     Config(ConfigArgs),
     /// Create a package manifest from a URL.
     Create { url: String },

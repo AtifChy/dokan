@@ -243,10 +243,6 @@ fn add(
     command: &OsStr,
     arguments: &[OsString],
 ) -> Result<(), CliError> {
-    let use_dokan_path = dokan_core::config::ConfigStore::new(&config_root)
-        .load()?
-        .resolve()
-        .use_dokan_path;
     let store = if global {
         crate::scope::global_store(true)?
     } else {
@@ -286,7 +282,7 @@ fn add(
         } else {
             EnvironmentTarget::current_user()
         };
-        super::install::publish_root_paths(store.path(), &env_target, global, use_dokan_path);
+        super::install::publish_root_paths(store.path(), &env_target, global);
     }
     println!("Added custom shim '{}'", added.name);
     Ok(())

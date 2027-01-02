@@ -245,6 +245,23 @@ impl EnvironmentTarget {
         };
         self.apply(&[change])
     }
+    /// Verify without mutating that prepending `%VAR%` to `PATH` stays within Windows limits.
+    pub(super) fn preflight_path_reference(&self, reference: &str) -> Result<(), StateError> {
+        let current = self.read("PATH")?;
+        let text = raw_text(current.as_ref())?;
+        if text.split(';').any(|part| same_path(part, reference)) {
+            return Ok(());
+        }
+        let value = if text.is_empty() {
+            reference.to_owned()
+        } else {
+            format!("{reference};{text}")
+        };
+        if value.encode_utf16().count() > 32767 {
+            return Err(invalid(Path::new("PATH"), "path-list is too long"));
+        }
+        Ok(())
+    }
     /// Ensure an unexpanded `%VAR%` reference is present in `PATH` with `REG_EXPAND_SZ`.
     fn ensure_path_reference(&self, reference: &str) -> Result<bool, StateError> {
         let current = self.read("PATH")?;
@@ -269,6 +286,15 @@ impl EnvironmentTarget {
     }
     /// Remove a single matching entry from a path-list variable, deleting it if empty.
     fn remove_path_entry(&self, name: &str, target: &str) -> Result<bool, StateError> {
+        self.remove_path_entry_with_kind(name, target, None)
+    }
+    /// Remove a matching entry and optionally restore `REG_SZ` when no `%` references remain.
+    fn remove_path_entry_with_kind(
+        &self,
+        name: &str,
+        target: &str,
+        restore_kind: Option<u32>,
+    ) -> Result<bool, StateError> {
         let Some(current) = self.read(name)? else {
             return Ok(false);
         };
@@ -281,7 +307,12 @@ impl EnvironmentTarget {
         if value == text {
             return Ok(false);
         }
-        let raw = (!value.is_empty()).then(|| RawValue::with_kind(&value, current.kind));
+        let kind = if restore_kind == Some(1) && !value.contains('%') {
+            1
+        } else {
+            current.kind
+        };
+        let raw = (!value.is_empty()).then(|| RawValue::with_kind(&value, kind));
         self.write(name, raw.as_ref())?;
         Ok(true)
     }
@@ -328,11 +359,18 @@ impl EnvironmentTarget {
                         "invalid environment name or value",
                     ));
                 }
+                if dokan_path_reference_for(&name).is_some() {
+                    return Err(invalid(
+                        Path::new(&name),
+                        "env_set cannot overwrite Dokan-managed PATH variables",
+                    ));
+                }
                 Ok(EnvironmentChange {
                     previous: self.read(&name)?,
                     name,
                     value,
                     added: Vec::new(),
+                    path_previous_kind: None,
                 })
             })
             .collect()
@@ -426,7 +464,11 @@ impl EnvironmentTarget {
                 if let Some(reference) = dokan_path_reference_for(&change.name) {
                     let remaining = self.read(&change.name)?;
                     if remaining.is_none() || raw_text(remaining.as_ref())?.is_empty() {
-                        self.remove_path_entry("PATH", reference)?;
+                        self.remove_path_entry_with_kind(
+                            "PATH",
+                            reference,
+                            change.path_previous_kind,
+                        )?;
                     }
                 }
                 continue;
@@ -620,11 +662,18 @@ impl EnvironmentTarget {
         if value.encode_utf16().count() > 32767 {
             return Err(invalid(Path::new(name), "path-list is too long"));
         }
+        let path_previous_kind = if dokan_path_reference_for(name).is_some() {
+            self.read("PATH")?
+                .and_then(|value| (value.kind == 1).then_some(1))
+        } else {
+            None
+        };
         Ok(Some(EnvironmentChange {
             name: name.to_owned(),
             value,
             previous,
             added,
+            path_previous_kind,
         }))
     }
     #[cfg(not(windows))]
@@ -679,6 +728,8 @@ pub struct EnvironmentChange {
     previous: Option<RawValue>,
     #[serde(default)]
     pub(crate) added: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    path_previous_kind: Option<u32>,
 }
 
 impl EnvironmentChange {
@@ -687,6 +738,7 @@ impl EnvironmentChange {
         self.name == original.name
             && self.value == original.value
             && self.previous == original.previous
+            && self.path_previous_kind == original.path_previous_kind
             && self
                 .added
                 .iter()
@@ -755,6 +807,8 @@ pub(super) fn valid(changes: &[EnvironmentChange]) -> bool {
                 && v.previous
                     .as_ref()
                     .is_none_or(|p| matches!(p.kind, 1 | 2) && p.bytes.len() <= VALUE_LIMIT)
+                && v.path_previous_kind
+                    .is_none_or(|kind| matches!(kind, 1 | 2))
         })
 }
 
@@ -1013,23 +1067,71 @@ mod tests {
         assert_eq!(key.get_raw_value("PATH").unwrap().vtype, REG_EXPAND_SZ);
 
         // Removing one owner retains `DOKAN_PATH` and `%DOKAN_PATH%`.
-        target.remove(&[first]).unwrap();
+        target.remove(&[second]).unwrap();
         assert_eq!(
             key.get_value::<String, _>(DOKAN_PATH_ENV).unwrap(),
-            r"C:\Second"
+            r"C:\First"
         );
         assert_eq!(
             key.get_value::<String, _>("PATH").unwrap(),
             r"%DOKAN_PATH%;C:\Existing"
         );
+        assert_eq!(key.get_raw_value("PATH").unwrap().vtype, REG_EXPAND_SZ);
 
-        // Removing the last owner deletes `DOKAN_PATH` and removes `%DOKAN_PATH%` from `PATH`.
-        target.remove(&[second]).unwrap();
+        // Removing the upgrading owner last deletes `DOKAN_PATH`, removes `%DOKAN_PATH%`, and restores `REG_SZ`.
+        target.remove(&[first]).unwrap();
         assert!(key.get_raw_value(DOKAN_PATH_ENV).is_err());
         assert_eq!(key.get_value::<String, _>("PATH").unwrap(), r"C:\Existing");
+        assert_eq!(key.get_raw_value("PATH").unwrap().vtype, REG_SZ);
+
+        // Keep `REG_EXPAND_SZ` when another `%VAR%` entry remains in `PATH`.
+        key.set_raw_value(
+            "PATH",
+            &RegValue {
+                vtype: REG_SZ,
+                bytes: r"C:\Existing;%OTHER_VAR%"
+                    .encode_utf16()
+                    .chain([0])
+                    .flat_map(u16::to_le_bytes)
+                    .collect(),
+            },
+        )
+        .unwrap();
+        let third = target
+            .prepare_paths(DOKAN_PATH_ENV, vec![r"C:\Third".to_owned()])
+            .unwrap()
+            .unwrap();
+        target.apply(std::slice::from_ref(&third)).unwrap();
+        assert_eq!(key.get_raw_value("PATH").unwrap().vtype, REG_EXPAND_SZ);
+        target.remove(&[third]).unwrap();
+        assert!(key.get_raw_value(DOKAN_PATH_ENV).is_err());
+        assert_eq!(
+            key.get_value::<String, _>("PATH").unwrap(),
+            r"C:\Existing;%OTHER_VAR%"
+        );
+        assert_eq!(key.get_raw_value("PATH").unwrap().vtype, REG_EXPAND_SZ);
 
         RegKey::predef(HKEY_CURRENT_USER)
             .delete_subkey_all(&path)
             .unwrap();
+    }
+
+    /// Reserve Dokan-managed PATH variable names unconditionally in `EnvironmentTarget::prepare`.
+    #[test]
+    fn prepare_rejects_dokan_managed_path_variables() {
+        let fixture = tempfile::tempdir().unwrap();
+        let path = format!(
+            r"Software\dokan\Tests\{}",
+            fixture.path().file_name().unwrap().to_string_lossy()
+        );
+        let target = EnvironmentTarget::at_key(path).unwrap();
+        for name in [DOKAN_PATH_ENV, DOKAN_GLOBAL_PATH_ENV, "dokan_path"] {
+            assert!(
+                target
+                    .prepare(BTreeMap::from([(name.to_owned(), r"C:\Bad".to_owned())]))
+                    .is_err(),
+                "{name} should be reserved"
+            );
+        }
     }
 }

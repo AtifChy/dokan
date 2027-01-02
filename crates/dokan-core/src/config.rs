@@ -22,7 +22,6 @@ const WORKERS: &str = "bucket_update_workers";
 const MAX_ACTIVE_FILES: &str = "download_max_active_files";
 const MAX_SEGMENTS: &str = "download_max_segments";
 const HEADER_GAP: &str = "header_gap";
-const USE_DOKAN_PATH: &str = "use_dokan_path";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Setting {
@@ -31,7 +30,6 @@ pub enum Setting {
     MaxActiveFiles,
     MaxSegments,
     HeaderGap,
-    UseDokanPath,
 }
 
 impl Setting {
@@ -42,7 +40,6 @@ impl Setting {
         Self::MaxActiveFiles,
         Self::MaxSegments,
         Self::HeaderGap,
-        Self::UseDokanPath,
     ];
 
     /// Resolve a public setting name to its supported key.
@@ -53,7 +50,6 @@ impl Setting {
             MAX_ACTIVE_FILES => Ok(Self::MaxActiveFiles),
             MAX_SEGMENTS => Ok(Self::MaxSegments),
             HEADER_GAP => Ok(Self::HeaderGap),
-            USE_DOKAN_PATH => Ok(Self::UseDokanPath),
             _ => Err(ConfigError::UnknownSetting(name.to_owned())),
         }
     }
@@ -66,7 +62,6 @@ impl Setting {
             Self::MaxActiveFiles => MAX_ACTIVE_FILES,
             Self::MaxSegments => MAX_SEGMENTS,
             Self::HeaderGap => HEADER_GAP,
-            Self::UseDokanPath => USE_DOKAN_PATH,
         }
     }
 }
@@ -107,8 +102,6 @@ pub struct Config {
     pub download_max_segments: Option<NonZeroUsize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub header_gap: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub use_dokan_path: Option<bool>,
 }
 
 /// Deserialize only JSON objects, ignoring unknown fields and validating known values.
@@ -164,13 +157,6 @@ impl<'de> Deserialize<'de> for Config {
                         HEADER_GAP => {
                             let value = map.next_value::<Value>()?;
                             config.header_gap =
-                                Some(parse_bool(&value).map_err(|reason| {
-                                    A::Error::custom(format!("{name}: {reason}"))
-                                })?);
-                        }
-                        USE_DOKAN_PATH => {
-                            let value = map.next_value::<Value>()?;
-                            config.use_dokan_path =
                                 Some(parse_bool(&value).map_err(|reason| {
                                     A::Error::custom(format!("{name}: {reason}"))
                                 })?);
@@ -235,7 +221,6 @@ pub struct ResolvedConfig {
     pub download_max_active_files: NonZeroUsize,
     pub download_max_segments: NonZeroUsize,
     pub header_gap: bool,
-    pub use_dokan_path: bool,
 }
 
 impl ResolvedConfig {
@@ -265,14 +250,13 @@ impl Config {
                 .or_else(|| NonZeroUsize::new(download_defaults.max_segments))
                 .expect("download defaults are nonzero"),
             header_gap: self.header_gap.unwrap_or(true),
-            use_dokan_path: self.use_dokan_path.unwrap_or(true),
         }
     }
 
     /// Read an explicitly configured value for a typed setting.
     ///
-    /// Boolean settings map `false` to `0` and `true` to `1` for compatibility with
-    /// this numeric API. Use the typed struct fields when reading booleans.
+    /// `header_gap` maps `false` to `0` and `true` to `1` for compatibility with
+    /// this numeric API. Use [`Config::header_gap`] when reading it as a boolean.
     pub fn value(&self, setting: Setting) -> Option<u64> {
         match setting {
             Setting::Interval => self.bucket_update_interval,
@@ -282,14 +266,13 @@ impl Config {
                 .map(|value| value.get() as u64),
             Setting::MaxSegments => self.download_max_segments.map(|value| value.get() as u64),
             Setting::HeaderGap => self.header_gap.map(u64::from),
-            Setting::UseDokanPath => self.use_dokan_path.map(u64::from),
         }
     }
 
     /// Read an explicitly configured value and reject unknown setting names.
     ///
-    /// Boolean settings map `false` to `0` and `true` to `1` for compatibility with
-    /// this numeric API. Use the typed struct fields when reading booleans.
+    /// `header_gap` maps `false` to `0` and `true` to `1` for compatibility with
+    /// this numeric API. Use [`Config::header_gap`] when reading it as a boolean.
     pub fn get(&self, name: &str) -> Result<Option<u64>, ConfigError> {
         Ok(self.value(Setting::parse(name)?))
     }
@@ -358,7 +341,6 @@ impl ConfigStore {
             && config.download_max_active_files.is_none()
             && config.download_max_segments.is_none()
             && config.header_gap.is_none()
-            && config.use_dokan_path.is_none()
         {
             return Ok(());
         }
@@ -377,9 +359,6 @@ impl ConfigStore {
             }
             if let Some(value) = config.header_gap {
                 object.insert(HEADER_GAP.to_owned(), Value::from(value));
-            }
-            if let Some(value) = config.use_dokan_path {
-                object.insert(USE_DOKAN_PATH.to_owned(), Value::from(value));
             }
         })
     }
@@ -472,7 +451,7 @@ fn read_file(path: &Path) -> Result<Option<Vec<u8>>, ConfigError> {
 /// Parse and range-check a textual value for a known setting.
 fn parse_setting(setting: Setting, value: &str) -> Result<Value, ConfigError> {
     let name = setting.name();
-    if matches!(setting, Setting::HeaderGap | Setting::UseDokanPath) {
+    if setting == Setting::HeaderGap {
         let parsed = value
             .parse::<bool>()
             .map_err(|_| ConfigError::InvalidValue {
@@ -499,7 +478,7 @@ fn validate_number(setting: Setting, number: u64) -> Result<(), ConfigError> {
         Setting::Workers => parse_workers(&value).map(|_| ()),
         Setting::MaxActiveFiles => parse_active_files(&value).map(|_| ()),
         Setting::MaxSegments => parse_segments(&value).map(|_| ()),
-        Setting::HeaderGap | Setting::UseDokanPath => Err("expected a boolean"),
+        Setting::HeaderGap => Err("expected a boolean"),
     }
     .map_err(|reason| ConfigError::InvalidValue {
         name: setting.name().to_owned(),

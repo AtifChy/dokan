@@ -632,7 +632,6 @@ pub(super) async fn install(
                     manifest,
                     crate::install::shims::Inputs::from(options),
                     options.environment_target.clone(),
-                    options.use_dokan_path,
                     environment,
                 )?;
                 if has_phase(manifest, options.architecture, HookPhase::PostInstall) {
@@ -730,7 +729,6 @@ pub(super) async fn install(
             original,
             crate::install::shims::Inputs::from(options),
             options.environment_target.clone(),
-            options.use_dokan_path,
             BTreeMap::new(),
         )
         .map_err(InstallError::from)

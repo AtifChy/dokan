@@ -4,20 +4,31 @@ function Refresh-DokanEnvironment {
         Refresh persistent Windows environment values in this PowerShell process.
     .DESCRIPTION
         Import this file into the current shell with dot-sourcing. Registry values
-        are overlaid without deleting session-only variables. Non-PATH values are
-        applied first so variables such as DOKAN_PATH expand cleanly inside PATH.
+        are overlaid without deleting session-only variables. Each scope is applied
+        in full (Machine before User) with ordinary strings before expandable strings
+        so User values always take precedence over Machine values.
     #>
-    $sources = @(
-        @{ Hive = [Microsoft.Win32.Registry]::LocalMachine; SubKey = 'SYSTEM\CurrentControlSet\Control\Session Manager\Environment' }
-        @{ Hive = [Microsoft.Win32.Registry]::CurrentUser; SubKey = 'Environment' }
+    [CmdletBinding()]
+    param(
+        [Microsoft.Win32.RegistryKey]$MachineHive = [Microsoft.Win32.Registry]::LocalMachine,
+        [string]$MachineKey = 'SYSTEM\CurrentControlSet\Control\Session Manager\Environment',
+        [Microsoft.Win32.RegistryKey]$UserHive = [Microsoft.Win32.Registry]::CurrentUser,
+        [string]$UserKey = 'Environment'
     )
 
-    $rawPaths = [System.Collections.Generic.List[string]]::new()
-    $expandEntries = [System.Collections.Generic.List[object]]::new()
+    $sources = @(
+        @{ Hive = $MachineHive; SubKey = $MachineKey }
+        @{ Hive = $UserHive; SubKey = $UserKey }
+    )
+
+    $seen = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    $combined = [System.Collections.Generic.List[string]]::new()
 
     foreach ($source in $sources) {
         $key = $source.Hive.OpenSubKey($source.SubKey, $false)
         if ($null -eq $key) { continue }
+        $rawPath = $null
+        $expandEntries = [System.Collections.Generic.List[object]]::new()
         try {
             $names = $key.GetValueNames()
             foreach ($name in $names) {
@@ -25,7 +36,7 @@ function Refresh-DokanEnvironment {
                 if ($null -eq $raw) { continue }
                 $kind = $key.GetValueKind($name)
                 if ([string]::Equals($name, 'PATH', [StringComparison]::OrdinalIgnoreCase)) {
-                    $rawPaths.Add([string]$raw)
+                    $rawPath = [string]$raw
                 }
                 elseif ($kind -eq [Microsoft.Win32.RegistryValueKind]::ExpandString) {
                     $expandEntries.Add([pscustomobject]@{ Name = $name; Value = [string]$raw })
@@ -38,25 +49,24 @@ function Refresh-DokanEnvironment {
         finally {
             $key.Close()
         }
-    }
 
-    foreach ($entry in $expandEntries) {
-        Set-Item -Path "Env:$($entry.Name)" -Value ([Environment]::ExpandEnvironmentVariables($entry.Value))
-    }
+        foreach ($entry in $expandEntries) {
+            Set-Item -Path "Env:$($entry.Name)" -Value ([Environment]::ExpandEnvironmentVariables($entry.Value))
+        }
 
-    $seen = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
-    $combined = [System.Collections.Generic.List[string]]::new()
-    foreach ($rawPath in $rawPaths) {
-        foreach ($entry in ($rawPath -split ';')) {
-            if (-not $entry) { continue }
-            $expanded = [Environment]::ExpandEnvironmentVariables($entry)
-            foreach ($part in ($expanded -split ';')) {
-                if ($part -and $seen.Add($part)) {
-                    $combined.Add($part)
+        if ($rawPath) {
+            foreach ($entry in ($rawPath -split ';')) {
+                if (-not $entry) { continue }
+                $expanded = [Environment]::ExpandEnvironmentVariables($entry)
+                foreach ($part in ($expanded -split ';')) {
+                    if ($part -and $seen.Add($part)) {
+                        $combined.Add($part)
+                    }
                 }
             }
         }
     }
+
     foreach ($entry in @($env:PATH -split ';')) {
         if ($entry -and $seen.Add($entry)) {
             $combined.Add($entry)

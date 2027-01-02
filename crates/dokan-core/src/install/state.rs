@@ -365,6 +365,23 @@ enum Operation {
     PostUninstallStarted,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ResetMigration {
+    #[serde(default)]
+    removed_shims: Vec<super::InstalledShim>,
+    #[serde(default)]
+    removed_launcher_sha256: Option<String>,
+    #[serde(default)]
+    removed_environment: Vec<super::EnvironmentChange>,
+    #[serde(default)]
+    new_shims: Vec<super::InstalledShim>,
+    #[serde(default)]
+    new_launcher_sha256: Option<String>,
+    #[serde(default)]
+    new_environment: Vec<super::EnvironmentChange>,
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Journal {
@@ -380,6 +397,8 @@ struct Journal {
     purge: bool,
     #[serde(default)]
     hook: Option<(crate::HookPhase, bool)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reset_migration: Option<ResetMigration>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -1229,6 +1248,21 @@ impl InstallStore {
                 && (journal.previous_generation.is_none() || journal.selected_shims.is_none()))
             || (!matches!(journal.operation, Operation::SelectGeneration)
                 && (journal.previous_generation.is_some() || journal.selected_shims.is_some()))
+            || (!matches!(journal.operation, Operation::Reset) && journal.reset_migration.is_some())
+            || journal.reset_migration.as_ref().is_some_and(|migration| {
+                let valid_hash = |hash: &Option<String>, shims: &[super::InstalledShim]| {
+                    shims.is_empty()
+                        || hash.as_ref().is_some_and(|value| {
+                            value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+                        })
+                };
+                !super::shims::validate(&migration.removed_shims)
+                    || !super::shims::validate(&migration.new_shims)
+                    || !super::environment::valid(&migration.removed_environment)
+                    || !super::environment::valid(&migration.new_environment)
+                    || !valid_hash(&migration.removed_launcher_sha256, &migration.removed_shims)
+                    || !valid_hash(&migration.new_launcher_sha256, &migration.new_shims)
+            })
         {
             return Err(invalid(path, "invalid/unsupported activation journal"));
         }
@@ -1342,6 +1376,7 @@ impl InstallStore {
                         selected_shims: None,
                         purge: false,
                         hook: None,
+                        reset_migration: None,
                     };
                     self.settle_at(&pending, &path, |_| Ok(()))?;
                 }
@@ -1438,6 +1473,7 @@ impl InstallStore {
                         selected_shims: None,
                         purge: false,
                         hook: None,
+                        reset_migration: None,
                     };
                     owned::replace_json(journal_path, &cleanup, &self.work())?;
                 }
@@ -1512,20 +1548,63 @@ impl InstallStore {
                     return Err(invalid(&active, "reset package layout is incomplete"));
                 }
                 self.package_layout(&active, Some(&journal.generation))?;
-                let package = self.read_generation(&selected, &journal.name)?;
+                let mut package = self.read_generation(&selected, &journal.name)?;
                 if package.record.generation != journal.generation {
                     return Err(invalid(&selected, "reset generation mismatch"));
                 }
                 self.check_record_dependencies(&package.record)?;
-                super::current::publish(&current, &temporary, &selected.join(PAYLOAD_DIR))?;
-                let providers = if package.record.shims.is_empty() {
-                    Vec::new()
-                } else {
+                let needs_providers = !package.record.shims.is_empty()
+                    || journal.reset_migration.as_ref().is_some_and(|migration| {
+                        !migration.removed_shims.is_empty() || !migration.new_shims.is_empty()
+                    });
+                let providers = if needs_providers {
                     self.list_locked()?
                         .into_iter()
                         .filter(|installed| installed.record.name != journal.name)
                         .collect::<Vec<_>>()
+                } else {
+                    Vec::new()
                 };
+                if let Some(migration) = &journal.reset_migration {
+                    if !migration.removed_shims.is_empty() {
+                        super::shims::remove_provider(
+                            &self.shims(),
+                            &migration.removed_shims,
+                            migration.removed_launcher_sha256.as_deref(),
+                            &providers,
+                        )?;
+                    }
+                    if !migration.removed_environment.is_empty()
+                        && let Some(target) = &package.record.environment_target
+                    {
+                        target.remove(&migration.removed_environment)?;
+                    }
+                    if package.record.shims != migration.new_shims
+                        || package.record.shim_launcher_sha256 != migration.new_launcher_sha256
+                        || package.record.environment != migration.new_environment
+                    {
+                        package.record.shims = migration.new_shims.clone();
+                        package.record.shim_launcher_sha256 = migration.new_launcher_sha256.clone();
+                        package.record.environment = migration.new_environment.clone();
+                        validate_record(&package.record, &journal.name, &selected)?;
+                        let record_bytes =
+                            serde_json::to_vec(&package.record).map_err(|source| {
+                                StateError::Json {
+                                    path: selected.clone(),
+                                    source,
+                                }
+                            })?;
+                        if record_bytes.len() as u64 > RECORD_LIMIT {
+                            return Err(invalid(&selected, "installed record too large"));
+                        }
+                        owned::replace_bytes(
+                            &selected.join(RECORD_FILE),
+                            &record_bytes,
+                            &self.work(),
+                        )?;
+                    }
+                }
+                super::current::publish(&current, &temporary, &selected.join(PAYLOAD_DIR))?;
                 super::shims::reset_selected(
                     &self.shims(),
                     &selected,
@@ -1725,6 +1804,7 @@ impl InstallStore {
                 selected_shims: None,
                 purge: false,
                 hook: None,
+                reset_migration: None,
             };
             return owned::replace_json(journal_path, &pending, &self.work());
         }
@@ -1733,17 +1813,8 @@ impl InstallStore {
         Ok(())
     }
 
-    /// Reapply the active generation's owned native integrations without running recipe hooks.
+    /// Reapply owned integrations and migrate legacy direct PATH entries into the Dokan path var.
     pub fn reset(&self, package: &str) -> Result<InstalledPackage, StateError> {
-        self.reset_with_path_mode(package, true)
-    }
-
-    /// Reapply owned integrations and migrate owned path-list entries to the selected PATH mode.
-    pub fn reset_with_path_mode(
-        &self,
-        package: &str,
-        use_dokan_path: bool,
-    ) -> Result<InstalledPackage, StateError> {
         let _operation = self.operation_lock()?;
         let package = name(package)?;
         self.check_layout()?;
@@ -1760,7 +1831,7 @@ impl InstallStore {
         if metadata(&active)?.is_none() {
             return Err(StateError::NotInstalled { name: package });
         }
-        let mut installed = self.read_package(&active, &package)?;
+        let installed = self.read_package(&active, &package)?;
         self.check_record_dependencies(&installed.record)?;
         let base = self.generation_path(&package, &installed.record.generation);
         let manifest_path = base.join(MANIFEST_FILE);
@@ -1788,29 +1859,20 @@ impl InstallStore {
                 &providers,
             )?;
         }
-        let mut record_changed = false;
         if !removed_shims.is_empty() {
-            super::shims::remove_provider(
+            super::shims::preflight_remove_provider(
                 &self.shims(),
                 &removed_shims,
                 installed.record.shim_launcher_sha256.as_deref(),
                 &providers,
             )?;
-            installed.record.shims = retained_shims;
-            if installed.record.shims.is_empty() {
-                installed.record.shim_launcher_sha256 = None;
-            }
-            record_changed = true;
         }
-        if let Some(target) = installed.record.environment_target.clone() {
-            let desired_var = if use_dokan_path {
-                target.dokan_path_var()
-            } else {
-                "PATH"
-            };
-            let mut migrating = Vec::new();
+        let mut migrating = Vec::new();
+        let mut next_environment = installed.record.environment.clone();
+        if let Some(target) = installed.record.environment_target.as_ref() {
+            let desired_var = target.dokan_path_var();
             let mut retained = Vec::new();
-            for change in installed.record.environment.drain(..) {
+            for change in installed.record.environment.iter().cloned() {
                 let is_path_var = ["PATH", super::DOKAN_PATH_ENV, super::DOKAN_GLOBAL_PATH_ENV]
                     .iter()
                     .any(|candidate| change.name.eq_ignore_ascii_case(candidate));
@@ -1824,34 +1886,57 @@ impl InstallStore {
                 }
             }
             if !migrating.is_empty() {
-                target.remove(&migrating)?;
                 let entries: Vec<String> = migrating
                     .iter()
                     .flat_map(|change| change.added.iter().cloned())
                     .collect();
                 if let Some(change) = target.prepare_paths(desired_var, entries)? {
+                    target.preflight_path_reference(target.dokan_path_reference())?;
                     retained.push(change);
                 }
                 if !super::environment::valid(&retained) {
                     return Err(invalid(&active, "environment integration limits exceeded"));
                 }
-                installed.record.environment = retained;
-                record_changed = true;
-            } else {
-                installed.record.environment = retained;
+                next_environment = retained;
             }
         }
-        if record_changed {
+        let reset_migration = if !removed_shims.is_empty() || !migrating.is_empty() {
+            let new_shims = if removed_shims.is_empty() {
+                installed.record.shims.clone()
+            } else {
+                retained_shims
+            };
+            let new_launcher_sha256 = if new_shims.is_empty() {
+                None
+            } else {
+                installed.record.shim_launcher_sha256.clone()
+            };
+            let mut candidate = installed.record.clone();
+            candidate.shims = new_shims.clone();
+            candidate.shim_launcher_sha256 = new_launcher_sha256.clone();
+            candidate.environment = next_environment.clone();
+            validate_record(&candidate, &package, &base)?;
             let record_bytes =
-                serde_json::to_vec(&installed.record).map_err(|source| StateError::Json {
+                serde_json::to_vec(&candidate).map_err(|source| StateError::Json {
                     path: base.clone(),
                     source,
                 })?;
             if record_bytes.len() as u64 > RECORD_LIMIT {
                 return Err(invalid(&base, "installed record too large"));
             }
-            owned::replace_bytes(&base.join(RECORD_FILE), &record_bytes, &self.work())?;
-        }
+            Some(ResetMigration {
+                removed_launcher_sha256: (!removed_shims.is_empty())
+                    .then(|| installed.record.shim_launcher_sha256.clone())
+                    .flatten(),
+                removed_shims,
+                removed_environment: migrating,
+                new_shims,
+                new_launcher_sha256,
+                new_environment: next_environment,
+            })
+        } else {
+            None
+        };
         let journal = Journal {
             schema_version: STATE_SCHEMA,
             operation: Operation::Reset,
@@ -1861,8 +1946,16 @@ impl InstallStore {
             selected_shims: None,
             purge: false,
             hook: None,
+            reset_migration,
         };
         let path = self.activation_journal(&package);
+        let journal_bytes = serde_json::to_vec(&journal).map_err(|source| StateError::Json {
+            path: path.clone(),
+            source,
+        })?;
+        if journal_bytes.len() as u64 > RECORD_LIMIT {
+            return Err(invalid(&path, "reset migration journal too large"));
+        }
         owned::publish_json(&path, &journal, &self.work())?;
         self.settle_at(&journal, &path, |_| Ok(()))?;
         self.read_package(&active, &package)
@@ -1983,6 +2076,7 @@ impl InstallStore {
             selected_shims: Some(selected_shims),
             purge: false,
             hook: None,
+            reset_migration: None,
         };
         let path = self.activation_journal(&package);
         owned::publish_json(&path, &journal, &self.work())?;
@@ -2524,6 +2618,7 @@ impl InstallStore {
             selected_shims: None,
             purge: false,
             hook: None,
+            reset_migration: None,
         };
         let transaction = prepared.directory.keep();
         owned::publish_json(
@@ -2616,6 +2711,7 @@ impl InstallStore {
             selected_shims: None,
             purge: false,
             hook: None,
+            reset_migration: None,
         };
         owned::replace_json(
             &self.activation_journal(&record.name),
@@ -2640,7 +2736,6 @@ impl InstallStore {
         Ok(current)
     }
     /// Record reversible native integration ownership before exposing it to post-install hooks.
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn prepare_integrations<'a>(
         &self,
         record: &mut InstalledRecord,
@@ -2648,7 +2743,6 @@ impl InstallStore {
         manifest: &LoadedManifest,
         launcher: impl Into<super::shims::Inputs<'a>>,
         environment: Option<super::EnvironmentTarget>,
-        use_dokan_path: bool,
         values: BTreeMap<String, String>,
     ) -> Result<(), StateError> {
         let launcher = launcher.into();
@@ -2660,17 +2754,13 @@ impl InstallStore {
             owned::ensure_directory(&persist)?;
         }
         record.persistence = super::persist::prepare(manifest, &payload, &persist)?;
-        let path_var = if use_dokan_path {
-            environment
-                .as_ref()
-                .map(super::EnvironmentTarget::dokan_path_var)
-                .unwrap_or(match record.scope {
-                    super::InstallScope::User => super::DOKAN_PATH_ENV,
-                    super::InstallScope::Global => super::DOKAN_GLOBAL_PATH_ENV,
-                })
-        } else {
-            "PATH"
-        };
+        let path_var = environment
+            .as_ref()
+            .map(super::EnvironmentTarget::dokan_path_var)
+            .unwrap_or(match record.scope {
+                super::InstallScope::User => super::DOKAN_PATH_ENV,
+                super::InstallScope::Global => super::DOKAN_GLOBAL_PATH_ENV,
+            });
         let path_values =
             super::integrations::prepare(record, base, manifest, &current, &persist, path_var)?;
         if (!values.is_empty() || path_values.values().any(|v| !v.is_empty()))
@@ -2912,7 +3002,6 @@ impl InstallStore {
         Ok(first_added)
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn integrate_lifecycle<'a>(
         &self,
         record: &mut InstalledRecord,
@@ -2920,19 +3009,10 @@ impl InstallStore {
         manifest: &LoadedManifest,
         launcher: impl Into<super::shims::Inputs<'a>>,
         environment: Option<super::EnvironmentTarget>,
-        use_dokan_path: bool,
         values: BTreeMap<String, String>,
     ) -> Result<(), StateError> {
         let launcher = launcher.into();
-        self.prepare_integrations(
-            record,
-            base,
-            manifest,
-            launcher,
-            environment,
-            use_dokan_path,
-            values,
-        )?;
+        self.prepare_integrations(record, base, manifest, launcher, environment, values)?;
         let payload = base.join(PAYLOAD_DIR);
         let current = self.apps().join(&record.name).join(CURRENT_DIR);
         let persist = self.persist().join(&record.name);
@@ -2962,6 +3042,7 @@ impl InstallStore {
                 selected_shims: None,
                 purge: false,
                 hook: None,
+                reset_migration: None,
             },
             &self.work(),
         )?;
@@ -2974,6 +3055,7 @@ impl InstallStore {
             selected_shims: None,
             purge: false,
             hook: None,
+            reset_migration: None,
         };
         owned::replace_json(
             &self.activation_journal(&record.name),
@@ -3059,6 +3141,7 @@ impl InstallStore {
             selected_shims: None,
             purge: false,
             hook: None,
+            reset_migration: None,
         };
         let path = self.activation_journal(&record.name);
         owned::replace_json(&path, &journal, &self.work())?;
@@ -3068,7 +3151,6 @@ impl InstallStore {
         Ok(package)
     }
     /// Commit integrations for recipes without a post-install script session.
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn commit_lifecycle<'a>(
         &self,
         mut record: InstalledRecord,
@@ -3076,19 +3158,10 @@ impl InstallStore {
         manifest: &LoadedManifest,
         launcher: impl Into<super::shims::Inputs<'a>>,
         environment: Option<super::EnvironmentTarget>,
-        use_dokan_path: bool,
         values: BTreeMap<String, String>,
     ) -> Result<InstalledPackage, StateError> {
         let launcher = launcher.into();
-        self.integrate_lifecycle(
-            &mut record,
-            base,
-            manifest,
-            launcher,
-            environment,
-            use_dokan_path,
-            values,
-        )?;
+        self.integrate_lifecycle(&mut record, base, manifest, launcher, environment, values)?;
         self.finish_lifecycle(record, base, manifest)
     }
     /// Clean up an interrupted preparation while retaining any started native commit intent.
@@ -3157,6 +3230,7 @@ impl InstallStore {
             selected_shims: None,
             purge: false,
             hook: None,
+            reset_migration: None,
         };
         // Retain prepared data before publishing intent, so an error/unwind after
         // publication cannot delete a payload that recovery needs.
@@ -3368,6 +3442,7 @@ impl InstallStore {
             selected_shims: None,
             purge: false,
             hook: None,
+            reset_migration: None,
         };
         owned::publish_json(&self.removal_journal(&journal.name), &journal, &self.work())?;
         Ok((installed, manifest))
@@ -3384,6 +3459,7 @@ impl InstallStore {
             selected_shims: None,
             purge: false,
             hook: None,
+            reset_migration: None,
         };
         let path = self.removal_journal(&journal.name);
         owned::replace_json(&path, &journal, &self.work())?;
@@ -3405,6 +3481,7 @@ impl InstallStore {
             selected_shims: None,
             purge,
             hook: None,
+            reset_migration: None,
         };
         let path = self.removal_journal(&journal.name);
         owned::replace_json(&path, &journal, &self.work())?;
@@ -3485,6 +3562,7 @@ impl InstallStore {
             selected_shims: None,
             purge,
             hook: None,
+            reset_migration: None,
         };
         if metadata(&self.transactions().join(&journal.generation))?.is_some() {
             return Err(invalid(&active, "transaction path already exists"));

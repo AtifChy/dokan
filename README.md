@@ -107,13 +107,12 @@ By default, Dokan leaves one blank line between `::` progress sections.
 Run `dokan config header_gap false` to remove it or `dokan config header_gap true`
 to bring it back. This setting leaves table spacing unchanged.
 
-By default, Dokan stores its managed `PATH` entries (`bin`, `shims`, and package
+Dokan stores its managed `PATH` entries (`bin`, `shims`, and package
 `env_add_path` directories) in `DOKAN_PATH` (user scope) and `DOKAN_GLOBAL_PATH`
 (global scope), keeping only `%DOKAN_PATH%` or `%DOKAN_GLOBAL_PATH%` in `PATH`.
-Run `dokan config use_dokan_path false` to write entries directly to `PATH` or
-`dokan config use_dokan_path true` to restore the default. Run
-`dokan reset --all` to migrate existing packages' owned `PATH` entries to the
-configured mode and remove legacy auto-generated `env_add_path` shims.
+Run `dokan reset --all` to migrate legacy direct `PATH` entries into
+`DOKAN_PATH` / `DOKAN_GLOBAL_PATH` and remove legacy auto-generated
+`env_add_path` shims.
 
 Run `dokan config` to list saved settings or `dokan config bucket_update_workers`
 to read one. `dokan config rm bucket_update_workers` restores the default.

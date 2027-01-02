@@ -247,7 +247,6 @@ fn config_completions_return_supported_and_stored_settings() {
         "download_max_active_files",
         "download_max_segments",
         "header_gap",
-        "use_dokan_path",
     ];
 
     assert_eq!(complete(&root, &["__complete", "1", "config", ""]), all);
@@ -453,7 +452,6 @@ let config_rm = 'dokan config rm ' | commandline complete
         "download_max_active_files",
         "download_max_segments",
         "header_gap",
-        "use_dokan_path",
     ];
     let config_all = json["config_all"].as_array().unwrap();
     for setting in settings {
@@ -543,7 +541,6 @@ fn powershell_registers_and_completes_the_generated_script() {
         "download_max_active_files",
         "download_max_segments",
         "header_gap",
-        "use_dokan_path",
     ];
     let config_all = json["config_all"].as_array().unwrap();
     for setting in settings {

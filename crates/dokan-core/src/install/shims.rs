@@ -937,6 +937,40 @@ pub(super) fn takeover(
     publish(root, generation, records, launcher_hash)
 }
 
+/// Admit removal when each occupied alias is owned by this package or another active provider.
+pub(super) fn preflight_remove_provider(
+    root: &Path,
+    records: &[InstalledShim],
+    launcher_hash: Option<&str>,
+    providers: &[super::InstalledPackage],
+) -> Result<(), StateError> {
+    for record in records {
+        if partial_published_matches(root, record, launcher_hash)? {
+            continue;
+        }
+        let mut active_alternative = false;
+        for package in providers {
+            if let Some(shim) = package
+                .record
+                .shims
+                .iter()
+                .find(|shim| shim.name == record.name)
+                && published_matches(root, shim, package.record.shim_launcher_sha256.as_deref())?
+            {
+                active_alternative = true;
+                break;
+            }
+        }
+        if !active_alternative && occupied(root, record)? {
+            return Err(invalid(
+                &root.join(format!("{}.exe", record.name)),
+                "command ownership changed before package removal",
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Remove only the active package provider and promote a retained alternative when available.
 pub(super) fn remove_provider(
     root: &Path,

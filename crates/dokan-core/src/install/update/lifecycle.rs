@@ -260,7 +260,6 @@ pub(in crate::install) async fn replace(
                     manifest,
                     crate::install::shims::Inputs::from(options),
                     options.environment_target.clone(),
-                    options.use_dokan_path,
                     values,
                 )?;
                 if let Some(target) = &transaction.record.environment_target {
@@ -397,7 +396,6 @@ pub(in crate::install) async fn replace(
             original,
             crate::install::shims::Inputs::from(options),
             options.environment_target.clone(),
-            options.use_dokan_path,
             BTreeMap::new(),
         )?;
         transaction.expose()?;

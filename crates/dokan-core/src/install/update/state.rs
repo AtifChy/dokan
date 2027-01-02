@@ -1919,7 +1919,6 @@ mod tests {
             &manifest,
             Some(launcher.as_path()),
             None,
-            true,
             Default::default(),
         )
         .unwrap();
@@ -1972,7 +1971,6 @@ mod tests {
                 &manifest,
                 Some(launcher),
                 None,
-                true,
                 Default::default(),
             )
             .unwrap();
@@ -2128,7 +2126,6 @@ mod tests {
             &manifest,
             Some(new_launcher.as_path()),
             None,
-            true,
             Default::default(),
         )
         .unwrap();
@@ -2193,7 +2190,6 @@ mod tests {
                 &manifest,
                 None,
                 None,
-                true,
                 Default::default(),
             )
             .unwrap();
@@ -2352,7 +2348,6 @@ mod tests {
             &manifest,
             Some(launcher.as_path()),
             None,
-            true,
             Default::default(),
         )
         .unwrap();
@@ -2533,7 +2528,6 @@ mod tests {
             &manifest_v2,
             None,
             None,
-            true,
             Default::default(),
         )
         .unwrap();
@@ -2620,7 +2614,6 @@ mod tests {
             &broken_v1,
             None,
             Some(target.clone()),
-            true,
             BTreeMap::from([("DOKAN_PENDING_ENV".to_owned(), "owned".to_owned())]),
         )
         .unwrap();
@@ -2656,7 +2649,6 @@ mod tests {
             &other_manifest,
             None,
             Some(target.clone()),
-            true,
             BTreeMap::from([("DOKAN_OTHER_ENV".to_owned(), "ok".to_owned())]),
         )
         .unwrap();
@@ -2679,7 +2671,6 @@ mod tests {
                 &conflict_manifest,
                 None,
                 Some(target),
-                true,
                 BTreeMap::from([("DOKAN_PENDING_ENV".to_owned(), "steal".to_owned())]),
             )
             .unwrap_err();
@@ -2790,7 +2781,6 @@ mod tests {
                 &manifest,
                 None,
                 None,
-                true,
                 Default::default(),
             )
             .unwrap();

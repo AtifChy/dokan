@@ -78,8 +78,6 @@ pub(crate) fn update(
     };
     let resolved_config = config.resolve();
     resolved_config.apply_download_options(&mut options.downloads);
-    options.use_dokan_path = resolved_config.use_dokan_path;
-    let use_dokan_path = resolved_config.use_dokan_path;
     options.powershell_config = super::install::hook_settings(&config);
     #[cfg(windows)]
     let primary_publish_root = root.as_ref().map(|store| store.path().to_owned());
@@ -185,7 +183,6 @@ pub(crate) fn update(
                         global_root.path(),
                     )?;
                     global_options.powershell_config = options.powershell_config.clone();
-                    global_options.use_dokan_path = options.use_dokan_path;
                     global_options.downloads = options.downloads.clone();
                     global_options.cache = options.cache;
                     global_options.verification = options.verification;
@@ -270,19 +267,18 @@ pub(crate) fn update(
             } else {
                 dokan_core::EnvironmentTarget::current_user()
             };
-            super::install::publish_root_paths(root, &env_target, global, use_dokan_path);
+            super::install::publish_root_paths(root, &env_target, global);
         }
         if let Some(global_root) = &global_changed_root {
             super::install::publish_root_paths(
                 global_root,
                 &dokan_core::EnvironmentTarget::machine(),
                 true,
-                use_dokan_path,
             );
         }
     }
     #[cfg(not(windows))]
-    let _ = (primary_changed, global_changed_root, use_dokan_path);
+    let _ = (primary_changed, global_changed_root);
     let counts = UpdateCounts::new(report.as_ref(), &refreshes, refresh_cancelled);
     // The token also catches cancellation during discovery, before any result exists.
     let cancelled = counts.cancelled || cancel.is_cancelled();

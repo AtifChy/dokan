@@ -385,6 +385,16 @@ pub(super) fn preflight(
     let env_set = branch
         .and_then(|v| v.env_set.as_ref())
         .or(root.env_set.as_ref());
+    if let Some(reserved) = env_set.and_then(|values| {
+        values
+            .keys()
+            .find(|name| super::environment::dokan_path_reference_for(name).is_some())
+    }) {
+        return Err(owned::invalid(
+            Path::new(reserved),
+            "env_set cannot overwrite Dokan-managed PATH variables",
+        ));
+    }
     if manifest.manifest().psmodule.is_some()
         && env_set.is_some_and(|values| {
             values

@@ -379,16 +379,8 @@ fn lifecycle_updated_at_is_recorded_at_final_commit() {
         )
         .unwrap();
     assert_eq!(record.updated_at, None);
-    root.integrate_lifecycle(
-        &mut record,
-        &base,
-        &manifest,
-        None,
-        None,
-        true,
-        BTreeMap::new(),
-    )
-    .unwrap();
+    root.integrate_lifecycle(&mut record, &base, &manifest, None, None, BTreeMap::new())
+        .unwrap();
     assert_eq!(record.updated_at, None);
     let before = crate::Timestamp::now();
     let installed = root.finish_lifecycle(record, &base, &manifest).unwrap();
@@ -683,6 +675,7 @@ fn interrupted_reset_recovers_selected_commands() {
         selected_shims: None,
         purge: false,
         hook: None,
+        reset_migration: None,
     };
     owned::publish_json(&root.activation_journal("tool"), &journal, &root.work()).unwrap();
 
@@ -692,6 +685,93 @@ fn interrupted_reset_recovers_selected_commands() {
         root.selected_shim_provider("tool").unwrap().as_deref(),
         Some("tool")
     );
+    assert!(!root.recover().unwrap());
+}
+
+/// Recover an interrupted `Reset` migration journal idempotently without losing commands or PATH.
+#[cfg(windows)]
+#[test]
+fn interrupted_reset_migration_recovers_shims_and_environment() {
+    use winreg::{RegKey, enums::HKEY_CURRENT_USER};
+
+    struct RegistryCleanup(String);
+    impl Drop for RegistryCleanup {
+        fn drop(&mut self) {
+            let _ = RegKey::predef(HKEY_CURRENT_USER).delete_subkey_all(&self.0);
+        }
+    }
+
+    let directory = tempfile::tempdir().unwrap();
+    let root = InstallStore::initialize(directory.path()).unwrap();
+    let key_path = format!(
+        r"Software\dokan\Tests\reset-mig-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    );
+    let _cleanup = RegistryCleanup(key_path.clone());
+    let target = super::super::EnvironmentTarget::at_key(key_path.clone()).unwrap();
+    let key = RegKey::predef(HKEY_CURRENT_USER)
+        .create_subkey(&key_path)
+        .unwrap()
+        .0;
+    key.set_value("PATH", &r"C:\Original").unwrap();
+
+    let mut prepared = prepared_commands(&root, "tool");
+    let old_env = target
+        .prepare_paths("PATH", vec![r"C:\ToolDir".to_owned()])
+        .unwrap()
+        .unwrap();
+    target.apply(std::slice::from_ref(&old_env)).unwrap();
+    let new_env = target
+        .prepare_paths(super::super::DOKAN_PATH_ENV, vec![r"C:\ToolDir".to_owned()])
+        .unwrap()
+        .unwrap();
+    prepared.record.environment_target = Some(target);
+    prepared.record.environment = vec![old_env.clone()];
+    let record_path = prepared.directory.path().join(RECORD_FILE);
+    fs::write(&record_path, serde_json::to_vec(&prepared.record).unwrap()).unwrap();
+    let package = root.activate(prepared).unwrap();
+
+    // Journal a migration that removes `old_env` and the recorded shim, settling via `recover()`.
+    let journal = Journal {
+        schema_version: STATE_SCHEMA,
+        operation: Operation::Reset,
+        name: "tool".to_owned(),
+        generation: package.record.generation.clone(),
+        previous_generation: None,
+        selected_shims: None,
+        purge: false,
+        hook: None,
+        reset_migration: Some(ResetMigration {
+            removed_shims: package.record.shims.clone(),
+            removed_launcher_sha256: package.record.shim_launcher_sha256.clone(),
+            removed_environment: vec![old_env],
+            new_shims: Vec::new(),
+            new_launcher_sha256: None,
+            new_environment: vec![new_env],
+        }),
+    };
+    owned::publish_json(&root.activation_journal("tool"), &journal, &root.work()).unwrap();
+
+    assert!(root.recover().unwrap());
+    assert!(!root.shims().join("tool.shim").exists());
+    assert!(!root.shims().join("tool.exe").exists());
+    assert_eq!(
+        key.get_value::<String, _>(super::super::DOKAN_PATH_ENV)
+            .unwrap(),
+        r"C:\ToolDir"
+    );
+    assert_eq!(
+        key.get_value::<String, _>("PATH").unwrap(),
+        r"%DOKAN_PATH%;C:\Original"
+    );
+    let settled = root.find("tool").unwrap().unwrap();
+    assert!(settled.record.shims.is_empty());
+    assert!(settled.record.shim_launcher_sha256.is_none());
+    assert!(!root.activation_journal("tool").exists());
     assert!(!root.recover().unwrap());
 }
 
@@ -751,7 +831,6 @@ fn lifecycle_takeover_revalidates_effective_shims_before_publication() {
         &manifest,
         Some(launcher.as_path()),
         None,
-        true,
         BTreeMap::new(),
     )
     .unwrap();
@@ -788,7 +867,6 @@ fn lifecycle_takeover_rejects_foreign_shim_files_before_intent() {
             &manifest,
             Some(launcher.as_path()),
             None,
-            true,
             BTreeMap::new(),
         )
         .is_err()
@@ -814,7 +892,6 @@ fn lifecycle_takeover_revalidates_shims_at_final_commit() {
         &manifest,
         Some(launcher.as_path()),
         None,
-        true,
         BTreeMap::new(),
     )
     .unwrap();
@@ -1426,6 +1503,7 @@ fn recovery_preserves_conflicting_active_and_transaction_paths() {
             hook: None,
             previous_generation: None,
             selected_shims: None,
+            reset_migration: None,
             name: "other".to_owned(),
             generation: journal.generation,
         },
@@ -1706,7 +1784,7 @@ fn persistence_recovery_reconciles_partial_links_and_purge_without_deleting_save
         )
         .unwrap();
     let installed = root
-        .commit_lifecycle(record, &base, &manifest, None, None, true, BTreeMap::new())
+        .commit_lifecycle(record, &base, &manifest, None, None, BTreeMap::new())
         .unwrap();
     let data = root.persist().join("saved");
     let payload = installed.payload;
@@ -1720,6 +1798,7 @@ fn persistence_recovery_reconciles_partial_links_and_purge_without_deleting_save
         selected_shims: None,
         purge: false,
         hook: None,
+        reset_migration: None,
     };
     owned::publish_json(&root.activation_journal("saved"), &journal, &root.work()).unwrap();
     assert!(
@@ -1791,6 +1870,7 @@ fn interrupted_preparation_cleanup_does_not_require_deleted_record_files() {
             selected_shims: None,
             purge: false,
             hook: None,
+            reset_migration: None,
         },
         &root.work(),
     )
@@ -1950,7 +2030,6 @@ fn lifecycle_script_boundaries_recover_after_abrupt_process_exit() {
                 &manifest,
                 None,
                 Some(target),
-                true,
                 BTreeMap::new(),
             )
             .unwrap();
@@ -1968,6 +2047,7 @@ fn lifecycle_script_boundaries_recover_after_abrupt_process_exit() {
                 selected_shims: None,
                 purge: false,
                 hook: None,
+                reset_migration: None,
             };
             owned::replace_json(&root.removal_journal("hook"), &journal, &root.work()).unwrap();
             root.settle_at(&journal, &root.removal_journal("hook"), |boundary| {
