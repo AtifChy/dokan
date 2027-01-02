@@ -85,6 +85,8 @@ When Dokan upgrades a `REG_SZ` `PATH` to `REG_EXPAND_SZ`, it records the prior `
 path-list integration. Environment values and headers are omitted from
 diagnostics.
 
+Installation replaces existing ordinary shortcut files and emits a warning
+notice, while still rejecting links, reparse points and non-file entries.
 Uninstall removes shortcuts only when their bytes still match the saved digest,
 and module junctions only when their target still matches the recorded generation.
 Foreign replacements are preserved. Updates check old ownership before downloading,

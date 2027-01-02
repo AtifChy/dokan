@@ -147,8 +147,10 @@ pub(super) fn prepare_late_shortcuts(
                 owned::directory(ancestor)?;
             }
         }
-        if fs::symlink_metadata(&path).is_ok() {
-            return Err(owned::invalid(&path, "shortcut already exists"));
+        if let Some(meta) = owned::metadata(&path)?
+            && !meta.is_file()
+        {
+            return Err(owned::invalid(&path, "expected an ordinary shortcut file"));
         }
         let icon = request
             .icon
@@ -457,18 +459,10 @@ pub(super) fn preflight(
                     "shortcut text is too long or invalid",
                 ));
             }
-            if fs::symlink_metadata(&path).is_ok() {
-                let owner = old.and_then(|r| r.shortcuts.iter().find(|s| s.path == path));
-                if !owner
-                    .map(|s| matches_file(&path, &s.sha256))
-                    .transpose()?
-                    .unwrap_or(false)
-                {
-                    return Err(owned::invalid(
-                        &path,
-                        "shortcut already exists or ownership changed",
-                    ));
-                }
+            if let Some(meta) = owned::metadata(&path)?
+                && !meta.is_file()
+            {
+                return Err(owned::invalid(&path, "expected an ordinary shortcut file"));
             }
         }
     }
@@ -693,8 +687,8 @@ fn matches_file(path: &Path, digest: &str) -> Result<bool, StateError> {
     )
 }
 
-/// Publish prepared files without replacing any existing shortcut and reconcile module link intent.
-pub(super) fn publish(record: &InstalledRecord, base: &Path) -> Result<(), StateError> {
+/// Publish prepared shortcut files, replacing ordinary existing files with a notice.
+pub(super) fn publish(record: &InstalledRecord, base: &Path) -> Result<Vec<String>, StateError> {
     if !valid(record)
         || record
             .module
@@ -703,6 +697,7 @@ pub(super) fn publish(record: &InstalledRecord, base: &Path) -> Result<(), State
     {
         return Err(owned::invalid(base, "invalid integration ownership"));
     }
+    let mut notices = Vec::new();
     for (i, shortcut) in record.shortcuts.iter().enumerate() {
         let parent = shortcut
             .path
@@ -722,11 +717,18 @@ pub(super) fn publish(record: &InstalledRecord, base: &Path) -> Result<(), State
             directory.push(part);
             owned::ensure_directory(&directory)?;
         }
-        if fs::symlink_metadata(&shortcut.path).is_ok() {
+        let mut replaced = false;
+        if let Some(meta) = owned::metadata(&shortcut.path)? {
+            if !meta.is_file() {
+                return Err(owned::invalid(
+                    &shortcut.path,
+                    "expected an ordinary shortcut file",
+                ));
+            }
             if matches_file(&shortcut.path, &shortcut.sha256)? {
                 continue;
             }
-            return Err(owned::invalid(&shortcut.path, "shortcut ownership changed"));
+            replaced = true;
         }
         let bytes = owned::bytes(
             &base.join(format!("{SHORTCUT_PREFIX}{i}.lnk")),
@@ -741,9 +743,19 @@ pub(super) fn publish(record: &InstalledRecord, base: &Path) -> Result<(), State
             .write_all(&bytes)
             .and_then(|()| temporary.as_file().sync_all())
             .map_err(|e| owned::error("write shortcut", parent, e))?;
-        temporary
-            .persist_noclobber(&shortcut.path)
-            .map_err(|e| owned::error("publish shortcut", &shortcut.path, e.error))?;
+        if replaced {
+            temporary
+                .persist(&shortcut.path)
+                .map_err(|e| owned::error("replace shortcut", &shortcut.path, e.error))?;
+            notices.push(format!(
+                "Replaced existing shortcut '{}'",
+                dunce::simplified(&shortcut.path).display()
+            ));
+        } else {
+            temporary
+                .persist_noclobber(&shortcut.path)
+                .map_err(|e| owned::error("publish shortcut", &shortcut.path, e.error))?;
+        }
     }
     if let Some(module) = &record.module {
         destination(
@@ -758,7 +770,7 @@ pub(super) fn publish(record: &InstalledRecord, base: &Path) -> Result<(), State
             &module.target,
         )?;
     }
-    Ok(())
+    Ok(notices)
 }
 
 /// Derive a stable temporary junction name so interrupted publication can be recovered.

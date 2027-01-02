@@ -643,8 +643,7 @@ async fn common_integrations_update_rollback_and_removed_fields_restore_ownershi
         let old_shortcut = fs::read(shortcuts.join("OldTool.lnk")).unwrap();
         let foreign_shortcut = shortcuts.join("Hook/Tool.lnk");
         if mode == "shortcut_collision" {
-            fs::create_dir_all(foreign_shortcut.parent().unwrap()).unwrap();
-            fs::write(&foreign_shortcut, b"foreign").unwrap();
+            fs::create_dir_all(&foreign_shortcut).unwrap();
         }
         manifest(
             fixture.path(),
@@ -676,7 +675,7 @@ async fn common_integrations_update_rollback_and_removed_fields_restore_ownershi
         );
         assert_eq!(shortcuts.join("Hook/Args.lnk").exists(), !fail);
         if mode == "shortcut_collision" {
-            assert_eq!(fs::read(&foreign_shortcut).unwrap(), b"foreign");
+            assert!(foreign_shortcut.is_dir());
         }
         assert_eq!(modules.join("updated/OldFixture").exists(), fail);
         assert_eq!(modules.join("updated/NewFixture").exists(), !fail);
@@ -702,7 +701,7 @@ async fn common_integrations_update_rollback_and_removed_fields_restore_ownershi
             json!({"version":"3", "url":server.url("/app.zip"), "hash":hash(&archive), "extract_dir":"release"}),
         );
         if mode == "shortcut_collision" {
-            fs::remove_file(&foreign_shortcut).unwrap();
+            fs::remove_dir(&foreign_shortcut).unwrap();
         }
         let report = runner
             .update_requests(
@@ -751,7 +750,7 @@ async fn common_integration_validation_and_conflicts_precede_downloads() {
     let modules = fixture.path().join("modules");
     fs::create_dir(&shortcuts).unwrap();
     fs::create_dir(&modules).unwrap();
-    fs::write(shortcuts.join("Existing.lnk"), b"foreign").unwrap();
+    fs::create_dir(shortcuts.join("Existing.lnk")).unwrap();
     let mut options = InstallOptions::new(Architecture::X64);
     options.downloads.proxy = ProxyPolicy::Disabled;
     options.environment_target = Some(registry.target());
@@ -792,11 +791,61 @@ async fn common_integration_validation_and_conflicts_precede_downloads() {
         );
     }
     assert_eq!(server.requests.load(Ordering::SeqCst), 0);
-    assert_eq!(
-        fs::read(shortcuts.join("Existing.lnk")).unwrap(),
-        b"foreign"
-    );
+    assert!(shortcuts.join("Existing.lnk").is_dir());
     assert!(root.list().unwrap().is_empty());
+}
+
+/// Replace an existing ordinary shortcut file with a warning notice and keep uninstall ownership.
+#[cfg(windows)]
+#[tokio::test]
+async fn existing_shortcut_is_replaced_with_warning_notice() {
+    let archive = zip();
+    let server = Server::start(archive.clone()).await;
+    let fixture = tempfile::tempdir().unwrap();
+    let registry = RegistryFixture::new(fixture.path());
+    let root = InstallStore::initialize(&fixture.path().join("root")).unwrap();
+    let shortcuts = fixture.path().join("shortcuts");
+    fs::create_dir(&shortcuts).unwrap();
+    let shortcut = shortcuts.join("Existing.lnk");
+    fs::write(&shortcut, b"foreign").unwrap();
+    let mut options = InstallOptions::new(Architecture::X64);
+    options.downloads.proxy = ProxyPolicy::Disabled;
+    options.environment_target = Some(registry.target());
+    options.integrations = dokan_core::IntegrationTargets {
+        shortcuts: Some(shortcuts),
+        modules: None,
+    };
+    let mut runner = PortableInstaller::new(options).unwrap();
+    let source = manifest(
+        fixture.path(),
+        "replaced",
+        json!({
+            "version": "1",
+            "url": server.url("/app.zip"),
+            "hash": hash(&archive),
+            "extract_dir": "release",
+            "shortcuts": [["tool.exe", "Existing"]]
+        }),
+    );
+    let installed = runner
+        .install(&root, vec![source], &CancellationToken::new())
+        .await
+        .unwrap()
+        .pop()
+        .unwrap()
+        .result
+        .unwrap();
+    assert!(
+        installed
+            .notices
+            .iter()
+            .any(|notice| notice.contains("Replaced existing shortcut")),
+        "{:?}",
+        installed.notices
+    );
+    assert_ne!(fs::read(&shortcut).unwrap(), b"foreign");
+    root.uninstall("replaced").unwrap();
+    assert!(!shortcut.exists());
 }
 
 #[tokio::test]

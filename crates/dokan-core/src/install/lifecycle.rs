@@ -576,6 +576,7 @@ pub(super) async fn install(
             )
             .await?;
             observe_hooks(&mut session, &record.name, observer);
+            let mut notices = Vec::new();
             let work = async {
                 let mut effective = None;
                 for phase in [HookPhase::PreInstall, HookPhase::Installer] {
@@ -626,14 +627,14 @@ pub(super) async fn install(
                     .environment(current.clone())
                     .await
                     .map_err(|e| InstallError::PowerShell(Box::new(e)))?;
-                root.integrate_lifecycle(
+                notices.extend(root.integrate_lifecycle(
                     &mut record,
                     &base,
                     manifest,
                     crate::install::shims::Inputs::from(options),
                     options.environment_target.clone(),
                     environment,
-                )?;
+                )?);
                 if has_phase(manifest, options.architecture, HookPhase::PostInstall) {
                     root.lifecycle_hook(&record, HookPhase::PostInstall, true)?;
                     let snapshot = run_phase(
@@ -698,7 +699,7 @@ pub(super) async fn install(
                 if cancel.is_cancelled() {
                     return Err(InstallError::Cancelled);
                 }
-                root.add_late_shortcuts(&mut record, &base, helper_shortcuts)?;
+                notices.extend(root.add_late_shortcuts(&mut record, &base, helper_shortcuts)?);
             }
             if !helper_shims.is_empty() {
                 if cancel.is_cancelled() {
@@ -713,6 +714,8 @@ pub(super) async fn install(
             }
             let mut installed =
                 root.finish_lifecycle(record, &base, effective.as_ref().unwrap_or(original))?;
+            notices.append(&mut installed.notices);
+            installed.notices = notices;
             installed.script_output = Some(output);
             installed.notes = notes.filter(|note| !note.is_empty()).into_iter().collect();
             return Ok(installed);

@@ -1571,7 +1571,7 @@ fn settle(root: &InstallStore, j: &Journal, journal_path: &Path) -> Result<(), S
         if let Some(target) = &package.record.environment_target {
             target.apply(&package.record.environment)?;
         }
-        super::super::integrations::publish(&package.record, &new)?;
+        let _ = super::super::integrations::publish(&package.record, &new)?;
         persist::apply(
             &new.join(PAYLOAD_DIR),
             &root.persist().join(&j.old.name),
@@ -1615,7 +1615,7 @@ fn settle(root: &InstallStore, j: &Journal, journal_path: &Path) -> Result<(), S
         restore_program(root, j)?;
         publish_current(root, &j.old)?;
         let old = root.generation_path(&j.old.name, &j.old.generation);
-        super::super::integrations::publish(&j.old, &old)?;
+        let _ = super::super::integrations::publish(&j.old, &old)?;
         let providers = root.list_locked()?;
         let old_selected = old_selected_shims(j);
         shims::select_provider(

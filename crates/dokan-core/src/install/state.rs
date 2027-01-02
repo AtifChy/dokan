@@ -1188,7 +1188,7 @@ impl InstallStore {
         for (path, journal) in journals {
             tracing::warn!(package = %journal.name, operation = ?journal.operation, "Recovering package activation");
             match self.settle_at(&journal, &path, |_| Ok(())) {
-                Ok(()) => {
+                Ok(_) => {
                     recovered = true;
                     tracing::info!(package = %journal.name, "Package activation recovered");
                 }
@@ -1206,7 +1206,7 @@ impl InstallStore {
         let mut recovered = false;
         for (path, journal) in journals {
             tracing::warn!(package = %journal.name, operation = ?journal.operation, "Recovering package removal");
-            let result = self.settle_at(&journal, &path, |_| Ok(())).and_then(|()| {
+            let result = self.settle_at(&journal, &path, |_| Ok(())).and_then(|_| {
                 if matches!(journal.operation, Operation::UninstallWithPostHook) {
                     let pending = Journal {
                         schema_version: journal.schema_version,
@@ -1218,7 +1218,7 @@ impl InstallStore {
                         purge: false,
                         hook: None,
                     };
-                    self.settle_at(&pending, &path, |_| Ok(()))?;
+                    let _ = self.settle_at(&pending, &path, |_| Ok(()))?;
                 }
                 Ok(())
             });
@@ -1240,7 +1240,7 @@ impl InstallStore {
         journal: &Journal,
         journal_path: &Path,
         mut checkpoint: impl FnMut(Boundary) -> Result<(), StateError>,
-    ) -> Result<(), StateError> {
+    ) -> Result<Vec<String>, StateError> {
         let active = self.apps().join(&journal.name);
         let transaction = self.transactions().join(&journal.generation);
         let a = metadata(&active)?.is_some();
@@ -1248,6 +1248,7 @@ impl InstallStore {
         let selected = self.generation_path(&journal.name, &journal.generation);
         let current = active.join(CURRENT_DIR);
         let temporary = temp_current_path(&active, &journal.generation);
+        let mut notices = Vec::new();
         match journal.operation {
             Operation::PreInstallStarted
             | Operation::PreInstallCompleted
@@ -1371,7 +1372,7 @@ impl InstallStore {
                 if let Some(target) = &package.record.environment_target {
                     target.apply(&package.record.environment)?;
                 }
-                super::integrations::publish(&package.record, &selected)?;
+                notices.extend(super::integrations::publish(&package.record, &selected)?);
                 checkpoint(Boundary::InstallEnvironmentApplied)?;
                 let persist_dir = self.persist().join(&journal.name);
                 super::persist::apply(
@@ -1411,7 +1412,7 @@ impl InstallStore {
                 if let Some(target) = &package.record.environment_target {
                     target.apply(&package.record.environment)?;
                 }
-                super::integrations::publish(&package.record, &selected)?;
+                notices.extend(super::integrations::publish(&package.record, &selected)?);
                 let persist_dir = self.persist().join(&journal.name);
                 super::persist::apply(
                     &selected.join(PAYLOAD_DIR),
@@ -1489,7 +1490,7 @@ impl InstallStore {
                 if let Some(target) = &package.record.environment_target {
                     target.apply(&package.record.environment)?;
                 }
-                super::integrations::publish(&package.record, &selected)?;
+                notices.extend(super::integrations::publish(&package.record, &selected)?);
                 super::persist::apply(
                     &selected.join(PAYLOAD_DIR),
                     &self.persist().join(&journal.name),
@@ -1599,11 +1600,11 @@ impl InstallStore {
                 purge: false,
                 hook: None,
             };
-            return owned::replace_json(journal_path, &pending, &self.work());
+            return owned::replace_json(journal_path, &pending, &self.work()).map(|()| notices);
         }
         fs::remove_file(journal_path)
             .map_err(|source| error("complete journal", journal_path, source))?;
-        Ok(())
+        Ok(notices)
     }
 
     /// Reapply the active generation's owned native integrations without running recipe hooks.
@@ -1651,8 +1652,10 @@ impl InstallStore {
         };
         let path = self.activation_journal(&package);
         owned::publish_json(&path, &journal, &self.work())?;
-        self.settle_at(&journal, &path, |_| Ok(()))?;
-        self.read_package(&active, &package)
+        let notices = self.settle_at(&journal, &path, |_| Ok(()))?;
+        let mut installed = self.read_package(&active, &package)?;
+        installed.notices.extend(notices);
+        Ok(installed)
     }
 
     /// Select a retained local version and restore its owned integrations without running hooks.
@@ -1773,8 +1776,10 @@ impl InstallStore {
         };
         let path = self.activation_journal(&package);
         owned::publish_json(&path, &journal, &self.work())?;
-        self.settle_at(&journal, &path, &mut checkpoint)?;
-        self.read_package(&active, &package)
+        let notices = self.settle_at(&journal, &path, &mut checkpoint)?;
+        let mut installed = self.read_package(&active, &package)?;
+        installed.notices.extend(notices);
+        Ok(installed)
     }
 
     pub fn find(&self, package: &str) -> Result<Option<InstalledPackage>, StateError> {
@@ -2569,9 +2574,9 @@ impl InstallStore {
         record: &mut InstalledRecord,
         base: &Path,
         requests: Vec<crate::powershell::QueuedShortcut>,
-    ) -> Result<(), StateError> {
+    ) -> Result<Vec<String>, StateError> {
         if requests.is_empty() {
-            return Ok(());
+            return Ok(Vec::new());
         }
         let _writer = self.lock()?;
         if base != self.generation_path(&record.name, &record.generation) {
@@ -2662,7 +2667,7 @@ impl InstallStore {
         launcher: impl Into<super::shims::Inputs<'a>>,
         environment: Option<super::EnvironmentTarget>,
         values: BTreeMap<String, String>,
-    ) -> Result<(), StateError> {
+    ) -> Result<Vec<String>, StateError> {
         let launcher = launcher.into();
         self.prepare_integrations(record, base, manifest, launcher, environment, values)?;
         let payload = base.join(PAYLOAD_DIR);
@@ -2726,12 +2731,12 @@ impl InstallStore {
         if let Some(target) = &record.environment_target {
             target.apply(&record.environment)?;
         }
-        super::integrations::publish(record, base)?;
+        let notices = super::integrations::publish(record, base)?;
         super::persist::apply(&payload, &persist, &record.persistence)?;
         apply_global_persist_permission(record, &persist)?;
         record.persist_permission =
             record.scope == super::InstallScope::Global && !record.persistence.is_empty();
-        Ok(())
+        Ok(notices)
     }
     /// Save final validated hook metadata and commit native intent after successful script teardown.
     pub(super) fn finish_lifecycle(
@@ -2779,8 +2784,9 @@ impl InstallStore {
         };
         let path = self.activation_journal(&record.name);
         owned::replace_json(&path, &journal, &self.work())?;
-        self.settle_at(&journal, &path, |_| Ok(()))?;
-        let package = self.read_package(&self.apps().join(&record.name), &record.name)?;
+        let notices = self.settle_at(&journal, &path, |_| Ok(()))?;
+        let mut package = self.read_package(&self.apps().join(&record.name), &record.name)?;
+        package.notices.extend(notices);
         tracing::info!(package = %record.name, "Package activated");
         Ok(package)
     }
@@ -2795,8 +2801,12 @@ impl InstallStore {
         values: BTreeMap<String, String>,
     ) -> Result<InstalledPackage, StateError> {
         let launcher = launcher.into();
-        self.integrate_lifecycle(&mut record, base, manifest, launcher, environment, values)?;
-        self.finish_lifecycle(record, base, manifest)
+        let mut notices =
+            self.integrate_lifecycle(&mut record, base, manifest, launcher, environment, values)?;
+        let mut package = self.finish_lifecycle(record, base, manifest)?;
+        notices.append(&mut package.notices);
+        package.notices = notices;
+        Ok(package)
     }
     /// Clean up an interrupted preparation while retaining any started native commit intent.
     pub(super) fn abandon_lifecycle(&self, package: &str) -> Result<(), StateError> {
@@ -2809,7 +2819,7 @@ impl InstallStore {
                 | Operation::PreInstallCompleted
                 | Operation::InstallIntegrationsStarted
         ) {
-            self.settle_at(&journal, &path, |_| Ok(()))?;
+            let _ = self.settle_at(&journal, &path, |_| Ok(()))?;
         }
         Ok(())
     }
@@ -2865,8 +2875,9 @@ impl InstallStore {
         let journal_path = self.activation_journal(&record.name);
         owned::publish_json(&journal_path, &journal, &self.work())?;
         checkpoint(Boundary::InstallIntent)?;
-        self.settle_at(&journal, &journal_path, checkpoint)?;
-        let installed = self.read_package(&target, &record.name)?;
+        let notices = self.settle_at(&journal, &journal_path, checkpoint)?;
+        let mut installed = self.read_package(&target, &record.name)?;
+        installed.notices.extend(notices);
         tracing::info!(package = %record.name, "Package activated");
         Ok(installed)
     }
@@ -3082,7 +3093,8 @@ impl InstallStore {
         };
         let path = self.removal_journal(&journal.name);
         owned::replace_json(&path, &journal, &self.work())?;
-        self.settle_at(&journal, &path, |_| Ok(()))
+        let _ = self.settle_at(&journal, &path, |_| Ok(()))?;
+        Ok(())
     }
     /// Complete removal only after successful post-uninstall teardown, then honor purge.
     pub(super) fn finish_uninstall(
@@ -3187,7 +3199,7 @@ impl InstallStore {
         let path = self.removal_journal(&journal.name);
         owned::publish_json(&path, &journal, &self.work())?;
         checkpoint(Boundary::UninstallIntent)?;
-        self.settle_at(&journal, &path, checkpoint)?;
+        let _ = self.settle_at(&journal, &path, checkpoint)?;
         tracing::info!("Package removed");
         Ok(())
     }

@@ -210,6 +210,7 @@ pub(in crate::install) async fn replace(
             )
             .await?;
             lifecycle::observe_hooks(&mut session, &old.record.name, observer);
+            let mut notices = Vec::new();
             let work = async {
                 let mut effective = None;
                 for phase in [HookPhase::PreInstall, HookPhase::Installer] {
@@ -265,7 +266,10 @@ pub(in crate::install) async fn replace(
                 if let Some(target) = &transaction.record.environment_target {
                     target.apply(&transaction.record.environment)?;
                 }
-                super::super::integrations::publish(&transaction.record, &transaction.base)?;
+                notices.extend(super::super::integrations::publish(
+                    &transaction.record,
+                    &transaction.base,
+                )?);
                 let persist_dir = root.persist().join(&old.record.name);
                 super::super::persist::apply(
                     &payload,
@@ -360,11 +364,11 @@ pub(in crate::install) async fn replace(
                 if cancel.is_cancelled() {
                     return Err(InstallError::Cancelled);
                 }
-                root.add_late_shortcuts(
+                notices.extend(root.add_late_shortcuts(
                     &mut transaction.record,
                     &transaction.base,
                     helper_shortcuts,
-                )?;
+                )?);
             }
             if !helper_shims.is_empty() {
                 if cancel.is_cancelled() {
@@ -374,6 +378,8 @@ pub(in crate::install) async fn replace(
                     .add_late_shims(helper_shims, super::super::shims::Inputs::from(options))?;
             }
             let mut installed = transaction.commit(effective.as_ref().unwrap_or(original))?;
+            notices.append(&mut installed.notices);
+            installed.notices = notices;
             installed.script_output = captured.take();
             installed.notes = notes.filter(|note| !note.is_empty()).into_iter().collect();
             return Ok(installed);
@@ -402,7 +408,8 @@ pub(in crate::install) async fn replace(
         if let Some(target) = &transaction.record.environment_target {
             target.apply(&transaction.record.environment)?;
         }
-        super::super::integrations::publish(&transaction.record, &transaction.base)?;
+        let mut notices =
+            super::super::integrations::publish(&transaction.record, &transaction.base)?;
         let persist_dir = root.persist().join(&old.record.name);
         super::super::persist::apply(
             &transaction.base.join(super::super::state::PAYLOAD_DIR),
@@ -417,6 +424,8 @@ pub(in crate::install) async fn replace(
             return Err(InstallError::Cancelled);
         }
         let mut installed = transaction.commit(original)?;
+        notices.append(&mut installed.notices);
+        installed.notices = notices;
         #[cfg(windows)]
         {
             installed.script_output = captured.take();
