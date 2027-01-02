@@ -62,7 +62,7 @@ pub(crate) fn cleanup(
 
     let session = progress.enabled().then(|| progress.session());
     if session.is_some() {
-        progress.transient_phase("Cleaning up packages");
+        progress.heading("Cleaning up packages");
     }
     let (report, cache_result) = match if args.cache {
         store.cleanup_with_cache(selected)
