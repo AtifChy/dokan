@@ -265,7 +265,8 @@ work. it is not implied by the parsing checkboxes above.
 - [x] Classify extended ZIP-family suffixes (`.msix`, `.vsix`, `.appx`, bundles) and explicitly reject recognized unsupported archive/multipart formats and encrypted ZIP entries without falling back to plain files.
 - [ ] Support encrypted archives, multipart sets (`.001`), non-PE SFX, RAR and other NSIS compression methods.
 - [x] Apply extract_dir/extract_to in archive order, including blank slots. plain files consume no slot.
-- [x] Reject traversal, absolute/drive/UNC paths, alternate streams, device names, ZIP links/special files and existing reparse-point roots within the private-root contract.
+- [x] Reject traversal, absolute/drive/UNC paths, alternate streams, device names, ZIP special files and existing reparse-point roots within the private-root contract.
+- [x] Match Windows `Expand-Archive` for Unix ZIP symlinks in `Expand-ZipArchive` by writing target bytes as ordinary files. Direct staging and `Expand-7zipArchive` still reject ZIP symlinks.
 - [x] Reject file/directory and case collisions, missing wrappers and duplicate archive names before creating a stage. Compare repeated Burn destinations during staging and never overwrite files.
 - [x] Bound input/expanded bytes, classic ZIP directory allocation, entry/node counts, path bytes and depth across a package.
 - [x] Classify compound TAR suffixes and compressed streams explicitly without treating recognized unsupported archives as plain files.

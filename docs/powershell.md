@@ -191,8 +191,15 @@ It also accepts plain TAR and recognized compound TAR suffixes (`.tar.gz`,
 `.tgz`, `.tar.bz2`, `.tbz2`, `.tbz`, `.tar.lzma`, `.tar.xz`, `.txz`, `.tar.zst`, `.tzst`).
 The validated source basename selects the decoder. Standalone `.gz`, `.bz2`, `.lzma`,
 `.xz`, and `.zst` streams produce one file with the final suffix removed.
-`Expand-ZipArchive` accepts only ZIP-family bytes. Both helpers support ZIP
-Stored, Deflate, Deflate64, BZip2, LZMA and PPMd entries. Encrypted archives,
+
+`Expand-ZipArchive` accepts only ZIP-family bytes. Like PowerShell's
+`Expand-Archive` on Windows, it writes Unix symlink entries as ordinary files
+containing the target text. It never follows the target or creates a link.
+Direct ZIP staging and `Expand-7zipArchive` reject these entries. All three
+reject Windows reparse points and other special files.
+
+Both helpers support ZIP Stored, Deflate, Deflate64, BZip2, LZMA and PPMd
+entries. Encrypted archives,
 split sets and RAR remain unsupported. Both accept literal archive
 paths, including strings from the pipeline, during `pre_install` or an installer
 hook. Each archive extracts beside itself unless `-DestinationPath` is supplied.

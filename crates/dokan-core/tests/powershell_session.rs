@@ -2390,6 +2390,115 @@ async fn zip_archive_helper_detects_content_selects_subtrees_and_removes_only_on
 }
 
 #[tokio::test]
+async fn zip_archive_helper_keeps_unix_symlinks_inert_but_sevenzip_rejects_them() {
+    for engine in engines() {
+        let root = TempDir::new().unwrap();
+        let payload = root.path().join("apps/fixture/generation");
+        fs::create_dir_all(&payload).unwrap();
+
+        let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        writer
+            .add_symlink(
+                "git_filter_repo.py",
+                "git-filter-repo",
+                zip::write::SimpleFileOptions::default(),
+            )
+            .unwrap();
+        writer
+            .add_symlink(
+                "escape-link",
+                "../../outside/target",
+                zip::write::SimpleFileOptions::default(),
+            )
+            .unwrap();
+        let archive = writer.finish().unwrap().into_inner();
+        fs::write(payload.join("links.zip"), &archive).unwrap();
+
+        let run_helper = |helper: &str, destination: &str| {
+            let engine = engine.clone();
+            let root_path = root.path().to_path_buf();
+            let payload = payload.clone();
+            let command =
+                format!("{helper} (Join-Path $dir 'links.zip') (Join-Path $dir '{destination}')");
+            let manifest = LoadedManifest::from_slice(
+                "fixture",
+                &serde_json::to_vec(&json!({
+                    "version": "1",
+                    "pre_install": command
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+            async move {
+                let mut session = PowerShellSession::start(
+                    options(&engine, &root_path),
+                    context(&root_path, Architecture::X64, false),
+                    &manifest,
+                    &CancellationToken::new(),
+                )
+                .await
+                .unwrap();
+                session.set_helper_handler(Some(dokan_core::lifecycle_helper_handler(
+                    dokan_core::ProcessLimits::default(),
+                    dokan_core::StagingLimits::default(),
+                    vec![(payload.clone(), payload.clone())],
+                    payload.clone(),
+                )));
+                let result = session
+                    .run(
+                        HookPhase::PreInstall,
+                        PhaseContext {
+                            dir: payload.clone(),
+                            environment: BTreeMap::new(),
+                        },
+                    )
+                    .await;
+                result?;
+                session.shutdown().await
+            }
+        };
+
+        run_helper("Expand-ZipArchive", "zip-output").await.unwrap();
+        assert_eq!(
+            fs::read(payload.join("zip-output/git_filter_repo.py")).unwrap(),
+            b"git-filter-repo"
+        );
+        assert_eq!(
+            fs::read(payload.join("zip-output/escape-link")).unwrap(),
+            b"../../outside/target"
+        );
+        assert!(
+            fs::symlink_metadata(payload.join("zip-output/escape-link"))
+                .unwrap()
+                .file_type()
+                .is_file()
+        );
+
+        let result = run_helper("Expand-7zipArchive", "sevenzip-output").await;
+        assert!(
+            result.is_err(),
+            "the strict 7-Zip helper must reject ZIP links"
+        );
+        assert!(!payload.join("sevenzip-output").exists());
+
+        // The DOS reparse-point attribute remains forbidden even for the ZIP helper.
+        let mut reparse = zip_tree_fixture(&[("reparse.txt", b"literal")]);
+        let central = reparse
+            .windows(4)
+            .position(|window| window == b"PK\x01\x02")
+            .unwrap();
+        reparse[central + 38..central + 42].copy_from_slice(&0x400u32.to_le_bytes());
+        fs::write(payload.join("links.zip"), reparse).unwrap();
+        let result = run_helper("Expand-ZipArchive", "reparse-output").await;
+        assert!(
+            result.is_err(),
+            "the ZIP helper must reject reparse entries"
+        );
+        assert!(!payload.join("reparse-output").exists());
+    }
+}
+
+#[tokio::test]
 async fn expand_7zip_archive_extracts_pe_sfx_with_selection_and_removal() {
     for engine in engines() {
         let root = TempDir::new().unwrap();

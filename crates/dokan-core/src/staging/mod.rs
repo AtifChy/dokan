@@ -359,7 +359,10 @@ pub(crate) fn stage_hook_archive(
         let entries = prepare_zip(
             &mut archive,
             0,
-            extraction,
+            ZipExtraction {
+                extraction,
+                allow_symlink_files: format == HookArchiveFormat::Zip,
+            },
             &mut paths,
             &mut budget,
             &limits,
@@ -692,7 +695,10 @@ fn stage_inner(
             let entries = prepare_zip(
                 &mut archive,
                 index,
-                plan.extraction.for_archive(archive_index),
+                ZipExtraction {
+                    extraction: plan.extraction.for_archive(archive_index),
+                    allow_symlink_files: false,
+                },
                 &mut paths,
                 &mut budget,
                 &limits,
@@ -1309,16 +1315,26 @@ fn check_zip_memory(
     Ok(())
 }
 
+/// Only Expand-ZipArchive copies Unix link payloads as ordinary file bytes.
+struct ZipExtraction<'a> {
+    extraction: ArchiveExtraction<'a>,
+    allow_symlink_files: bool,
+}
+
 /// Validate ZIP-specific entry kinds before handing names to common layout admission.
 fn prepare_zip(
     archive: &mut ZipArchive<io::BufReader<File>>,
     artifact: usize,
-    extraction: ArchiveExtraction<'_>,
+    zip_extraction: ZipExtraction<'_>,
     paths: &mut Paths,
     budget: &mut Budget,
     limits: &StagingLimits,
     cancel: &CancellationToken,
 ) -> Result<Vec<Entry>, StagingError> {
+    let ZipExtraction {
+        extraction,
+        allow_symlink_files,
+    } = zip_extraction;
     let entries = (0..archive.len()).map(|index| {
         let file = archive
             .by_index_data(index)
@@ -1344,9 +1360,11 @@ fn prepare_zip(
         }
         let directory = file.is_dir();
         let kind = file.unix_mode().unwrap_or(0) & 0o170000;
-        if file.is_symlink()
+        let symlink_file =
+            allow_symlink_files && file.is_symlink() && kind == 0o120000 && !directory;
+        if (file.is_symlink() && !symlink_file)
             || file.external_attributes() & 0x400 != 0
-            || !matches!(kind, 0 | 0o040000 | 0o100000)
+            || (!matches!(kind, 0 | 0o040000 | 0o100000) && !symlink_file)
             || (kind == 0o040000 && !directory)
             || (kind == 0o100000 && directory)
         {
