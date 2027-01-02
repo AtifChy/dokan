@@ -477,19 +477,16 @@ fn pe_header_fixture(subsystem: u8) -> [u8; 88 + 224] {
     bytes
 }
 
-/// Environment PATH directories publish owned command shims and drop them on update or removal.
+/// Keep `env_add_path` directories PATH-only even when a shim launcher is supplied.
 #[cfg(windows)]
 #[tokio::test]
-async fn environment_path_commands_become_shims_without_scanning_nested_directories() {
-    let first = zip_files(&[
+async fn environment_path_entries_do_not_create_automatic_shims() {
+    let archive = zip_files(&[
         ("release/tool.exe", &pe_header_fixture(2)),
         ("release/npm.cmd", b"@echo off"),
-        ("release/npm.ps1", b"Write-Output npm"),
-        ("release/nested/deep.exe", b"inert"),
+        ("release/explicit.exe", &pe_header_fixture(4)),
     ]);
-    let second = zip_files(&[("release/npm.cmd", b"@echo off")]);
-    let first_server = Server::start(first.clone()).await;
-    let second_server = Server::start(second.clone()).await;
+    let server = Server::start(archive.clone()).await;
     let fixture = tempfile::tempdir().unwrap();
     let registry = RegistryFixture::new(fixture.path());
     let root = InstallStore::initialize(&fixture.path().join("root")).unwrap();
@@ -499,17 +496,17 @@ async fn environment_path_commands_become_shims_without_scanning_nested_director
     options.downloads.proxy = ProxyPolicy::Disabled;
     options.environment = std::env::vars_os().collect();
     options.environment_target = Some(registry.target());
-    options.shim_launcher = Some(launcher.clone());
+    options.shim_launcher = Some(launcher);
     let mut runner = PortableInstaller::new(options).unwrap();
     let recipe = manifest(
         fixture.path(),
-        "envshim",
+        "envonly",
         json!({
-            "version":"1",
-            "url":first_server.url("/app.zip"),
-            "hash":hash(&first),
-            "extract_dir":"release",
-            "env_add_path":"."
+            "version": "1",
+            "url": server.url("/app.zip"),
+            "hash": hash(&archive),
+            "extract_dir": "release",
+            "env_add_path": "."
         }),
     );
     let installed = runner
@@ -520,99 +517,10 @@ async fn environment_path_commands_become_shims_without_scanning_nested_director
         .unwrap()
         .result
         .unwrap();
-    let names = installed
-        .record
-        .shims
-        .iter()
-        .map(|shim| shim.name.as_str())
-        .collect::<Vec<_>>();
-    assert_eq!(names, ["tool", "npm"]);
-    assert_eq!(
-        fs::read(root.shims().join("tool.exe")).unwrap(),
-        pe_header_fixture(2)
-    );
-    assert_eq!(
-        fs::read(root.shims().join("npm.exe")).unwrap(),
-        pe_header_fixture(3)
-    );
-    for file in ["tool.shim", "tool.exe", "npm.shim", "npm.cmd", "npm.ps1"] {
-        assert!(root.shims().join(file).is_file(), "missing shim {file}");
-    }
-    assert!(!root.shims().join("deep.shim").exists());
-
-    manifest(
-        fixture.path(),
-        "envshim",
-        json!({
-            "version":"2",
-            "url":second_server.url("/app.zip"),
-            "hash":hash(&second),
-            "extract_dir":"release",
-            "env_add_path":"."
-        }),
-    );
-    let report = runner
-        .update_requests(
-            &root,
-            dokan_core::LocalRepository::new(),
-            vec![dokan_core::UpdateRequest::All],
-            dokan_core::UpdateOptions::default(),
-            &CancellationToken::new(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(report.updated_count(), 1, "{report:?}");
-    let updated = root.find("envshim").unwrap().unwrap();
-    let names = updated
-        .record
-        .shims
-        .iter()
-        .map(|shim| shim.name.as_str())
-        .collect::<Vec<_>>();
-    assert_eq!(names, ["npm"]);
-    for file in ["tool.shim", "tool.exe"] {
-        assert!(!root.shims().join(file).exists(), "stale shim {file}");
-    }
-    assert!(root.shims().join("npm.cmd").is_file());
-
-    runner
-        .uninstall(&root, "envshim", false, &CancellationToken::new())
-        .await
-        .unwrap();
-    for file in ["npm.shim", "npm.cmd", "npm.ps1"] {
-        assert!(!root.shims().join(file).exists(), "retained shim {file}");
-    }
-
-    let no_launcher = tempfile::tempdir().unwrap();
-    let no_launcher_registry = RegistryFixture::new(no_launcher.path());
-    let no_launcher_root = InstallStore::initialize(&no_launcher.path().join("root")).unwrap();
-    let mut options = InstallOptions::new(Architecture::X64);
-    options.downloads.proxy = ProxyPolicy::Disabled;
-    options.environment = std::env::vars_os().collect();
-    options.environment_target = Some(no_launcher_registry.target());
-    let mut runner = PortableInstaller::new(options).unwrap();
-    let recipe = manifest(
-        no_launcher.path(),
-        "envshim",
-        json!({
-            "version":"1",
-            "url":first_server.url("/app.zip"),
-            "hash":hash(&first),
-            "extract_dir":"release",
-            "env_add_path":"."
-        }),
-    );
-    let installed = runner
-        .install(&no_launcher_root, vec![recipe], &CancellationToken::new())
-        .await
-        .unwrap()
-        .pop()
-        .unwrap()
-        .result
-        .unwrap();
     assert!(installed.record.shims.is_empty());
-    assert!(!no_launcher_root.shims().join("tool.shim").exists());
-    let dokan_path: String = no_launcher_registry
+    assert!(!root.shims().join("tool.shim").exists());
+    assert!(!root.shims().join("npm.shim").exists());
+    let dokan_path: String = registry
         .open()
         .get_value(dokan_core::DOKAN_PATH_ENV)
         .unwrap();
@@ -624,11 +532,143 @@ async fn environment_path_commands_become_shims_without_scanning_nested_director
         )
     );
     assert_eq!(
-        no_launcher_registry
-            .open()
-            .get_value::<String, _>("PATH")
-            .unwrap(),
+        registry.open().get_value::<String, _>("PATH").unwrap(),
         "%DOKAN_PATH%"
+    );
+
+    // Explicit `bin` entries still create shims alongside `env_add_path`.
+    let explicit_recipe = manifest(
+        fixture.path(),
+        "envwithbin",
+        json!({
+            "version": "1",
+            "url": server.url("/app.zip"),
+            "hash": hash(&archive),
+            "extract_dir": "release",
+            "bin": "explicit.exe",
+            "env_add_path": "."
+        }),
+    );
+    let installed_with_bin = runner
+        .install(&root, vec![explicit_recipe], &CancellationToken::new())
+        .await
+        .unwrap()
+        .pop()
+        .unwrap()
+        .result
+        .unwrap();
+    assert_eq!(
+        installed_with_bin
+            .record
+            .shims
+            .iter()
+            .map(|shim| shim.name.as_str())
+            .collect::<Vec<_>>(),
+        ["explicit"]
+    );
+    assert!(root.shims().join("explicit.shim").is_file());
+    assert!(!root.shims().join("tool.shim").exists());
+}
+
+/// Reset migrates direct `PATH` ownership to `DOKAN_PATH` and prunes legacy `env_add_path` shims.
+#[cfg(windows)]
+#[tokio::test]
+async fn reset_prunes_legacy_env_add_path_shims_and_keeps_explicit_bin_shims() {
+    use sha2::{Digest, Sha256};
+
+    let archive = zip_files(&[
+        ("release/keep.exe", &pe_header_fixture(2)),
+        ("release/auto.exe", &pe_header_fixture(4)),
+    ]);
+    let server = Server::start(archive.clone()).await;
+    let fixture = tempfile::tempdir().unwrap();
+    let registry = RegistryFixture::new(fixture.path());
+    let key = registry.open();
+    key.set_value("PATH", &"C:\\Original").unwrap();
+    let root = InstallStore::initialize(&fixture.path().join("root")).unwrap();
+    let launcher = fixture.path().join("launcher.exe");
+    let launcher_bytes = pe_header_fixture(3);
+    fs::write(&launcher, launcher_bytes).unwrap();
+    let mut options = InstallOptions::new(Architecture::X64);
+    options.downloads.proxy = ProxyPolicy::Disabled;
+    options.environment = std::env::vars_os().collect();
+    options.environment_target = Some(registry.target());
+    options.shim_launcher = Some(launcher);
+    options.use_dokan_path = false;
+    let mut runner = PortableInstaller::new(options).unwrap();
+    let source = manifest(
+        fixture.path(),
+        "legacy",
+        json!({
+            "version": "1",
+            "url": server.url("/app.zip"),
+            "hash": hash(&archive),
+            "extract_dir": "release",
+            "bin": "keep.exe",
+            "env_add_path": "."
+        }),
+    );
+    let installed = runner
+        .install(&root, vec![source], &CancellationToken::new())
+        .await
+        .unwrap()
+        .pop()
+        .unwrap()
+        .result
+        .unwrap();
+
+    // Simulate a legacy auto-generated `env_add_path` shim recorded in `install.json` and `shims/`.
+    let gen_dir = root
+        .path()
+        .join("apps/legacy/generations")
+        .join(&installed.record.generation);
+    let auto_config =
+        dokan_shim::encode_config(&installed.prefix.join("auto.exe"), None, None).unwrap();
+    let auto_exe = pe_header_fixture(4);
+    fs::write(gen_dir.join("shims/auto.shim"), &auto_config).unwrap();
+    fs::write(root.shims().join("auto.shim"), &auto_config).unwrap();
+    fs::write(root.shims().join("auto.exe"), auto_exe).unwrap();
+    let auto_shim = dokan_core::InstalledShim {
+        name: "auto".to_owned(),
+        target: std::path::PathBuf::from("auto.exe"),
+        arguments: None,
+        config_sha256: hex::encode(Sha256::digest(&auto_config)),
+        external: false,
+        wrappers: std::collections::BTreeMap::new(),
+        gui_launcher_sha256: Some(hex::encode(Sha256::digest(auto_exe))),
+    };
+    let record_path = gen_dir.join("install.json");
+    let mut record = installed.record.clone();
+    record.shims.push(auto_shim);
+    fs::write(&record_path, serde_json::to_vec(&record).unwrap()).unwrap();
+
+    let reset = root.reset_with_path_mode("legacy", true).unwrap();
+    assert_eq!(
+        reset
+            .record
+            .shims
+            .iter()
+            .map(|shim| shim.name.as_str())
+            .collect::<Vec<_>>(),
+        ["keep"]
+    );
+    assert!(root.shims().join("keep.shim").is_file());
+    assert!(!root.shims().join("auto.shim").exists());
+    assert!(!root.shims().join("auto.exe").exists());
+    let dokan_path: String = key.get_value(dokan_core::DOKAN_PATH_ENV).unwrap();
+    assert_eq!(
+        dokan_path.trim_end_matches('\\'),
+        dunce::simplified(&installed.prefix)
+            .to_string_lossy()
+            .as_ref()
+    );
+    assert_eq!(
+        key.get_value::<String, _>("PATH").unwrap(),
+        "%DOKAN_PATH%;C:\\Original"
+    );
+    assert_eq!(
+        key.get_raw_value("PATH").unwrap().vtype,
+        winreg::enums::REG_EXPAND_SZ
     );
 }
 

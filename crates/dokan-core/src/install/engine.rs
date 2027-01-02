@@ -21,7 +21,6 @@ pub struct InstallOptions {
     pub staging: StagingLimits,
     pub max_packages: usize,
     /// Absolute path to the standalone launcher, required for native bin entries.
-    /// Also publishes top-level commands found in relative env_add_path directories.
     pub shim_launcher: Option<PathBuf>,
     pub powershell: Option<PathBuf>,
     /// Optional bucket registry root used by Find-BucketDirectory instead of the install root.

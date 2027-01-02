@@ -241,7 +241,7 @@ pub(super) fn environment_entries(
 }
 
 /// Validate existing PATH ancestors while allowing targets the package creates later.
-pub(super) fn path_directory(payload: &Path, relative: &Path) -> Result<(), StateError> {
+fn path_directory(payload: &Path, relative: &Path) -> Result<(), StateError> {
     let mut path = payload.to_owned();
     for component in relative.components() {
         path.push(component);

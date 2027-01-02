@@ -113,7 +113,7 @@ By default, Dokan stores its managed `PATH` entries (`bin`, `shims`, and package
 Run `dokan config use_dokan_path false` to write entries directly to `PATH` or
 `dokan config use_dokan_path true` to restore the default. Run
 `dokan reset --all` to migrate existing packages' owned `PATH` entries to the
-configured mode.
+configured mode and remove legacy auto-generated `env_add_path` shims.
 
 Run `dokan config` to list saved settings or `dokan config bucket_update_workers`
 to read one. `dokan config rm bucket_update_workers` restores the default.

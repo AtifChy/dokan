@@ -1762,18 +1762,45 @@ impl InstallStore {
         }
         let mut installed = self.read_package(&active, &package)?;
         self.check_record_dependencies(&installed.record)?;
-        if !installed.record.shims.is_empty() {
-            let providers = self
-                .list_locked()?
+        let base = self.generation_path(&package, &installed.record.generation);
+        let manifest_path = base.join(MANIFEST_FILE);
+        let manifest_bytes = owned::bytes(&manifest_path, MANIFEST_LIMIT)?;
+        let manifest = LoadedManifest::from_slice(&package, &manifest_bytes)
+            .map_err(|_| invalid(&manifest_path, "invalid installed manifest"))?;
+        let (retained_shims, removed_shims) = super::shims::split_legacy_env_path_shims(
+            &installed.record.shims,
+            &manifest,
+            installed.record.architecture,
+        )?;
+        let providers = if installed.record.shims.is_empty() {
+            Vec::new()
+        } else {
+            self.list_locked()?
                 .into_iter()
                 .filter(|candidate| candidate.record.name != package)
-                .collect::<Vec<_>>();
+                .collect::<Vec<_>>()
+        };
+        if !retained_shims.is_empty() {
             super::shims::preflight_reset(
                 &self.shims(),
-                &installed.record.shims,
+                &retained_shims,
                 installed.record.shim_launcher_sha256.as_deref(),
                 &providers,
             )?;
+        }
+        let mut record_changed = false;
+        if !removed_shims.is_empty() {
+            super::shims::remove_provider(
+                &self.shims(),
+                &removed_shims,
+                installed.record.shim_launcher_sha256.as_deref(),
+                &providers,
+            )?;
+            installed.record.shims = retained_shims;
+            if installed.record.shims.is_empty() {
+                installed.record.shim_launcher_sha256 = None;
+            }
+            record_changed = true;
         }
         if let Some(target) = installed.record.environment_target.clone() {
             let desired_var = if use_dokan_path {
@@ -1809,19 +1836,21 @@ impl InstallStore {
                     return Err(invalid(&active, "environment integration limits exceeded"));
                 }
                 installed.record.environment = retained;
-                let base = self.generation_path(&package, &installed.record.generation);
-                let record_bytes =
-                    serde_json::to_vec(&installed.record).map_err(|source| StateError::Json {
-                        path: base.clone(),
-                        source,
-                    })?;
-                if record_bytes.len() as u64 > RECORD_LIMIT {
-                    return Err(invalid(&base, "installed record too large"));
-                }
-                owned::replace_bytes(&base.join(RECORD_FILE), &record_bytes, &self.work())?;
+                record_changed = true;
             } else {
                 installed.record.environment = retained;
             }
+        }
+        if record_changed {
+            let record_bytes =
+                serde_json::to_vec(&installed.record).map_err(|source| StateError::Json {
+                    path: base.clone(),
+                    source,
+                })?;
+            if record_bytes.len() as u64 > RECORD_LIMIT {
+                return Err(invalid(&base, "installed record too large"));
+            }
+            owned::replace_bytes(&base.join(RECORD_FILE), &record_bytes, &self.work())?;
         }
         let journal = Journal {
             schema_version: STATE_SCHEMA,
