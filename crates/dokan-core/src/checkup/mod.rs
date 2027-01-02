@@ -507,38 +507,28 @@ fn check_shims_on_path(input: &CheckupInput) -> CheckupItem {
     let user_has_state = InstallStore::has_install_state(&input.user_root);
     if user_has_state {
         let user_shims = input.user_root.join(crate::layout::SHIMS_DIR);
-        let raw_path = input
-            .user_environment
-            .as_ref()
-            .and_then(|target| target.read_raw_text("PATH").ok().flatten())
-            .or_else(|| {
-                input
-                    .search_path
-                    .as_ref()
-                    .map(|p| p.to_string_lossy().into_owned())
-            })
-            .unwrap_or_default();
-        if !path_contains_dir(&raw_path, &user_shims) {
-            missing.push(format!(
-                "user PATH is missing '{}'",
-                dunce::simplified(&user_shims).display()
-            ));
+        if let Some(issue) = check_scope_shims_path(
+            "user",
+            input.user_environment.as_ref(),
+            input.search_path.as_deref(),
+            &user_shims,
+        ) {
+            missing.push(issue);
         }
     }
-    if let Some(global_root) = &input.global_root
-        && InstallStore::has_install_state(global_root)
-    {
+    let global_has_state = input
+        .global_root
+        .as_deref()
+        .is_some_and(InstallStore::has_install_state);
+    if global_has_state && let Some(global_root) = &input.global_root {
         let global_shims = global_root.join(crate::layout::SHIMS_DIR);
-        let raw_path = input
-            .machine_environment
-            .as_ref()
-            .and_then(|target| target.read_raw_text("PATH").ok().flatten())
-            .unwrap_or_default();
-        if !path_contains_dir(&raw_path, &global_shims) {
-            missing.push(format!(
-                "machine PATH is missing '{}'",
-                dunce::simplified(&global_shims).display()
-            ));
+        if let Some(issue) = check_scope_shims_path(
+            "machine",
+            input.machine_environment.as_ref(),
+            None,
+            &global_shims,
+        ) {
+            missing.push(issue);
         }
     }
     if missing.is_empty() {
@@ -546,7 +536,7 @@ fn check_shims_on_path(input: &CheckupInput) -> CheckupItem {
             id: "shims.path",
             title: "Shims directory on PATH".to_owned(),
             severity: CheckupSeverity::Ok,
-            message: if user_has_state {
+            message: if user_has_state || global_has_state {
                 "Shims directory is present on PATH".to_owned()
             } else {
                 "Skipped until install state is initialized".to_owned()
@@ -564,6 +554,49 @@ fn check_shims_on_path(input: &CheckupInput) -> CheckupItem {
             ),
         }
     }
+}
+
+/// Verify that a scope's shims directory is reachable via `PATH` or its Dokan path variable.
+fn check_scope_shims_path(
+    scope_label: &str,
+    env_target: Option<&crate::EnvironmentTarget>,
+    fallback_search_path: Option<&std::ffi::OsStr>,
+    shims_dir: &Path,
+) -> Option<String> {
+    let (raw_path, expandable) = env_target
+        .and_then(|target| target.read_path_value("PATH").ok().flatten())
+        .or_else(|| fallback_search_path.map(|path| (path.to_string_lossy().into_owned(), true)))
+        .unwrap_or_default();
+    if path_contains_dir(&raw_path, shims_dir) {
+        return None;
+    }
+    if let Some(target) = env_target {
+        let dokan_var = target.dokan_path_var();
+        let dokan_ref = target.dokan_path_reference();
+        let dokan_path = target
+            .read_raw_text(dokan_var)
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+        if path_contains_dir(&dokan_path, shims_dir) {
+            let has_ref = raw_path
+                .split(';')
+                .any(|entry| crate::install::same_path(entry, dokan_ref));
+            if !has_ref {
+                return Some(format!("{scope_label} PATH is missing '{dokan_ref}'"));
+            }
+            if !expandable {
+                return Some(format!(
+                    "{scope_label} PATH must be REG_EXPAND_SZ to expand '{dokan_ref}'"
+                ));
+            }
+            return None;
+        }
+    }
+    Some(format!(
+        "{scope_label} PATH is missing '{}'",
+        dunce::simplified(shims_dir).display()
+    ))
 }
 
 fn path_contains_dir(raw_path: &str, target: &Path) -> bool {

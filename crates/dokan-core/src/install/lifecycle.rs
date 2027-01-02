@@ -510,6 +510,15 @@ pub(super) fn removal_environment(
                     .find(|(name, _)| name.eq_ignore_ascii_case(&change.name))
                     .map(|(_, value)| value.to_string_lossy().into_owned()),
             );
+            if super::environment::dokan_path_reference_for(&change.name).is_some() {
+                patch.insert(
+                    "PATH".to_owned(),
+                    environment
+                        .iter()
+                        .find(|(name, _)| name.eq_ignore_ascii_case("PATH"))
+                        .map(|(_, value)| value.to_string_lossy().into_owned()),
+                );
+            }
         }
     }
     Ok(patch)
@@ -623,6 +632,7 @@ pub(super) async fn install(
                     manifest,
                     crate::install::shims::Inputs::from(options),
                     options.environment_target.clone(),
+                    options.use_dokan_path,
                     environment,
                 )?;
                 if has_phase(manifest, options.architecture, HookPhase::PostInstall) {
@@ -720,6 +730,7 @@ pub(super) async fn install(
             original,
             crate::install::shims::Inputs::from(options),
             options.environment_target.clone(),
+            options.use_dokan_path,
             BTreeMap::new(),
         )
         .map_err(InstallError::from)

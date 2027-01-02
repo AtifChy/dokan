@@ -22,14 +22,16 @@ use crate::{
 /// Implement read-only inspection without creating the selected root or recovering state.
 pub(crate) fn shim(root: Option<PathBuf>, args: ShimArgs) -> Result<(), CliError> {
     let global = args.global;
-    let target_root = if global {
-        Some(crate::root::global_path()?)
-    } else {
-        root
+    let target_root = || -> Result<Option<PathBuf>, CliError> {
+        if global {
+            Ok(Some(crate::root::global_path()?))
+        } else {
+            Ok(root.clone())
+        }
     };
     match args.action {
-        ShimAction::List { patterns } => list(target_root, global, &patterns),
-        ShimAction::Info { name, verbose } => info(target_root, global, &name, verbose),
+        ShimAction::List { patterns } => list(target_root()?, global, &patterns),
+        ShimAction::Info { name, verbose } => info(target_root()?, global, &name, verbose),
         ShimAction::Add {
             name,
             command_path,
@@ -38,19 +40,20 @@ pub(crate) fn shim(root: Option<PathBuf>, args: ShimArgs) -> Result<(), CliError
             if global {
                 crate::scope::require_elevated("add shims for")?;
             }
-            add(target_root, global, &name, &command_path, &args)
+            let config_root = crate::root::path(root)?;
+            add(config_root, global, &name, &command_path, &args)
         }
         ShimAction::Rm { names } => {
             if global {
                 crate::scope::require_elevated("remove shims for")?;
             }
-            remove(target_root, global, &names)
+            remove(target_root()?, global, &names)
         }
         ShimAction::Alter { name, provider } => {
             if global {
                 crate::scope::require_elevated("modify shims for")?;
             }
-            alter(target_root, global, &name, provider)
+            alter(target_root()?, global, &name, provider)
         }
     }
 }
@@ -234,17 +237,20 @@ fn display_path(path: &Path) -> String {
 }
 
 fn add(
-    root: Option<PathBuf>,
+    config_root: PathBuf,
     global: bool,
     name: &str,
     command: &OsStr,
     arguments: &[OsString],
 ) -> Result<(), CliError> {
+    let use_dokan_path = dokan_core::config::ConfigStore::new(&config_root)
+        .load()?
+        .resolve()
+        .use_dokan_path;
     let store = if global {
         crate::scope::global_store(true)?
     } else {
-        let root_path = crate::root::path(root)?;
-        InstallStore::initialize(&root_path)?
+        InstallStore::initialize(&config_root)?
     };
     let root_path = store.path().to_owned();
     let target = resolve_target(Some(&store), command)?;
@@ -274,23 +280,13 @@ fn add(
         interpreter.as_deref(),
     )?;
     #[cfg(windows)]
-    if io::stdin().is_terminal() {
-        match store.shims().canonicalize() {
-            Ok(path) => {
-                let path = dunce::simplified(&path).to_string_lossy().into_owned();
-                let env_target = if global {
-                    EnvironmentTarget::machine()
-                } else {
-                    EnvironmentTarget::current_user()
-                };
-                if let Err(error) = env_target.add_paths("PATH", vec![path]) {
-                    eprintln!("warning: could not add the dokan shims directory to PATH: {error}");
-                }
-            }
-            Err(error) => {
-                eprintln!("warning: could not resolve the dokan shims directory: {error}")
-            }
-        }
+    {
+        let env_target = if global {
+            EnvironmentTarget::machine()
+        } else {
+            EnvironmentTarget::current_user()
+        };
+        super::install::publish_root_paths(store.path(), &env_target, global, use_dokan_path);
     }
     println!("Added custom shim '{}'", added.name);
     Ok(())

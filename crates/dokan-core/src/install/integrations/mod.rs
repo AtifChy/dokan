@@ -505,8 +505,13 @@ pub(super) fn preflight(
     }
     if let Some(paths) = environment_entries(manifest, architecture) {
         if !paths.as_slice().is_empty()
-            && env_set
-                .is_some_and(|values| values.keys().any(|name| name.eq_ignore_ascii_case("PATH")))
+            && env_set.is_some_and(|values| {
+                values.keys().any(|name| {
+                    ["PATH", super::DOKAN_PATH_ENV, super::DOKAN_GLOBAL_PATH_ENV]
+                        .iter()
+                        .any(|reserved| name.eq_ignore_ascii_case(reserved))
+                })
+            })
         {
             return Err(owned::invalid(
                 Path::new("PATH"),
@@ -555,6 +560,7 @@ pub(super) fn prepare(
     manifest: &LoadedManifest,
     current: &Path,
     persist: &Path,
+    path_variable: &str,
 ) -> Result<BTreeMap<String, Vec<String>>, StateError> {
     let (root, branch) = fields(manifest, record.architecture);
     record.module = None;
@@ -565,7 +571,7 @@ pub(super) fn prepare(
             let path = environment_path(entry, current, &base.join(super::state::PAYLOAD_DIR))?;
             values.push(dunce::simplified(&path).to_string_lossy().into_owned());
         }
-        paths.insert("PATH".to_owned(), values);
+        paths.insert(path_variable.to_owned(), values);
     }
     if let Some(module) = &manifest.manifest().psmodule {
         let parent = record

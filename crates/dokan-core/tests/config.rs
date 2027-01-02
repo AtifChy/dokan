@@ -18,6 +18,7 @@ fn empty_resolves_to_defaults_and_read_does_not_create_storage() {
     assert_eq!(resolved.download_max_active_files.get(), 10);
     assert_eq!(resolved.download_max_segments.get(), 5);
     assert!(resolved.header_gap);
+    assert!(resolved.use_dokan_path);
 
     let mut downloads = dokan_core::DownloadOptions::default();
     resolved.apply_download_options(&mut downloads);
@@ -65,6 +66,9 @@ fn typed_config_validates_ranges_and_rejects_null() {
         r#"{"header_gap":null}"#,
         r#"{"header_gap":0}"#,
         r#"{"header_gap":"true"}"#,
+        r#"{"use_dokan_path":null}"#,
+        r#"{"use_dokan_path":0}"#,
+        r#"{"use_dokan_path":"true"}"#,
     ] {
         assert!(serde_json::from_str::<Config>(text).is_err(), "{text}");
     }
@@ -77,6 +81,7 @@ fn typed_config_validates_ranges_and_rejects_null() {
         "download_max_active_files": 64,
         "download_max_segments": 16,
         "header_gap": false,
+        "use_dokan_path": false,
         "extension": "ignored"
     }))
     .unwrap();
@@ -85,7 +90,9 @@ fn typed_config_validates_ranges_and_rejects_null() {
     assert_eq!(config.download_max_active_files, NonZeroUsize::new(64));
     assert_eq!(config.download_max_segments, NonZeroUsize::new(16));
     assert_eq!(config.header_gap, Some(false));
+    assert_eq!(config.use_dokan_path, Some(false));
     assert_eq!(config.get("header_gap").unwrap(), Some(0));
+    assert_eq!(config.get("use_dokan_path").unwrap(), Some(0));
     assert_eq!(config.get("bucket_update_workers").unwrap(), Some(32));
     assert_eq!(config.get("download_max_active_files").unwrap(), Some(64));
     assert_eq!(config.get("download_max_segments").unwrap(), Some(16));
@@ -145,10 +152,12 @@ fn set_and_merge_validate_and_update_only_known_fields() {
     store.set("download_max_active_files", "6").unwrap();
     store.set("download_max_segments", "3").unwrap();
     store.set("header_gap", "false").unwrap();
+    store.set("use_dokan_path", "false").unwrap();
     assert!(store.set("bucket_update_workers", "0").is_err());
     assert!(store.set("download_max_active_files", "65").is_err());
     assert!(store.set("download_max_segments", "17").is_err());
     assert!(store.set("header_gap", "no").is_err());
+    assert!(store.set("use_dokan_path", "no").is_err());
 
     store
         .merge(&Config {
@@ -157,6 +166,7 @@ fn set_and_merge_validate_and_update_only_known_fields() {
             download_max_active_files: None,
             download_max_segments: NonZeroUsize::new(8),
             header_gap: Some(true),
+            use_dokan_path: Some(true),
         })
         .unwrap();
     let config = store.load().unwrap();
@@ -165,13 +175,19 @@ fn set_and_merge_validate_and_update_only_known_fields() {
     assert_eq!(config.download_max_active_files, NonZeroUsize::new(6));
     assert_eq!(config.download_max_segments, NonZeroUsize::new(8));
     assert_eq!(config.header_gap, Some(true));
+    assert_eq!(config.use_dokan_path, Some(true));
     assert!(config.resolve().header_gap);
+    assert!(config.resolve().use_dokan_path);
 
     let stored: serde_json::Value =
         serde_json::from_slice(&fs::read(store.path()).unwrap()).unwrap();
     assert_eq!(stored["header_gap"], true);
+    assert_eq!(stored["use_dokan_path"], true);
     store.remove("header_gap").unwrap();
-    assert_eq!(store.load().unwrap().header_gap, None);
+    store.remove("use_dokan_path").unwrap();
+    let cleared = store.load().unwrap();
+    assert_eq!(cleared.header_gap, None);
+    assert_eq!(cleared.use_dokan_path, None);
 }
 
 #[test]

@@ -1735,6 +1735,15 @@ impl InstallStore {
 
     /// Reapply the active generation's owned native integrations without running recipe hooks.
     pub fn reset(&self, package: &str) -> Result<InstalledPackage, StateError> {
+        self.reset_with_path_mode(package, true)
+    }
+
+    /// Reapply owned integrations and migrate owned path-list entries to the selected PATH mode.
+    pub fn reset_with_path_mode(
+        &self,
+        package: &str,
+        use_dokan_path: bool,
+    ) -> Result<InstalledPackage, StateError> {
         let _operation = self.operation_lock()?;
         let package = name(package)?;
         self.check_layout()?;
@@ -1751,7 +1760,7 @@ impl InstallStore {
         if metadata(&active)?.is_none() {
             return Err(StateError::NotInstalled { name: package });
         }
-        let installed = self.read_package(&active, &package)?;
+        let mut installed = self.read_package(&active, &package)?;
         self.check_record_dependencies(&installed.record)?;
         if !installed.record.shims.is_empty() {
             let providers = self
@@ -1765,6 +1774,54 @@ impl InstallStore {
                 installed.record.shim_launcher_sha256.as_deref(),
                 &providers,
             )?;
+        }
+        if let Some(target) = installed.record.environment_target.clone() {
+            let desired_var = if use_dokan_path {
+                target.dokan_path_var()
+            } else {
+                "PATH"
+            };
+            let mut migrating = Vec::new();
+            let mut retained = Vec::new();
+            for change in installed.record.environment.drain(..) {
+                let is_path_var = ["PATH", super::DOKAN_PATH_ENV, super::DOKAN_GLOBAL_PATH_ENV]
+                    .iter()
+                    .any(|candidate| change.name.eq_ignore_ascii_case(candidate));
+                if !change.added.is_empty()
+                    && is_path_var
+                    && !change.name.eq_ignore_ascii_case(desired_var)
+                {
+                    migrating.push(change);
+                } else {
+                    retained.push(change);
+                }
+            }
+            if !migrating.is_empty() {
+                target.remove(&migrating)?;
+                let entries: Vec<String> = migrating
+                    .iter()
+                    .flat_map(|change| change.added.iter().cloned())
+                    .collect();
+                if let Some(change) = target.prepare_paths(desired_var, entries)? {
+                    retained.push(change);
+                }
+                if !super::environment::valid(&retained) {
+                    return Err(invalid(&active, "environment integration limits exceeded"));
+                }
+                installed.record.environment = retained;
+                let base = self.generation_path(&package, &installed.record.generation);
+                let record_bytes =
+                    serde_json::to_vec(&installed.record).map_err(|source| StateError::Json {
+                        path: base.clone(),
+                        source,
+                    })?;
+                if record_bytes.len() as u64 > RECORD_LIMIT {
+                    return Err(invalid(&base, "installed record too large"));
+                }
+                owned::replace_bytes(&base.join(RECORD_FILE), &record_bytes, &self.work())?;
+            } else {
+                installed.record.environment = retained;
+            }
         }
         let journal = Journal {
             schema_version: STATE_SCHEMA,
@@ -2554,6 +2611,7 @@ impl InstallStore {
         Ok(current)
     }
     /// Record reversible native integration ownership before exposing it to post-install hooks.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn prepare_integrations<'a>(
         &self,
         record: &mut InstalledRecord,
@@ -2561,6 +2619,7 @@ impl InstallStore {
         manifest: &LoadedManifest,
         launcher: impl Into<super::shims::Inputs<'a>>,
         environment: Option<super::EnvironmentTarget>,
+        use_dokan_path: bool,
         values: BTreeMap<String, String>,
     ) -> Result<(), StateError> {
         let launcher = launcher.into();
@@ -2572,7 +2631,19 @@ impl InstallStore {
             owned::ensure_directory(&persist)?;
         }
         record.persistence = super::persist::prepare(manifest, &payload, &persist)?;
-        let path_values = super::integrations::prepare(record, base, manifest, &current, &persist)?;
+        let path_var = if use_dokan_path {
+            environment
+                .as_ref()
+                .map(super::EnvironmentTarget::dokan_path_var)
+                .unwrap_or(match record.scope {
+                    super::InstallScope::User => super::DOKAN_PATH_ENV,
+                    super::InstallScope::Global => super::DOKAN_GLOBAL_PATH_ENV,
+                })
+        } else {
+            "PATH"
+        };
+        let path_values =
+            super::integrations::prepare(record, base, manifest, &current, &persist, path_var)?;
         if (!values.is_empty() || path_values.values().any(|v| !v.is_empty()))
             && environment.is_none()
         {
@@ -2682,6 +2753,10 @@ impl InstallStore {
             if change.name.eq_ignore_ascii_case("PATH")
                 || change.name.eq_ignore_ascii_case("PATHEXT")
                 || change.name.eq_ignore_ascii_case("PSModulePath")
+                || change.name.eq_ignore_ascii_case(super::DOKAN_PATH_ENV)
+                || change
+                    .name
+                    .eq_ignore_ascii_case(super::DOKAN_GLOBAL_PATH_ENV)
                 || record
                     .environment
                     .iter()
@@ -2808,6 +2883,7 @@ impl InstallStore {
         Ok(first_added)
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn integrate_lifecycle<'a>(
         &self,
         record: &mut InstalledRecord,
@@ -2815,10 +2891,19 @@ impl InstallStore {
         manifest: &LoadedManifest,
         launcher: impl Into<super::shims::Inputs<'a>>,
         environment: Option<super::EnvironmentTarget>,
+        use_dokan_path: bool,
         values: BTreeMap<String, String>,
     ) -> Result<(), StateError> {
         let launcher = launcher.into();
-        self.prepare_integrations(record, base, manifest, launcher, environment, values)?;
+        self.prepare_integrations(
+            record,
+            base,
+            manifest,
+            launcher,
+            environment,
+            use_dokan_path,
+            values,
+        )?;
         let payload = base.join(PAYLOAD_DIR);
         let current = self.apps().join(&record.name).join(CURRENT_DIR);
         let persist = self.persist().join(&record.name);
@@ -2954,6 +3039,7 @@ impl InstallStore {
         Ok(package)
     }
     /// Commit integrations for recipes without a post-install script session.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn commit_lifecycle<'a>(
         &self,
         mut record: InstalledRecord,
@@ -2961,10 +3047,19 @@ impl InstallStore {
         manifest: &LoadedManifest,
         launcher: impl Into<super::shims::Inputs<'a>>,
         environment: Option<super::EnvironmentTarget>,
+        use_dokan_path: bool,
         values: BTreeMap<String, String>,
     ) -> Result<InstalledPackage, StateError> {
         let launcher = launcher.into();
-        self.integrate_lifecycle(&mut record, base, manifest, launcher, environment, values)?;
+        self.integrate_lifecycle(
+            &mut record,
+            base,
+            manifest,
+            launcher,
+            environment,
+            use_dokan_path,
+            values,
+        )?;
         self.finish_lifecycle(record, base, manifest)
     }
     /// Clean up an interrupted preparation while retaining any started native commit intent.

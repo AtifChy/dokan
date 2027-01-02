@@ -93,7 +93,8 @@ fn config_lists_gets_sets_and_removes_stored_values() {
             "bucket_update_workers": 8,
             "download_max_active_files": 6,
             "download_max_segments": 3,
-            "header_gap": true
+            "header_gap": true,
+            "use_dokan_path": true
         })
     );
 
@@ -142,7 +143,8 @@ fn config_default_effective_and_path_modes_work() {
             "bucket_update_workers": 4,
             "download_max_active_files": 10,
             "download_max_segments": 5,
-            "header_gap": true
+            "header_gap": true,
+            "use_dokan_path": true
         })
     );
 
@@ -154,6 +156,7 @@ fn config_default_effective_and_path_modes_work() {
     assert!(text.contains("download_max_active_files: 10"), "{text}");
     assert!(text.contains("download_max_segments: 5"), "{text}");
     assert!(text.contains("header_gap: true"), "{text}");
+    assert!(text.contains("use_dokan_path: true"), "{text}");
 
     let output = run(&root, &["config", "--path"]);
     assert!(output.status.success(), "{output:?}");
@@ -192,6 +195,7 @@ fn config_help_documents_header_gap() {
     assert!(output.status.success(), "{output:?}");
     let text = String::from_utf8(output.stdout).unwrap();
     assert!(text.contains("header_gap"), "{text}");
+    assert!(text.contains("use_dokan_path"), "{text}");
     assert!(text.contains("true") && text.contains("false"), "{text}");
 }
 
@@ -219,7 +223,8 @@ fn config_is_isolated_by_selected_root() {
             "bucket_update_workers": 7,
             "download_max_active_files": 10,
             "download_max_segments": 5,
-            "header_gap": true
+            "header_gap": true,
+            "use_dokan_path": true
         })
     );
 }
@@ -241,7 +246,8 @@ fn config_default_does_not_read_malformed_storage() {
             "bucket_update_workers": 4,
             "download_max_active_files": 10,
             "download_max_segments": 5,
-            "header_gap": true
+            "header_gap": true,
+            "use_dokan_path": true
         })
     );
 

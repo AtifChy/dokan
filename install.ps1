@@ -28,10 +28,13 @@ Release asset base used by tests. Accepts an HTTP(S) base or a local directory.
 Replaces unmanaged files in bin, reinstalls the same version, or downgrades.
 
 .PARAMETER NoPath
-Skips adding <root>\bin to the current user's PATH.
+Skips adding <root>\bin to DOKAN_PATH and PATH (or directly to PATH when use_dokan_path is false).
+
+.PARAMETER EnvironmentKey
+HKCU registry subkey holding user environment variables. Intended for isolated tests.
 
 .PARAMETER Uninstall
-Removes both executables, the marker and the PATH entry. Other root data stays.
+Removes both executables, the marker and Dokan-managed PATH entries. Other root data stays.
 #>
 [CmdletBinding()]
 param(
@@ -39,6 +42,7 @@ param(
     [string]$Root,
     [string]$Repository = 'AtifChy/dokan',
     [string]$BaseUrl,
+    [string]$EnvironmentKey = 'Environment',
     [switch]$Force,
     [switch]$NoPath,
     [switch]$Uninstall
@@ -276,30 +280,64 @@ function Get-PathComparisonKey {
     param([string]$Entry)
     $value = $Entry.Trim().Trim('"')
     if ([string]::IsNullOrWhiteSpace($value)) { return '' }
+    if ($value.StartsWith('%') -and $value.EndsWith('%')) { return $value }
+    $expanded = $value
     try {
-        $value = [Environment]::ExpandEnvironmentVariables($value)
+        $expanded = [Environment]::ExpandEnvironmentVariables($value)
     }
     catch {
     }
-    try {
-        return [IO.Path]::GetFullPath($value).TrimEnd('\')
-    }
-    catch {
+    if ($expanded.Contains(';') -or $expanded.Contains('%')) {
         return $value.TrimEnd('\')
+    }
+    try {
+        return [IO.Path]::GetFullPath($expanded).TrimEnd('\')
+    }
+    catch {
+        return $expanded.TrimEnd('\')
     }
 }
 
-function Get-UserPathVariable {
-    $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment', $false)
+function Test-PathListContainsRaw {
+    param([string]$Value, [string]$Entry)
+    $wanted = $Entry.Trim().Trim('"')
+    foreach ($existing in (Split-PathValue $Value)) {
+        if ([string]::Equals($existing.Trim().Trim('"'), $wanted, [StringComparison]::OrdinalIgnoreCase)) {
+            return $true
+        }
+    }
+    return $false
+}
+
+function Use-DokanPathVariable {
+    param([string]$Root)
+    $configPath = Join-Path $Root 'config.json'
+    if (-not (Test-Path -LiteralPath $configPath -PathType Leaf)) { return $true }
+    try {
+        $config = Get-Content -LiteralPath $configPath -Raw | ConvertFrom-Json
+        if ($null -ne $config -and $config.PSObject.Properties.Name -contains 'use_dokan_path') {
+            if ($config.use_dokan_path -is [bool] -and -not $config.use_dokan_path) {
+                return $false
+            }
+        }
+    }
+    catch {
+    }
+    return $true
+}
+
+function Get-UserEnvironmentVariable {
+    param([string]$Name)
+    $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($EnvironmentKey, $false)
     if ($null -eq $key) {
-        return [pscustomobject]@{ Value = ''; Kind = [Microsoft.Win32.RegistryValueKind]::ExpandString }
+        return [pscustomobject]@{ Exists = $false; Value = ''; Kind = [Microsoft.Win32.RegistryValueKind]::ExpandString }
     }
     try {
-        $raw = $key.GetValue('Path', $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+        $raw = $key.GetValue($Name, $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
         if ($null -eq $raw) {
-            return [pscustomobject]@{ Value = ''; Kind = [Microsoft.Win32.RegistryValueKind]::ExpandString }
+            return [pscustomobject]@{ Exists = $false; Value = ''; Kind = [Microsoft.Win32.RegistryValueKind]::ExpandString }
         }
-        return [pscustomobject]@{ Value = [string]$raw; Kind = $key.GetValueKind('Path') }
+        return [pscustomobject]@{ Exists = $true; Value = [string]$raw; Kind = $key.GetValueKind($Name) }
     }
     finally {
         $key.Close()
@@ -307,6 +345,9 @@ function Get-UserPathVariable {
 }
 
 function Send-EnvironmentChanged {
+    if (-not [string]::Equals($EnvironmentKey, 'Environment', [StringComparison]::OrdinalIgnoreCase)) {
+        return
+    }
     if (-not ('Dokan.EnvironmentBroadcast' -as [type])) {
         Add-Type -Namespace Dokan -Name EnvironmentBroadcast -MemberDefinition @'
 [System.Runtime.InteropServices.DllImport("user32.dll", SetLastError = true, CharSet = System.Runtime.InteropServices.CharSet.Auto)]
@@ -317,14 +358,14 @@ public static extern System.IntPtr SendMessageTimeout(System.IntPtr hWnd, uint M
     [void][Dokan.EnvironmentBroadcast]::SendMessageTimeout([IntPtr]0xFFFF, 0x001A, [UIntPtr]::Zero, 'Environment', 0x0002, 5000, [ref]$result)
 }
 
-function Set-UserPathVariable {
-    param([string]$Value, [Microsoft.Win32.RegistryValueKind]$Kind)
+function Set-UserEnvironmentVariable {
+    param([string]$Name, [string]$Value, [Microsoft.Win32.RegistryValueKind]$Kind)
     $base = [Microsoft.Win32.Registry]::CurrentUser
-    $key = $base.OpenSubKey('Environment', $true)
-    if ($null -eq $key) { $key = $base.CreateSubKey('Environment') }
+    $key = $base.OpenSubKey($EnvironmentKey, $true)
+    if ($null -eq $key) { $key = $base.CreateSubKey($EnvironmentKey) }
     if ($null -eq $key) { Fail 1 'could not open the user environment registry key' }
     try {
-        $key.SetValue('Path', $Value, $Kind)
+        $key.SetValue($Name, $Value, $Kind)
     }
     finally {
         $key.Close()
@@ -332,11 +373,26 @@ function Set-UserPathVariable {
     Send-EnvironmentChanged
 }
 
-function Test-UserPathContains {
-    param([string]$Entry)
-    $state = Get-UserPathVariable
+function Remove-UserEnvironmentVariable {
+    param([string]$Name)
+    $base = [Microsoft.Win32.Registry]::CurrentUser
+    $key = $base.OpenSubKey($EnvironmentKey, $true)
+    if ($null -eq $key) { return }
+    try {
+        if ($null -ne $key.GetValue($Name, $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)) {
+            $key.DeleteValue($Name, $false)
+        }
+    }
+    finally {
+        $key.Close()
+    }
+    Send-EnvironmentChanged
+}
+
+function Test-PathListContains {
+    param([string]$Value, [string]$Entry)
     $wanted = Get-PathComparisonKey $Entry
-    foreach ($existing in (Split-PathValue $state.Value)) {
+    foreach ($existing in (Split-PathValue $Value)) {
         if ([string]::Equals((Get-PathComparisonKey $existing), $wanted, [StringComparison]::OrdinalIgnoreCase)) {
             return $true
         }
@@ -344,10 +400,43 @@ function Test-UserPathContains {
     return $false
 }
 
+function Test-UserPathContains {
+    param([string]$Entry)
+    $state = Get-UserEnvironmentVariable 'Path'
+    return (Test-PathListContains $state.Value $Entry)
+}
+
+function Add-ProcessPathEntry {
+    param([string]$Entry)
+    if (-not [string]::Equals($EnvironmentKey, 'Environment', [StringComparison]::OrdinalIgnoreCase)) {
+        return
+    }
+    if (-not (Test-PathListContains ([string]$env:Path) $Entry)) {
+        if ([string]::IsNullOrWhiteSpace($env:Path)) {
+            $env:Path = $Entry
+        }
+        else {
+            $env:Path = $env:Path.TrimEnd(';') + ';' + $Entry
+        }
+    }
+}
+
+function Remove-ProcessPathEntry {
+    param([string]$Entry)
+    if (-not [string]::Equals($EnvironmentKey, 'Environment', [StringComparison]::OrdinalIgnoreCase)) {
+        return
+    }
+    $wanted = Get-PathComparisonKey $Entry
+    $env:Path = (@(Split-PathValue $env:Path | Where-Object { -not [string]::Equals((Get-PathComparisonKey $_), $wanted, [StringComparison]::OrdinalIgnoreCase) }) -join ';')
+}
+
 function Add-UserPath {
     param([string]$Entry)
-    if (Test-UserPathContains $Entry) { return $false }
-    $state = Get-UserPathVariable
+    if (Test-UserPathContains $Entry) {
+        Add-ProcessPathEntry $Entry
+        return $false
+    }
+    $state = Get-UserEnvironmentVariable 'Path'
     if ([string]::IsNullOrWhiteSpace($state.Value)) {
         $updated = $Entry
     }
@@ -355,27 +444,121 @@ function Add-UserPath {
         $updated = $state.Value.TrimEnd(';') + ';' + $Entry
     }
     # Preserve REG_EXPAND_SZ so existing %VAR% entries keep expanding
-    Set-UserPathVariable $updated $state.Kind
+    Set-UserEnvironmentVariable 'Path' $updated $state.Kind
     if (-not (Test-UserPathContains $Entry)) {
         Fail 1 "could not add $Entry to the user PATH"
     }
-    if ($env:Path -notmatch [regex]::Escape($Entry)) {
-        $env:Path = $env:Path.TrimEnd(';') + ';' + $Entry
-    }
+    Add-ProcessPathEntry $Entry
     return $true
+}
+
+function Add-UserDokanPath {
+    param([string]$Entry)
+    $changed = $false
+    $dokanState = Get-UserEnvironmentVariable 'DOKAN_PATH'
+    if (-not (Test-PathListContains $dokanState.Value $Entry)) {
+        if ([string]::IsNullOrWhiteSpace($dokanState.Value)) {
+            $updatedDokan = $Entry
+        }
+        else {
+            $updatedDokan = $dokanState.Value.TrimEnd(';') + ';' + $Entry
+        }
+        $dokanKind = if ($dokanState.Exists) {
+            $dokanState.Kind
+        }
+        elseif ($updatedDokan.Contains('%')) {
+            [Microsoft.Win32.RegistryValueKind]::ExpandString
+        }
+        else {
+            [Microsoft.Win32.RegistryValueKind]::String
+        }
+        Set-UserEnvironmentVariable 'DOKAN_PATH' $updatedDokan $dokanKind
+        $changed = $true
+        $dokanState = Get-UserEnvironmentVariable 'DOKAN_PATH'
+        if (-not (Test-PathListContains $dokanState.Value $Entry)) {
+            Fail 1 "could not add $Entry to DOKAN_PATH"
+        }
+    }
+
+    $pathState = Get-UserEnvironmentVariable 'Path'
+    $all = @(Split-PathValue $pathState.Value)
+    $wantedEntry = Get-PathComparisonKey $Entry
+    $kept = @($all | Where-Object {
+        $trimmed = $_.Trim().Trim('"')
+        if ($trimmed.Contains('%')) { return $true }
+        return -not [string]::Equals((Get-PathComparisonKey $_), $wantedEntry, [StringComparison]::OrdinalIgnoreCase)
+    })
+    $removedDirect = ($kept.Count -ne $all.Count)
+    $hasReference = Test-PathListContainsRaw ($kept -join ';') '%DOKAN_PATH%'
+    if (-not $hasReference) {
+        $kept = @($kept) + '%DOKAN_PATH%'
+    }
+    if ($removedDirect -or -not $hasReference -or -not $pathState.Exists -or $pathState.Kind -ne [Microsoft.Win32.RegistryValueKind]::ExpandString) {
+        # PATH must be REG_EXPAND_SZ so Windows expands %DOKAN_PATH%
+        Set-UserEnvironmentVariable 'Path' ($kept -join ';') ([Microsoft.Win32.RegistryValueKind]::ExpandString)
+        $changed = $true
+    }
+
+    if ([string]::Equals($EnvironmentKey, 'Environment', [StringComparison]::OrdinalIgnoreCase)) {
+        if (-not (Test-PathListContains ([string]$env:DOKAN_PATH) $Entry)) {
+            if ([string]::IsNullOrWhiteSpace($env:DOKAN_PATH)) {
+                $env:DOKAN_PATH = $Entry
+            }
+            else {
+                $env:DOKAN_PATH = $env:DOKAN_PATH.TrimEnd(';') + ';' + $Entry
+            }
+        }
+        Add-ProcessPathEntry $Entry
+    }
+    return $changed
 }
 
 function Remove-UserPath {
     param([string]$Entry)
-    $state = Get-UserPathVariable
+    $state = Get-UserEnvironmentVariable 'Path'
     if ([string]::IsNullOrEmpty($state.Value)) { return $false }
     $wanted = Get-PathComparisonKey $Entry
     $all = @(Split-PathValue $state.Value)
     $kept = @($all | Where-Object { -not [string]::Equals((Get-PathComparisonKey $_), $wanted, [StringComparison]::OrdinalIgnoreCase) })
     if ($kept.Count -eq $all.Count) { return $false }
-    Set-UserPathVariable ($kept -join ';') $state.Kind
-    $env:Path = (@(Split-PathValue $env:Path | Where-Object { -not [string]::Equals((Get-PathComparisonKey $_), $wanted, [StringComparison]::OrdinalIgnoreCase) }) -join ';')
+    if ($kept.Count -eq 0) {
+        Remove-UserEnvironmentVariable 'Path'
+    }
+    else {
+        Set-UserEnvironmentVariable 'Path' ($kept -join ';') $state.Kind
+    }
+    Remove-ProcessPathEntry $Entry
     return $true
+}
+
+function Remove-UserDokanPath {
+    param([string]$Entry)
+    $removed = $false
+    $dokanState = Get-UserEnvironmentVariable 'DOKAN_PATH'
+    if ($dokanState.Exists -and -not [string]::IsNullOrEmpty($dokanState.Value)) {
+        $wanted = Get-PathComparisonKey $Entry
+        $all = @(Split-PathValue $dokanState.Value)
+        $kept = @($all | Where-Object { -not [string]::Equals((Get-PathComparisonKey $_), $wanted, [StringComparison]::OrdinalIgnoreCase) })
+        if ($kept.Count -ne $all.Count) {
+            $removed = $true
+            if ($kept.Count -eq 0) {
+                Remove-UserEnvironmentVariable 'DOKAN_PATH'
+                [void](Remove-UserPath '%DOKAN_PATH%')
+            }
+            else {
+                Set-UserEnvironmentVariable 'DOKAN_PATH' ($kept -join ';') $dokanState.Kind
+            }
+        }
+    }
+    if (Remove-UserPath $Entry) {
+        $removed = $true
+    }
+    if ([string]::Equals($EnvironmentKey, 'Environment', [StringComparison]::OrdinalIgnoreCase)) {
+        $wanted = Get-PathComparisonKey $Entry
+        $env:DOKAN_PATH = (@(Split-PathValue ([string]$env:DOKAN_PATH) | Where-Object { -not [string]::Equals((Get-PathComparisonKey $_), $wanted, [StringComparison]::OrdinalIgnoreCase) }) -join ';')
+        Remove-ProcessPathEntry $Entry
+    }
+    return $removed
 }
 
 # Refuse to mutate unmanaged files unless the caller explicitly forces the operation.
@@ -557,7 +740,16 @@ function Invoke-Install {
         Write-Step "Add $bin to PATH to run dokan"
         return
     }
-    if (Add-UserPath $bin) {
+    if (Use-DokanPathVariable $Root) {
+        if (Add-UserDokanPath $bin) {
+            Write-Step "Added $bin to DOKAN_PATH and ensured %DOKAN_PATH% is on your user PATH"
+            Write-Step 'Open a new shell to use dokan'
+        }
+        else {
+            Write-Step "$bin is already on DOKAN_PATH and %DOKAN_PATH% is on your user PATH"
+        }
+    }
+    elseif (Add-UserPath $bin) {
         Write-Step "Added $bin to your user PATH"
         Write-Step 'Open a new shell to use dokan'
     }
@@ -592,8 +784,8 @@ function Invoke-Uninstall {
         }
     }
 
-    if (Remove-UserPath $bin) {
-        Write-Step "Removed $bin from your user PATH"
+    if (Remove-UserDokanPath $bin) {
+        Write-Step "Removed $bin from your user PATH configuration"
     }
     if (@(Get-ChildItem -LiteralPath $bin -Force | Where-Object Name -ne $script:UpdateLock).Count) {
         Write-Step "Left other files in $bin"

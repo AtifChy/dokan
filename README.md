@@ -26,8 +26,9 @@ Run this in PowerShell 5.1 or later. You don't need administrator rights.
 irm https://raw.githubusercontent.com/AtifChy/dokan/main/install.ps1 | iex
 ```
 
-The installer checks the download against `SHA256SUMS` and adds Dokan to your
-user `PATH`. Open a new terminal and run `dokan --version`.
+The installer checks the download against `SHA256SUMS`, adds Dokan to
+`DOKAN_PATH`, and places `%DOKAN_PATH%` on your user `PATH` (as
+`REG_EXPAND_SZ`). Open a new terminal and run `dokan --version`.
 
 If Windows reports a missing `VCRUNTIME140.dll`, install Microsoft's
 [x64 Visual C++ Redistributable](https://aka.ms/vs/17/release/vc_redist.x64.exe).
@@ -105,6 +106,14 @@ range splitting.
 By default, Dokan leaves one blank line between `::` progress sections.
 Run `dokan config header_gap false` to remove it or `dokan config header_gap true`
 to bring it back. This setting leaves table spacing unchanged.
+
+By default, Dokan stores its managed `PATH` entries (`bin`, `shims`, and package
+`env_add_path` directories) in `DOKAN_PATH` (user scope) and `DOKAN_GLOBAL_PATH`
+(global scope), keeping only `%DOKAN_PATH%` or `%DOKAN_GLOBAL_PATH%` in `PATH`.
+Run `dokan config use_dokan_path false` to write entries directly to `PATH` or
+`dokan config use_dokan_path true` to restore the default. Run
+`dokan reset --all` to migrate existing packages' owned `PATH` entries to the
+configured mode.
 
 Run `dokan config` to list saved settings or `dokan config bucket_update_workers`
 to read one. `dokan config rm bucket_update_workers` restores the default.

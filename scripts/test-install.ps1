@@ -92,6 +92,8 @@ function Invoke-Installer {
 }
 
 $originalUserPath = [Environment]::GetEnvironmentVariable('Path', 'User')
+$originalUserDokanPath = [Environment]::GetEnvironmentVariable('DOKAN_PATH', 'User')
+$testEnvKey = 'Software\dokan\Tests\install-' + [guid]::NewGuid().ToString('N')
 
 try {
     New-Item -ItemType Directory -Path $work -Force | Out-Null
@@ -246,11 +248,77 @@ try {
     Assert (-not (Test-Path -LiteralPath (Join-Path $bin 'installed.json'))) 'uninstall left installed.json'
     Assert (Test-Path -LiteralPath (Join-Path $root 'apps/demo')) 'uninstall removed package data'
 
+    [Console]::Out.WriteLine('DOKAN_PATH integration uses isolated registry key')
+    function Get-TestEnvRaw([string]$Name) {
+        $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($testEnvKey, $false)
+        if ($null -eq $key) { return $null }
+        try {
+            $raw = $key.GetValue($Name, $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+            if ($null -eq $raw) { return $null }
+            return [pscustomobject]@{ Value = [string]$raw; Kind = $key.GetValueKind($Name) }
+        }
+        finally { $key.Close() }
+    }
+    function Set-TestEnvRaw([string]$Name, [string]$Value, [Microsoft.Win32.RegistryValueKind]$Kind) {
+        $key = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey($testEnvKey)
+        try { $key.SetValue($Name, $Value, $Kind) }
+        finally { $key.Close() }
+    }
+
+    $pathRoot = Join-Path $work 'root-dokan-path'
+    $pathBin = Join-Path $pathRoot 'bin'
+    $pathShims = Join-Path $pathRoot 'shims'
+    # Start with REG_SZ PATH containing a preexisting entry and a legacy direct bin entry
+    Set-TestEnvRaw 'Path' "C:\Existing;$pathBin" ([Microsoft.Win32.RegistryValueKind]::String)
+    $result = Invoke-Installer @('-Version', '0.1.0', '-Root', $pathRoot, '-BaseUrl', $release010, '-EnvironmentKey', $testEnvKey)
+    Assert ($result.Code -eq 0) "DOKAN_PATH install exited $($result.Code): $($result.Output)"
+    $dokanVar = Get-TestEnvRaw 'DOKAN_PATH'
+    $pathVar = Get-TestEnvRaw 'Path'
+    Assert ($null -ne $dokanVar -and $dokanVar.Kind -eq [Microsoft.Win32.RegistryValueKind]::String -and $dokanVar.Value -eq $pathBin) "unexpected DOKAN_PATH: $($dokanVar | ConvertTo-Json -Compress)"
+    Assert ($null -ne $pathVar -and $pathVar.Kind -eq [Microsoft.Win32.RegistryValueKind]::ExpandString -and $pathVar.Value -eq 'C:\Existing;%DOKAN_PATH%') "unexpected Path: $($pathVar | ConvertTo-Json -Compress)"
+
+    # Keep DOKAN_PATH and %DOKAN_PATH% when another entry remains
+    Set-TestEnvRaw 'DOKAN_PATH' "$pathBin;$pathShims" ([Microsoft.Win32.RegistryValueKind]::String)
+    $result = Invoke-Installer @('-Root', $pathRoot, '-Uninstall', '-EnvironmentKey', $testEnvKey)
+    Assert ($result.Code -eq 0) "shared DOKAN_PATH uninstall exited $($result.Code): $($result.Output)"
+    $dokanVar = Get-TestEnvRaw 'DOKAN_PATH'
+    $pathVar = Get-TestEnvRaw 'Path'
+    Assert ($null -ne $dokanVar -and $dokanVar.Value -eq $pathShims) "uninstall dropped sibling DOKAN_PATH entry: $($dokanVar | ConvertTo-Json -Compress)"
+    Assert ($null -ne $pathVar -and $pathVar.Value -eq 'C:\Existing;%DOKAN_PATH%') "uninstall dropped %DOKAN_PATH% prematurely: $($pathVar | ConvertTo-Json -Compress)"
+
+    # Delete DOKAN_PATH and remove %DOKAN_PATH% when the last entry is removed
+    Set-TestEnvRaw 'DOKAN_PATH' $pathBin ([Microsoft.Win32.RegistryValueKind]::String)
+    $result = Invoke-Installer @('-Version', '0.1.0', '-Root', $pathRoot, '-BaseUrl', $release010, '-EnvironmentKey', $testEnvKey)
+    Assert ($result.Code -eq 0) "reinstall for empty cleanup exited $($result.Code): $($result.Output)"
+    $result = Invoke-Installer @('-Root', $pathRoot, '-Uninstall', '-EnvironmentKey', $testEnvKey)
+    Assert ($result.Code -eq 0) "final DOKAN_PATH uninstall exited $($result.Code): $($result.Output)"
+    Assert ($null -eq (Get-TestEnvRaw 'DOKAN_PATH')) 'uninstall left empty DOKAN_PATH'
+    $pathVar = Get-TestEnvRaw 'Path'
+    Assert ($null -ne $pathVar -and $pathVar.Value -eq 'C:\Existing') "uninstall did not restore Path: $($pathVar | ConvertTo-Json -Compress)"
+
+    # Opt-out via config.json writes directly to Path without creating DOKAN_PATH
+    $directRoot = Join-Path $work 'root-direct-path'
+    $directBin = Join-Path $directRoot 'bin'
+    New-Item -ItemType Directory -Path $directRoot -Force | Out-Null
+    Write-Utf8File (Join-Path $directRoot 'config.json') '{"use_dokan_path": false}'
+    $result = Invoke-Installer @('-Version', '0.1.0', '-Root', $directRoot, '-BaseUrl', $release010, '-EnvironmentKey', $testEnvKey)
+    Assert ($result.Code -eq 0) "direct PATH install exited $($result.Code): $($result.Output)"
+    Assert ($null -eq (Get-TestEnvRaw 'DOKAN_PATH')) 'opt-out install created DOKAN_PATH'
+    $pathVar = Get-TestEnvRaw 'Path'
+    Assert ($null -ne $pathVar -and $pathVar.Value -eq "C:\Existing;$directBin") "unexpected opt-out Path: $($pathVar | ConvertTo-Json -Compress)"
+    $result = Invoke-Installer @('-Root', $directRoot, '-Uninstall', '-EnvironmentKey', $testEnvKey)
+    Assert ($result.Code -eq 0) "direct PATH uninstall exited $($result.Code): $($result.Output)"
+    $pathVar = Get-TestEnvRaw 'Path'
+    Assert ($null -ne $pathVar -and $pathVar.Value -eq 'C:\Existing') "opt-out uninstall did not restore Path: $($pathVar | ConvertTo-Json -Compress)"
+
     $finalUserPath = [Environment]::GetEnvironmentVariable('Path', 'User')
+    $finalUserDokanPath = [Environment]::GetEnvironmentVariable('DOKAN_PATH', 'User')
     Assert ($finalUserPath -eq $originalUserPath) 'the test changed the user PATH'
+    Assert ($finalUserDokanPath -eq $originalUserDokanPath) 'the test changed the user DOKAN_PATH'
 
     [Console]::Out.WriteLine('installer tests passed')
 }
 finally {
+    try { [Microsoft.Win32.Registry]::CurrentUser.DeleteSubKeyTree($testEnvKey, $false) } catch {}
     Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
 }

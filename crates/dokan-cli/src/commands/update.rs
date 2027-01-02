@@ -76,10 +76,13 @@ pub(crate) fn update(
         let root = InstallStore::open_if_initialized(&bucket_root)?;
         (root, options)
     };
-    config
-        .resolve()
-        .apply_download_options(&mut options.downloads);
+    let resolved_config = config.resolve();
+    resolved_config.apply_download_options(&mut options.downloads);
+    options.use_dokan_path = resolved_config.use_dokan_path;
+    let use_dokan_path = resolved_config.use_dokan_path;
     options.powershell_config = super::install::hook_settings(&config);
+    #[cfg(windows)]
+    let primary_publish_root = root.as_ref().map(|store| store.path().to_owned());
     if root.is_none()
         && let Some(UpdateRequest::Package(spec)) = requests.first()
     {
@@ -129,7 +132,7 @@ pub(crate) fn update(
             let refresh_cancelled = refreshed.cancelled;
             // Cancellation stops before update discovery or package work starts.
             if refresh_cancelled || cancel.is_cancelled() {
-                return Ok::<_, CliError>((None, refreshes, refresh_cancelled, false));
+                return Ok::<_, CliError>((None, refreshes, refresh_cancelled, false, false, None));
             }
             let mut report = match if let Some(root) = &root {
                 update_scope(
@@ -157,10 +160,12 @@ pub(crate) fn update(
                 Err(CliError::Install(error))
                     if matches!(error.as_ref(), dokan_core::InstallError::Cancelled) =>
                 {
-                    return Ok::<_, CliError>((None, refreshes, true, false));
+                    return Ok::<_, CliError>((None, refreshes, true, false, false, None));
                 }
                 Err(error) => return Err(error),
             };
+            let primary_changed = report.updated_count() + report.installed_count() > 0;
+            let mut global_changed_root = None;
             let mut skipped_global = false;
             if !global
                 && update_all
@@ -172,6 +177,7 @@ pub(crate) fn update(
                         progress.heading("Updating global packages");
                     }
                     let global_root = crate::scope::global_store(false)?;
+                    let global_path = global_root.path().to_owned();
                     let mut global_options = crate::scope::global_lifecycle_options(
                         Architecture::X64,
                         powershell,
@@ -179,6 +185,7 @@ pub(crate) fn update(
                         global_root.path(),
                     )?;
                     global_options.powershell_config = options.powershell_config.clone();
+                    global_options.use_dokan_path = options.use_dokan_path;
                     global_options.downloads = options.downloads.clone();
                     global_options.cache = options.cache;
                     global_options.verification = options.verification;
@@ -203,13 +210,23 @@ pub(crate) fn update(
                     .await
                     {
                         Ok(global_report) => {
+                            if global_report.updated_count() + global_report.installed_count() > 0 {
+                                global_changed_root = Some(global_path);
+                            }
                             report.requests.extend(global_report.requests);
                             report.packages.extend(global_report.packages);
                         }
                         Err(CliError::Install(error))
                             if matches!(error.as_ref(), dokan_core::InstallError::Cancelled) =>
                         {
-                            return Ok::<_, CliError>((Some(report), refreshes, true, false));
+                            return Ok::<_, CliError>((
+                                Some(report),
+                                refreshes,
+                                true,
+                                false,
+                                primary_changed,
+                                global_changed_root,
+                            ));
                         }
                         Err(error) => return Err(error),
                     }
@@ -217,20 +234,55 @@ pub(crate) fn update(
                     skipped_global = true;
                 }
             }
-            Ok((Some(report), refreshes, refresh_cancelled, skipped_global))
+            Ok((
+                Some(report),
+                refreshes,
+                refresh_cancelled,
+                skipped_global,
+                primary_changed,
+                global_changed_root,
+            ))
         }
         .await;
         signal.abort();
         let _ = signal.await;
         outcome
     });
-    let (report, refreshes, refresh_cancelled, skipped_global) = match result {
+    let (
+        report,
+        refreshes,
+        refresh_cancelled,
+        skipped_global,
+        primary_changed,
+        global_changed_root,
+    ) = match result {
         Ok(value) => value,
         Err(error) => {
             session.finish_with(Outcome::Failed(BatchAction::UpdatePackages));
             return Err(error);
         }
     };
+    #[cfg(windows)]
+    {
+        if primary_changed && let Some(root) = &primary_publish_root {
+            let env_target = if global {
+                dokan_core::EnvironmentTarget::machine()
+            } else {
+                dokan_core::EnvironmentTarget::current_user()
+            };
+            super::install::publish_root_paths(root, &env_target, global, use_dokan_path);
+        }
+        if let Some(global_root) = &global_changed_root {
+            super::install::publish_root_paths(
+                global_root,
+                &dokan_core::EnvironmentTarget::machine(),
+                true,
+                use_dokan_path,
+            );
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = (primary_changed, global_changed_root, use_dokan_path);
     let counts = UpdateCounts::new(report.as_ref(), &refreshes, refresh_cancelled);
     // The token also catches cancellation during discovery, before any result exists.
     let cancelled = counts.cancelled || cancel.is_cancelled();

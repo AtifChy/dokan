@@ -27,6 +27,8 @@ pub struct InstallOptions {
     /// Optional bucket registry root used by Find-BucketDirectory instead of the install root.
     pub bucket_root: Option<PathBuf>,
     pub environment_target: Option<super::EnvironmentTarget>,
+    /// Route Dokan-managed PATH entries through `DOKAN_PATH` or `DOKAN_GLOBAL_PATH`.
+    pub use_dokan_path: bool,
     pub integrations: super::IntegrationTargets,
     pub environment: Vec<(std::ffi::OsString, std::ffi::OsString)>,
     pub execution_policy: crate::PowerShellExecutionPolicy,
@@ -51,6 +53,7 @@ impl InstallOptions {
             powershell: None,
             bucket_root: None,
             environment_target: None,
+            use_dokan_path: true,
             integrations: super::IntegrationTargets::default(),
             environment: Vec::new(),
             execution_policy: crate::PowerShellExecutionPolicy::Inherit,
@@ -1371,37 +1374,54 @@ pub(super) fn inherit_environment_patch(
         let change = changes
             .iter()
             .find(|c| c.name.eq_ignore_ascii_case(name) && !c.added.is_empty());
-        let merged = change.map(|change| {
-            let previous = environment
-                .iter()
-                .find(|(n, _)| n.eq_ignore_ascii_case(name))
-                .map(|(_, v)| v.to_string_lossy().into_owned())
-                .unwrap_or_default();
-            let mut parts: Vec<String> = value
-                .as_deref()
-                .unwrap_or_default()
-                .split(';')
-                .filter(|p| !p.is_empty())
-                .map(str::to_owned)
-                .collect();
-            for part in previous.split(';').filter(|p| {
-                !p.is_empty()
-                    && !change
-                        .added
-                        .iter()
-                        .any(|added| super::environment::same_path(p, added))
-            }) {
-                if !parts.iter().any(|p| super::environment::same_path(p, part)) {
-                    parts.push(part.to_owned());
-                }
+        if let Some(change) = change {
+            merge_path_list(environment, name, value.as_deref(), &change.added);
+            // Child CreateProcess environments do not re-expand `%DOKAN_PATH%`, so mirror into PATH.
+            if super::environment::dokan_path_reference_for(name).is_some() {
+                merge_path_list(environment, "PATH", value.as_deref(), &change.added);
             }
-            parts.join(";")
-        });
-        let value = merged.as_ref().or(value.as_ref());
+            continue;
+        }
         environment.retain(|(key, _)| !key.to_string_lossy().eq_ignore_ascii_case(name));
-        if let Some(value) = value.filter(|value| !value.is_empty()) {
+        if let Some(value) = value.as_ref().filter(|value| !value.is_empty()) {
             environment.push((name.into(), value.into()));
         }
+    }
+}
+
+/// Merge live path-list entries into a child environment variable, stripping removed owned paths.
+#[cfg(windows)]
+fn merge_path_list(
+    environment: &mut Vec<(std::ffi::OsString, std::ffi::OsString)>,
+    target_name: &str,
+    live_value: Option<&str>,
+    owned_added: &[String],
+) {
+    let previous = environment
+        .iter()
+        .find(|(n, _)| n.eq_ignore_ascii_case(target_name))
+        .map(|(_, v)| v.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let mut parts: Vec<String> = live_value
+        .unwrap_or_default()
+        .split(';')
+        .filter(|p| !p.is_empty())
+        .map(str::to_owned)
+        .collect();
+    for part in previous.split(';').filter(|p| {
+        !p.is_empty()
+            && !owned_added
+                .iter()
+                .any(|added| super::environment::same_path(p, added))
+    }) {
+        if !parts.iter().any(|p| super::environment::same_path(p, part)) {
+            parts.push(part.to_owned());
+        }
+    }
+    let merged = parts.join(";");
+    environment.retain(|(key, _)| !key.to_string_lossy().eq_ignore_ascii_case(target_name));
+    if !merged.is_empty() {
+        environment.push((target_name.into(), merged.into()));
     }
 }
 

@@ -13,7 +13,9 @@ $scope = if ($Machine) { 'Machine' } else { 'User' }
 $flags = @()
 if ($Machine) { $flags += '--global' }
 $shims = Join-Path $root 'shims'
+$dokanPathVar = if ($Machine) { 'DOKAN_GLOBAL_PATH' } else { 'DOKAN_PATH' }
 $originalPath = [Environment]::GetEnvironmentVariable('Path', $scope)
+$originalDokanPath = [Environment]::GetEnvironmentVariable($dokanPathVar, $scope)
 $programs = if ($Machine) { $env:ProgramData } else { $env:APPDATA }
 $shortcut = Join-Path $programs 'Microsoft\Windows\Start Menu\Programs\dokan Apps\Notepad++.lnk'
 $redirected = [Console]::IsInputRedirected
@@ -32,13 +34,18 @@ function Invoke-Dokan {
     return ($output -join "`n")
 }
 
-# Interactive installs publish PATH. Redirected installs leave it unchanged.
+# Interactive installs publish PATH via DOKAN_PATH / DOKAN_GLOBAL_PATH. Redirected installs leave them unchanged.
 function Test-PackageCommand([string]$Name, [string]$Argument, [string]$Pattern) {
     $savedPath = [Environment]::GetEnvironmentVariable('Path', $scope)
+    $savedDokanPath = [Environment]::GetEnvironmentVariable($dokanPathVar, $scope)
     $exe = Join-Path $shims "$Name.exe"
     if ($redirected) {
-        if ($savedPath -ne $originalPath) { throw "Redirected install changed $scope PATH" }
+        if ($savedPath -ne $originalPath -or $savedDokanPath -ne $originalDokanPath) {
+            throw "Redirected install changed $scope PATH or $dokanPathVar"
+        }
     } else {
+        $env:DOKAN_GLOBAL_PATH = [Environment]::GetEnvironmentVariable('DOKAN_GLOBAL_PATH', 'Machine')
+        $env:DOKAN_PATH = [Environment]::GetEnvironmentVariable('DOKAN_PATH', 'User')
         $env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' +
             [Environment]::GetEnvironmentVariable('Path', 'User')
         if ((Get-Command "$Name.exe" -CommandType Application).Source -ne $exe) {

@@ -1120,11 +1120,20 @@ impl PowerShellSession {
         {
             return Err("invalid environment variable name".to_owned());
         }
-        if ["PATH", "PATHEXT", "PSModulePath"]
-            .iter()
-            .any(|reserved| name.eq_ignore_ascii_case(reserved))
+        if [
+            "PATH",
+            "PATHEXT",
+            "PSModulePath",
+            crate::DOKAN_PATH_ENV,
+            crate::DOKAN_GLOBAL_PATH_ENV,
+        ]
+        .iter()
+        .any(|reserved| name.eq_ignore_ascii_case(reserved))
         {
-            return Err("Set-EnvVar cannot change PATH, PATHEXT, or PSModulePath".to_owned());
+            return Err(
+                "Set-EnvVar cannot change PATH, PATHEXT, PSModulePath, DOKAN_PATH, or DOKAN_GLOBAL_PATH"
+                    .to_owned(),
+            );
         }
         if value.is_empty() || value.len() > 32 * 1024 || value.contains('\0') {
             return Err("environment value must be non-empty and at most 32768 bytes".to_owned());

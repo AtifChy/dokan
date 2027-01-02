@@ -8,6 +8,10 @@ use super::{
     fs::{error, invalid},
 };
 
+pub const DOKAN_PATH_ENV: &str = "DOKAN_PATH";
+pub const DOKAN_GLOBAL_PATH_ENV: &str = "DOKAN_GLOBAL_PATH";
+const DOKAN_PATH_REFERENCE: &str = "%DOKAN_PATH%";
+const DOKAN_GLOBAL_PATH_REFERENCE: &str = "%DOKAN_GLOBAL_PATH%";
 const VALUE_LIMIT: usize = 64 * 1024;
 const USER_ENVIRONMENT_KEY: &str = "Environment";
 const MACHINE_ENVIRONMENT_KEY: &str =
@@ -20,6 +24,45 @@ pub enum EnvironmentScope {
     #[default]
     User,
     Machine,
+}
+
+impl EnvironmentScope {
+    /// Return the Dokan-managed path-list variable name for this scope.
+    pub const fn dokan_path_var(self) -> &'static str {
+        match self {
+            Self::User => DOKAN_PATH_ENV,
+            Self::Machine => DOKAN_GLOBAL_PATH_ENV,
+        }
+    }
+
+    /// Return the unexpanded `%VAR%` reference placed in `PATH` for this scope.
+    pub const fn dokan_path_reference(self) -> &'static str {
+        match self {
+            Self::User => DOKAN_PATH_REFERENCE,
+            Self::Machine => DOKAN_GLOBAL_PATH_REFERENCE,
+        }
+    }
+}
+
+/// Return the `%VAR%` reference corresponding to a Dokan-managed path-list variable.
+pub(crate) fn dokan_path_reference_for(name: &str) -> Option<&'static str> {
+    if name.eq_ignore_ascii_case(DOKAN_PATH_ENV) {
+        Some(DOKAN_PATH_REFERENCE)
+    } else if name.eq_ignore_ascii_case(DOKAN_GLOBAL_PATH_ENV) {
+        Some(DOKAN_GLOBAL_PATH_REFERENCE)
+    } else {
+        None
+    }
+}
+
+/// Choose the default registry string kind for a newly created path-list variable.
+fn default_path_list_kind(name: &str, entries: &[String]) -> u32 {
+    if dokan_path_reference_for(name).is_some() && !entries.iter().any(|entry| entry.contains('%'))
+    {
+        1
+    } else {
+        2
+    }
 }
 
 /// An explicit environment registry target. Tests use a private HKCU key.
@@ -37,6 +80,14 @@ impl EnvironmentTarget {
         value
             .as_ref()
             .map(|value| raw_text(Some(value)))
+            .transpose()
+    }
+    /// Read a raw string environment value and whether it is stored as `REG_EXPAND_SZ`.
+    pub(crate) fn read_path_value(&self, name: &str) -> Result<Option<(String, bool)>, StateError> {
+        let value = self.read(name)?;
+        value
+            .as_ref()
+            .map(|value| Ok((raw_text(Some(value))?, value.kind == 2)))
             .transpose()
     }
     /// Recheck the original baseline of still-needed variables after conditional deactivation.
@@ -126,6 +177,14 @@ impl EnvironmentTarget {
     pub fn scope(&self) -> EnvironmentScope {
         self.scope
     }
+    /// Return the Dokan-managed path-list variable name for this target scope.
+    pub const fn dokan_path_var(&self) -> &'static str {
+        self.scope.dokan_path_var()
+    }
+    /// Return the unexpanded `%VAR%` reference placed in `PATH` for this target scope.
+    pub const fn dokan_path_reference(&self) -> &'static str {
+        self.scope.dokan_path_reference()
+    }
     /// Select a dedicated HKCU key for an isolated caller or test.
     pub fn at_key(key: String) -> Result<Self, StateError> {
         if key.is_empty() || key.contains('\0') || key.len() > 1024 {
@@ -139,18 +198,92 @@ impl EnvironmentTarget {
             key,
         })
     }
+    /// Add entries to the scope's Dokan path variable and ensure its reference is in `PATH`.
+    pub fn add_dokan_paths(&self, paths: Vec<String>) -> Result<(), StateError> {
+        let var = self.dokan_path_var();
+        let reference = self.dokan_path_reference();
+        let mut notified = false;
+        if let Some(change) = self.prepare_paths(var, paths.clone())? {
+            self.apply(&[change])?;
+            notified = true;
+        }
+        let mut removed_direct = false;
+        for path in &paths {
+            removed_direct |= self.remove_path_entry("PATH", path)?;
+        }
+        let current = self.read(var)?;
+        let ensured =
+            !raw_text(current.as_ref())?.is_empty() && self.ensure_path_reference(reference)?;
+        if (removed_direct || ensured) && !notified {
+            self.notify();
+        }
+        Ok(())
+    }
     /// Add entries to an explicit environment path list and notify Windows listeners.
     pub fn add_paths(&self, name: &str, paths: Vec<String>) -> Result<(), StateError> {
-        if !["PATH", "PSModulePath"]
-            .iter()
-            .any(|allowed| name.eq_ignore_ascii_case(allowed))
+        if ![
+            "PATH",
+            "PSModulePath",
+            DOKAN_PATH_ENV,
+            DOKAN_GLOBAL_PATH_ENV,
+        ]
+        .iter()
+        .any(|allowed| name.eq_ignore_ascii_case(allowed))
         {
             return Err(invalid(Path::new(name), "unsupported path-list variable"));
         }
         let Some(change) = self.prepare_paths(name, paths)? else {
+            if let Some(reference) = dokan_path_reference_for(name) {
+                let current = self.read(name)?;
+                if !raw_text(current.as_ref())?.is_empty()
+                    && self.ensure_path_reference(reference)?
+                {
+                    self.notify();
+                }
+            }
             return Ok(());
         };
         self.apply(&[change])
+    }
+    /// Ensure an unexpanded `%VAR%` reference is present in `PATH` with `REG_EXPAND_SZ`.
+    fn ensure_path_reference(&self, reference: &str) -> Result<bool, StateError> {
+        let current = self.read("PATH")?;
+        let text = raw_text(current.as_ref())?;
+        if text.split(';').any(|part| same_path(part, reference)) {
+            if current.as_ref().is_some_and(|value| value.kind != 2) {
+                self.write("PATH", Some(&RawValue::with_kind(&text, 2)))?;
+                return Ok(true);
+            }
+            return Ok(false);
+        }
+        let value = if text.is_empty() {
+            reference.to_owned()
+        } else {
+            format!("{reference};{text}")
+        };
+        if value.encode_utf16().count() > 32767 {
+            return Err(invalid(Path::new("PATH"), "path-list is too long"));
+        }
+        self.write("PATH", Some(&RawValue::with_kind(&value, 2)))?;
+        Ok(true)
+    }
+    /// Remove a single matching entry from a path-list variable, deleting it if empty.
+    fn remove_path_entry(&self, name: &str, target: &str) -> Result<bool, StateError> {
+        let Some(current) = self.read(name)? else {
+            return Ok(false);
+        };
+        let text = raw_text(Some(&current))?;
+        let entries: Vec<_> = text
+            .split(';')
+            .filter(|part| !same_path(part, target))
+            .collect();
+        let value = entries.join(";");
+        if value == text {
+            return Ok(false);
+        }
+        let raw = (!value.is_empty()).then(|| RawValue::with_kind(&value, current.kind));
+        self.write(name, raw.as_ref())?;
+        Ok(true)
     }
     /// Match Windows registry key identity independently of spelling case.
     pub(super) fn same_key(&self, other: &Self) -> bool {
@@ -237,13 +370,20 @@ impl EnvironmentTarget {
                     if value.encode_utf16().count() > 32767 {
                         return Err(invalid(Path::new(&change.name), "path-list is too long"));
                     }
-                    self.write(
-                        &change.name,
-                        Some(&RawValue::with_kind(
-                            &value,
-                            current.as_ref().map_or(2, |v| v.kind),
-                        )),
-                    )?;
+                    let kind = match current.as_ref() {
+                        Some(existing)
+                            if existing.kind == 2
+                                || entries.iter().any(|entry| entry.contains('%')) =>
+                        {
+                            2
+                        }
+                        Some(existing) => existing.kind,
+                        None => default_path_list_kind(&change.name, &entries),
+                    };
+                    self.write(&change.name, Some(&RawValue::with_kind(&value, kind)))?;
+                }
+                if let Some(reference) = dokan_path_reference_for(&change.name) {
+                    self.ensure_path_reference(reference)?;
                 }
                 continue;
             }
@@ -261,9 +401,10 @@ impl EnvironmentTarget {
             if !change.added.is_empty() {
                 let current = self.read(&change.name)?;
                 let text = raw_text(current.as_ref())?;
+                let default_kind = default_path_list_kind(&change.name, &change.added);
                 if text == change.value
                     && current.as_ref().map(|v| v.kind)
-                        == Some(change.previous.as_ref().map_or(2, |v| v.kind))
+                        == Some(change.previous.as_ref().map_or(default_kind, |v| v.kind))
                 {
                     self.write(&change.name, change.previous.as_ref())?;
                 } else {
@@ -274,9 +415,18 @@ impl EnvironmentTarget {
                     let value = entries.join(";");
                     if value != text {
                         let raw = (!value.is_empty()).then(|| {
-                            RawValue::with_kind(&value, current.as_ref().map_or(2, |v| v.kind))
+                            RawValue::with_kind(
+                                &value,
+                                current.as_ref().map_or(default_kind, |v| v.kind),
+                            )
                         });
                         self.write(&change.name, raw.as_ref())?;
+                    }
+                }
+                if let Some(reference) = dokan_path_reference_for(&change.name) {
+                    let remaining = self.read(&change.name)?;
+                    if remaining.is_none() || raw_text(remaining.as_ref())?.is_empty() {
+                        self.remove_path_entry("PATH", reference)?;
                     }
                 }
                 continue;
@@ -591,9 +741,14 @@ pub(super) fn valid(changes: &[EnvironmentChange]) -> bool {
                 && v.value.encode_utf16().count() <= 32767
                 && v.added.len() <= 64
                 && (v.added.is_empty()
-                    || ["PATH", "PSModulePath"]
-                        .iter()
-                        .any(|name| v.name.eq_ignore_ascii_case(name)))
+                    || [
+                        "PATH",
+                        "PSModulePath",
+                        DOKAN_PATH_ENV,
+                        DOKAN_GLOBAL_PATH_ENV,
+                    ]
+                    .iter()
+                    .any(|name| v.name.eq_ignore_ascii_case(name)))
                 && v.added.iter().all(|entry| {
                     !entry.is_empty() && !entry.contains([';', '\0']) && entry.len() <= 4096
                 })
@@ -769,5 +924,112 @@ mod tests {
             key: "Environment".to_owned(),
         };
         assert!(!legacy.same_key(&same_key_other_scope));
+        assert_eq!(legacy.dokan_path_var(), DOKAN_PATH_ENV);
+        assert_eq!(legacy.dokan_path_reference(), "%DOKAN_PATH%");
+        assert_eq!(machine.dokan_path_var(), DOKAN_GLOBAL_PATH_ENV);
+        assert_eq!(machine.dokan_path_reference(), "%DOKAN_GLOBAL_PATH%");
+    }
+
+    /// Store Dokan entries in `DOKAN_PATH` as `REG_SZ` and keep `%DOKAN_PATH%` in expandable `PATH`.
+    #[test]
+    fn dokan_path_upgrades_path_kind_and_cleans_up_reference_when_empty() {
+        use winreg::enums::REG_SZ;
+
+        let fixture = tempfile::tempdir().unwrap();
+        let path = format!(
+            r"Software\dokan\Tests\{}",
+            fixture.path().file_name().unwrap().to_string_lossy()
+        );
+        let target = EnvironmentTarget::at_key(path.clone()).unwrap();
+        let key = RegKey::predef(HKEY_CURRENT_USER)
+            .create_subkey(&path)
+            .unwrap()
+            .0;
+        key.set_raw_value(
+            "PATH",
+            &RegValue {
+                vtype: REG_SZ,
+                bytes: r"C:\Existing"
+                    .encode_utf16()
+                    .chain([0])
+                    .flat_map(u16::to_le_bytes)
+                    .collect(),
+            },
+        )
+        .unwrap();
+
+        let first = target
+            .prepare_paths(DOKAN_PATH_ENV, vec![r"C:\First".to_owned()])
+            .unwrap()
+            .unwrap();
+        target.apply(std::slice::from_ref(&first)).unwrap();
+        assert_eq!(key.get_raw_value(DOKAN_PATH_ENV).unwrap().vtype, REG_SZ);
+        assert_eq!(
+            key.get_value::<String, _>(DOKAN_PATH_ENV).unwrap(),
+            r"C:\First"
+        );
+        assert_eq!(key.get_raw_value("PATH").unwrap().vtype, REG_EXPAND_SZ);
+        assert_eq!(
+            key.get_value::<String, _>("PATH").unwrap(),
+            r"%DOKAN_PATH%;C:\Existing"
+        );
+
+        let second = target
+            .prepare_paths(DOKAN_PATH_ENV, vec![r"C:\Second".to_owned()])
+            .unwrap()
+            .unwrap();
+        target.apply(std::slice::from_ref(&second)).unwrap();
+        assert_eq!(
+            key.get_value::<String, _>(DOKAN_PATH_ENV).unwrap(),
+            r"C:\Second;C:\First"
+        );
+
+        // Self-heal when `%DOKAN_PATH%` is missing, downgraded, or a direct duplicate exists.
+        key.set_raw_value(
+            "PATH",
+            &RegValue {
+                vtype: REG_SZ,
+                bytes: r"%DOKAN_PATH%;C:\Existing"
+                    .encode_utf16()
+                    .chain([0])
+                    .flat_map(u16::to_le_bytes)
+                    .collect(),
+            },
+        )
+        .unwrap();
+        target
+            .add_dokan_paths(vec![r"c:/first/".to_owned()])
+            .unwrap();
+        assert_eq!(key.get_raw_value("PATH").unwrap().vtype, REG_EXPAND_SZ);
+
+        key.set_value("PATH", &r"C:\First;C:\Existing").unwrap();
+        target
+            .add_dokan_paths(vec![r"c:/first/".to_owned(), r"c:/second/".to_owned()])
+            .unwrap();
+        assert_eq!(
+            key.get_value::<String, _>("PATH").unwrap(),
+            r"%DOKAN_PATH%;C:\Existing"
+        );
+        assert_eq!(key.get_raw_value("PATH").unwrap().vtype, REG_EXPAND_SZ);
+
+        // Removing one owner retains `DOKAN_PATH` and `%DOKAN_PATH%`.
+        target.remove(&[first]).unwrap();
+        assert_eq!(
+            key.get_value::<String, _>(DOKAN_PATH_ENV).unwrap(),
+            r"C:\Second"
+        );
+        assert_eq!(
+            key.get_value::<String, _>("PATH").unwrap(),
+            r"%DOKAN_PATH%;C:\Existing"
+        );
+
+        // Removing the last owner deletes `DOKAN_PATH` and removes `%DOKAN_PATH%` from `PATH`.
+        target.remove(&[second]).unwrap();
+        assert!(key.get_raw_value(DOKAN_PATH_ENV).is_err());
+        assert_eq!(key.get_value::<String, _>("PATH").unwrap(), r"C:\Existing");
+
+        RegKey::predef(HKEY_CURRENT_USER)
+            .delete_subkey_all(&path)
+            .unwrap();
     }
 }

@@ -106,6 +106,48 @@ fn needs_default_bucket(apps: &[std::ffi::OsString]) -> bool {
     })
 }
 
+/// Publish `<root>\shims` (and bootstrap `<root>\bin` for user `DOKAN_PATH`) in interactive shells.
+#[cfg(windows)]
+pub(crate) fn publish_root_paths(
+    root: &Path,
+    environment: &dokan_core::EnvironmentTarget,
+    global: bool,
+    use_dokan_path: bool,
+) {
+    if !std::io::stdin().is_terminal() {
+        return;
+    }
+    let mut dirs = Vec::new();
+    let shims_dir = root.join("shims");
+    if shims_dir.is_dir() {
+        match shims_dir.canonicalize() {
+            Ok(shims) => dirs.push(dunce::simplified(&shims).to_string_lossy().into_owned()),
+            Err(error) => {
+                eprintln!("warning: could not resolve the dokan shims directory: {error}");
+            }
+        }
+    }
+    if !global && use_dokan_path {
+        let bin_dir = root.join("bin");
+        if bin_dir.join("installed.json").is_file()
+            && let Ok(bin) = bin_dir.canonicalize()
+        {
+            dirs.push(dunce::simplified(&bin).to_string_lossy().into_owned());
+        }
+    }
+    if dirs.is_empty() {
+        return;
+    }
+    let result = if use_dokan_path {
+        environment.add_dokan_paths(dirs)
+    } else {
+        environment.add_paths("PATH", dirs)
+    };
+    if let Err(error) = result {
+        eprintln!("warning: could not add the dokan shims directory to PATH: {error}");
+    }
+}
+
 /// Resolve requested recipes and run the core installer with cancellation and reporting.
 pub(crate) fn install(
     path: Option<PathBuf>,
@@ -125,7 +167,7 @@ pub(crate) fn install(
         bucket_root.clone()
     };
     #[cfg(windows)]
-    let shims_directory = install_root.join("shims");
+    let publish_root = install_root.clone();
     // Default is this binary's target, not a claim of host/emulation detection.
     let architecture = super::resolve_architecture(args.arch)?;
 
@@ -140,9 +182,10 @@ pub(crate) fn install(
         lifecycle_options(architecture, powershell)?
     };
     let config = dokan_core::config::ConfigStore::new(bucket_root.as_path()).load()?;
-    config
-        .resolve()
-        .apply_download_options(&mut options.downloads);
+    let resolved_config = config.resolve();
+    resolved_config.apply_download_options(&mut options.downloads);
+    options.use_dokan_path = resolved_config.use_dokan_path;
+    let use_dokan_path = resolved_config.use_dokan_path;
     options.powershell_config = hook_settings(&config);
     #[cfg(windows)]
     let environment_target = options.environment_target.clone();
@@ -371,21 +414,10 @@ pub(crate) fn install(
     let installed = results.installed_count();
     let reused = results.reused_count();
     #[cfg(windows)]
-    if std::io::stdin().is_terminal()
-        && installed + reused > 0
+    if installed + reused > 0
         && let Some(environment) = environment_target
     {
-        match shims_directory.canonicalize() {
-            Ok(shims) => {
-                let shims = dunce::simplified(&shims).to_string_lossy().into_owned();
-                if let Err(error) = environment.add_paths("PATH", vec![shims]) {
-                    eprintln!("warning: could not add the dokan shims directory to PATH: {error}");
-                }
-            }
-            Err(error) => {
-                eprintln!("warning: could not resolve the dokan shims directory: {error}");
-            }
-        }
+        publish_root_paths(&publish_root, &environment, global, use_dokan_path);
     }
     let mut package_labels = std::collections::HashMap::new();
     for (label, request) in labels.iter().zip(&results.requests) {

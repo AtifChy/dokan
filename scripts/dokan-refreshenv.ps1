@@ -4,26 +4,56 @@ function Refresh-DokanEnvironment {
         Refresh persistent Windows environment values in this PowerShell process.
     .DESCRIPTION
         Import this file into the current shell with dot-sourcing. Registry values
-        are overlaid without deleting session-only variables. PATH is rebuilt from
-        machine and user values, retaining process-only entries.
+        are overlaid without deleting session-only variables. Non-PATH values are
+        applied first so variables such as DOKAN_PATH expand cleanly inside PATH.
     #>
-    $machineKey = 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Environment'
-    $userKey = 'HKCU:\Environment'
+    $sources = @(
+        @{ Hive = [Microsoft.Win32.Registry]::LocalMachine; SubKey = 'SYSTEM\CurrentControlSet\Control\Session Manager\Environment' }
+        @{ Hive = [Microsoft.Win32.Registry]::CurrentUser; SubKey = 'Environment' }
+    )
 
-    $machine = if (Test-Path -LiteralPath $machineKey) {
-        Get-ItemProperty -LiteralPath $machineKey
+    $rawPaths = [System.Collections.Generic.List[string]]::new()
+    $expandEntries = [System.Collections.Generic.List[object]]::new()
+
+    foreach ($source in $sources) {
+        $key = $source.Hive.OpenSubKey($source.SubKey, $false)
+        if ($null -eq $key) { continue }
+        try {
+            $names = $key.GetValueNames()
+            foreach ($name in $names) {
+                $raw = $key.GetValue($name, $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+                if ($null -eq $raw) { continue }
+                $kind = $key.GetValueKind($name)
+                if ([string]::Equals($name, 'PATH', [StringComparison]::OrdinalIgnoreCase)) {
+                    $rawPaths.Add([string]$raw)
+                }
+                elseif ($kind -eq [Microsoft.Win32.RegistryValueKind]::ExpandString) {
+                    $expandEntries.Add([pscustomobject]@{ Name = $name; Value = [string]$raw })
+                }
+                else {
+                    Set-Item -Path "Env:$name" -Value ([string]$raw)
+                }
+            }
+        }
+        finally {
+            $key.Close()
+        }
     }
-    $user = if (Test-Path -LiteralPath $userKey) {
-        Get-ItemProperty -LiteralPath $userKey
+
+    foreach ($entry in $expandEntries) {
+        Set-Item -Path "Env:$($entry.Name)" -Value ([Environment]::ExpandEnvironmentVariables($entry.Value))
     }
 
     $seen = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     $combined = [System.Collections.Generic.List[string]]::new()
-    foreach ($entry in @($machine.PATH -split ';') + @($user.PATH -split ';')) {
-        if ($entry) {
+    foreach ($rawPath in $rawPaths) {
+        foreach ($entry in ($rawPath -split ';')) {
+            if (-not $entry) { continue }
             $expanded = [Environment]::ExpandEnvironmentVariables($entry)
-            if ($seen.Add($expanded)) {
-                $combined.Add($expanded)
+            foreach ($part in ($expanded -split ';')) {
+                if ($part -and $seen.Add($part)) {
+                    $combined.Add($part)
+                }
             }
         }
     }
@@ -33,15 +63,4 @@ function Refresh-DokanEnvironment {
         }
     }
     $env:PATH = $combined -join ';'
-
-    foreach ($source in @($machine, $user)) {
-        if ($null -eq $source) {
-            continue
-        }
-        foreach ($property in $source.PSObject.Properties) {
-            if ($property.Name -notin @('PSPath', 'PSParentPath', 'PSChildName', 'PSDrive', 'PSProvider', 'PATH')) {
-                Set-Item -Path "Env:$($property.Name)" -Value ([Environment]::ExpandEnvironmentVariables([string]$property.Value))
-            }
-        }
-    }
 }

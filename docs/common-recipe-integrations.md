@@ -83,8 +83,14 @@ artifact cache identity remains the expected digest.
 
 PATH and PSModulePath removal affects only entries dokan inserted. Preexisting
 entries, other package additions, later unrelated edits and original registry
-types are retained. Whole-value `env_set` cannot share a variable with a path-list
-integration. Environment values and headers are omitted from diagnostics.
+types are retained. By default, Dokan stores `env_add_path`, `bin`, and `shims`
+entries in `DOKAN_PATH` (user scope) or `DOKAN_GLOBAL_PATH` (machine scope) and
+keeps only `%DOKAN_PATH%` or `%DOKAN_GLOBAL_PATH%` in an expandable `PATH`.
+When the Dokan path variable becomes empty, Dokan deletes it and removes its
+`%VAR%` reference from `PATH`. Set `dokan config use_dokan_path false` to write
+directly to `PATH`. Whole-value `env_set` cannot share a variable with a
+path-list integration. Environment values and headers are omitted from
+diagnostics.
 
 Uninstall removes shortcuts only when their bytes still match the saved digest,
 and module junctions only when their target still matches the recorded generation.

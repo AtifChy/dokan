@@ -176,7 +176,9 @@ pub use custom_shims::CustomShim;
 pub use engine::{
     InstallError, InstallOptions, InstallRecipe, PackageInstallResult, PortableInstaller,
 };
-pub use environment::{EnvironmentChange, EnvironmentScope, EnvironmentTarget};
+pub use environment::{
+    DOKAN_GLOBAL_PATH_ENV, DOKAN_PATH_ENV, EnvironmentChange, EnvironmentScope, EnvironmentTarget,
+};
 pub use graph::{InstallBatchReport, InstallPackageOutcome, InstallPackageResult, InstallRequest};
 pub use integrations::{InstalledModule, InstalledShortcut, IntegrationTargets};
 #[cfg(windows)]

@@ -205,3 +205,94 @@ async fn detects_dirty_bucket_missing_local_journal_quarantine_and_corrupt_packa
     assert!(pkg.message.contains("app"), "{pkg:?}");
     server.abort();
 }
+
+#[cfg(windows)]
+#[test]
+fn shims_path_recognizes_dokan_path_and_requires_expandable_path() {
+    use winreg::{
+        RegKey, RegValue,
+        enums::{HKEY_CURRENT_USER, REG_EXPAND_SZ, REG_SZ},
+    };
+
+    struct RegistryCleanup(String);
+    impl Drop for RegistryCleanup {
+        fn drop(&mut self) {
+            let _ = RegKey::predef(HKEY_CURRENT_USER).delete_subkey_all(&self.0);
+        }
+    }
+
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path().join("root");
+    let _store = InstallStore::initialize(&root).unwrap();
+    let shims = root.join("shims");
+    fs::create_dir_all(&shims).unwrap();
+    let shims_text = dunce::simplified(&shims).to_string_lossy().into_owned();
+    let launcher = fixture.path().join("dokan-shim.exe");
+    fs::write(&launcher, b"shim").unwrap();
+    let ps = fixture.path().join("pwsh.exe");
+    fs::write(&ps, b"ps").unwrap();
+
+    let key_path = format!(
+        r"Software\dokan\Tests\checkup-path-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    );
+    let _cleanup = RegistryCleanup(key_path.clone());
+    let key = RegKey::predef(HKEY_CURRENT_USER)
+        .create_subkey(&key_path)
+        .unwrap()
+        .0;
+    let target = dokan_core::EnvironmentTarget::at_key(key_path).unwrap();
+    let run = || {
+        run_checkup(&CheckupInput {
+            user_root: root.clone(),
+            global_root: None,
+            shim_launcher: Some(launcher.clone()),
+            powershell: Some(ps.clone()),
+            search_path: None,
+            user_environment: Some(target.clone()),
+            machine_environment: None,
+        })
+    };
+    let set_raw = |name: &str, value: &str, vtype| {
+        key.set_raw_value(
+            name,
+            &RegValue {
+                vtype,
+                bytes: value
+                    .encode_utf16()
+                    .chain([0])
+                    .flat_map(u16::to_le_bytes)
+                    .collect(),
+            },
+        )
+        .unwrap();
+    };
+
+    // Valid `DOKAN_PATH` referenced by expandable `PATH`.
+    set_raw(dokan_core::DOKAN_PATH_ENV, &shims_text, REG_SZ);
+    set_raw("PATH", "%DOKAN_PATH%", REG_EXPAND_SZ);
+    assert_eq!(item(&run(), "shims.path").severity, CheckupSeverity::Ok);
+
+    // Non-expandable `PATH` cannot expand `%DOKAN_PATH%`.
+    set_raw("PATH", "%DOKAN_PATH%", REG_SZ);
+    let non_expand = run();
+    let entry = item(&non_expand, "shims.path");
+    assert_eq!(entry.severity, CheckupSeverity::Warning);
+    assert!(entry.message.contains("REG_EXPAND_SZ"), "{entry:?}");
+
+    // Missing `%DOKAN_PATH%` reference in `PATH`.
+    set_raw("PATH", r"C:\Existing", REG_EXPAND_SZ);
+    let missing_ref = run();
+    let entry = item(&missing_ref, "shims.path");
+    assert_eq!(entry.severity, CheckupSeverity::Warning);
+    assert!(entry.message.contains("%DOKAN_PATH%"), "{entry:?}");
+
+    // Direct shims directory in `PATH`.
+    key.delete_value(dokan_core::DOKAN_PATH_ENV).unwrap();
+    set_raw("PATH", &shims_text, REG_SZ);
+    assert_eq!(item(&run(), "shims.path").severity, CheckupSeverity::Ok);
+}

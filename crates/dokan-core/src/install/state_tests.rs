@@ -379,8 +379,16 @@ fn lifecycle_updated_at_is_recorded_at_final_commit() {
         )
         .unwrap();
     assert_eq!(record.updated_at, None);
-    root.integrate_lifecycle(&mut record, &base, &manifest, None, None, BTreeMap::new())
-        .unwrap();
+    root.integrate_lifecycle(
+        &mut record,
+        &base,
+        &manifest,
+        None,
+        None,
+        true,
+        BTreeMap::new(),
+    )
+    .unwrap();
     assert_eq!(record.updated_at, None);
     let before = crate::Timestamp::now();
     let installed = root.finish_lifecycle(record, &base, &manifest).unwrap();
@@ -743,6 +751,7 @@ fn lifecycle_takeover_revalidates_effective_shims_before_publication() {
         &manifest,
         Some(launcher.as_path()),
         None,
+        true,
         BTreeMap::new(),
     )
     .unwrap();
@@ -779,6 +788,7 @@ fn lifecycle_takeover_rejects_foreign_shim_files_before_intent() {
             &manifest,
             Some(launcher.as_path()),
             None,
+            true,
             BTreeMap::new(),
         )
         .is_err()
@@ -804,6 +814,7 @@ fn lifecycle_takeover_revalidates_shims_at_final_commit() {
         &manifest,
         Some(launcher.as_path()),
         None,
+        true,
         BTreeMap::new(),
     )
     .unwrap();
@@ -1695,7 +1706,7 @@ fn persistence_recovery_reconciles_partial_links_and_purge_without_deleting_save
         )
         .unwrap();
     let installed = root
-        .commit_lifecycle(record, &base, &manifest, None, None, BTreeMap::new())
+        .commit_lifecycle(record, &base, &manifest, None, None, true, BTreeMap::new())
         .unwrap();
     let data = root.persist().join("saved");
     let payload = installed.payload;
@@ -1939,6 +1950,7 @@ fn lifecycle_script_boundaries_recover_after_abrupt_process_exit() {
                 &manifest,
                 None,
                 Some(target),
+                true,
                 BTreeMap::new(),
             )
             .unwrap();
@@ -2012,6 +2024,11 @@ fn lifecycle_script_boundaries_recover_after_abrupt_process_exit() {
                 .open_subkey(&key)
                 .unwrap();
             assert!(registry.get_value::<String, _>("PATH").is_err());
+            assert!(
+                registry
+                    .get_value::<String, _>(super::super::DOKAN_PATH_ENV)
+                    .is_err()
+            );
             assert!(registry.get_value::<String, _>("PSModulePath").is_err());
             winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER)
                 .delete_subkey_all(key)

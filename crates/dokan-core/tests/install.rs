@@ -239,6 +239,86 @@ async fn path_entries_have_individual_owners_and_preserve_foreign_edits() {
         .to_string_lossy()
         .into_owned();
     let path: String = key.get_value("PATH").unwrap();
+    let dokan_path: String = key.get_value(dokan_core::DOKAN_PATH_ENV).unwrap();
+    assert_eq!(path, "%DOKAN_PATH%;C:\\Original");
+    assert_eq!(
+        key.get_raw_value("PATH").unwrap().vtype,
+        winreg::enums::REG_EXPAND_SZ
+    );
+    assert!(dokan_path.contains(&first) && dokan_path.contains(&second));
+    key.set_value(
+        dokan_core::DOKAN_PATH_ENV,
+        &format!("{dokan_path};C:\\Foreign"),
+    )
+    .unwrap();
+    key.set_value("PATH", &format!("{path};C:\\PathForeign"))
+        .unwrap();
+    root.uninstall("first").unwrap();
+    let dokan_path: String = key.get_value(dokan_core::DOKAN_PATH_ENV).unwrap();
+    assert!(!dokan_path.contains(&first));
+    assert!(dokan_path.contains(&second) && dokan_path.contains("C:\\Foreign"));
+    assert_eq!(
+        key.get_value::<String, _>("PATH").unwrap(),
+        "%DOKAN_PATH%;C:\\Original;C:\\PathForeign"
+    );
+    root.uninstall("second").unwrap();
+    assert_eq!(
+        key.get_value::<String, _>(dokan_core::DOKAN_PATH_ENV)
+            .unwrap(),
+        "C:\\Foreign"
+    );
+    assert_eq!(
+        key.get_value::<String, _>("PATH").unwrap(),
+        "%DOKAN_PATH%;C:\\Original;C:\\PathForeign"
+    );
+}
+
+/// Direct PATH opt-out keeps individual owners in PATH and removes only owned entries.
+#[cfg(windows)]
+#[tokio::test]
+async fn direct_path_opt_out_writes_directly_to_path() {
+    let archive = zip();
+    let server = Server::start(archive.clone()).await;
+    let fixture = tempfile::tempdir().unwrap();
+    let registry = RegistryFixture::new(fixture.path());
+    let key = registry.open();
+    key.set_value("PATH", &"C:\\Original").unwrap();
+    let root = InstallStore::initialize(&fixture.path().join("root")).unwrap();
+    let mut options = InstallOptions::new(Architecture::X64);
+    options.downloads.proxy = ProxyPolicy::Disabled;
+    options.environment_target = Some(registry.target());
+    options.use_dokan_path = false;
+    let mut runner = PortableInstaller::new(options).unwrap();
+    let sources = ["first", "second"]
+        .map(|name| {
+            manifest(
+                fixture.path(),
+                name,
+                json!({
+                    "version": "1",
+                    "url": server.url("/app.zip"),
+                    "hash": hash(&archive),
+                    "extract_dir": "release",
+                    "env_add_path": "."
+                }),
+            )
+        })
+        .to_vec();
+    let installed = runner
+        .install(&root, sources, &CancellationToken::new())
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|r| r.result.unwrap())
+        .collect::<Vec<_>>();
+    let first = dunce::simplified(&installed[0].prefix)
+        .to_string_lossy()
+        .into_owned();
+    let second = dunce::simplified(&installed[1].prefix)
+        .to_string_lossy()
+        .into_owned();
+    assert!(key.get_raw_value(dokan_core::DOKAN_PATH_ENV).is_err());
+    let path: String = key.get_value("PATH").unwrap();
     assert!(path.contains(&first) && path.contains(&second));
     key.set_value("PATH", &format!("{path};C:\\Foreign"))
         .unwrap();
@@ -251,6 +331,70 @@ async fn path_entries_have_individual_owners_and_preserve_foreign_edits() {
         key.get_value::<String, _>("PATH").unwrap(),
         "C:\\Original;C:\\Foreign"
     );
+}
+
+/// Reset migrates owned package PATH entries between direct `PATH` and `DOKAN_PATH`.
+#[cfg(windows)]
+#[tokio::test]
+async fn reset_migrates_owned_path_entries_between_path_and_dokan_path() {
+    let archive = zip();
+    let server = Server::start(archive.clone()).await;
+    let fixture = tempfile::tempdir().unwrap();
+    let registry = RegistryFixture::new(fixture.path());
+    let key = registry.open();
+    key.set_value("PATH", &"C:\\Original").unwrap();
+    let root = InstallStore::initialize(&fixture.path().join("root")).unwrap();
+    let source = manifest(
+        fixture.path(),
+        "migrated",
+        json!({
+            "version": "1",
+            "url": server.url("/app.zip"),
+            "hash": hash(&archive),
+            "extract_dir": "release",
+            "env_add_path": "."
+        }),
+    );
+    let mut options = InstallOptions::new(Architecture::X64);
+    options.downloads.proxy = ProxyPolicy::Disabled;
+    options.environment_target = Some(registry.target());
+    options.use_dokan_path = false;
+    let mut runner = PortableInstaller::new(options).unwrap();
+    let installed = runner
+        .install(&root, vec![source], &CancellationToken::new())
+        .await
+        .unwrap()
+        .pop()
+        .unwrap()
+        .result
+        .unwrap();
+    let prefix = dunce::simplified(&installed.prefix)
+        .to_string_lossy()
+        .into_owned();
+    assert!(key.get_raw_value(dokan_core::DOKAN_PATH_ENV).is_err());
+    assert!(
+        key.get_value::<String, _>("PATH")
+            .unwrap()
+            .contains(&prefix)
+    );
+
+    root.reset_with_path_mode("migrated", true).unwrap();
+    let dokan_path: String = key.get_value(dokan_core::DOKAN_PATH_ENV).unwrap();
+    assert_eq!(dokan_path.trim_end_matches('\\'), prefix);
+    assert_eq!(
+        key.get_value::<String, _>("PATH").unwrap(),
+        "%DOKAN_PATH%;C:\\Original"
+    );
+    assert_eq!(
+        key.get_raw_value("PATH").unwrap().vtype,
+        winreg::enums::REG_EXPAND_SZ
+    );
+
+    root.reset_with_path_mode("migrated", false).unwrap();
+    assert!(key.get_raw_value(dokan_core::DOKAN_PATH_ENV).is_err());
+    let path: String = key.get_value("PATH").unwrap();
+    assert!(path.contains(&prefix) && path.contains("C:\\Original"));
+    assert!(!path.contains("%DOKAN_PATH%"));
 }
 
 /// Persistent PATH targets may be created after install and stored beneath a mapped directory.
@@ -289,8 +433,15 @@ async fn path_entries_can_point_into_a_new_persistent_directory() {
     let registered_path = dunce::simplified(&installed.prefix.join("rocks/bin"))
         .to_string_lossy()
         .into_owned();
-    let path: String = registry.open().get_value("PATH").unwrap();
-    assert!(path.contains(&registered_path), "{path}");
+    let dokan_path: String = registry
+        .open()
+        .get_value(dokan_core::DOKAN_PATH_ENV)
+        .unwrap();
+    assert!(dokan_path.contains(&registered_path), "{dokan_path}");
+    assert_eq!(
+        registry.open().get_value::<String, _>("PATH").unwrap(),
+        "%DOKAN_PATH%"
+    );
     assert!(installed.prefix.join("rocks").is_dir());
     assert!(!installed.prefix.join("rocks/bin").exists());
     runner
@@ -461,13 +612,23 @@ async fn environment_path_commands_become_shims_without_scanning_nested_director
         .unwrap();
     assert!(installed.record.shims.is_empty());
     assert!(!no_launcher_root.shims().join("tool.shim").exists());
-    let path: String = no_launcher_registry.open().get_value("PATH").unwrap();
+    let dokan_path: String = no_launcher_registry
+        .open()
+        .get_value(dokan_core::DOKAN_PATH_ENV)
+        .unwrap();
     assert!(
-        path.contains(
+        dokan_path.contains(
             &dunce::simplified(&installed.prefix)
                 .to_string_lossy()
                 .into_owned()
         )
+    );
+    assert_eq!(
+        no_launcher_registry
+            .open()
+            .get_value::<String, _>("PATH")
+            .unwrap(),
+        "%DOKAN_PATH%"
     );
 }
 
@@ -567,6 +728,12 @@ async fn notes_shortcuts_and_modules_install_and_remove_with_owned_state() {
         assert!(!shortcut.exists());
         assert!(fs::symlink_metadata(modules.join("common/DokanFixture")).is_err());
         assert!(registry.open().get_value::<String, _>("PATH").is_err());
+        assert!(
+            registry
+                .open()
+                .get_value::<String, _>(dokan_core::DOKAN_PATH_ENV)
+                .is_err()
+        );
         assert!(
             registry
                 .open()
@@ -706,8 +873,15 @@ async fn common_integrations_update_rollback_and_removed_fields_restore_ownershi
                 old_shortcut
             );
         }
-        let path: String = registry.open().get_value("PATH").unwrap();
-        assert_eq!(path.ends_with("next"), !fail);
+        let dokan_path: String = registry
+            .open()
+            .get_value(dokan_core::DOKAN_PATH_ENV)
+            .unwrap();
+        assert_eq!(dokan_path.ends_with("next"), !fail);
+        assert_eq!(
+            registry.open().get_value::<String, _>("PATH").unwrap(),
+            "%DOKAN_PATH%"
+        );
         manifest(
             fixture.path(),
             "updated",
@@ -736,6 +910,12 @@ async fn common_integrations_update_rollback_and_removed_fields_restore_ownershi
                 && !modules.join("updated/NewFixture").exists()
         );
         assert!(registry.open().get_value::<String, _>("PATH").is_err());
+        assert!(
+            registry
+                .open()
+                .get_value::<String, _>(dokan_core::DOKAN_PATH_ENV)
+                .is_err()
+        );
         assert!(
             registry
                 .open()
@@ -769,6 +949,7 @@ async fn common_integration_validation_and_conflicts_precede_downloads() {
     for fields in [
         json!({"env_add_path":"../outside"}),
         json!({"env_add_path":".", "env_set":{"path":"conflict"}}),
+        json!({"env_add_path":".", "env_set":{"DOKAN_PATH":"conflict"}}),
         json!({"shortcuts":[["../outside.exe","Tool"]]}),
         json!({"shortcuts":[["tool.exe","../Outside"]]}),
         json!({"shortcuts":[["tool.exe","Tool"],["tool.exe","tool"]]}),
