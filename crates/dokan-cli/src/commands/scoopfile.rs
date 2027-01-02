@@ -58,7 +58,8 @@ pub(crate) fn import(
 ) -> Result<(), CliError> {
     let input = match scoopfile.to_str() {
         Some(url) if url.contains("://") && !std::path::Path::new(url).is_absolute() => {
-            super::build_runtime()?.block_on(async {
+            progress.transient_phase("Fetching Scoopfile");
+            let fetched = super::build_runtime()?.block_on(async {
                 let cancel = dokan_core::CancellationToken::new();
                 let signal = cancel.clone();
                 let listener = tokio::spawn(async move {
@@ -69,7 +70,9 @@ pub(crate) fn import(
                 let result = fetch_scoopfile(url, &cancel).await;
                 listener.abort();
                 result
-            })?
+            });
+            progress.finish_phase();
+            fetched?
         }
         _ => read_scoopfile(std::path::Path::new(&scoopfile))?,
     };
@@ -83,6 +86,14 @@ pub(crate) fn import(
     let mut unavailable_buckets = HashSet::new();
     let mut buckets = store.list()?;
     let mut attempted = HashMap::<String, String>::new();
+    let mut heading_shown = false;
+    let mut bucket_added = false;
+    let ensure_heading = |heading_shown: &mut bool, label: &str| {
+        if !*heading_shown {
+            progress.heading(label);
+            *heading_shown = true;
+        }
+    };
 
     for bucket in input.buckets {
         let key = bucket.name.to_ascii_lowercase();
@@ -92,6 +103,7 @@ pub(crate) fn import(
             }
             failures += 1;
             unavailable_buckets.insert(key);
+            ensure_heading(&mut heading_shown, "Importing Scoopfile");
             diagnostic(
                 progress,
                 &format!(
@@ -112,6 +124,7 @@ pub(crate) fn import(
             }
             failures += 1;
             unavailable_buckets.insert(key);
+            ensure_heading(&mut heading_shown, "Importing Scoopfile");
             diagnostic(
                 progress,
                 &format!(
@@ -123,9 +136,9 @@ pub(crate) fn import(
         }
 
         let source = bucket_source_from_export(&bucket.source);
-        match store.add(&bucket.name, source) {
+        bucket_added = true;
+        match super::bucket::add_for_import(&root, bucket.name.clone(), source, progress) {
             Ok(record) => {
-                super::warnings(super::refresh_catalog(&store, &record.name, None))?;
                 buckets.push(record);
             }
             Err(error) => {
@@ -145,9 +158,24 @@ pub(crate) fn import(
         .unwrap_or_default();
     let mut seen_apps = HashMap::<(bool, String), String>::new();
     let mut pending = Vec::new();
+    let mut app_heading_shown = false;
+    let ensure_app_heading = |heading_shown: &mut bool, app_heading_shown: &mut bool| {
+        if bucket_added {
+            if !*app_heading_shown {
+                progress.heading("Preparing import");
+                *app_heading_shown = true;
+                *heading_shown = true;
+            }
+        } else if !*heading_shown {
+            progress.heading("Importing Scoopfile");
+            *heading_shown = true;
+            *app_heading_shown = true;
+        }
+    };
     for app in input.apps {
         if app.name.trim().is_empty() || app.source.trim().is_empty() {
             failures += 1;
+            ensure_app_heading(&mut heading_shown, &mut app_heading_shown);
             diagnostic(progress, "error: Scoopfile app is missing Name or Source")?;
             continue;
         }
@@ -157,14 +185,19 @@ pub(crate) fn import(
             Ok(source) => source,
             Err(reason) => {
                 failures += 1;
+                ensure_app_heading(&mut heading_shown, &mut app_heading_shown);
                 diagnostic(progress, &format!("error: {}: {reason}", app.name))?;
                 continue;
             }
         };
         let identity = import_source_identity(&source);
         if let Some(previous) = seen_apps.get(&key) {
+            ensure_app_heading(&mut heading_shown, &mut app_heading_shown);
             if previous == &identity {
-                progress.warning(&format!("Skipping duplicate import entry for {}", app.name));
+                super::warning(
+                    progress,
+                    &format!("Skipping duplicate import entry for {}", app.name),
+                )?;
             } else {
                 failures += 1;
                 diagnostic(
@@ -180,26 +213,23 @@ pub(crate) fn import(
             Ok(architecture) => architecture,
             Err(reason) => {
                 failures += 1;
+                ensure_app_heading(&mut heading_shown, &mut app_heading_shown);
                 diagnostic(progress, &format!("error: {}: {reason}", app.name))?;
                 continue;
             }
         };
         if is_global && let Err(error) = crate::scope::require_elevated("install") {
             failures += 1;
+            ensure_app_heading(&mut heading_shown, &mut app_heading_shown);
             diagnostic(progress, &format!("error: {}: {error}", app.name))?;
             continue;
         }
         let held = has_info_marker(&app.info, "held package");
-        if !app.version.is_empty() && matches!(&source, ImportAppSource::Bucket(_)) {
-            progress.warning(&format!(
-                "{} requests version {}, but bucket imports install the current version",
-                app.name, app.version
-            ));
-        }
         if let ImportAppSource::Local(path) = &source
             && !path.is_file()
         {
             failures += 1;
+            ensure_app_heading(&mut heading_shown, &mut app_heading_shown);
             diagnostic(
                 progress,
                 &format!(
@@ -235,6 +265,7 @@ pub(crate) fn import(
                         .and_then(|store| store.set_held(&app.name, true).map_err(CliError::from))
                     {
                         failures += 1;
+                        ensure_app_heading(&mut heading_shown, &mut app_heading_shown);
                         diagnostic(
                             progress,
                             &format!("error: {}: could not restore hold: {error}", app.name),
@@ -242,12 +273,17 @@ pub(crate) fn import(
                         continue;
                     }
                 }
-                progress.warning(&format!(
-                    "Skipping already installed package {} {}",
-                    app.name, installed_package.record.version
-                ));
+                ensure_app_heading(&mut heading_shown, &mut app_heading_shown);
+                super::warning(
+                    progress,
+                    &format!(
+                        "Skipping already installed package {} {}",
+                        app.name, installed_package.record.version
+                    ),
+                )?;
             } else {
                 failures += 1;
+                ensure_app_heading(&mut heading_shown, &mut app_heading_shown);
                 diagnostic(
                     progress,
                     &format!(

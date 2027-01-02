@@ -1295,6 +1295,73 @@ fn install_footer_orders_notes_and_suggestions_after_summary() {
     assert_eq!(text.matches("neovim").count(), 2, "{text}");
 }
 
+/// Context-free warnings and errors follow headings with heading margin and rows with row margin.
+#[test]
+fn context_aware_warnings_and_errors_follow_heading_or_row_margin() {
+    let (progress, term) = progress();
+    progress.heading("Importing Scoopfile");
+    progress.warning("under heading");
+    progress.error("error under heading");
+    progress.summary_item("done item");
+    progress.warning("under row");
+    progress.error("error under row");
+
+    let text = term.contents();
+    let lines: Vec<_> = text.lines().collect();
+    assert_eq!(
+        lines,
+        [
+            ":: Importing Scoopfile…",
+            "   │ warning: under heading",
+            "   │ error under heading",
+            "  ✔ done item",
+            "  │ warning: under row",
+            "  │ error under row",
+        ],
+        "{text}"
+    );
+}
+
+/// Footer suggestion lines render in yellow without dimming.
+#[test]
+fn suggestions_render_in_yellow_without_dim() {
+    let term = TestTerm::new(40, 100);
+    let progress = Progress::with_flags_and_header_gap(
+        {
+            let term = term.clone();
+            move || ProgressDrawTarget::term_like(Box::new(term.clone()))
+        },
+        true,
+        true,
+        true,
+        || (40, 100),
+    )
+    .unwrap();
+    progress.inner.output.lock().unwrap().writer = Some(Box::new(TerminalWriter(term.clone())));
+    let session = progress.session();
+    {
+        let mut rows = progress.inner.rows.lock().unwrap();
+        rows.footer_suggestions
+            .push(("git".into(), "tool: gpg".into()));
+    }
+    session.finish_with(Outcome::Install {
+        installed: 1,
+        reused: 0,
+        failed: 0,
+    });
+    let formatted = String::from_utf8(term.inner.contents_formatted()).unwrap();
+    let suggestion_line = formatted
+        .lines()
+        .find(|line| line.contains("Install with: dokan install gpg"))
+        .expect("suggestion line");
+    assert!(suggestion_line.contains("\x1b[33m"), "{suggestion_line:?}");
+    assert!(!suggestion_line.contains("\x1b[2m"), "{suggestion_line:?}");
+    assert!(
+        !suggestion_line.contains("\x1b[2;33m") && !suggestion_line.contains("\x1b[33;2m"),
+        "{suggestion_line:?}"
+    );
+}
+
 /// Summary lists sorted failed and warned package names aligned after Notes.
 #[test]
 fn summary_block_lists_sorted_failed_and_warned_names_after_notes() {

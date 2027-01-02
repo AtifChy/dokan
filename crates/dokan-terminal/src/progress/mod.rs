@@ -109,6 +109,8 @@ struct Rows {
     finished: Vec<ProgressBar>,
     transient: Option<PhaseSpinner>,
     has_section: bool,
+    /// Align context-free warnings/errors under the latest heading until a row commits.
+    detail_under_heading: bool,
 }
 
 struct PhaseSpinner {
@@ -552,6 +554,7 @@ impl Progress {
                     .unwrap_or_else(|error| error.into_inner());
                 self.settle_phase_locked(&mut rows);
                 self.preserve_finished(&mut rows);
+                rows.detail_under_heading = false;
             }
             let line = format!(
                 "  {} {}",
@@ -575,6 +578,7 @@ impl Progress {
                 .unwrap_or_else(|error| error.into_inner());
             self.settle_phase_locked(&mut state);
             self.preserve_finished(&mut state);
+            state.detail_under_heading = false;
         }
         let palette = self.inner.palette;
         let width = self.width().min(columns::COMMITTED_WIDTH);
@@ -614,9 +618,9 @@ impl Progress {
         }
     }
 
-    /// Put readable error details beneath completed rows with red prefixes.
+    /// Put readable error details beneath the active heading or latest row.
     pub fn error(&self, text: &str) {
-        self.detail(text, false, columns::ROW_MARGIN);
+        self.detail(text, false, None);
     }
 
     /// Retain manifest suggestions until the matching package reports a successful install.
@@ -631,22 +635,26 @@ impl Progress {
         }
     }
 
-    /// Keep dim warning details beneath the result without marking it as a failure.
+    /// Keep dim warning details beneath the active heading or latest row without marking failure.
     pub fn warning(&self, text: &str) {
-        self.detail(&format!("warning: {text}"), true, columns::ROW_MARGIN);
+        self.detail(&format!("warning: {text}"), true, None);
     }
 
     /// Keep warnings directly beneath a heading without aligning them as result details.
     pub fn heading_warning(&self, text: &str) {
-        self.detail(&format!("warning: {text}"), true, columns::HEADING_MARGIN);
+        self.detail(
+            &format!("warning: {text}"),
+            true,
+            Some(columns::HEADING_MARGIN),
+        );
     }
 
     /// Preserve completed rows before writing outcome-styled diagnostic lines.
-    fn detail(&self, text: &str, succeeded: bool, margin: &'static str) {
+    fn detail(&self, text: &str, succeeded: bool, margin: Option<&'static str>) {
         if !self.inner.enabled {
             return;
         }
-        {
+        let margin = {
             let mut rows = self
                 .inner
                 .rows
@@ -654,7 +662,12 @@ impl Progress {
                 .unwrap_or_else(|error| error.into_inner());
             self.settle_phase_locked(&mut rows);
             self.preserve_finished(&mut rows);
-        }
+            margin.unwrap_or(if rows.detail_under_heading {
+                columns::HEADING_MARGIN
+            } else {
+                columns::ROW_MARGIN
+            })
+        };
         let style = output::BlockStyle {
             colors: self.inner.palette.colors,
             prefix: if succeeded {
@@ -1033,6 +1046,7 @@ impl Progress {
         row.bar.set_style(self.inner.committed_style.clone());
         row.bar.finish_with_message(line);
         rows.finished.push(row.bar);
+        rows.detail_under_heading = false;
         // Freeze the committed line at once, so subsequent raw stdout output or
         // the outcome line never interleaves with a live drawing region.
         self.preserve_finished(&mut rows);
@@ -1131,6 +1145,7 @@ impl Progress {
         phase.bar.finish_with_message(committed);
         rows.finished.push(phase.bar);
         rows.has_section = true;
+        rows.detail_under_heading = true;
     }
 
     /// Adapt self-update events to the shared fetch and package row renderers.
@@ -1277,6 +1292,7 @@ impl Progress {
                 self.settle_phase_locked(&mut rows);
                 self.preserve_finished(&mut rows);
                 let has_section = std::mem::replace(&mut rows.has_section, true);
+                rows.detail_under_heading = true;
                 self.inner.header_gap && has_section
             };
             if need_gap {
@@ -1293,6 +1309,11 @@ impl Progress {
     /// Style footer titles separately from phase headings, which end in an ellipsis.
     fn section_heading(&self, label: &str) {
         if self.inner.enabled {
+            self.inner
+                .rows
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .detail_under_heading = true;
             self.write_heading(&format!(
                 "{} {}",
                 self.inner
@@ -1510,6 +1531,7 @@ impl Progress {
         rows.suggestions.clear();
         rows.footer_suggestions.clear();
         rows.footer_notes.clear();
+        rows.detail_under_heading = false;
         drop(rows);
         for line in flush_lines {
             self.message(&line);
@@ -1582,7 +1604,7 @@ impl Session {
             if !suggestion_lines.is_empty() {
                 self.progress.section_heading("Suggestions");
                 for line in suggestion_lines {
-                    let line = palette.wrap(Style::new().yellow().dim(), &sanitize(&line));
+                    let line = palette.wrap(Style::new().yellow(), &sanitize(&line));
                     self.progress.message(&line);
                 }
             }

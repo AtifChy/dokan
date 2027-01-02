@@ -119,6 +119,7 @@ impl Progress {
                     finished.bar.set_style(self.inner.committed_style.clone());
                     finished.bar.finish_with_message(line);
                     rows.finished.push(finished.bar);
+                    rows.detail_under_heading = false;
                 }
                 Some(existing)
                     if existing.phase == BucketPhase::Connecting

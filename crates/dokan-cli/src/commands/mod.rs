@@ -106,6 +106,16 @@ fn warnings(notices: Vec<String>) -> Result<(), io::Error> {
     Ok(())
 }
 
+/// Keep one warning path for interactive and redirected runs.
+pub(super) fn warning(progress: &crate::progress::Progress, text: &str) -> io::Result<()> {
+    if progress.enabled() {
+        progress.warning(text);
+        Ok(())
+    } else {
+        writeln!(io::stderr().lock(), "warning: {text}")
+    }
+}
+
 /// Keep one diagnostic path for interactive and redirected runs.
 pub(super) fn diagnostic(progress: &crate::progress::Progress, text: &str) -> io::Result<()> {
     if progress.enabled() {

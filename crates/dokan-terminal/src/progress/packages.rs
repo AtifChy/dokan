@@ -885,7 +885,10 @@ impl Progress {
             committed.push(std::mem::replace(&mut row.bar, ProgressBar::hidden()));
             row.committed = true;
         }
-        rows.finished.extend(committed);
+        if !committed.is_empty() {
+            rows.finished.extend(committed);
+            rows.detail_under_heading = false;
+        }
     }
     /// Commit a settled fetch row once so finished lines never redraw or move.
     fn commit_fetch(&self, rows: &mut Rows, key: &str, line: String) {
@@ -896,6 +899,7 @@ impl Progress {
             rows.finished
                 .push(std::mem::replace(&mut row.bar, ProgressBar::hidden()));
             row.committed = true;
+            rows.detail_under_heading = false;
         }
     }
     /// Register per-package identity before transfers and outcomes during install.
@@ -1331,6 +1335,7 @@ impl Progress {
         row.bar.set_style(self.inner.committed_style.clone());
         row.bar.finish_with_message(line);
         rows.finished.push(row.bar);
+        rows.detail_under_heading = false;
     }
 }
 

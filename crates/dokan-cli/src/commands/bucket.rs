@@ -175,6 +175,27 @@ pub(crate) fn bucket(
     Ok(())
 }
 
+/// Add and index a bucket referenced by a Scoopfile using shared progress rows.
+pub(super) fn add_for_import(
+    root: &Path,
+    name: String,
+    source: BucketSource,
+    progress: &crate::progress::Progress,
+) -> Result<BucketRecord, CliError> {
+    let store = BucketStore::new(root);
+    let (repo, local) = match source {
+        BucketSource::Local { path } => (Some(path), true),
+        BucketSource::Git { repository } => (Some(repository), false),
+    };
+    let (_, record, notices) = add_and_index(store, name, repo, local, progress)?;
+    if !progress.enabled() {
+        for notice in notices {
+            let _ = writeln!(io::stderr().lock(), "warning: {notice}");
+        }
+    }
+    Ok(record)
+}
+
 /// Add the default `main` bucket when an install starts with an empty registry.
 pub(super) fn add_default(
     root: &Path,

@@ -368,6 +368,9 @@ impl Progress {
             } else {
                 Vec::new()
             };
+            if !to_flush.is_empty() {
+                rows.detail_under_heading = false;
+            }
             drop(rows);
             for line in to_flush {
                 self.message(&line);
@@ -409,6 +412,7 @@ impl Progress {
         if matches!(id, LiveId::Batch(_)) {
             to_flush.extend(self.drain_ready_settled_batches(&mut rows));
         }
+        rows.detail_under_heading = false;
         drop(rows);
         for line in to_flush {
             self.message(&line);
@@ -472,6 +476,7 @@ impl Progress {
             }
             let mut to_flush = vec![line];
             to_flush.extend(self.drain_ready_settled_batches(&mut rows));
+            rows.detail_under_heading = false;
             drop(rows);
             for line in to_flush {
                 self.message(&line);
@@ -483,6 +488,7 @@ impl Progress {
         if let Some(row) = row {
             self.remove_live_bar(&row.bar);
         }
+        rows.detail_under_heading = false;
         drop(rows);
         self.message(&line);
     }
