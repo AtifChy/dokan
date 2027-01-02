@@ -11,8 +11,8 @@ use windows_sys::Win32::{
     Globalization::{CSTR_EQUAL, CompareStringOrdinal},
     Security::SECURITY_ATTRIBUTES,
     Storage::FileSystem::{
-        CreateFileW, FILE_SHARE_READ, FILE_SHARE_WRITE, GetFullPathNameW, OPEN_EXISTING, ReadFile,
-        WriteFile,
+        CreateFileW, FILE_ATTRIBUTE_DIRECTORY, FILE_SHARE_READ, FILE_SHARE_WRITE,
+        GetFileAttributesW, GetFullPathNameW, OPEN_EXISTING, ReadFile, WriteFile,
     },
     System::{
         Console::{
@@ -63,8 +63,47 @@ const SHIM_EXTENSION: &[u16] = &[
     0,
 ];
 const NULL_DEVICE: &[u16] = &[b'N' as u16, b'U' as u16, b'L' as u16, 0];
+const PYTHON_MARKER: &[u16] = &[
+    COLON,
+    b'p' as u16,
+    b'y' as u16,
+    b't' as u16,
+    b'h' as u16,
+    b'o' as u16,
+    b'n' as u16,
+    b'3' as u16,
+];
+const PYTHON_NAMES: [&[u16]; 2] = [
+    &[
+        b'p' as u16,
+        b'y' as u16,
+        b't' as u16,
+        b'h' as u16,
+        b'o' as u16,
+        b'n' as u16,
+        b'3' as u16,
+        DOT,
+        b'e' as u16,
+        b'x' as u16,
+        b'e' as u16,
+    ],
+    &[
+        b'p' as u16,
+        b'y' as u16,
+        b't' as u16,
+        b'h' as u16,
+        b'o' as u16,
+        b'n' as u16,
+        DOT,
+        b'e' as u16,
+        b'x' as u16,
+        b'e' as u16,
+    ],
+];
 const INVALID_CONFIG: &[u8] = b"dokan-shim: invalid native shim config\r\n";
 const START_FAILED: &[u8] = b"dokan-shim: could not start target\r\n";
+const PYTHON_MISSING: &[u8] =
+    b"dokan-shim: Python was not found on PATH (python3.exe or python.exe)\r\n";
 
 struct Handle(HANDLE);
 
@@ -131,6 +170,75 @@ fn absolute_executable(path: &[u16]) -> bool {
         && split_extension(path)
             .is_some_and(|(_, ext)| ascii_extension(ext, b".exe") || ascii_extension(ext, b".com"))
         && !path.contains(&QUOTE)
+}
+
+/// Resolve only the reserved marker against absolute directories in the launcher's PATH.
+fn python_target<'a>(path: &mut [u16], resolved: &'a mut [u16]) -> Option<&'a [u16]> {
+    // SAFETY: The environment name is NUL-terminated and path is writable stack storage.
+    let length = unsafe {
+        windows_sys::Win32::System::Environment::GetEnvironmentVariableW(
+            windows_sys::w!("PATH"),
+            path.as_mut_ptr(),
+            path.len() as u32,
+        )
+    } as usize;
+    if length == 0 || length >= path.len() {
+        return None;
+    }
+    let search = path.get(..length)?;
+    for name in PYTHON_NAMES {
+        let mut start = 0;
+        while start < search.len() {
+            let mut quoted = false;
+            let mut end = start;
+            while end < search.len() {
+                match search[end] {
+                    QUOTE => quoted = !quoted,
+                    unit if unit == b';' as u16 && !quoted => break,
+                    _ => (),
+                }
+                end += 1;
+            }
+            let mut directory = search.get(start..end)?;
+            let balanced_quotes = !quoted;
+            if directory.first() == Some(&QUOTE) && directory.last() == Some(&QUOTE) {
+                directory = directory.get(1..directory.len().checked_sub(1)?)?;
+            }
+            if !balanced_quotes {
+                start = end.saturating_add(1);
+                continue;
+            }
+            if directory.is_empty() || !absolute_directory(directory) {
+                start = end.saturating_add(1);
+                continue;
+            }
+            let capacity = resolved.len();
+            let mut remaining = &mut *resolved;
+            remaining = append(remaining, directory)?;
+            if !matches!(directory.last(), Some(&SLASH | &FORWARD_SLASH)) {
+                remaining = append(remaining, &[SLASH])?;
+            }
+            remaining = append(remaining, name)?;
+            *remaining.first_mut()? = 0;
+            let length = capacity.checked_sub(remaining.len())?;
+            if absolute_executable(resolved.get(..length)?) {
+                // SAFETY: Resolved contains a NUL-terminated absolute candidate path.
+                let attributes = unsafe { GetFileAttributesW(resolved.as_ptr()) };
+                if attributes != u32::MAX && attributes & FILE_ATTRIBUTE_DIRECTORY == 0 {
+                    return resolved.get(..length);
+                }
+            }
+            start = end.saturating_add(1);
+        }
+    }
+    None
+}
+
+/// Accept drive-rooted and UNC search directories, never relative PATH entries.
+fn absolute_directory(path: &[u16]) -> bool {
+    matches!(path, [drive, COLON, SLASH | FORWARD_SLASH, ..]
+        if u8::try_from(*drive).is_ok_and(|drive| drive.is_ascii_alphabetic()))
+        || matches!(path, [SLASH, SLASH, next, ..] if *next != DOT)
 }
 
 /// Split off a candidate native executable extension.
@@ -472,24 +580,30 @@ fn launch() -> Result<u32, &'static [u8]> {
     let end = read_config(sidecar, &mut units)?;
     let units = units.get(..end).ok_or(INVALID_CONFIG)?;
     let config = parse_config(units).ok_or(INVALID_CONFIG)?;
-    // SAFETY: Both slices are readable for the specified lengths.
-    if !absolute_executable(config.target)
-        || unsafe {
-            CompareStringOrdinal(
-                own_path.as_ptr(),
-                own_path.len() as i32,
-                config.target.as_ptr(),
-                config.target.len() as i32,
-                1,
-            )
-        } == CSTR_EQUAL
-    {
+    let is_python = eq_units(config.target, PYTHON_MARKER);
+    let mut python_path = [0; WIDE_LIMIT];
+    let resolved = if is_python {
+        python_target(&mut scratch, &mut python_path).ok_or(PYTHON_MISSING)?
+    } else {
+        config.target
+    };
+    // SAFETY: Both paths are readable for the specified lengths.
+    let is_self = unsafe {
+        CompareStringOrdinal(
+            own_path.as_ptr(),
+            own_path.len() as i32,
+            resolved.as_ptr(),
+            resolved.len() as i32,
+            1,
+        )
+    } == CSTR_EQUAL;
+    if !absolute_executable(resolved) || is_self {
         return Err(INVALID_CONFIG);
     }
     let command = scratch.get_mut(..WIDE_LIMIT - 1).ok_or(START_FAILED)?;
     command_line(
         command,
-        config.target,
+        resolved,
         [
             config.prefix,
             raw_arguments().ok_or(START_FAILED)?,
@@ -498,10 +612,19 @@ fn launch() -> Result<u32, &'static [u8]> {
     )
     .ok_or(START_FAILED)?;
     let mut launch_path = [0; LEGACY_PATH_LIMIT];
-    let terminated = units
-        .get(HEADER.len()..HEADER.len() + config.target.len() + 1)
-        .ok_or(INVALID_CONFIG)?;
-    start(application_name(terminated, &mut launch_path), command).ok_or(START_FAILED)
+    if is_python {
+        let terminated = resolved
+            .len()
+            .checked_add(1)
+            .and_then(|n| python_path.get(..n))
+            .ok_or(START_FAILED)?;
+        start(terminated, command).ok_or(START_FAILED)
+    } else {
+        let terminated = units
+            .get(HEADER.len()..HEADER.len() + config.target.len() + 1)
+            .ok_or(INVALID_CONFIG)?;
+        start(application_name(terminated, &mut launch_path), command).ok_or(START_FAILED)
+    }
 }
 
 /// Write a short diagnostic without pulling in formatting or console I/O support.

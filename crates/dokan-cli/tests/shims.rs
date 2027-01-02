@@ -424,7 +424,7 @@ async fn bucket_zip_install_run_aliases_conflict_and_uninstall_complete_the_nati
     assert!(!shimdir.join("custom-foreign.exe").exists());
 }
 
-/// Extensionless Python bins resolve their env shebang through the installer's PATH.
+/// Extensionless Python bins defer interpreter lookup until the shim is launched.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn extensionless_python_bin_uses_native_shim_and_rejects_shebang_arguments() {
     let fixture = tempfile::Builder::new()
@@ -432,9 +432,11 @@ async fn extensionless_python_bin_uses_native_shim_and_rejects_shebang_arguments
         .tempdir()
         .unwrap();
     let root = fixture.path().join("root with spaces");
-    let interpreter_dir = fixture.path().join("caller-bin");
-    fs::create_dir(&interpreter_dir).unwrap();
-    fs::write(interpreter_dir.join("python3.exe"), b"fake interpreter").unwrap();
+    let caller_bin = fixture.path().join("caller-bin");
+    fs::create_dir(&caller_bin).unwrap();
+    let cwd = fixture.path().join("cwd");
+    fs::create_dir(&cwd).unwrap();
+    fs::write(cwd.join("python3.exe"), b"fake interpreter").unwrap();
     let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
     for (name, content) in [
         ("tool", b"#!/usr/bin/env python3\n".as_slice()),
@@ -473,7 +475,7 @@ async fn extensionless_python_bin_uses_native_shim_and_rejects_shebang_arguments
     }
     success(cli_with_path(
         &root,
-        &interpreter_dir,
+        &caller_bin,
         &[
             "bucket".as_ref(),
             "add".as_ref(),
@@ -484,7 +486,7 @@ async fn extensionless_python_bin_uses_native_shim_and_rejects_shebang_arguments
     ));
     success(cli_with_path(
         &root,
-        &interpreter_dir,
+        &caller_bin,
         &["install".as_ref(), "local/python-bin".as_ref()],
     ));
     let bytes = fs::read(root.join("shims/python-alias.shim")).unwrap();
@@ -494,7 +496,7 @@ async fn extensionless_python_bin_uses_native_shim_and_rejects_shebang_arguments
     let config = dokan_shim::parse_config(&units).unwrap();
     assert_eq!(
         PathBuf::from(std::ffi::OsString::from_wide(config.target)),
-        interpreter_dir.join("python3.exe")
+        PathBuf::from(":python3")
     );
     let prefix = String::from_utf16(config.prefix).unwrap();
     let script = root
@@ -503,9 +505,55 @@ async fn extensionless_python_bin_uses_native_shim_and_rejects_shebang_arguments
         .join("current")
         .join("tool");
     assert_eq!(prefix, format!("\"{}\" \"fixed words\"", script.display()));
+    let shim = root.join("shims/python-alias.exe");
+    let report = fixture.path().join("python-argv.json");
+    let missing = Command::new(&shim)
+        .current_dir(&cwd)
+        .env("PATH", &caller_bin)
+        .output()
+        .unwrap();
+    assert!(!missing.status.success());
+    let missing_error = String::from_utf8_lossy(&missing.stderr);
+    assert!(
+        missing_error.contains("Python") && missing_error.contains("PATH"),
+        "{missing_error}"
+    );
+
+    fs::write(caller_bin.join("python.exe"), b"invalid interpreter").unwrap();
+    fs::copy(env::current_exe().unwrap(), caller_bin.join("python3.exe")).unwrap();
+    let verify_runtime_python = || {
+        let output = Command::new(&shim)
+            .current_dir(&cwd)
+            .env("PATH", &caller_bin)
+            .env(REPORT_ENV, &report)
+            .args(["--exact", "installed_program_fixture", "--nocapture"])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(37), "{output:?}");
+        let actual: Vec<String> = serde_json::from_slice(&fs::read(&report).unwrap()).unwrap();
+        fs::remove_file(&report).unwrap();
+        assert_eq!(actual[0], script.to_string_lossy().into_owned());
+        assert_eq!(
+            &actual[1..],
+            [
+                "fixed words",
+                "--exact",
+                "installed_program_fixture",
+                "--nocapture"
+            ]
+        );
+    };
+    verify_runtime_python();
+
+    fs::rename(
+        caller_bin.join("python3.exe"),
+        caller_bin.join("python.exe"),
+    )
+    .unwrap();
+    verify_runtime_python();
     let rejected = cli_with_path(
         &root,
-        &interpreter_dir,
+        &caller_bin,
         &["install".as_ref(), "local/bad-python-bin".as_ref()],
     );
     assert!(!rejected.status.success(), "{rejected:?}");

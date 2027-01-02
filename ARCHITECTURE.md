@@ -31,7 +31,7 @@ The workspace has four crates:
 | `dokan-cli` | Clap commands, root/config selection, runtime setup, logging, terminal event adaptation, and exit/output policy |
 | `dokan-core` | Manifest and bucket APIs, source refresh orchestration, search, dependency resolution, downloads, verification, cache, extraction, process/PowerShell execution, installation, updates, available-update checks, shim inspection and resolution, Scoopfile export/import planning, and recovery |
 | `dokan-terminal` | Progress display, captured output, summaries, and coordinated tracing output |
-| `dokan-shim` | Small Windows command launcher and its shared sidecar format |
+| `dokan-shim` | Small Windows command launcher and its shared sidecar format. Native targets use absolute paths. The reserved `:python3` target resolves Python on `PATH` at launch. |
 
 The dependency direction is `dokan-cli` to `dokan-core`. The core does not depend
 on Clap, print output, select global configuration, or create an async runtime.

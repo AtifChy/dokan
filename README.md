@@ -159,9 +159,10 @@ exit code. They avoid passing extra pipe handles to background processes.
 Windows GUI programs launch without opening a console window.
 
 For extensionless commands such as `git-filter-repo`, Dokan recognizes the
-first line `#!/usr/bin/env python3` or `#!/usr/bin/python3`. Install Python 3
-first. Dokan looks for `python3.exe` and then `python.exe` on `PATH` during
-installation and saves the interpreter path in the shim.
+first line `#!/usr/bin/env python3` or `#!/usr/bin/python3`. You can install
+these packages without Python. When you run the command, the shim looks for
+`python3.exe` and then `python.exe` on `PATH`. You can add Python 3 to `PATH`
+later without reinstalling the package.
 
 If multiple packages provide a command, run `dokan shim alter NAME` to choose
 one. Use `dokan shim alter NAME --provider APP` in scripts.

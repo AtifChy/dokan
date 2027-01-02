@@ -337,7 +337,7 @@ fn stage_command_config(
             Some(arguments) => format!("{script} {arguments}"),
             None => script,
         };
-        (python_interpreter(inputs)?, Some(prefix), None)
+        (PathBuf::from(":python3"), Some(prefix), None)
     } else if extension.eq_ignore_ascii_case("ps1") {
         for (extension, bytes) in super::shim_wrappers::render(name, absolute, arguments)? {
             if bytes.len() as u64 > SHIM_CONFIG_LIMIT {
@@ -412,19 +412,6 @@ fn python_shebang(path: &Path) -> Result<bool, StateError> {
         .unwrap_or_default();
     let line = line.strip_suffix(b"\r").unwrap_or(line);
     Ok(line == b"#!/usr/bin/env python3" || line == b"#!/usr/bin/python3")
-}
-
-/// Resolve Python from caller PATH, trying the second name only when the first is missing.
-fn python_interpreter(inputs: Inputs<'_>) -> Result<PathBuf, StateError> {
-    if let Some(program) = try_external(Path::new("python3.exe"), inputs)? {
-        return Ok(program);
-    }
-    try_external(Path::new("python.exe"), inputs)?.ok_or_else(|| {
-        invalid(
-            Path::new("python3.exe"),
-            "Python was not found in the caller search path",
-        )
-    })
 }
 
 /// Resolve effective bin entries and reject unsupported paths, aliases and arguments.
@@ -634,16 +621,6 @@ fn target_file(payload: &Path, relative: &Path) -> Result<PathBuf, StateError> {
 
 /// Resolve only caller-selected search paths, never the package manager's process environment.
 fn external(target: &Path, inputs: Inputs<'_>) -> Result<PathBuf, StateError> {
-    try_external(target, inputs)?.ok_or_else(|| {
-        invalid(
-            target,
-            "external command was not found in the caller search path",
-        )
-    })
-}
-
-/// Resolve an optional command from caller-selected paths.
-fn try_external(target: &Path, inputs: Inputs<'_>) -> Result<Option<PathBuf>, StateError> {
     let candidates = if target.is_absolute() {
         vec![target.to_owned()]
     } else {
@@ -699,13 +676,16 @@ fn try_external(target: &Path, inputs: Inputs<'_>) -> Result<Option<PathBuf>, St
     };
     for candidate in candidates {
         match fs::metadata(&candidate) {
-            Ok(meta) if meta.is_file() => return Ok(Some(candidate)),
+            Ok(meta) if meta.is_file() => return Ok(candidate),
             Ok(_) => (),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
             Err(source) => return Err(error("inspect external command", &candidate, source)),
         }
     }
-    Ok(None)
+    Err(invalid(
+        target,
+        "external command was not found in the caller search path",
+    ))
 }
 
 /// Resolve a payload first and record external files only as references.

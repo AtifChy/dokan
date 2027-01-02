@@ -307,6 +307,72 @@ fn launcher_preserves_arguments_environment_directory_streams_and_exit_code() {
     assert_eq!(report["input"], "piped stdin");
 }
 
+/// Resolve the reserved Python target from quoted absolute PATH directories only.
+#[test]
+fn launcher_resolves_python_from_path_and_forwards_arguments() {
+    let root = tempfile::Builder::new()
+        .prefix("python path with spaces ")
+        .tempdir()
+        .unwrap();
+    let alias = root.path().join("python-alias.exe");
+    fs::copy(launcher(), &alias).unwrap();
+    let python_dir = root.path().join("quoted; python dir");
+    fs::create_dir(&python_dir).unwrap();
+    fs::copy(env::current_exe().unwrap(), python_dir.join("python3.exe")).unwrap();
+    fs::write(
+        alias.with_extension("shim"),
+        encode_config(
+            std::path::Path::new(":python3"),
+            Some("--exact target_fixture --nocapture --"),
+            None,
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let report = root.path().join("python-report.json");
+    let search_path = format!("relative;\"{}\"", python_dir.display());
+    let output = Command::new(&alias)
+        .env("PATH", search_path)
+        .env(REPORT_ENV, &report)
+        .env("DOKAN_SHIM_TEST_VALUE", "python")
+        .args(["literal argument"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        output.status.code(),
+        Some(37),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_slice(&fs::read(report).unwrap()).unwrap();
+    let args: Vec<Vec<u16>> = serde_json::from_value(report["args"].clone()).unwrap();
+    assert_eq!(
+        args.last().unwrap(),
+        &"literal argument".encode_utf16().collect::<Vec<_>>()
+    );
+}
+
+/// A missing reserved runtime reports a clear diagnostic instead of running from cwd.
+#[test]
+fn launcher_reports_missing_python_without_searching_cwd() {
+    let root = tempfile::tempdir().unwrap();
+    let alias = root.path().join("python-alias.exe");
+    fs::copy(launcher(), &alias).unwrap();
+    fs::copy(env::current_exe().unwrap(), root.path().join("python3.exe")).unwrap();
+    fs::write(
+        alias.with_extension("shim"),
+        encode_config(std::path::Path::new(":python3"), None, None).unwrap(),
+    )
+    .unwrap();
+    let output = Command::new(&alias)
+        .current_dir(root.path())
+        .env("PATH", "relative;")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("Python was not found on PATH"));
+}
+
 /// Killing the shim must not kill its target or leave it blocked after release.
 #[test]
 fn target_outlives_killed_shim_and_exits_cleanly() {
