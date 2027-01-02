@@ -397,6 +397,7 @@ fn shim_info(package: &InstalledPackage, record: &InstalledShim, shadow: &Shadow
         {
             ShimKind::ExternalScript
         }
+        _ if !record.external && target.extension().is_none() => ShimKind::ExternalScript,
         _ => ShimKind::Application,
     };
     let path = package.shims_directory.join(format!("{}.exe", record.name));
@@ -447,12 +448,20 @@ fn resolve_in_root(root: &Path, name: &str) -> Result<Option<PathBuf>, StateErro
         } else {
             package.prefix.join(&record.target)
         };
-        return regular_target(&target).map(Some);
+        return regular_target_with_extension(&target, !record.external).map(Some);
     }
     Ok(None)
 }
 
 fn regular_target(path: &Path) -> Result<PathBuf, StateError> {
+    regular_target_with_extension(path, false)
+}
+
+/// Canonicalize and validate a target, optionally permitting extensionless package-owned files.
+fn regular_target_with_extension(
+    path: &Path,
+    allow_extensionless: bool,
+) -> Result<PathBuf, StateError> {
     let resolved = fs::canonicalize(path).map_err(|source| StateError::Io {
         operation: "resolve shim target",
         path: path.to_owned(),
@@ -463,16 +472,13 @@ fn regular_target(path: &Path) -> Result<PathBuf, StateError> {
         path: resolved.clone(),
         source,
     })?;
-    if !metadata.is_file()
-        || !resolved
-            .extension()
-            .and_then(OsStr::to_str)
-            .is_some_and(|ext| {
-                TARGET_EXTENSIONS
-                    .iter()
-                    .any(|known| ext.eq_ignore_ascii_case(known))
-            })
-    {
+    let supported_extension = match resolved.extension() {
+        None => allow_extensionless,
+        Some(ext) => TARGET_EXTENSIONS
+            .iter()
+            .any(|known| ext.eq_ignore_ascii_case(known)),
+    };
+    if !metadata.is_file() || !supported_extension {
         return Err(StateError::Invalid {
             path: resolved,
             reason: "custom shim targets must be EXE, COM, BAT, CMD, or PS1 files",

@@ -22,6 +22,7 @@ pub(super) const LAUNCHER_LIMIT: u64 = 8 * 1024 * 1024;
 pub use dokan_shim::{LAUNCHER_FILE as SHIM_LAUNCHER_FILE, SHIM_CONFIG_LIMIT};
 
 const MAX_BIN_ENTRIES: usize = 128;
+const PYTHON_SHEBANG_LIMIT: usize = 128;
 #[cfg(windows)]
 const MAX_ENV_ENTRIES: usize = 4096;
 
@@ -291,7 +292,7 @@ pub(super) fn prepare_late(
         .then(|| stage_gui_launcher(&stage, launcher, &launcher_bytes, &mut gui_hash))
         .transpose()?;
         let (wrappers, config_bytes) =
-            stage_command_config(&stage, &name, &target, arguments.as_deref(), inputs)?;
+            stage_command_config(&stage, &name, &target, arguments.as_deref(), inputs, false)?;
         prepared.push(InstalledShim {
             name,
             target: relative.to_owned(),
@@ -322,13 +323,22 @@ fn stage_command_config(
     absolute: &Path,
     arguments: Option<&str>,
     inputs: Inputs<'_>,
+    package_python_script: bool,
 ) -> Result<(BTreeMap<String, String>, Vec<u8>), StateError> {
     let mut wrappers = BTreeMap::new();
     let extension = absolute
         .extension()
         .and_then(|extension| extension.to_str())
         .unwrap_or_default();
-    let (program, prefix, suffix) = if extension.eq_ignore_ascii_case("ps1") {
+    let python_script = package_python_script && extension.is_empty();
+    let (program, prefix, suffix) = if python_script {
+        let script = format!("\"{}\"", dunce::simplified(absolute).display());
+        let prefix = match arguments.filter(|arguments| !arguments.is_empty()) {
+            Some(arguments) => format!("{script} {arguments}"),
+            None => script,
+        };
+        (python_interpreter(inputs)?, Some(prefix), None)
+    } else if extension.eq_ignore_ascii_case("ps1") {
         for (extension, bytes) in super::shim_wrappers::render(name, absolute, arguments)? {
             if bytes.len() as u64 > SHIM_CONFIG_LIMIT {
                 return Err(invalid(stage, "script command wrapper exceeds 64 KiB"));
@@ -386,6 +396,35 @@ fn stage_command_config(
         .ok_or_else(|| invalid(stage, "shim config contains NUL or exceeds 64 KiB"))?;
     owned::write_new(&stage.join(format!("{name}.shim")), &config_bytes)?;
     Ok((wrappers, config_bytes))
+}
+
+/// Recognize only the two supported Python shebangs on a package-owned file.
+fn python_shebang(path: &Path) -> Result<bool, StateError> {
+    let file =
+        fs::File::open(path).map_err(|source| error("read command script header", path, source))?;
+    let mut header = Vec::with_capacity(PYTHON_SHEBANG_LIMIT);
+    file.take(PYTHON_SHEBANG_LIMIT as u64)
+        .read_to_end(&mut header)
+        .map_err(|source| error("read command script header", path, source))?;
+    let line = header
+        .split(|byte| *byte == b'\n')
+        .next()
+        .unwrap_or_default();
+    let line = line.strip_suffix(b"\r").unwrap_or(line);
+    Ok(line == b"#!/usr/bin/env python3" || line == b"#!/usr/bin/python3")
+}
+
+/// Resolve Python from caller PATH, trying the second name only when the first is missing.
+fn python_interpreter(inputs: Inputs<'_>) -> Result<PathBuf, StateError> {
+    if let Some(program) = try_external(Path::new("python3.exe"), inputs)? {
+        return Ok(program);
+    }
+    try_external(Path::new("python.exe"), inputs)?.ok_or_else(|| {
+        invalid(
+            Path::new("python3.exe"),
+            "Python was not found in the caller search path",
+        )
+    })
 }
 
 /// Resolve effective bin entries and reject unsupported paths, aliases and arguments.
@@ -595,6 +634,16 @@ fn target_file(payload: &Path, relative: &Path) -> Result<PathBuf, StateError> {
 
 /// Resolve only caller-selected search paths, never the package manager's process environment.
 fn external(target: &Path, inputs: Inputs<'_>) -> Result<PathBuf, StateError> {
+    try_external(target, inputs)?.ok_or_else(|| {
+        invalid(
+            target,
+            "external command was not found in the caller search path",
+        )
+    })
+}
+
+/// Resolve an optional command from caller-selected paths.
+fn try_external(target: &Path, inputs: Inputs<'_>) -> Result<Option<PathBuf>, StateError> {
     let candidates = if target.is_absolute() {
         vec![target.to_owned()]
     } else {
@@ -650,16 +699,13 @@ fn external(target: &Path, inputs: Inputs<'_>) -> Result<PathBuf, StateError> {
     };
     for candidate in candidates {
         match fs::metadata(&candidate) {
-            Ok(meta) if meta.is_file() => return Ok(candidate),
+            Ok(meta) if meta.is_file() => return Ok(Some(candidate)),
             Ok(_) => (),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
             Err(source) => return Err(error("inspect external command", &candidate, source)),
         }
     }
-    Err(invalid(
-        target,
-        "external command was not found in the caller search path",
-    ))
+    Ok(None)
 }
 
 /// Resolve a payload first and record external files only as references.
@@ -761,11 +807,15 @@ pub(super) fn prepare(
             } else {
                 current.join(&target)
             };
-            let script = absolute.extension().is_some_and(|extension| {
-                ["ps1", "cmd", "bat"]
-                    .iter()
-                    .any(|known| extension.eq_ignore_ascii_case(known))
-            });
+            let extensionless_python = !external
+                && absolute.extension().is_none()
+                && python_shebang(&payload.join(&target))?;
+            let script = extensionless_python
+                || absolute.extension().is_some_and(|extension| {
+                    ["ps1", "cmd", "bat"]
+                        .iter()
+                        .any(|known| extension.eq_ignore_ascii_case(known))
+                });
             let original_arg = if script {
                 dunce::simplified(original)
             } else {
@@ -795,6 +845,7 @@ pub(super) fn prepare(
                 &absolute,
                 arguments.as_deref(),
                 inputs,
+                extensionless_python,
             )?;
             records.push(InstalledShim {
                 name: request.name,

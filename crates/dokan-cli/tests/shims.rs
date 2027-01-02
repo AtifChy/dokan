@@ -2,6 +2,7 @@
 use std::{
     env, fs,
     io::{Cursor, Write},
+    os::windows::ffi::OsStringExt,
     path::PathBuf,
     process::Command,
     sync::{
@@ -28,8 +29,9 @@ fn installed_program_fixture() {
 }
 
 /// Run the real CLI with process-local proxy settings and an explicit owned root.
-fn cli(root: &std::path::Path, args: &[&std::ffi::OsStr]) -> std::process::Output {
-    Command::new(env!("CARGO_BIN_EXE_dokan"))
+fn cli_command(root: &std::path::Path, args: &[&std::ffi::OsStr]) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_dokan"));
+    command
         .arg("--root")
         .arg(root)
         .args(args)
@@ -38,9 +40,21 @@ fn cli(root: &std::path::Path, args: &[&std::ffi::OsStr]) -> std::process::Outpu
         .env_remove("HTTPS_PROXY")
         .env_remove("ALL_PROXY")
         .env_remove("DOKAN_ROOT")
-        .env_remove("RUST_LOG")
-        .output()
-        .unwrap()
+        .env_remove("RUST_LOG");
+    command
+}
+
+fn cli(root: &std::path::Path, args: &[&std::ffi::OsStr]) -> std::process::Output {
+    cli_command(root, args).output().unwrap()
+}
+
+/// Run the CLI with an isolated PATH so interpreter discovery cannot use the host environment.
+fn cli_with_path(
+    root: &std::path::Path,
+    path: &std::path::Path,
+    args: &[&std::ffi::OsStr],
+) -> std::process::Output {
+    cli_command(root, args).env("PATH", path).output().unwrap()
 }
 
 #[path = "support/output.rs"]
@@ -408,4 +422,98 @@ async fn bucket_zip_install_run_aliases_conflict_and_uninstall_complete_the_nati
         &["shim".as_ref(), "rm".as_ref(), "custom-foreign".as_ref()],
     ));
     assert!(!shimdir.join("custom-foreign.exe").exists());
+}
+
+/// Extensionless Python bins resolve their env shebang through the installer's PATH.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn extensionless_python_bin_uses_native_shim_and_rejects_shebang_arguments() {
+    let fixture = tempfile::Builder::new()
+        .prefix("dokan python shims with spaces ")
+        .tempdir()
+        .unwrap();
+    let root = fixture.path().join("root with spaces");
+    let interpreter_dir = fixture.path().join("caller-bin");
+    fs::create_dir(&interpreter_dir).unwrap();
+    fs::write(interpreter_dir.join("python3.exe"), b"fake interpreter").unwrap();
+    let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for (name, content) in [
+        ("tool", b"#!/usr/bin/env python3\n".as_slice()),
+        ("unsupported", b"#!/usr/bin/env python3 -u\n".as_slice()),
+    ] {
+        zip.start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(content).unwrap();
+    }
+    let bytes = zip.finish().unwrap().into_inner();
+    let hash = hex::encode(sha2::Sha256::digest(&bytes));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/app.zip", listener.local_addr().unwrap());
+    let app = axum::Router::new().fallback(move || {
+        let bytes = bytes.clone();
+        async move { bytes }
+    });
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let recipes = fixture.path().join("recipes");
+    fs::create_dir(&recipes).unwrap();
+    for (name, bin) in [
+        (
+            "python-bin",
+            json!([["tool", "python-alias", "\"fixed words\""]]),
+        ),
+        ("bad-python-bin", json!([["unsupported", "bad-alias"]])),
+    ] {
+        fs::write(
+            recipes.join(format!("{name}.json")),
+            serde_json::to_vec(&json!({
+                "version":"1", "url":url, "hash":hash, "bin":bin
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+    }
+    success(cli_with_path(
+        &root,
+        &interpreter_dir,
+        &[
+            "bucket".as_ref(),
+            "add".as_ref(),
+            "local".as_ref(),
+            recipes.as_os_str(),
+            "--local".as_ref(),
+        ],
+    ));
+    success(cli_with_path(
+        &root,
+        &interpreter_dir,
+        &["install".as_ref(), "local/python-bin".as_ref()],
+    ));
+    let bytes = fs::read(root.join("shims/python-alias.shim")).unwrap();
+    let (pairs, remainder) = bytes.as_chunks::<2>();
+    assert!(remainder.is_empty());
+    let units: Vec<_> = pairs.iter().map(|pair| u16::from_le_bytes(*pair)).collect();
+    let config = dokan_shim::parse_config(&units).unwrap();
+    assert_eq!(
+        PathBuf::from(std::ffi::OsString::from_wide(config.target)),
+        interpreter_dir.join("python3.exe")
+    );
+    let prefix = String::from_utf16(config.prefix).unwrap();
+    let script = root
+        .join("apps")
+        .join("python-bin")
+        .join("current")
+        .join("tool");
+    assert_eq!(prefix, format!("\"{}\" \"fixed words\"", script.display()));
+    let rejected = cli_with_path(
+        &root,
+        &interpreter_dir,
+        &["install".as_ref(), "local/bad-python-bin".as_ref()],
+    );
+    assert!(!rejected.status.success(), "{rejected:?}");
+    assert!(
+        String::from_utf8_lossy(&rejected.stderr)
+            .contains("unsupported resolved command extension"),
+        "{rejected:?}"
+    );
+    assert!(!root.join("shims/bad-alias.exe").exists());
+    server.abort();
 }
