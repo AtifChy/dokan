@@ -60,7 +60,7 @@ pub(super) fn refresh(
     if progress.enabled() {
         for entry in &report.entries {
             for notice in entry_warnings(entry) {
-                progress.warning(&notice);
+                progress.heading_warning(&notice);
             }
         }
     }

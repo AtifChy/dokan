@@ -71,8 +71,9 @@ fn search_index_warnings_stay_with_settled_heading_before_update_check() {
         progress.heading("Syncing buckets");
         progress.transient_phase("Updating search index");
         progress.finish_phase();
-        progress.warning("main: index entry could not be refreshed\nretrying from the bucket");
-        progress.warning("extras: index metadata is incomplete");
+        progress
+            .heading_warning("main: index entry could not be refreshed\nretrying from the bucket");
+        progress.heading_warning("extras: index metadata is incomplete");
         progress.transient_phase("Checking for updates");
         progress.finish_phase();
         drop(session);
@@ -88,9 +89,9 @@ fn search_index_warnings_stay_with_settled_heading_before_update_check() {
             .position(|line| line.contains(":: Checking for updates"))
             .expect("checking heading");
         let mut expected = vec![
-            "  │ warning: main: index entry could not be refreshed",
-            "  │ retrying from the bucket",
-            "  │ warning: extras: index metadata is incomplete",
+            "   │ warning: main: index entry could not be refreshed",
+            "   │ retrying from the bucket",
+            "   │ warning: extras: index metadata is incomplete",
         ];
         if header_gap {
             expected.push("");

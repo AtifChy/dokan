@@ -616,7 +616,7 @@ impl Progress {
 
     /// Put readable error details beneath completed rows with red prefixes.
     pub fn error(&self, text: &str) {
-        self.detail(text, false);
+        self.detail(text, false, columns::ROW_MARGIN);
     }
 
     /// Retain manifest suggestions until the matching package reports a successful install.
@@ -633,11 +633,16 @@ impl Progress {
 
     /// Keep dim warning details beneath the result without marking it as a failure.
     pub fn warning(&self, text: &str) {
-        self.detail(&format!("warning: {text}"), true);
+        self.detail(&format!("warning: {text}"), true, columns::ROW_MARGIN);
+    }
+
+    /// Keep warnings directly beneath a heading without aligning them as result details.
+    pub fn heading_warning(&self, text: &str) {
+        self.detail(&format!("warning: {text}"), true, columns::HEADING_MARGIN);
     }
 
     /// Preserve completed rows before writing outcome-styled diagnostic lines.
-    fn detail(&self, text: &str, succeeded: bool) {
+    fn detail(&self, text: &str, succeeded: bool, margin: &'static str) {
         if !self.inner.enabled {
             return;
         }
@@ -658,7 +663,7 @@ impl Progress {
                 output::PrefixStyle::Failure
             },
             dim_text: succeeded,
-            margin: columns::ROW_MARGIN,
+            margin,
         };
         self.inner
             .output

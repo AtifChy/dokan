@@ -56,6 +56,7 @@ installation behavior. Keep this file as the single completion checklist.
 - [x] Commit finished rows as immutable aligned lines in batch order with green check marks, red ✘ cross marks, reasons, sizes and per-row timing. Keep orphan-free cache-only rows and detach finished handles before later headings.
 - [x] Share structured outcome-first endings across implemented mutations, with actual counts, singular/plural wording and one-decimal elapsed seconds. Separate the footer with one blank line, omit legacy Done/retry text, and show only one line for empty bucket updates.
 - [x] Show one animated `:: Updating search index` heading during source refresh and bucket addition. Settle it with the elapsed time when space permits. Omit per-bucket search indexing rows and idle phases.
+- [x] Indent all interactive search-index warnings and continuation lines by three spaces to align the bar with the text of `:: Updating search index`.
 - [x] Allow `dokan config header_gap false` to remove the default blank line between interactive progress sections.
 - [x] Use a shared named/batch-keyed live-row store for package lifecycle, bucket operations and sync. Append results with failure details without replay, including on clipped viewports, and clear unfinished rows on interruption.
 - [x] Show phase-specific bucket-sync gauges on each existing parallel refresh row, retaining spinners for unknown totals and preserving compact layouts and final discovery history.

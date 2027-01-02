@@ -60,11 +60,7 @@ pub(crate) fn bucket(
             let key = name.to_ascii_lowercase();
             match add_and_index(store, name, repo, local, &progress) {
                 Ok((store, record, notices)) => {
-                    if progress.enabled() {
-                        for notice in notices {
-                            progress.warning(&notice);
-                        }
-                    } else {
+                    if !progress.enabled() {
                         warnings(notices)?;
                         writeln!(
                             out,
@@ -187,11 +183,7 @@ pub(super) fn add_default(
     let store = BucketStore::new(root);
     let (_, record, notices) =
         add_and_index(store, DEFAULT_BUCKET.to_owned(), None, false, progress)?;
-    if progress.enabled() {
-        for notice in notices {
-            progress.warning(&notice);
-        }
-    } else {
+    if !progress.enabled() {
         for notice in notices {
             let _ = writeln!(io::stderr().lock(), "warning: {notice}");
         }
@@ -234,6 +226,11 @@ fn add_and_index(
                 })
             };
             let notices = refresh_catalog(&store, &record.name, Some(observer));
+            if progress.enabled() {
+                for notice in &notices {
+                    progress.heading_warning(notice);
+                }
+            }
             Ok((store, record, notices))
         }
         Err(error) => {

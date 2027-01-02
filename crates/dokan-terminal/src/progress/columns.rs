@@ -3,6 +3,8 @@ use std::borrow::Cow;
 pub(super) const MAX_CONTENT: usize = 120;
 /// Margin shared by result rows and their top-level diagnostics.
 pub(super) const ROW_MARGIN: &str = "  ";
+/// Align the warning bar with the heading text following `:: `.
+pub(super) const HEADING_MARGIN: &str = "   ";
 /// Margin retained for nested hook and script output.
 pub(super) const NESTED_MARGIN: &str = "    ";
 const RESULT_MARKER_WIDTH: usize = 1;
