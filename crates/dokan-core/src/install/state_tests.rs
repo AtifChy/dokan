@@ -92,6 +92,7 @@ fn optional_open_leaves_fresh_roots_untouched() {
         ("buckets", "buckets/main/bucket/tool.json"),
         ("registry", "state/buckets.json"),
         ("cache", "cache/catalog/main"),
+        ("persist", "persist/tool/settings.ini"),
         ("workspace", "temp/buckets/checkout"),
     ] {
         let root = directory.path().join(name);
@@ -170,13 +171,31 @@ fn readonly_store_detection_accepts_minimal_established_layout() {
 #[test]
 fn optional_open_rejects_partial_and_unsafe_install_layouts() {
     let directory = tempfile::tempdir().unwrap();
-    for child in ["apps", "shims", "persist", "temp/install", "state/install"] {
+    for child in ["apps", "shims", "temp/install", "state/install"] {
         let root = directory.path().join(child.replace('/', "_"));
         fs::create_dir(&root).unwrap();
         let occupied = root.join(child);
         fs::create_dir_all(&occupied).unwrap();
         assert!(InstallStore::open_if_initialized(&root).is_err(), "{child}");
     }
+    let persist_file = directory.path().join("persist_file");
+    fs::create_dir(&persist_file).unwrap();
+    fs::write(persist_file.join("persist"), b"keep").unwrap();
+    assert!(InstallStore::open_if_initialized(&persist_file).is_err());
+    assert!(InstallStore::initialize(&persist_file).is_err());
+    assert_eq!(fs::read(persist_file.join("persist")).unwrap(), b"keep");
+
+    let persist_link = directory.path().join("persist_link");
+    fs::create_dir(&persist_link).unwrap();
+    let persist_target = directory.path().join("persist_target");
+    fs::create_dir(&persist_target).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&persist_target, persist_link.join("persist")).unwrap();
+    #[cfg(windows)]
+    junction::create(&persist_target, persist_link.join("persist")).unwrap();
+    assert!(InstallStore::open_if_initialized(&persist_link).is_err());
+    assert!(InstallStore::initialize(&persist_link).is_err());
+
     let conflict = directory.path().join("conflict");
     fs::create_dir(&conflict).unwrap();
     fs::write(conflict.join("state"), b"keep").unwrap();
@@ -1126,6 +1145,22 @@ fn installation_claims_only_empty_reserved_namespaces_in_a_shared_root() {
         fs::read(directory.path().join("state/buckets.json")).unwrap(),
         b"bucket registry contents"
     );
+}
+
+/// Preserve ordinary pre-existing persist data when initializing a fresh root.
+#[test]
+fn initialize_preserves_preexisting_persist_data() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let saved = root.join("persist/tool/settings.ini");
+    fs::create_dir_all(saved.parent().unwrap()).unwrap();
+    fs::write(&saved, b"keep=true").unwrap();
+
+    let store = InstallStore::initialize(root).unwrap();
+    assert!(store.apps().is_dir());
+    assert!(store.state().is_dir());
+    assert!(store.shims().is_dir());
+    assert_eq!(fs::read(saved).unwrap(), b"keep=true");
 }
 
 /// Refuse each occupied reserved namespace even when the parent contains valid bucket data.

@@ -425,15 +425,10 @@ impl InstallStore {
             root.recover_locked()?;
             return Ok(root);
         }
-        for path in [
-            root.apps(),
-            root.state(),
-            root.shims(),
-            root.persist(),
-            root.work(),
-        ] {
+        for path in [root.apps(), root.state(), root.shims(), root.work()] {
             unclaimed_directory(&path)?;
         }
+        optional_directory(&root.persist())?;
         owned::ensure_directory(&root.state_root())?;
         owned::ensure_directory(&root.state())?;
         owned::ensure_directory(&root.locks())?;
@@ -878,16 +873,17 @@ impl InstallStore {
             return Ok(Some(root));
         }
 
-        // Shared namespaces do not indicate an installation by themselves.
+        // Shared and durable user namespaces do not indicate an installation by themselves.
         for name in [
             crate::layout::BUCKETS_DIR,
             BOOTSTRAP_BIN_DIR,
             CACHE_DIR,
+            PERSIST_DIR,
             TEMP_DIR,
         ] {
             optional_directory(&root.path.join(name))?;
         }
-        for path in [root.apps(), root.shims(), root.persist(), root.work()] {
+        for path in [root.apps(), root.shims(), root.work()] {
             if optional_directory(&path)? {
                 return Err(invalid(&path, "partial installation layout"));
             }
