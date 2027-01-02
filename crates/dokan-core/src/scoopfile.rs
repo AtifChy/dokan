@@ -515,15 +515,22 @@ mod tests {
     #[test]
     fn imported_config_ignores_unknown_keys_and_validates_supported_values() {
         let input: ImportScoopfile = serde_json::from_str(
-            r#"{"config":{"bucket_update_interval":30,"gh_token":"do-not-export"},"buckets":[],"apps":[]}"#,
+            r#"{"config":{"bucket_update_interval":30,"header_gap":false,"gh_token":"do-not-export"},"buckets":[],"apps":[]}"#,
         )
         .unwrap();
         let config = input.config.unwrap();
         assert_eq!(config.bucket_update_interval, Some(30));
+        assert_eq!(config.header_gap, Some(false));
         assert!(config.bucket_update_workers.is_none());
         assert!(
             serde_json::from_str::<ImportScoopfile>(
                 r#"{"config":{"bucket_update_workers":33},"buckets":[],"apps":[]}"#
+            )
+            .is_err()
+        );
+        assert!(
+            serde_json::from_str::<ImportScoopfile>(
+                r#"{"config":{"header_gap":"false"},"buckets":[],"apps":[]}"#
             )
             .is_err()
         );

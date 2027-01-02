@@ -63,6 +63,7 @@ struct Inner {
     size: Box<dyn Fn() -> (usize, usize) + Send + Sync>,
     verbose: AtomicBool,
     enabled: bool,
+    header_gap: bool,
     palette: Palette,
     active_style: ProgressStyle,
     timed_active_style: ProgressStyle,
@@ -865,11 +866,16 @@ impl Progress {
     /// Draw only on interactive stderr, independently of diagnostic filtering.
     /// Colors follow console's stderr spec, liking NO_COLOR and CLICOLOR rules.
     pub fn new() -> Result<Self, indicatif::style::TemplateError> {
+        Self::with_header_gap(true)
+    }
+
+    /// Draw progress section headings with or without a blank separator.
+    pub fn with_header_gap(header_gap: bool) -> Result<Self, indicatif::style::TemplateError> {
         let target = || ProgressDrawTarget::stderr_with_hz(REFRESH_HZ);
         let enabled =
             io::stderr().is_terminal() && io::stdout().is_terminal() && !target().is_hidden();
         let colors = enabled && console::colors_enabled_stderr();
-        Self::with_flags(target, enabled, colors, || {
+        Self::with_flags_and_header_gap(target, enabled, colors, header_gap, || {
             let (rows, cols) = console::Term::stderr().size();
             (usize::from(rows), usize::from(cols))
         })
@@ -896,6 +902,17 @@ impl Progress {
         colors: bool,
         size: impl Fn() -> (usize, usize) + Send + Sync + 'static,
     ) -> Result<Self, indicatif::style::TemplateError> {
+        Self::with_flags_and_header_gap(target, enabled, colors, true, size)
+    }
+
+    /// Build progress with an explicit heading-gap policy for public and virtual terminals.
+    fn with_flags_and_header_gap(
+        target: impl Fn() -> ProgressDrawTarget + Send + Sync + 'static,
+        enabled: bool,
+        colors: bool,
+        header_gap: bool,
+        size: impl Fn() -> (usize, usize) + Send + Sync + 'static,
+    ) -> Result<Self, indicatif::style::TemplateError> {
         let palette = Palette { colors };
         let timed_active_style = timed_spinner_style(TIMED_SPINNER_TEMPLATE, palette)?;
         let phase_active_style = phase_spinner_style(PHASE_SPINNER_TEMPLATE, palette, false)?;
@@ -914,6 +931,7 @@ impl Progress {
                 size: Box::new(size),
                 verbose: AtomicBool::new(false),
                 enabled,
+                header_gap,
                 palette,
                 active_style: ProgressStyle::with_template(SPINNER_TEMPLATE)?
                     .tick_chars(TICK_CHARS),
@@ -1028,7 +1046,7 @@ impl Progress {
         self.settle_phase_locked(&mut rows);
         self.preserve_finished(&mut rows);
         let label = sanitize(label);
-        let gap = rows.has_section;
+        let gap = self.inner.header_gap && rows.has_section;
         let prefix = format!(
             "{} {}",
             self.inner.palette.wrap(Style::new().cyan(), "::"),
@@ -1253,7 +1271,8 @@ impl Progress {
                     .unwrap_or_else(|error| error.into_inner());
                 self.settle_phase_locked(&mut rows);
                 self.preserve_finished(&mut rows);
-                std::mem::replace(&mut rows.has_section, true)
+                let has_section = std::mem::replace(&mut rows.has_section, true);
+                self.inner.header_gap && has_section
             };
             if need_gap {
                 self.message("");
@@ -1541,7 +1560,7 @@ impl Session {
             };
             let suggestion_lines = suggestion_footer(&suggestions);
             let has_notes_or_suggestions = !notes.is_empty() || !suggestion_lines.is_empty();
-            if has_notes_or_suggestions {
+            if has_notes_or_suggestions && self.progress.inner.header_gap {
                 self.progress.message("");
             }
             if !notes.is_empty() {
@@ -1564,7 +1583,9 @@ impl Session {
             }
             let has_summary_items = !failed_names.is_empty() || !warned_names.is_empty();
             if has_summary_items {
-                self.progress.message("");
+                if self.progress.inner.header_gap {
+                    self.progress.message("");
+                }
                 self.progress.section_heading("Summary");
                 if !failed_names.is_empty() {
                     let glyph = palette.wrap(Style::new().red(), "✘");

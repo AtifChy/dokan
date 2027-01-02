@@ -49,7 +49,11 @@ fn run(cli: Cli) -> Result<(), CliError> {
     if let Some(Command::Completions { shell }) = cli.command {
         return completions::write_script(shell, &mut std::io::stdout().lock());
     }
-    let progress = progress::Progress::new()?;
+    let progress = if uses_configured_progress(cli.command.as_ref()) {
+        progress::Progress::with_header_gap(root::header_gap(cli.root.clone()))?
+    } else {
+        progress::Progress::new()?
+    };
     logging::init(&progress)?;
     tracing::debug!("Running command...");
     match cli.command {
@@ -90,4 +94,22 @@ fn run(cli: Cli) -> Result<(), CliError> {
         Some(Command::Update(args)) => commands::update(cli.root, args, cli.powershell, &progress),
         Some(_) => Err(CliError::CommandNotImplemented),
     }
+}
+
+/// Only commands that render progress consult the selected root's preferences.
+fn uses_configured_progress(command: Option<&Command>) -> bool {
+    matches!(
+        command,
+        Some(
+            Command::Bucket(_)
+                | Command::Cache(_)
+                | Command::Cleanup(_)
+                | Command::Download(_)
+                | Command::Import { .. }
+                | Command::Install(_)
+                | Command::Status(_)
+                | Command::Uninstall(_)
+                | Command::Update(_)
+        )
+    )
 }

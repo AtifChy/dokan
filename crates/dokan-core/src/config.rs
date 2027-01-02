@@ -21,6 +21,7 @@ const INTERVAL: &str = "bucket_update_interval";
 const WORKERS: &str = "bucket_update_workers";
 const MAX_ACTIVE_FILES: &str = "download_max_active_files";
 const MAX_SEGMENTS: &str = "download_max_segments";
+const HEADER_GAP: &str = "header_gap";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Setting {
@@ -28,6 +29,7 @@ pub enum Setting {
     Workers,
     MaxActiveFiles,
     MaxSegments,
+    HeaderGap,
 }
 
 impl Setting {
@@ -37,6 +39,7 @@ impl Setting {
         Self::Workers,
         Self::MaxActiveFiles,
         Self::MaxSegments,
+        Self::HeaderGap,
     ];
 
     /// Resolve a public setting name to its supported key.
@@ -46,6 +49,7 @@ impl Setting {
             WORKERS => Ok(Self::Workers),
             MAX_ACTIVE_FILES => Ok(Self::MaxActiveFiles),
             MAX_SEGMENTS => Ok(Self::MaxSegments),
+            HEADER_GAP => Ok(Self::HeaderGap),
             _ => Err(ConfigError::UnknownSetting(name.to_owned())),
         }
     }
@@ -57,6 +61,7 @@ impl Setting {
             Self::Workers => WORKERS,
             Self::MaxActiveFiles => MAX_ACTIVE_FILES,
             Self::MaxSegments => MAX_SEGMENTS,
+            Self::HeaderGap => HEADER_GAP,
         }
     }
 }
@@ -95,6 +100,8 @@ pub struct Config {
     pub download_max_active_files: Option<NonZeroUsize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub download_max_segments: Option<NonZeroUsize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub header_gap: Option<bool>,
 }
 
 /// Deserialize only JSON objects, ignoring unknown fields and validating known values.
@@ -147,6 +154,13 @@ impl<'de> Deserialize<'de> for Config {
                                     A::Error::custom(format!("{name}: {reason}"))
                                 })?);
                         }
+                        HEADER_GAP => {
+                            let value = map.next_value::<Value>()?;
+                            config.header_gap =
+                                Some(parse_header_gap(&value).map_err(|reason| {
+                                    A::Error::custom(format!("{name}: {reason}"))
+                                })?);
+                        }
                         _ => {
                             map.next_value::<IgnoredAny>()?;
                         }
@@ -186,6 +200,11 @@ fn parse_segments(value: &Value) -> Result<NonZeroUsize, &'static str> {
     parse_positive(value, 16).ok_or("expected an integer from 1 through 16")
 }
 
+/// Validate the header gap toggle.
+fn parse_header_gap(value: &Value) -> Result<bool, &'static str> {
+    value.as_bool().ok_or("expected a boolean")
+}
+
 /// Convert a JSON integer in the inclusive positive range into a non-zero value.
 fn parse_positive(value: &Value, maximum: u64) -> Option<NonZeroUsize> {
     value
@@ -201,6 +220,7 @@ pub struct ResolvedConfig {
     pub bucket_update_workers: NonZeroUsize,
     pub download_max_active_files: NonZeroUsize,
     pub download_max_segments: NonZeroUsize,
+    pub header_gap: bool,
 }
 
 impl ResolvedConfig {
@@ -229,10 +249,14 @@ impl Config {
                 .download_max_segments
                 .or_else(|| NonZeroUsize::new(download_defaults.max_segments))
                 .expect("download defaults are nonzero"),
+            header_gap: self.header_gap.unwrap_or(true),
         }
     }
 
     /// Read an explicitly configured value for a typed setting.
+    ///
+    /// `HeaderGap` maps `false` to `0` and `true` to `1` for compatibility with
+    /// this numeric API. Use the typed `header_gap` field when reading the boolean.
     pub fn value(&self, setting: Setting) -> Option<u64> {
         match setting {
             Setting::Interval => self.bucket_update_interval,
@@ -241,10 +265,14 @@ impl Config {
                 .download_max_active_files
                 .map(|value| value.get() as u64),
             Setting::MaxSegments => self.download_max_segments.map(|value| value.get() as u64),
+            Setting::HeaderGap => self.header_gap.map(u64::from),
         }
     }
 
     /// Read an explicitly configured value and reject unknown setting names.
+    ///
+    /// `header_gap` maps `false` to `0` and `true` to `1` for compatibility with
+    /// this numeric API. Use the typed `header_gap` field when reading the boolean.
     pub fn get(&self, name: &str) -> Result<Option<u64>, ConfigError> {
         Ok(self.value(Setting::parse(name)?))
     }
@@ -282,7 +310,7 @@ impl ConfigStore {
         let setting = Setting::parse(name)?;
         let parsed = parse_setting(setting, value)?;
         self.modify(move |object| {
-            object.insert(setting.name().to_owned(), Value::from(parsed));
+            object.insert(setting.name().to_owned(), parsed);
         })
     }
 
@@ -312,6 +340,7 @@ impl ConfigStore {
             && config.bucket_update_workers.is_none()
             && config.download_max_active_files.is_none()
             && config.download_max_segments.is_none()
+            && config.header_gap.is_none()
         {
             return Ok(());
         }
@@ -327,6 +356,9 @@ impl ConfigStore {
             }
             if let Some(value) = config.download_max_segments {
                 object.insert(MAX_SEGMENTS.to_owned(), Value::from(value.get()));
+            }
+            if let Some(value) = config.header_gap {
+                object.insert(HEADER_GAP.to_owned(), Value::from(value));
             }
         })
     }
@@ -417,8 +449,17 @@ fn read_file(path: &Path) -> Result<Option<Vec<u8>>, ConfigError> {
 }
 
 /// Parse and range-check a textual value for a known setting.
-fn parse_setting(setting: Setting, value: &str) -> Result<u64, ConfigError> {
+fn parse_setting(setting: Setting, value: &str) -> Result<Value, ConfigError> {
     let name = setting.name();
+    if setting == Setting::HeaderGap {
+        let parsed = value
+            .parse::<bool>()
+            .map_err(|_| ConfigError::InvalidValue {
+                name: name.to_owned(),
+                reason: "expected true or false",
+            })?;
+        return Ok(Value::from(parsed));
+    }
     let number = value
         .parse::<u64>()
         .map_err(|_| ConfigError::InvalidValue {
@@ -426,7 +467,7 @@ fn parse_setting(setting: Setting, value: &str) -> Result<u64, ConfigError> {
             reason: "expected a non-negative integer",
         })?;
     validate_number(setting, number)?;
-    Ok(number)
+    Ok(Value::from(number))
 }
 
 /// Apply the JSON field bounds to CLI values and manually constructed models.
@@ -437,6 +478,7 @@ fn validate_number(setting: Setting, number: u64) -> Result<(), ConfigError> {
         Setting::Workers => parse_workers(&value).map(|_| ()),
         Setting::MaxActiveFiles => parse_active_files(&value).map(|_| ()),
         Setting::MaxSegments => parse_segments(&value).map(|_| ()),
+        Setting::HeaderGap => Err("expected a boolean"),
     }
     .map_err(|reason| ConfigError::InvalidValue {
         name: setting.name().to_owned(),

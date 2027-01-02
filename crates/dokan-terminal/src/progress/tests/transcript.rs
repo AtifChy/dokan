@@ -1,5 +1,54 @@
 use super::*;
 
+/// Header-gap opt-out applies to live headings, settled headings and footer sections.
+#[test]
+fn disabled_header_gap_keeps_progress_sections_adjacent() {
+    let term = TestTerm::new(40, 100);
+    let progress = Progress::with_flags_and_header_gap(
+        {
+            let term = term.clone();
+            move || ProgressDrawTarget::term_like(Box::new(term.clone()))
+        },
+        true,
+        false,
+        false,
+        || (40, 100),
+    )
+    .unwrap();
+    progress.inner.output.lock().unwrap().writer = Some(Box::new(TerminalWriter(term.clone())));
+    let session = progress.session();
+    progress.transient_phase("First live phase");
+    progress.transient_phase("Second live phase");
+    progress.finish_phase();
+    progress.heading("Settled phase");
+    {
+        let mut rows = progress.inner.rows.lock().unwrap();
+        rows.footer_notes.push(("package".into(), "A note".into()));
+        rows.footer_suggestions
+            .push(("package".into(), "tool: helper".into()));
+        rows.failed_names.push("failed-package".into());
+    }
+    session.finish_with(Outcome::Install {
+        installed: 0,
+        reused: 0,
+        failed: 1,
+    });
+
+    let text = term.contents();
+    assert!(text.contains(":: First live phase…"), "{text}");
+    assert!(text.contains(":: Second live phase…"), "{text}");
+    assert!(text.contains(":: Settled phase…"), "{text}");
+    assert!(text.contains(":: Notes\n"), "{text}");
+    assert!(text.contains(":: Suggestions\n"), "{text}");
+    assert!(text.contains(":: Summary\n"), "{text}");
+    assert!(text.contains("failed-package"), "{text}");
+    assert!(
+        text.contains("failed-package\nFailed to install 1 package"),
+        "{text}"
+    );
+    assert!(!text.contains("\n\n::"), "{text}");
+}
+
 /// A result and its diagnostic stay adjacent while other work continues.
 #[test]
 fn live_results_append_while_other_rows_keep_updating() {

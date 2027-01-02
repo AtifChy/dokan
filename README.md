@@ -79,7 +79,7 @@ inactive versions. For global apps, add `--global` in an elevated terminal.
 Use `--all` only to clean every app in the selected scope. A subsequent package
 update also retries deferred work before enforcing the limits.
 
-## Configure bucket updates and downloads
+## Configure bucket updates, downloads and progress
 
 Dokan normally waits 15 minutes between refreshes of the same Git bucket,
 updates up to four buckets at once, and allows up to ten active download
@@ -101,6 +101,10 @@ requests. Each range request for a split file counts toward this limit.
 Concurrent requests to a single host remain capped at five.
 `download_max_segments` accepts 1 to 16 parts per split file. Use `1` to disable
 range splitting.
+
+By default, Dokan leaves one blank line between `::` progress sections.
+Run `dokan config header_gap false` to remove it or `dokan config header_gap true`
+to bring it back. This setting leaves table spacing unchanged.
 
 Run `dokan config` to list saved settings or `dokan config bucket_update_workers`
 to read one. `dokan config rm bucket_update_workers` restores the default.

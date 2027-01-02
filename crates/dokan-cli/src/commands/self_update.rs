@@ -8,7 +8,7 @@ use crate::{cli::SelfUpdateArgs, error::CliError, progress};
 pub(crate) fn self_update(args: SelfUpdateArgs) -> Result<(), CliError> {
     let executable = std::env::current_exe()?;
     let runtime = super::build_runtime()?;
-    let progress = progress::Progress::new()?;
+    let progress = progress::Progress::with_header_gap(crate::root::header_gap(None))?;
     let session = progress.session();
     let outcome = runtime.block_on(run_with_progress(
         &executable,

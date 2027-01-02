@@ -246,6 +246,7 @@ fn config_completions_return_supported_and_stored_settings() {
         "bucket_update_workers",
         "download_max_active_files",
         "download_max_segments",
+        "header_gap",
     ];
 
     assert_eq!(complete(&root, &["__complete", "1", "config", ""]), all);
@@ -450,6 +451,7 @@ let config_rm = 'dokan config rm ' | commandline complete
         "bucket_update_workers",
         "download_max_active_files",
         "download_max_segments",
+        "header_gap",
     ];
     let config_all = json["config_all"].as_array().unwrap();
     for setting in settings {
@@ -538,6 +540,7 @@ fn powershell_registers_and_completes_the_generated_script() {
         "bucket_update_workers",
         "download_max_active_files",
         "download_max_segments",
+        "header_gap",
     ];
     let config_all = json["config_all"].as_array().unwrap();
     for setting in settings {

@@ -92,9 +92,24 @@ fn config_lists_gets_sets_and_removes_stored_values() {
             "bucket_update_interval": 30,
             "bucket_update_workers": 8,
             "download_max_active_files": 6,
-            "download_max_segments": 3
+            "download_max_segments": 3,
+            "header_gap": true
         })
     );
+
+    let output = run(&root, &["config", "header_gap", "false"]);
+    assert!(output.status.success(), "{output:?}");
+    let output = run(&root, &["config", "header_gap"]);
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(String::from_utf8(output.stdout).unwrap(), "false\n");
+    let output = run(&root, &["config", "--effective", "--json"]);
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap()["header_gap"],
+        false
+    );
+    let output = run(&root, &["config", "header_gap", "not-a-bool"]);
+    assert!(!output.status.success(), "{output:?}");
 
     let output = run(&root, &["config", "rm", "bucket_update_interval"]);
     assert!(output.status.success(), "{output:?}");
@@ -104,7 +119,11 @@ fn config_lists_gets_sets_and_removes_stored_values() {
         serde_json::from_slice(&fs::read(root.join("config.json")).unwrap()).unwrap();
     assert_eq!(
         stored,
-        serde_json::json!({"bucket_update_workers": 8, "download_max_active_files": 6})
+        serde_json::json!({
+            "bucket_update_workers": 8,
+            "download_max_active_files": 6,
+            "header_gap": false
+        })
     );
 }
 
@@ -122,7 +141,8 @@ fn config_default_effective_and_path_modes_work() {
             "bucket_update_interval": 15,
             "bucket_update_workers": 4,
             "download_max_active_files": 10,
-            "download_max_segments": 5
+            "download_max_segments": 5,
+            "header_gap": true
         })
     );
 
@@ -133,6 +153,7 @@ fn config_default_effective_and_path_modes_work() {
     assert!(text.contains("bucket_update_workers: 4"), "{text}");
     assert!(text.contains("download_max_active_files: 10"), "{text}");
     assert!(text.contains("download_max_segments: 5"), "{text}");
+    assert!(text.contains("header_gap: true"), "{text}");
 
     let output = run(&root, &["config", "--path"]);
     assert!(output.status.success(), "{output:?}");
@@ -164,6 +185,16 @@ fn config_rejects_conflicting_modes_and_invalid_values() {
     assert!(!root.join("config.json").exists());
 }
 
+/// Configuration help describes the boolean terminal preference.
+#[test]
+fn config_help_documents_header_gap() {
+    let output = run(Path::new("."), &["config", "--help"]);
+    assert!(output.status.success(), "{output:?}");
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(text.contains("header_gap"), "{text}");
+    assert!(text.contains("true") && text.contains("false"), "{text}");
+}
+
 /// An explicit root takes precedence over DOKAN_ROOT even for writes.
 #[test]
 fn config_is_isolated_by_selected_root() {
@@ -187,7 +218,8 @@ fn config_is_isolated_by_selected_root() {
             "bucket_update_interval": 15,
             "bucket_update_workers": 7,
             "download_max_active_files": 10,
-            "download_max_segments": 5
+            "download_max_segments": 5,
+            "header_gap": true
         })
     );
 }
@@ -208,7 +240,15 @@ fn config_default_does_not_read_malformed_storage() {
             "bucket_update_interval": 15,
             "bucket_update_workers": 4,
             "download_max_active_files": 10,
-            "download_max_segments": 5
+            "download_max_segments": 5,
+            "header_gap": true
         })
     );
+
+    let output = run(&root, &["config", "header_gap", "--default"]);
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(String::from_utf8(output.stdout).unwrap(), "true\n");
+
+    let output = run(&root, &["list"]);
+    assert!(output.status.success(), "{output:?}");
 }

@@ -116,6 +116,7 @@ async fn deterministic_release_gate_workflow() {
         &global,
         &["config", "bucket_update_interval", "37"],
     ));
+    success(cli(&root, &global, &["config", "header_gap", "false"]));
     success(cli(&root, &global, &["hold", "app"]));
     let exported: Value =
         serde_json::from_str(&success(cli(&root, &global, &["export", "--config"]))).unwrap();
@@ -139,6 +140,15 @@ async fn deterministic_release_gate_workflow() {
         ))
         .trim(),
         "37"
+    );
+    assert_eq!(
+        success(cli(
+            &imported_root,
+            &imported_global,
+            &["config", "header_gap"]
+        ))
+        .trim(),
+        "false"
     );
     assert!(success(cli(&imported_root, &imported_global, &["list"])).contains("Held"));
     success(cli(&imported_root, &imported_global, &["uninstall", "app"]));

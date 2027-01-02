@@ -100,6 +100,7 @@ pub(crate) enum Command {
         shell: CompletionShell,
     },
     /// Read, set, or remove configuration values.
+    #[command(after_help = "Use header_gap (true or false) to space progress headings.")]
     Config(ConfigArgs),
     /// Create a package manifest from a URL.
     Create { url: String },
