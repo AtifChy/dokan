@@ -10,8 +10,9 @@ or reruns recipe scripts.
 ## Bucket transactions
 
 Atomic replacement of `state/buckets.json` commits managed bucket add, refresh
-and removal. Schema-1 journals in `state/bucket-transactions` record the previous
+and removal. Schema-1 journals in `state/buckets/transactions` record the previous
 and selected registration, ordering, candidate identity and checkout fingerprints.
+The bucket writer lock lives at `state/buckets/buckets.lock`.
 Recoverable retired checkouts live beside these journals. Referenced candidates
 remain protected from disposable `temp/buckets` cleanup.
 
@@ -67,6 +68,9 @@ maintained through the existing explicit cache APIs.
 Schema-1 claims and separate lock files in `state/install/workspaces` protect
 operation directories under `temp/install` and preparations under
 `state/install/transactions`. Claims are published before payload writes.
+Install locks live in `state/install/locks` (`state.lock` and `operation.lock`).
+Recovery journals live together under `state/install/journals` (`activations/`,
+`removals/`, `updates/`, `retirements/`, and `shim-switch.json`).
 Independent leases stay held during downloads, staging and preparation, including
 before activation acquires the installation operation lease.
 

@@ -103,7 +103,7 @@ fn refresh_updates_in_place_without_staging() {
         0
     );
     assert_eq!(
-        fs::read_dir(store.root().join("state/bucket-transactions"))
+        fs::read_dir(store.root().join("state/buckets/transactions"))
             .unwrap()
             .count(),
         0

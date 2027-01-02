@@ -461,7 +461,8 @@ async fn bare_cleanup_lists_available_cleanup_read_only() {
         .generation;
 
     // A valid pending retirement references generations from this real install.
-    let retirement = root.join("state/install/retire-app.json");
+    let retirement = root.join("state/install/journals/retirements/app.json");
+    fs::create_dir_all(retirement.parent().unwrap()).unwrap();
     fs::write(
         &retirement,
         serde_json::to_vec(&json!({

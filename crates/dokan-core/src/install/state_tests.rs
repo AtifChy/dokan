@@ -61,9 +61,10 @@ fn readonly_listing_does_not_initialize_or_recover_install_state() {
     assert!(!absent.exists());
 
     let root = InstallStore::initialize(&directory.path().join("root")).unwrap();
-    let updates = root.state().join("updates");
+    let updates = root.journals().join("updates");
     assert!(!updates.exists());
-    let journal = root.state().join("update.json");
+    let journal = root.activation_journal("tool");
+    fs::create_dir_all(journal.parent().unwrap()).unwrap();
     fs::write(&journal, b"not a valid recovery journal").unwrap();
     assert!(InstallStore::list_readonly(root.path()).unwrap().is_empty());
     assert!(!updates.exists());
@@ -116,7 +117,7 @@ fn optional_open_leaves_fresh_roots_untouched() {
 }
 
 #[test]
-fn optional_open_leaves_legacy_recovery_to_a_store_operation() {
+fn optional_open_leaves_pending_recovery_to_a_store_operation() {
     let directory = tempfile::tempdir().unwrap();
     let root = InstallStore::initialize(&directory.path().join("established")).unwrap();
     root.activate_with(prepared(&root, "tool"), |point| {
@@ -127,21 +128,14 @@ fn optional_open_leaves_legacy_recovery_to_a_store_operation() {
         }
     })
     .unwrap_err();
-    fs::rename(root.activation_journal("tool"), root.journal()).unwrap();
-    fs::remove_dir(root.activations()).unwrap();
-    fs::remove_dir(root.removals()).unwrap();
     let opened = InstallStore::open_if_initialized(root.path())
         .unwrap()
         .unwrap();
-    assert!(!root.activations().exists());
-    assert!(!root.removals().exists());
-    assert!(root.journal().exists());
+    assert!(root.activation_journal("tool").exists());
 
     InstallStore::open(root.path()).unwrap();
-    assert!(root.activations().is_dir());
-    assert!(root.removals().is_dir());
     assert!(opened.recover().unwrap());
-    assert!(!root.journal().exists());
+    assert!(!root.activation_journal("tool").exists());
     assert!(opened.find("tool").unwrap().is_some());
 }
 
@@ -168,8 +162,9 @@ fn readonly_store_detection_accepts_minimal_established_layout() {
     assert!(!root.join("temp").exists());
     assert!(!root.join("cache").exists());
     assert!(!root.join("shims").exists());
-    assert!(!root.join("state/install/lock").exists());
-    assert!(!root.join("state/install/operation.lock").exists());
+    assert!(!root.join("state/install/locks").exists());
+    assert!(!root.join("state/install/locks/state.lock").exists());
+    assert!(!root.join("state/install/locks/operation.lock").exists());
 }
 
 #[test]
@@ -478,7 +473,7 @@ fn dependency_generation_replacement_blocks_prepared_activation() {
         Err(StateError::DependencyChanged { .. })
     ));
     assert!(root.find("dependent").unwrap().is_none());
-    assert!(!root.journal().exists());
+    assert!(!root.activation_journal("dependent").exists());
 }
 
 /// A dependent crash at each publication boundary retains its edges and protects the prerequisite after recovery.
@@ -631,7 +626,7 @@ fn native_commands_capture_paths_and_reject_foreign_aliases_before_intent() {
         fs::read(root.shims().join("tool.shim")).unwrap(),
         b"foreign config"
     );
-    assert!(!root.journal().exists());
+    assert!(!root.activation_journal("other").exists());
 }
 
 /// Restore a missing selected shim while leaving a different package provider active.
@@ -675,7 +670,6 @@ fn interrupted_reset_recovers_selected_commands() {
         selected_shims: None,
         purge: false,
         hook: None,
-        reset_migration: None,
     };
     owned::publish_json(&root.activation_journal("tool"), &journal, &root.work()).unwrap();
 
@@ -685,93 +679,6 @@ fn interrupted_reset_recovers_selected_commands() {
         root.selected_shim_provider("tool").unwrap().as_deref(),
         Some("tool")
     );
-    assert!(!root.recover().unwrap());
-}
-
-/// Recover an interrupted `Reset` migration journal idempotently without losing commands or PATH.
-#[cfg(windows)]
-#[test]
-fn interrupted_reset_migration_recovers_shims_and_environment() {
-    use winreg::{RegKey, enums::HKEY_CURRENT_USER};
-
-    struct RegistryCleanup(String);
-    impl Drop for RegistryCleanup {
-        fn drop(&mut self) {
-            let _ = RegKey::predef(HKEY_CURRENT_USER).delete_subkey_all(&self.0);
-        }
-    }
-
-    let directory = tempfile::tempdir().unwrap();
-    let root = InstallStore::initialize(directory.path()).unwrap();
-    let key_path = format!(
-        r"Software\dokan\Tests\reset-mig-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    );
-    let _cleanup = RegistryCleanup(key_path.clone());
-    let target = super::super::EnvironmentTarget::at_key(key_path.clone()).unwrap();
-    let key = RegKey::predef(HKEY_CURRENT_USER)
-        .create_subkey(&key_path)
-        .unwrap()
-        .0;
-    key.set_value("PATH", &r"C:\Original").unwrap();
-
-    let mut prepared = prepared_commands(&root, "tool");
-    let old_env = target
-        .prepare_paths("PATH", vec![r"C:\ToolDir".to_owned()])
-        .unwrap()
-        .unwrap();
-    target.apply(std::slice::from_ref(&old_env)).unwrap();
-    let new_env = target
-        .prepare_paths(super::super::DOKAN_PATH_ENV, vec![r"C:\ToolDir".to_owned()])
-        .unwrap()
-        .unwrap();
-    prepared.record.environment_target = Some(target);
-    prepared.record.environment = vec![old_env.clone()];
-    let record_path = prepared.directory.path().join(RECORD_FILE);
-    fs::write(&record_path, serde_json::to_vec(&prepared.record).unwrap()).unwrap();
-    let package = root.activate(prepared).unwrap();
-
-    // Journal a migration that removes `old_env` and the recorded shim, settling via `recover()`.
-    let journal = Journal {
-        schema_version: STATE_SCHEMA,
-        operation: Operation::Reset,
-        name: "tool".to_owned(),
-        generation: package.record.generation.clone(),
-        previous_generation: None,
-        selected_shims: None,
-        purge: false,
-        hook: None,
-        reset_migration: Some(ResetMigration {
-            removed_shims: package.record.shims.clone(),
-            removed_launcher_sha256: package.record.shim_launcher_sha256.clone(),
-            removed_environment: vec![old_env],
-            new_shims: Vec::new(),
-            new_launcher_sha256: None,
-            new_environment: vec![new_env],
-        }),
-    };
-    owned::publish_json(&root.activation_journal("tool"), &journal, &root.work()).unwrap();
-
-    assert!(root.recover().unwrap());
-    assert!(!root.shims().join("tool.shim").exists());
-    assert!(!root.shims().join("tool.exe").exists());
-    assert_eq!(
-        key.get_value::<String, _>(super::super::DOKAN_PATH_ENV)
-            .unwrap(),
-        r"C:\ToolDir"
-    );
-    assert_eq!(
-        key.get_value::<String, _>("PATH").unwrap(),
-        r"%DOKAN_PATH%;C:\Original"
-    );
-    let settled = root.find("tool").unwrap().unwrap();
-    assert!(settled.record.shims.is_empty());
-    assert!(settled.record.shim_launcher_sha256.is_none());
-    assert!(!root.activation_journal("tool").exists());
     assert!(!root.recover().unwrap());
 }
 
@@ -1050,7 +957,7 @@ fn current_recovery_preserves_foreign_targets_and_handles_partial_unlink() {
     junction::create(outside.path(), &package.prefix).unwrap();
     assert!(root.find("tool").is_err());
     assert!(root.uninstall("tool").is_err());
-    assert!(!root.journal().exists());
+    assert!(!root.removal_journal("tool").exists());
     assert_eq!(fs::read(outside.path().join("keep")).unwrap(), b"user");
     junction::delete(&package.prefix).unwrap();
     fs::remove_dir(&package.prefix).unwrap();
@@ -1279,7 +1186,7 @@ fn unknown_record_data_is_read_and_retained_but_future_versions_fail() {
         root.find("tool").unwrap().unwrap().record.extensions["custom"]["data"],
         "preserved"
     );
-    for schema in [3, 999] {
+    for schema in [0, 2, 999] {
         record["schema_version"] = serde_json::json!(schema);
         fs::write(&path, serde_json::to_vec(&record).unwrap()).unwrap();
         assert!(root.uninstall("tool").is_err());
@@ -1439,10 +1346,10 @@ fn invalid_journal_paths_and_oversized_records_never_trigger_mutation() {
         ("tool", "../outside"),
         ("tool", "txn-short"),
     ] {
-        fs::write(root.journal(), serde_json::to_vec(&serde_json::json!({"schema_version":STATE_SCHEMA,"operation":"uninstall","name":name,"generation":generation})).unwrap()).unwrap();
+        fs::write(root.removal_journal("tool"), serde_json::to_vec(&serde_json::json!({"schema_version":STATE_SCHEMA,"operation":"uninstall","name":name,"generation":generation})).unwrap()).unwrap();
         assert!(root.recover().is_err());
         assert!(installed.prefix.exists());
-        fs::remove_file(root.journal()).unwrap();
+        fs::remove_file(root.removal_journal("tool")).unwrap();
     }
     fs::write(
         installed.payload.parent().unwrap().join(RECORD_FILE),
@@ -1495,7 +1402,7 @@ fn recovery_preserves_conflicting_active_and_transaction_paths() {
     fs::remove_dir(active).unwrap();
     fs::remove_file(root.activation_journal("tool")).unwrap();
     owned::publish_json(
-        &root.journal(),
+        &root.removal_journal("other"),
         &Journal {
             schema_version: STATE_SCHEMA,
             operation: Operation::Uninstall,
@@ -1503,7 +1410,6 @@ fn recovery_preserves_conflicting_active_and_transaction_paths() {
             hook: None,
             previous_generation: None,
             selected_shims: None,
-            reset_migration: None,
             name: "other".to_owned(),
             generation: journal.generation,
         },
@@ -1702,7 +1608,7 @@ fn junction_payload_and_control_paths_cannot_escape_or_be_deleted() {
     let link = installed.prefix.join("link");
     junction::create(outside.path(), &link).unwrap();
     assert!(root.uninstall("tool").is_err());
-    assert!(!root.journal().exists());
+    assert!(!root.removal_journal("tool").exists());
     junction::delete(&link).unwrap();
     fs::remove_dir(link).unwrap();
     root.uninstall("tool").unwrap();
@@ -1798,7 +1704,6 @@ fn persistence_recovery_reconciles_partial_links_and_purge_without_deleting_save
         selected_shims: None,
         purge: false,
         hook: None,
-        reset_migration: None,
     };
     owned::publish_json(&root.activation_journal("saved"), &journal, &root.work()).unwrap();
     assert!(
@@ -1870,7 +1775,6 @@ fn interrupted_preparation_cleanup_does_not_require_deleted_record_files() {
             selected_shims: None,
             purge: false,
             hook: None,
-            reset_migration: None,
         },
         &root.work(),
     )
@@ -1964,7 +1868,10 @@ fn metadata_work_is_recovered_only_when_the_installation_operation_is_idle() {
     InstallStore::initialize(root.path()).unwrap();
     assert!(!abandoned.exists());
     assert_eq!(fs::read(&unrelated).unwrap(), b"unrelated");
-    assert_eq!(fs::read_dir(root.state()).unwrap().count(), 7);
+    assert_eq!(fs::read_dir(root.state()).unwrap().count(), 4);
+    assert!(root.state().join("locks").is_dir());
+    assert!(root.state().join("journals").is_dir());
+    assert!(root.state().join("transactions").is_dir());
     assert!(root.state().join("workspaces").is_dir());
 }
 
@@ -2047,7 +1954,6 @@ fn lifecycle_script_boundaries_recover_after_abrupt_process_exit() {
                 selected_shims: None,
                 purge: false,
                 hook: None,
-                reset_migration: None,
             };
             owned::replace_json(&root.removal_journal("hook"), &journal, &root.work()).unwrap();
             root.settle_at(&journal, &root.removal_journal("hook"), |boundary| {

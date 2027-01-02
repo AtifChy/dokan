@@ -196,7 +196,7 @@ pub struct InstalledModule {
 }
 
 /// Reject traversal, Windows device names and ambiguous spellings before joining an owned path.
-pub(super) fn relative(value: &str) -> Result<PathBuf, StateError> {
+fn relative(value: &str) -> Result<PathBuf, StateError> {
     let path = PathBuf::from(value.replace('\\', "/"));
     if value.is_empty()
         || value.len() > 1024
@@ -228,7 +228,7 @@ pub(super) fn relative(value: &str) -> Result<PathBuf, StateError> {
 }
 
 /// Return the effective `env_add_path` entries for an architecture.
-pub(super) fn environment_entries(
+fn environment_entries(
     manifest: &LoadedManifest,
     architecture: Architecture,
 ) -> Option<&crate::manifest::StringList> {

@@ -12,9 +12,23 @@ use super::{InstallStore, StateError, fs as owned};
 const CLAIMS: &str = "workspaces";
 const OPERATION: &str = "operation-";
 const PREPARATION: &str = "txn-";
+const JSON_EXTENSION: &str = "json";
+const LOCK_EXTENSION: &str = "lock";
+const RANDOM_BYTES: usize = 16;
 const MAX_CLAIMS: usize = 1024;
 const CLAIM_LIMIT: u64 = 4096;
 const MAX_NODES: usize = 1_100_000;
+const MAX_TREE_DEPTH: usize = 64;
+
+/// Build the claim JSON path for `id` inside `claims`.
+fn claim_file(claims: &Path, id: &str) -> PathBuf {
+    super::state::json_file(claims, id)
+}
+
+/// Build the lease lock path for `id` inside `claims`.
+fn lease_file(claims: &Path, id: &str) -> PathBuf {
+    claims.join(format!("{id}.{LOCK_EXTENSION}"))
+}
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -47,7 +61,7 @@ impl Workspace {
         };
         let directory = tempfile::Builder::new()
             .prefix(if preparation { PREPARATION } else { OPERATION })
-            .rand_bytes(16)
+            .rand_bytes(RANDOM_BYTES)
             .tempdir_in(&parent)
             .map_err(|e| owned::error("reserve workspace", &parent, e))?;
         let id = directory
@@ -56,8 +70,8 @@ impl Workspace {
             .and_then(|s| s.to_str())
             .ok_or_else(|| owned::invalid(directory.path(), "invalid workspace name"))?
             .to_owned();
-        let claim = claims.join(format!("{id}.json"));
-        let lease_path = claims.join(format!("{id}.lock"));
+        let claim = claim_file(&claims, &id);
+        let lease_path = lease_file(&claims, &id);
         let lease = File::options()
             .read(true)
             .write(true)
@@ -161,7 +175,7 @@ fn check_tree(path: &Path) -> Result<(), StateError> {
     let mut count = 0;
     while let Some((path, depth)) = pending.pop() {
         count += 1;
-        if count > MAX_NODES || depth > 64 {
+        if count > MAX_NODES || depth > MAX_TREE_DEPTH {
             return Err(owned::invalid(&path, "workspace traversal limit exceeded"));
         }
         let meta = owned::metadata(&path)?
@@ -209,7 +223,7 @@ pub(super) fn recover(
         );
     }
     for path in &entries {
-        if path.extension().is_none_or(|s| s != "json") {
+        if path.extension().is_none_or(|s| s != JSON_EXTENSION) {
             continue;
         }
         let mut claim: Claim = owned::json(path, CLAIM_LIMIT)?;
@@ -229,7 +243,7 @@ pub(super) fn recover(
         if claim.preparation && protected_preparations.contains(&claim.id) {
             continue;
         }
-        let lease_path = path.with_extension("lock");
+        let lease_path = path.with_extension(LOCK_EXTENSION);
         let lease = owned::file(&lease_path)?;
         match lease.try_lock() {
             Err(TryLockError::WouldBlock) => continue,
@@ -258,9 +272,9 @@ pub(super) fn recover(
     }
     // A crash before claim publication leaves an empty reservation and possibly a lease file.
     for path in entries {
-        if path.extension().is_some_and(|s| s == "lock")
+        if path.extension().is_some_and(|s| s == LOCK_EXTENSION)
             && owned::metadata(&path)?.is_some()
-            && owned::metadata(&path.with_extension("json"))?.is_none()
+            && owned::metadata(&path.with_extension(JSON_EXTENSION))?.is_none()
         {
             let lease = owned::file(&path)?;
             match lease.try_lock() {
@@ -291,9 +305,7 @@ pub(super) fn recover(
                 entry.map_err(|e| owned::error("read workspace reservation", &parent, e))?;
             let id = entry.file_name();
             let Some(id) = id.to_str() else { continue };
-            if !id.starts_with(prefix)
-                || owned::metadata(&claims.join(format!("{id}.json")))?.is_some()
-            {
+            if !id.starts_with(prefix) || owned::metadata(&claim_file(&claims, id))?.is_some() {
                 continue;
             }
             owned::directory(&entry.path())?;

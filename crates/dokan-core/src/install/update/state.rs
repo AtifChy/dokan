@@ -12,22 +12,20 @@ use super::super::{
     CleanupInspection, CleanupPackageInspection, CleanupPackageResult, CleanupReport, InstallStore,
     InstalledPackage, InstalledRecord, StateError, current, fs as owned, persist, shims,
     state::{
-        self, CURRENT_DIR, CURRENT_PREFIX, GENERATIONS_DIR, InstallContext, LOCK_FILE,
-        MANIFEST_FILE, MANIFEST_LIMIT, OPERATION_LOCK, PAYLOAD_DIR, RECORD_FILE, RECORD_LIMIT,
-        optional_directory,
+        self, CURRENT_DIR, GENERATIONS_DIR, InstallContext, LOCK_FILE, MANIFEST_FILE,
+        OPERATION_LOCK, PAYLOAD_DIR, RECORD_FILE, RECORD_LIMIT, optional_directory,
     },
 };
 use crate::{CancellationToken, LoadedManifest, StagedPackage, StagingLimits};
 
-const UPDATE_FILE: &str = "update.json";
 const UPDATES_DIR: &str = "updates";
+const RETIREMENTS_DIR: &str = "retirements";
 const UPDATE_SCHEMA: u32 = 1;
 const UPDATE_LIMIT: u64 = 256 * 1024;
 const WORK_PREFIX: &str = "update-";
 const OWNER_FILE: &str = "owner.json";
 const BACKUP_DIR: &str = "rollback";
 const DISPLACED_DIR: &str = "displaced";
-const RETIRE_PREFIX: &str = "retire-";
 const MAX_DEFERRED_GENERATIONS: usize = 3;
 const MAX_DEFERRED_WORKSPACES: usize = 4;
 
@@ -89,29 +87,17 @@ pub(super) struct Transaction {
 impl InstallStore {
     /// Validate an existing update journal directory without creating it.
     pub(in crate::install) fn validate_update_journal_directory(&self) -> Result<(), StateError> {
-        optional_directory(&self.state().join(UPDATES_DIR))?;
+        if optional_directory(&self.journals())? {
+            optional_directory(&updates_dir(self))?;
+        }
         Ok(())
     }
 
     /// Recover package updates independently without replaying scripts.
     pub(in crate::install) fn recover_update_locked(&self) -> Result<bool, StateError> {
-        let directory = self.state().join(UPDATES_DIR);
+        owned::ensure_directory(&self.journals())?;
+        let directory = updates_dir(self);
         owned::ensure_directory(&directory)?;
-        let legacy = self.state().join(UPDATE_FILE);
-        if owned::metadata(&legacy)?.is_some() {
-            let journal: Journal = owned::json(&legacy, UPDATE_LIMIT)?;
-            validate_journal(&journal, &legacy)?;
-            let target = update_journal(self, &journal.old.name);
-            if owned::metadata(&target)?.is_some() {
-                return Err(owned::invalid(
-                    &target,
-                    "legacy update journal collides with pending update",
-                ));
-            }
-            owned::publish_json(&target, &journal, &self.work())?;
-            fs::remove_file(&legacy)
-                .map_err(|e| owned::error("migrate update journal", &legacy, e))?;
-        }
         let mut journals = Vec::new();
         for entry in fs::read_dir(&directory)
             .map_err(|e| owned::error("list update journals", &directory, e))?
@@ -129,8 +115,7 @@ impl InstallStore {
                 .file_name()
                 .into_string()
                 .map_err(|_| owned::invalid(&path, "non-text update journal name"))?;
-            let package = filename
-                .strip_suffix(".json")
+            let package = state::strip_json_stem(&filename)
                 .ok_or_else(|| owned::invalid(&path, "unexpected update journal name"))?;
             if state::name(package)? != package {
                 return Err(owned::invalid(&path, "noncanonical update journal name"));
@@ -158,18 +143,18 @@ impl InstallStore {
     /// List interrupted update journals without recovering them.
     pub(in crate::install) fn pending_update_labels(&self) -> Result<Vec<String>, StateError> {
         let mut labels = Vec::new();
-        if owned::metadata(&self.state().join(UPDATE_FILE))?.is_some() {
-            labels.push("update journal".to_owned());
+        if !optional_directory(&self.journals())? {
+            return Ok(labels);
         }
-        let updates_dir = self.state().join(UPDATES_DIR);
-        if owned::metadata(&updates_dir)?.is_some() {
-            for entry in fs::read_dir(&updates_dir)
-                .map_err(|e| owned::error("list update journals", &updates_dir, e))?
+        let directory = updates_dir(self);
+        if owned::metadata(&directory)?.is_some() {
+            for entry in fs::read_dir(&directory)
+                .map_err(|e| owned::error("list update journals", &directory, e))?
             {
                 let entry =
-                    entry.map_err(|e| owned::error("list update journals", &updates_dir, e))?;
+                    entry.map_err(|e| owned::error("list update journals", &directory, e))?;
                 let name = entry.file_name().to_string_lossy().into_owned();
-                if let Some(app) = name.strip_suffix(".json") {
+                if let Some(app) = state::strip_json_stem(&name) {
                     labels.push(format!("update journal for {app}"));
                 }
             }
@@ -189,7 +174,10 @@ impl InstallStore {
         };
         let _operation = root.shared_lock_if_present(OPERATION_LOCK)?;
         let _writer = root.shared_lock_if_present(LOCK_FILE)?;
-        let dir = root.state();
+        if !optional_directory(&root.journals())? {
+            return Ok(());
+        }
+        let dir = retirements_dir(&root);
         if !optional_directory(&dir)? {
             return Ok(());
         }
@@ -198,11 +186,7 @@ impl InstallStore {
         {
             let entry = entry.map_err(|e| owned::error("list retirement journals", &dir, e))?;
             let file = entry.file_name();
-            let Some(name) = file
-                .to_str()
-                .and_then(|s| s.strip_prefix(RETIRE_PREFIX))
-                .and_then(|s| s.strip_suffix(".json"))
-            else {
+            let Some(name) = file.to_str().and_then(state::strip_json_stem) else {
                 continue;
             };
             let inspect = || {
@@ -236,7 +220,10 @@ impl InstallStore {
     pub(in crate::install) fn pending_update_records(
         &self,
     ) -> Result<Vec<InstalledRecord>, StateError> {
-        let directory = self.state().join(UPDATES_DIR);
+        if !optional_directory(&self.journals())? {
+            return Ok(Vec::new());
+        }
+        let directory = updates_dir(self);
         if owned::metadata(&directory)?.is_none() {
             return Ok(Vec::new());
         }
@@ -250,8 +237,7 @@ impl InstallStore {
                 .file_name()
                 .into_string()
                 .map_err(|_| owned::invalid(&path, "non-text update journal name"))?;
-            let package = filename
-                .strip_suffix(".json")
+            let package = state::strip_json_stem(&filename)
                 .ok_or_else(|| owned::invalid(&path, "unexpected update journal name"))?;
             let journal: Journal = owned::json(&path, UPDATE_LIMIT)?;
             validate_journal(&journal, &path)?;
@@ -725,6 +711,8 @@ impl InstallStore {
                     restore: None,
                     workspaces: Vec::new(),
                 };
+                owned::ensure_directory(&self.journals())?;
+                owned::ensure_directory(&retirements_dir(self))?;
                 owned::replace_json(
                     &retirement_path(self, &package.record.name),
                     &intent,
@@ -847,7 +835,7 @@ impl Transaction {
             })
         }) {
             return Err(owned::invalid(
-                Path::new("env_set"),
+                Path::new(super::super::environment::ENV_SET_CONTEXT),
                 "environment value is no longer owned by this package",
             ));
         }
@@ -865,7 +853,8 @@ impl Transaction {
             new_selected_shims: None,
         };
         let base = root.generation_path(&old.record.name, &journal.generation);
-        owned::ensure_directory(&root.state().join(UPDATES_DIR))?;
+        owned::ensure_directory(&root.journals())?;
+        owned::ensure_directory(&updates_dir(root))?;
         owned::publish_json(
             &update_journal(root, &old.record.name),
             &journal,
@@ -1059,7 +1048,7 @@ impl Transaction {
                 .any(|n| n.eq_ignore_ascii_case(key))
         }) {
             return Err(owned::invalid(
-                Path::new("env_set"),
+                Path::new(super::super::environment::ENV_SET_CONTEXT),
                 "environment value is no longer owned by this package",
             ));
         }
@@ -1085,13 +1074,7 @@ impl Transaction {
             &self.record.persistence,
         )?;
         owned::tree_with_links(&self.base, &links)?;
-        let bytes = serde_json::to_vec(manifest.document()).map_err(|source| StateError::Json {
-            path: self.base.clone(),
-            source,
-        })?;
-        if bytes.len() as u64 > MANIFEST_LIMIT {
-            return Err(owned::invalid(&self.base, "installed manifest too large"));
-        }
+        let bytes = state::serialize_manifest(manifest, &self.base)?;
         self.record.manifest_sha256 = owned::digest(&bytes);
         self.record.updated_at = Some(crate::Timestamp::now());
         owned::replace_bytes(&self.base.join(MANIFEST_FILE), &bytes, &self.root.work())?;
@@ -1185,13 +1168,21 @@ fn validate_journal(j: &Journal, path: &Path) -> Result<(), StateError> {
 fn workspace(root: &InstallStore, generation: &str) -> PathBuf {
     root.work().join(format!("{WORK_PREFIX}{generation}"))
 }
+/// Return the directory containing active package update journals.
+fn updates_dir(root: &InstallStore) -> PathBuf {
+    root.journals().join(UPDATES_DIR)
+}
+/// Return the directory containing deferred package retirement journals.
+fn retirements_dir(root: &InstallStore) -> PathBuf {
+    root.journals().join(RETIREMENTS_DIR)
+}
 /// Keep cleanup intent separate so a locked obsolete executable cannot block installed-state reads.
 fn retirement_path(root: &InstallStore, name: &str) -> PathBuf {
-    root.state().join(format!("{RETIRE_PREFIX}{name}.json"))
+    state::json_file(&retirements_dir(root), name)
 }
 /// Derive a package-scoped update journal from a validated package identity.
 fn update_journal(root: &InstallStore, name: &str) -> PathBuf {
-    root.state().join(UPDATES_DIR).join(format!("{name}.json"))
+    state::json_file(&updates_dir(root), name)
 }
 
 fn old_selected_shims(journal: &Journal) -> BTreeSet<String> {
@@ -1240,13 +1231,7 @@ pub(in crate::install) fn write_record(
     record: &InstalledRecord,
 ) -> Result<(), StateError> {
     state::validate_record(record, &record.name, base)?;
-    let bytes = serde_json::to_vec(record).map_err(|source| StateError::Json {
-        path: base.to_owned(),
-        source,
-    })?;
-    if bytes.len() as u64 > RECORD_LIMIT {
-        return Err(owned::invalid(base, "installed record too large"));
-    }
+    let bytes = state::serialize_record(record, base)?;
     owned::replace_bytes(&base.join(RECORD_FILE), &bytes, &root.work())
 }
 
@@ -1255,7 +1240,7 @@ fn unlink_current(root: &InstallStore, record: &InstalledRecord) -> Result<(), S
     let active = root.apps().join(&record.name);
     current::unpublish(
         &active.join(CURRENT_DIR),
-        &active.join(format!("{CURRENT_PREFIX}{}", record.generation)),
+        &state::temp_current_path(&active, &record.generation),
         &root
             .generation_path(&record.name, &record.generation)
             .join(PAYLOAD_DIR),
@@ -1266,7 +1251,7 @@ fn publish_current(root: &InstallStore, record: &InstalledRecord) -> Result<(), 
     let active = root.apps().join(&record.name);
     current::publish(
         &active.join(CURRENT_DIR),
-        &active.join(format!("{CURRENT_PREFIX}{}", record.generation)),
+        &state::temp_current_path(&active, &record.generation),
         &root
             .generation_path(&record.name, &record.generation)
             .join(PAYLOAD_DIR),
@@ -1461,6 +1446,8 @@ fn prepare_retirement(root: &InstallStore, j: &Journal) -> Result<(), StateError
         restore: (j.backup_ready && j.scripts_started).then(|| j.old.generation.clone()),
         workspaces,
     };
+    owned::ensure_directory(&root.journals())?;
+    owned::ensure_directory(&retirements_dir(root))?;
     owned::replace_json(&retirement_path(root, &j.old.name), &intent, &root.work())
 }
 
@@ -2715,6 +2702,8 @@ mod tests {
             fs::create_dir(workspace(&root, generation)).unwrap();
         }
         let journal = retirement_path(&root, "app");
+        owned::ensure_directory(&root.journals()).unwrap();
+        owned::ensure_directory(&retirements_dir(&root)).unwrap();
         owned::replace_json(&journal, &intent, &root.work()).unwrap();
         let input = crate::CheckupInput {
             user_root: directory.path().join("absent"),

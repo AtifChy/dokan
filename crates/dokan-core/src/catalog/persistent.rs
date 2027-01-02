@@ -37,8 +37,7 @@ const MAX_ROW_BYTES: usize = 2 * 1024 * 1024;
 const MAX_CACHE_ROWS: usize = 50_000;
 const MAX_CATALOG_BYTES: usize = 128 * 1024 * 1024;
 const MAX_BODY_BYTES: u64 = (MAX_CATALOG_BYTES + 32 * 1024 * 1024) as u64;
-// Version 3 also records whether the indexed revision contains invalid manifests.
-const INDEX_SCHEMA: u32 = 3;
+const INDEX_SCHEMA: u32 = 1;
 
 /// Count quarantined search cache databases without modifying the cache directory.
 pub(crate) fn count_search_quarantine(root: &Path) -> Result<usize, io::Error> {

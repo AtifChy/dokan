@@ -199,7 +199,7 @@ fn inspection_includes_effective_extraction_options() {
     )
     .unwrap();
     let info = loaded.info();
-    assert_eq!(info.schema_version, 2);
+    assert_eq!(info.schema_version, 1);
     assert_eq!(info.installation["64bit"].extract_dir, ["wrapper"]);
     assert_eq!(info.installation["64bit"].extract_to, ["tools"]);
     assert!(info.unknown_fields.is_empty());
@@ -394,7 +394,7 @@ fn plan_json_records_verification_requirements_and_keeps_inspection_literal() {
         LoadedManifest::from_slice("app", &serde_json::to_vec(&document).unwrap()).unwrap();
     let plan = loaded.plan(Architecture::X64).unwrap();
     let report = serde_json::to_value(&plan).unwrap();
-    assert_eq!(report["schema_version"], 3);
+    assert_eq!(report["schema_version"], 1);
     assert_eq!(
         report["downloads"][0]["verification"]["expected"],
         format!("sha256:{}", "ab".repeat(32))
@@ -437,7 +437,7 @@ fn artifact_source_keeps_recipe_identity_but_prepares_a_fragment_free_request() 
     );
     assert_eq!(artifact.source.filename(), "tool kit.zip");
     let json = serde_json::to_value(&plan).unwrap();
-    assert_eq!(json["schema_version"], 3);
+    assert_eq!(json["schema_version"], 1);
     assert_eq!(json["downloads"][0]["source"]["filename"], "tool kit.zip");
     assert_eq!(loaded.info().downloads["default"].urls, [raw]);
 }

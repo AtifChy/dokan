@@ -15,245 +15,80 @@ use crate::{
     Architecture, LoadedManifest, PackageId, PackageSpec, StagedPackage, UnverifiedReason,
     layout::{CACHE_DIR, PERSIST_DIR, STATE_DIR, TEMP_DIR},
 };
-const INSTALL_STATE_DIR: &str = "install";
+const INSTALL_DIR: &str = "install";
 const BOOTSTRAP_BIN_DIR: &str = "bin";
+const LOCKS_DIR: &str = "locks";
+const JOURNALS_DIR: &str = "journals";
 const TRANSACTIONS_DIR: &str = "transactions";
 const ACTIVATIONS_DIR: &str = "activations";
 const REMOVALS_DIR: &str = "removals";
-const INSTALL_WORK_DIR: &str = "install";
-const JOURNAL_FILE: &str = "journal.json";
 const SHIM_SWITCH_JOURNAL: &str = "shim-switch.json";
-pub(super) const LOCK_FILE: &str = "lock";
+pub(super) const JSON_SUFFIX: &str = ".json";
+pub(super) const LOCK_FILE: &str = "state.lock";
 pub(super) const PAYLOAD_DIR: &str = "payload";
 pub(super) const GENERATIONS_DIR: &str = "generations";
 pub(super) const MAX_GENERATIONS: usize = 6;
 pub(super) const CURRENT_DIR: &str = "current";
 pub(super) const CURRENT_PREFIX: &str = ".current-";
-const STATE_SCHEMA: u32 = 4;
+const STATE_SCHEMA: u32 = 1;
 pub(super) const RECORD_FILE: &str = "install.json";
 pub(super) const MANIFEST_FILE: &str = "manifest.json";
 const TRANSACTION_PREFIX: &str = "txn-";
+const GENERATION_NONCE_LEN: usize = 16;
 pub(super) const OPERATION_LOCK: &str = "operation.lock";
 pub(super) const RECORD_LIMIT: u64 = 64 * 1024;
 pub(super) const MANIFEST_LIMIT: u64 = 2 * 1024 * 1024;
 const MAX_RECORDED_DEPENDENCIES: usize = 1024;
+const MAX_INSTALLED_PACKAGES: usize = 1024;
+const MAX_UNVERIFIED_ARTIFACTS: usize = 64;
+const MAX_SELECTED_SHIMS: usize = 1024;
+pub(super) const SHA256_HEX_LEN: usize = 64;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InstalledRecord {
     pub schema_version: u32,
+    #[serde(default)]
     pub scope: super::InstallScope,
     pub name: String,
     pub version: String,
     pub architecture: Architecture,
     pub source_manifest: PathBuf,
+    #[serde(default)]
     pub bucket: Option<String>,
+    #[serde(default)]
     pub dependencies: Vec<PackageId>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub independent: bool,
+    #[serde(default)]
     pub held: bool,
     pub generation: String,
     pub manifest_sha256: String,
     pub unverified_artifacts: Vec<(usize, UnverifiedReason)>,
     pub shims: Vec<super::InstalledShim>,
+    #[serde(default)]
     pub shim_launcher_sha256: Option<String>,
     pub persistence: Vec<super::PersistMapping>,
+    #[serde(default)]
     pub persist_permission: bool,
+    #[serde(default)]
     pub environment_target: Option<super::EnvironmentTarget>,
     pub environment: Vec<super::EnvironmentChange>,
+    #[serde(default)]
     pub integration_targets: super::IntegrationTargets,
+    #[serde(default)]
     pub shortcuts: Vec<super::InstalledShortcut>,
+    #[serde(default)]
     pub module: Option<super::InstalledModule>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_identity: Option<super::BucketSourceIdentity>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retained_bucket_assets: Option<super::RetainedBucketAssets>,
+    #[serde(flatten)]
     pub extensions: BTreeMap<String, serde_json::Value>,
     /// UTC time recorded before successful install/update commit intent. Recovery and reuse preserve it.
     /// Older records and unfinished preparations have no timestamp.
+    #[serde(default)]
     pub updated_at: Option<crate::Timestamp>,
-}
-
-impl Serialize for InstalledRecord {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        use serde::ser::SerializeMap;
-        let mut map = serializer.serialize_map(None)?;
-        map.serialize_entry("schema_version", &self.schema_version)?;
-        map.serialize_entry("scope", &self.scope)?;
-        map.serialize_entry("name", &self.name)?;
-        map.serialize_entry("version", &self.version)?;
-        map.serialize_entry("architecture", &self.architecture)?;
-        map.serialize_entry("source_manifest", &self.source_manifest)?;
-        map.serialize_entry("bucket", &self.bucket)?;
-        map.serialize_entry("dependencies", &self.dependencies)?;
-        if self.independent {
-            map.serialize_entry("independent", &self.independent)?;
-        }
-        map.serialize_entry("held", &self.held)?;
-        map.serialize_entry("generation", &self.generation)?;
-        map.serialize_entry("manifest_sha256", &self.manifest_sha256)?;
-        map.serialize_entry("unverified_artifacts", &self.unverified_artifacts)?;
-        map.serialize_entry("shims", &self.shims)?;
-        map.serialize_entry("shim_launcher_sha256", &self.shim_launcher_sha256)?;
-        map.serialize_entry("persistence", &self.persistence)?;
-        map.serialize_entry("persist_permission", &self.persist_permission)?;
-        map.serialize_entry("environment_target", &self.environment_target)?;
-        map.serialize_entry("environment", &self.environment)?;
-        map.serialize_entry("integration_targets", &self.integration_targets)?;
-        map.serialize_entry("shortcuts", &self.shortcuts)?;
-        map.serialize_entry("module", &self.module)?;
-        if let Some(identity) = &self.source_identity {
-            map.serialize_entry("source_identity", identity)?;
-        }
-        if let Some(assets) = &self.retained_bucket_assets {
-            map.serialize_entry("retained_bucket_assets", assets)?;
-        }
-        for (key, value) in &self.extensions {
-            map.serialize_entry(key, value)?;
-        }
-        map.serialize_entry("updated_at", &self.updated_at)?;
-        map.end()
-    }
-}
-
-impl<'de> Deserialize<'de> for InstalledRecord {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        use serde::de::{self, MapAccess, Visitor};
-
-        fn set<'de, T: Deserialize<'de>, A: MapAccess<'de>>(
-            slot: &mut Option<T>,
-            field: &'static str,
-            map: &mut A,
-        ) -> Result<(), A::Error> {
-            if slot.is_some() {
-                return Err(de::Error::duplicate_field(field));
-            }
-            *slot = Some(map.next_value()?);
-            Ok(())
-        }
-
-        struct RecordVisitor;
-        impl<'de> Visitor<'de> for RecordVisitor {
-            type Value = InstalledRecord;
-            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                f.write_str("struct InstalledRecord")
-            }
-            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-                let mut schema_version = None;
-                let mut scope = None;
-                let mut name = None;
-                let mut version = None;
-                let mut architecture = None;
-                let mut source_manifest = None;
-                let mut bucket = None;
-                let mut dependencies = None;
-                let mut independent = None;
-                let mut held = None;
-                let mut generation = None;
-                let mut manifest_sha256 = None;
-                let mut unverified_artifacts = None;
-                let mut shims = None;
-                let mut shim_launcher_sha256 = None;
-                let mut persistence = None;
-                let mut persist_permission = None;
-                let mut environment_target = None;
-                let mut environment = None;
-                let mut integration_targets = None;
-                let mut shortcuts = None;
-                let mut module = None;
-                let mut source_identity = None;
-                let mut retained_bucket_assets = None;
-                let mut updated_at = None;
-                let mut extensions = BTreeMap::new();
-                while let Some(key) = map.next_key::<String>()? {
-                    match key.as_str() {
-                        "schema_version" => set(&mut schema_version, "schema_version", &mut map)?,
-                        "scope" => set(&mut scope, "scope", &mut map)?,
-                        "name" => set(&mut name, "name", &mut map)?,
-                        "version" => set(&mut version, "version", &mut map)?,
-                        "architecture" => set(&mut architecture, "architecture", &mut map)?,
-                        "source_manifest" => {
-                            set(&mut source_manifest, "source_manifest", &mut map)?;
-                        }
-                        "bucket" => set(&mut bucket, "bucket", &mut map)?,
-                        "dependencies" => set(&mut dependencies, "dependencies", &mut map)?,
-                        "independent" => set(&mut independent, "independent", &mut map)?,
-                        "held" => set(&mut held, "held", &mut map)?,
-                        "generation" => set(&mut generation, "generation", &mut map)?,
-                        "manifest_sha256" => {
-                            set(&mut manifest_sha256, "manifest_sha256", &mut map)?;
-                        }
-                        "unverified_artifacts" => {
-                            set(&mut unverified_artifacts, "unverified_artifacts", &mut map)?;
-                        }
-                        "shims" => set(&mut shims, "shims", &mut map)?,
-                        "shim_launcher_sha256" => {
-                            set(&mut shim_launcher_sha256, "shim_launcher_sha256", &mut map)?;
-                        }
-                        "persistence" => set(&mut persistence, "persistence", &mut map)?,
-                        "persist_permission" => {
-                            set(&mut persist_permission, "persist_permission", &mut map)?;
-                        }
-                        "environment_target" => {
-                            set(&mut environment_target, "environment_target", &mut map)?;
-                        }
-                        "environment" => set(&mut environment, "environment", &mut map)?,
-                        "integration_targets" => {
-                            set(&mut integration_targets, "integration_targets", &mut map)?;
-                        }
-                        "shortcuts" => set(&mut shortcuts, "shortcuts", &mut map)?,
-                        "module" => set(&mut module, "module", &mut map)?,
-                        "source_identity" => {
-                            set(&mut source_identity, "source_identity", &mut map)?
-                        }
-                        "retained_bucket_assets" => {
-                            set(
-                                &mut retained_bucket_assets,
-                                "retained_bucket_assets",
-                                &mut map,
-                            )?;
-                        }
-                        "updated_at" => set(&mut updated_at, "updated_at", &mut map)?,
-                        _ => {
-                            extensions.insert(key, map.next_value()?);
-                        }
-                    }
-                }
-                Ok(InstalledRecord {
-                    schema_version: schema_version
-                        .ok_or_else(|| de::Error::missing_field("schema_version"))?,
-                    scope: scope.unwrap_or_default(),
-                    name: name.ok_or_else(|| de::Error::missing_field("name"))?,
-                    version: version.ok_or_else(|| de::Error::missing_field("version"))?,
-                    architecture: architecture
-                        .ok_or_else(|| de::Error::missing_field("architecture"))?,
-                    source_manifest: source_manifest
-                        .ok_or_else(|| de::Error::missing_field("source_manifest"))?,
-                    bucket: bucket.flatten(),
-                    dependencies: dependencies.unwrap_or_default(),
-                    independent: independent.unwrap_or_default(),
-                    held: held.unwrap_or_default(),
-                    generation: generation.ok_or_else(|| de::Error::missing_field("generation"))?,
-                    manifest_sha256: manifest_sha256
-                        .ok_or_else(|| de::Error::missing_field("manifest_sha256"))?,
-                    unverified_artifacts: unverified_artifacts
-                        .ok_or_else(|| de::Error::missing_field("unverified_artifacts"))?,
-                    shims: shims.ok_or_else(|| de::Error::missing_field("shims"))?,
-                    shim_launcher_sha256: shim_launcher_sha256.flatten(),
-                    persistence: persistence
-                        .ok_or_else(|| de::Error::missing_field("persistence"))?,
-                    persist_permission: persist_permission.unwrap_or_default(),
-                    environment_target: environment_target.flatten(),
-                    environment: environment
-                        .ok_or_else(|| de::Error::missing_field("environment"))?,
-                    integration_targets: integration_targets.unwrap_or_default(),
-                    shortcuts: shortcuts.unwrap_or_default(),
-                    module: module.flatten(),
-                    source_identity: source_identity.flatten(),
-                    retained_bucket_assets: retained_bucket_assets.flatten(),
-                    extensions,
-                    updated_at: updated_at.flatten(),
-                })
-            }
-        }
-        deserializer.deserialize_map(RecordVisitor)
-    }
 }
 
 /// Grant Users modify access on a global package persist directory when persistence is configured.
@@ -294,7 +129,7 @@ fn check_environment_owners(
     for installed in store.list_locked()? {
         if conflicts(&installed.record) {
             return Err(invalid(
-                Path::new("env_set"),
+                Path::new(super::environment::ENV_SET_CONTEXT),
                 "environment variable is owned by another package",
             ));
         }
@@ -302,7 +137,7 @@ fn check_environment_owners(
     for pending in store.pending_update_records()? {
         if conflicts(&pending) {
             return Err(invalid(
-                Path::new("env_set"),
+                Path::new(super::environment::ENV_SET_CONTEXT),
                 "environment variable is owned by another package",
             ));
         }
@@ -365,23 +200,6 @@ enum Operation {
     PostUninstallStarted,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ResetMigration {
-    #[serde(default)]
-    removed_shims: Vec<super::InstalledShim>,
-    #[serde(default)]
-    removed_launcher_sha256: Option<String>,
-    #[serde(default)]
-    removed_environment: Vec<super::EnvironmentChange>,
-    #[serde(default)]
-    new_shims: Vec<super::InstalledShim>,
-    #[serde(default)]
-    new_launcher_sha256: Option<String>,
-    #[serde(default)]
-    new_environment: Vec<super::EnvironmentChange>,
-}
-
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Journal {
@@ -397,8 +215,6 @@ struct Journal {
     purge: bool,
     #[serde(default)]
     hook: Option<(crate::HookPhase, bool)>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    reset_migration: Option<ResetMigration>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -433,10 +249,60 @@ pub(super) fn name(value: &str) -> Result<String, StateError> {
     }
     Ok(value.to_ascii_lowercase())
 }
+/// Join a validated filename stem with `.json` inside `dir`.
+pub(super) fn json_file(dir: &Path, stem: &str) -> PathBuf {
+    dir.join(format!("{stem}{JSON_SUFFIX}"))
+}
+
+/// Strip the trailing `.json` suffix from a state entry filename.
+pub(super) fn strip_json_stem(name: &str) -> Option<&str> {
+    name.strip_suffix(JSON_SUFFIX)
+}
+
+/// Format the temporary current-link name reserved for `generation`.
+pub(super) fn temp_current_name(generation: &str) -> String {
+    format!("{CURRENT_PREFIX}{generation}")
+}
+
+/// Build the temporary current-link path inside `dir` for `generation`.
+pub(super) fn temp_current_path(dir: &Path, generation: &str) -> PathBuf {
+    dir.join(temp_current_name(generation))
+}
+
+/// Serialize an installed record and enforce `RECORD_LIMIT`.
+pub(super) fn serialize_record(
+    record: &InstalledRecord,
+    path: &Path,
+) -> Result<Vec<u8>, StateError> {
+    let bytes = serde_json::to_vec(record).map_err(|source| StateError::Json {
+        path: path.to_owned(),
+        source,
+    })?;
+    if bytes.len() as u64 > RECORD_LIMIT {
+        return Err(invalid(path, "installed record too large"));
+    }
+    Ok(bytes)
+}
+
+/// Serialize a manifest document and enforce `MANIFEST_LIMIT`.
+pub(super) fn serialize_manifest(
+    manifest: &LoadedManifest,
+    path: &Path,
+) -> Result<Vec<u8>, StateError> {
+    let bytes = serde_json::to_vec(manifest.document()).map_err(|source| StateError::Json {
+        path: path.to_owned(),
+        source,
+    })?;
+    if bytes.len() as u64 > MANIFEST_LIMIT {
+        return Err(invalid(path, "installed manifest too large"));
+    }
+    Ok(bytes)
+}
+
 pub(super) fn generation(value: &str) -> bool {
-    value
-        .strip_prefix(TRANSACTION_PREFIX)
-        .is_some_and(|tail| tail.len() == 16 && tail.bytes().all(|b| b.is_ascii_alphanumeric()))
+    value.strip_prefix(TRANSACTION_PREFIX).is_some_and(|tail| {
+        tail.len() == GENERATION_NONCE_LEN && tail.bytes().all(|b| b.is_ascii_alphanumeric())
+    })
 }
 
 /// Claim reserved installation directories only when absent or ordinary and empty.
@@ -495,7 +361,7 @@ pub(super) fn validate_record(
                     .iter()
                     .any(|d| d.name() == id.name())
         })
-        || record.unverified_artifacts.len() > 64
+        || record.unverified_artifacts.len() > MAX_UNVERIFIED_ARTIFACTS
         || !super::shims::validate(&record.shims)
         || !super::persist::valid(&record.persistence)
         || !super::environment::valid(&record.environment)
@@ -511,7 +377,7 @@ pub(super) fn validate_record(
         || (!record.environment.is_empty() && record.environment_target.is_none())
         || (!record.shims.is_empty()
             && !record.shim_launcher_sha256.as_ref().is_some_and(|hash| {
-                hash.len() == 64 && hash.bytes().all(|byte| byte.is_ascii_hexdigit())
+                hash.len() == SHA256_HEX_LEN && hash.bytes().all(|byte| byte.is_ascii_hexdigit())
             }))
     {
         return Err(invalid(path, "invalid/unsupported installed record"));
@@ -542,6 +408,7 @@ impl InstallStore {
         if established {
             for path in [
                 root.state(),
+                root.locks(),
                 root.apps(),
                 root.transactions(),
                 root.work(),
@@ -567,13 +434,15 @@ impl InstallStore {
         ] {
             unclaimed_directory(&path)?;
         }
-        owned::ensure_directory(&root.path.join(STATE_DIR))?;
+        owned::ensure_directory(&root.state_root())?;
         owned::ensure_directory(&root.state())?;
+        owned::ensure_directory(&root.locks())?;
         owned::ensure_directory(&root.path.join(TEMP_DIR))?;
         let _guard = root.lock()?;
         for path in [
             root.apps(),
             root.transactions(),
+            root.journals(),
             root.work(),
             root.cache(),
             root.shims(),
@@ -633,7 +502,7 @@ impl InstallStore {
         root.validate_layout()?;
         root.validate_update_journal_directory()?;
         for lock in [OPERATION_LOCK, LOCK_FILE] {
-            let path = root.state().join(lock);
+            let path = root.locks().join(lock);
             if metadata(&path)?.is_some_and(|meta| !meta.is_file()) {
                 return Err(invalid(&path, "invalid lock file"));
             }
@@ -649,29 +518,27 @@ impl InstallStore {
         let _operation = root.shared_lock_if_present(OPERATION_LOCK)?;
         let _writer = root.shared_lock_if_present(LOCK_FILE)?;
         let mut pending = Vec::new();
-        if metadata(&root.journal())?.is_some() {
-            pending.push("shared install journal".to_owned());
-        }
-        if metadata(&root.shim_switch_journal())?.is_some() {
-            pending.push("shim provider switch journal".to_owned());
-        }
-        if super::custom_shims::has_pending_readonly(&root.state())? {
+        if super::custom_shims::has_pending_readonly(&root.state_root())? {
             pending.push("custom shim journal".to_owned());
         }
-        pending.extend(root.pending_update_labels()?);
-        for (dir_name, label) in [
-            (ACTIVATIONS_DIR, "activation journal"),
-            (REMOVALS_DIR, "removal journal"),
-        ] {
-            let dir = root.state().join(dir_name);
-            if metadata(&dir)?.is_some() {
-                for entry in
-                    fs::read_dir(&dir).map_err(|source| error("list journals", &dir, source))?
-                {
-                    let entry = entry.map_err(|source| error("list journals", &dir, source))?;
-                    let file_name = entry.file_name().to_string_lossy().into_owned();
-                    if let Some(app) = file_name.strip_suffix(".json") {
-                        pending.push(format!("{label} for {app}"));
+        if optional_directory(&root.journals())? {
+            if metadata(&root.shim_switch_journal())?.is_some() {
+                pending.push("shim provider switch journal".to_owned());
+            }
+            pending.extend(root.pending_update_labels()?);
+            for (dir, label) in [
+                (root.activations(), "activation journal"),
+                (root.removals(), "removal journal"),
+            ] {
+                if metadata(&dir)?.is_some() {
+                    for entry in
+                        fs::read_dir(&dir).map_err(|source| error("list journals", &dir, source))?
+                    {
+                        let entry = entry.map_err(|source| error("list journals", &dir, source))?;
+                        let file_name = entry.file_name().to_string_lossy().into_owned();
+                        if let Some(app) = strip_json_stem(&file_name) {
+                            pending.push(format!("{label} for {app}"));
+                        }
                     }
                 }
             }
@@ -711,9 +578,9 @@ impl InstallStore {
             .map_err(|source| error("list installed packages", &apps, source))?
             .enumerate()
         {
-            if count >= 1024 {
+            if count >= MAX_INSTALLED_PACKAGES {
                 broken.push((
-                    "apps".to_owned(),
+                    APPS_DIR.to_owned(),
                     "installed package count limit exceeded".to_owned(),
                 ));
                 break;
@@ -778,7 +645,7 @@ impl InstallStore {
         };
         let _operation = root.shared_lock_if_present(OPERATION_LOCK)?;
         let _writer = root.shared_lock_if_present(LOCK_FILE)?;
-        super::custom_shims::list_readonly(&root.state())
+        super::custom_shims::list_readonly(&root.state_root())
     }
 
     /// Add an owned custom alias under the installation operation and writer leases.
@@ -795,7 +662,7 @@ impl InstallStore {
         if !target.is_absolute()
             || !target.is_file()
             || !extension.is_some_and(|ext| {
-                ["exe", "com", "bat", "cmd", "ps1"]
+                super::custom_shims::TARGET_EXTENSIONS
                     .iter()
                     .any(|v| ext.eq_ignore_ascii_case(v))
             })
@@ -806,7 +673,8 @@ impl InstallStore {
             ));
         }
         if arguments.is_some_and(|args| {
-            args.contains(['\0', '\r', '\n']) || args.encode_utf16().count() > 8192
+            args.contains(['\0', '\r', '\n'])
+                || args.encode_utf16().count() > super::custom_shims::MAX_ARGS_UTF16_UNITS
         }) {
             return Err(invalid(
                 target,
@@ -824,12 +692,12 @@ impl InstallStore {
             .any(|package| package.record.shims.iter().any(|shim| shim.name == name))
         {
             return Err(invalid(
-                &self.shims().join(format!("{name}.exe")),
+                &super::custom_shims::shim_exe(&self.shims(), &name),
                 "command is owned by an installed package",
             ));
         }
-        for extension in ["exe", "com", "shim", "bat", "cmd", "ps1"] {
-            let path = self.shims().join(format!("{name}.{extension}"));
+        for extension in super::custom_shims::CONFLICT_EXTENSIONS {
+            let path = super::custom_shims::shim_file(&self.shims(), &name, extension);
             if metadata(&path)?.is_some() {
                 return Err(invalid(
                     &path,
@@ -841,6 +709,7 @@ impl InstallStore {
         return Err(invalid(target, "command shims require Windows"));
         #[cfg(windows)]
         super::custom_shims::add_locked(
+            &self.state_root(),
             &self.state(),
             &self.shims(),
             &self.work(),
@@ -861,17 +730,26 @@ impl InstallStore {
         self.check_layout()?;
         let _writer = self.lock()?;
         owned::recover_metadata(&self.work())?;
-        let pending = super::custom_shims::pending_removal(&self.state(), &name)?;
+        let pending = super::custom_shims::pending_removal(&self.state_root(), &name)?;
         self.recover_locked()?;
         if let Some(record) = pending {
             return Ok(record);
         }
-        super::custom_shims::remove_locked(&self.state(), &self.shims(), &self.work(), &name)
+        super::custom_shims::remove_locked(
+            &self.state_root(),
+            &self.state(),
+            &self.shims(),
+            &self.work(),
+            &name,
+        )
     }
 
     /// Share an existing lease file without creating it or changing recovery state.
     pub(super) fn shared_lock_if_present(&self, name: &str) -> Result<Option<File>, StateError> {
-        let path = self.state().join(name);
+        if !optional_directory(&self.locks())? {
+            return Ok(None);
+        }
+        let path = self.locks().join(name);
         let Some(metadata) = metadata(&path)? else {
             return Ok(None);
         };
@@ -889,9 +767,21 @@ impl InstallStore {
     pub fn path(&self) -> &Path {
         &self.path
     }
+    /// Return the shared `<root>/state` directory holding authoritative registries.
+    pub(super) fn state_root(&self) -> PathBuf {
+        self.path.join(STATE_DIR)
+    }
     /// Isolate installation journals and leases from other state owners.
     pub(super) fn state(&self) -> PathBuf {
-        self.path.join(STATE_DIR).join(INSTALL_STATE_DIR)
+        self.state_root().join(INSTALL_DIR)
+    }
+    /// Return the directory containing installation writer and operation locks.
+    pub(super) fn locks(&self) -> PathBuf {
+        self.state().join(LOCKS_DIR)
+    }
+    /// Return the directory grouping all installation crash-recovery journals.
+    pub(super) fn journals(&self) -> PathBuf {
+        self.state().join(JOURNALS_DIR)
     }
     pub(super) fn apps(&self) -> PathBuf {
         self.path.join(APPS_DIR)
@@ -900,14 +790,14 @@ impl InstallStore {
         self.state().join(TRANSACTIONS_DIR)
     }
     fn removals(&self) -> PathBuf {
-        self.state().join(REMOVALS_DIR)
+        self.journals().join(REMOVALS_DIR)
     }
     fn activations(&self) -> PathBuf {
-        self.state().join(ACTIVATIONS_DIR)
+        self.journals().join(ACTIVATIONS_DIR)
     }
     /// Return whether the root appears to hold initialized install state directories.
     pub fn has_install_state(path: &Path) -> bool {
-        path.join(APPS_DIR).is_dir() && path.join(STATE_DIR).join(INSTALL_STATE_DIR).is_dir()
+        path.join(APPS_DIR).is_dir() && path.join(STATE_DIR).join(INSTALL_DIR).is_dir()
     }
 
     /// Return the command-shim directory path under an explicit root without creating it.
@@ -921,7 +811,7 @@ impl InstallStore {
     }
     /// Keep disposable installation work on the selected root's filesystem.
     pub(super) fn work(&self) -> PathBuf {
-        self.path.join(TEMP_DIR).join(INSTALL_WORK_DIR)
+        self.path.join(TEMP_DIR).join(INSTALL_DIR)
     }
     /// Share the root-level cache with other rebuildable data owners.
     pub(super) fn cache(&self) -> PathBuf {
@@ -931,31 +821,30 @@ impl InstallStore {
     pub fn persist(&self) -> PathBuf {
         self.path.join(PERSIST_DIR)
     }
-    fn journal(&self) -> PathBuf {
-        self.state().join(JOURNAL_FILE)
-    }
     fn shim_switch_journal(&self) -> PathBuf {
-        self.state().join(SHIM_SWITCH_JOURNAL)
+        self.journals().join(SHIM_SWITCH_JOURNAL)
     }
     fn removal_journal(&self, package: &str) -> PathBuf {
-        self.removals().join(format!("{package}.json"))
+        json_file(&self.removals(), package)
     }
     fn activation_journal(&self, package: &str) -> PathBuf {
-        self.activations().join(format!("{package}.json"))
+        json_file(&self.activations(), package)
     }
     /// Revalidate the owned namespace before operations that read or mutate it.
     pub(super) fn check_layout(&self) -> Result<(), StateError> {
         Self::open_base(&self.path)?;
         self.validate_layout()?;
+        owned::ensure_directory(&self.journals())?;
         owned::ensure_directory(&self.removals())?;
         owned::ensure_directory(&self.activations())
     }
     /// Validate the established install layout without creating journal directories.
     fn validate_layout(&self) -> Result<(), StateError> {
         for path in [
-            self.path.join(STATE_DIR),
+            self.state_root(),
             self.path.join(TEMP_DIR),
             self.state(),
+            self.locks(),
             self.apps(),
             self.transactions(),
             self.work(),
@@ -964,8 +853,10 @@ impl InstallStore {
         ] {
             directory(&path)?
         }
-        for path in [self.persist(), self.removals(), self.activations()] {
-            optional_directory(&path)?;
+        optional_directory(&self.persist())?;
+        if optional_directory(&self.journals())? {
+            optional_directory(&self.removals())?;
+            optional_directory(&self.activations())?;
         }
         Ok(())
     }
@@ -1001,17 +892,24 @@ impl InstallStore {
                 return Err(invalid(&path, "partial installation layout"));
             }
         }
+        let shims_registry = root.state_root().join(super::custom_shims::REGISTRY_FILE);
+        if metadata(&shims_registry)?.is_some() {
+            return Err(invalid(&shims_registry, "partial installation layout"));
+        }
         Ok(None)
     }
     /// Validate the package and journal paths read by installed-package queries.
     pub(super) fn validate_package_read_layout(&self) -> Result<(), StateError> {
         directory(&self.apps())?;
-        optional_directory(&self.activations())?;
-        self.validate_update_journal_directory()
+        if optional_directory(&self.journals())? {
+            optional_directory(&self.activations())?;
+            self.validate_update_journal_directory()?;
+        }
+        Ok(())
     }
     pub(super) fn lock(&self) -> Result<File, StateError> {
-        directory(&self.state())?;
-        let path = self.state().join(LOCK_FILE);
+        directory(&self.locks())?;
+        let path = self.locks().join(LOCK_FILE);
         if metadata(&path)?.is_some_and(|meta| !meta.is_file()) {
             return Err(invalid(&path, "invalid lock file"));
         }
@@ -1030,8 +928,8 @@ impl InstallStore {
     }
     /// Serialize mutation lifecycles without holding the short state writer lock over scripts.
     pub(super) fn operation_lock(&self) -> Result<File, StateError> {
-        directory(&self.state())?;
-        let path = self.state().join(OPERATION_LOCK);
+        directory(&self.locks())?;
+        let path = self.locks().join(OPERATION_LOCK);
         if metadata(&path)?.is_some_and(|m| !m.is_file()) {
             return Err(invalid(&path, "invalid operation lock"));
         }
@@ -1055,7 +953,7 @@ impl InstallStore {
         if generation.is_none() || metadata(&generations)?.is_some() {
             directory(&generations)?;
         }
-        let temporary = generation.map(|generation| format!("{CURRENT_PREFIX}{generation}"));
+        let temporary = generation.map(temp_current_name);
         for entry in
             fs::read_dir(base).map_err(|source| error("inspect package directory", base, source))?
         {
@@ -1189,40 +1087,13 @@ impl InstallStore {
         self.recover_locked()
     }
     pub(super) fn recover_locked(&self) -> Result<bool, StateError> {
-        let mut updated =
-            super::custom_shims::recover_locked(&self.state(), &self.shims(), &self.work())?;
+        let mut updated = super::custom_shims::recover_locked(
+            &self.state_root(),
+            &self.state(),
+            &self.shims(),
+            &self.work(),
+        )?;
         updated |= self.recover_update_locked()?;
-        let path = self.journal();
-        if metadata(&path)?.is_some() {
-            let journal: Journal = owned::json(&path, RECORD_LIMIT)?;
-            self.validate_journal(&path, &journal)?;
-            if Self::is_removal(&journal.operation) {
-                // Move old shared-journal removals aside before attempting recovery.
-                let target = self.removal_journal(&journal.name);
-                if metadata(&target)?.is_some() {
-                    return Err(invalid(
-                        &target,
-                        "legacy removal journal collides with pending removal",
-                    ));
-                }
-                owned::publish_json(&target, &journal, &self.work())?;
-                fs::remove_file(&path)
-                    .map_err(|source| error("migrate removal journal", &path, source))?;
-                updated = true;
-            } else {
-                let target = self.activation_journal(&journal.name);
-                if metadata(&target)?.is_some() {
-                    return Err(invalid(
-                        &target,
-                        "legacy activation journal collides with pending activation",
-                    ));
-                }
-                owned::publish_json(&target, &journal, &self.work())?;
-                fs::remove_file(&path)
-                    .map_err(|source| error("migrate activation journal", &path, source))?;
-                updated = true;
-            }
-        }
         let (recovered_activations, protected_workspaces) = self.recover_activations_locked()?;
         updated |= recovered_activations;
         updated |= self.recover_removals_locked()?;
@@ -1239,7 +1110,7 @@ impl InstallStore {
                 .as_deref()
                 .is_some_and(|value| !generation(value))
             || journal.selected_shims.as_ref().is_some_and(|aliases| {
-                aliases.len() > 1024
+                aliases.len() > MAX_SELECTED_SHIMS
                     || aliases
                         .iter()
                         .any(|alias| name(alias).map_or(true, |normalized| normalized != *alias))
@@ -1248,21 +1119,6 @@ impl InstallStore {
                 && (journal.previous_generation.is_none() || journal.selected_shims.is_none()))
             || (!matches!(journal.operation, Operation::SelectGeneration)
                 && (journal.previous_generation.is_some() || journal.selected_shims.is_some()))
-            || (!matches!(journal.operation, Operation::Reset) && journal.reset_migration.is_some())
-            || journal.reset_migration.as_ref().is_some_and(|migration| {
-                let valid_hash = |hash: &Option<String>, shims: &[super::InstalledShim]| {
-                    shims.is_empty()
-                        || hash.as_ref().is_some_and(|value| {
-                            value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
-                        })
-                };
-                !super::shims::validate(&migration.removed_shims)
-                    || !super::shims::validate(&migration.new_shims)
-                    || !super::environment::valid(&migration.removed_environment)
-                    || !super::environment::valid(&migration.new_environment)
-                    || !valid_hash(&migration.removed_launcher_sha256, &migration.removed_shims)
-                    || !valid_hash(&migration.new_launcher_sha256, &migration.new_shims)
-            })
         {
             return Err(invalid(path, "invalid/unsupported activation journal"));
         }
@@ -1277,40 +1133,56 @@ impl InstallStore {
                 | Operation::PostUninstallStarted
         )
     }
-    /// Recover each activation independently so incomplete publication cannot block unrelated work.
-    fn recover_activations_locked(&self) -> Result<(bool, BTreeSet<String>), StateError> {
-        let directory = self.activations();
+    /// Load and validate all package-scoped journals from `dir`.
+    fn read_package_journals(
+        &self,
+        dir: &Path,
+        expect_removal: bool,
+    ) -> Result<Vec<(PathBuf, Journal)>, StateError> {
+        let kind = if expect_removal {
+            "removal"
+        } else {
+            "activation"
+        };
         let mut journals = Vec::new();
-        for entry in fs::read_dir(&directory)
-            .map_err(|source| error("list activation journals", &directory, source))?
-        {
-            let entry =
-                entry.map_err(|source| error("list activation journals", &directory, source))?;
+        for entry in fs::read_dir(dir).map_err(|source| error("list journals", dir, source))? {
+            let entry = entry.map_err(|source| error("list journals", dir, source))?;
             let path = entry.path();
             if !entry
                 .file_type()
-                .map_err(|source| error("inspect activation journal", &path, source))?
+                .map_err(|source| error("inspect journal", &path, source))?
                 .is_file()
             {
-                return Err(invalid(&path, "unexpected activation journal entry"));
+                return Err(invalid(&path, "unexpected journal entry"));
             }
             let file_name = entry
                 .file_name()
                 .into_string()
-                .map_err(|_| invalid(&path, "non-text activation journal name"))?;
-            let package = file_name
-                .strip_suffix(".json")
-                .ok_or_else(|| invalid(&path, "unexpected activation journal name"))?;
+                .map_err(|_| invalid(&path, "non-text journal name"))?;
+            let package = strip_json_stem(&file_name)
+                .ok_or_else(|| invalid(&path, "unexpected journal name"))?;
             if name(package)? != package {
-                return Err(invalid(&path, "noncanonical activation journal name"));
+                return Err(invalid(&path, "noncanonical journal name"));
             }
             let journal: Journal = owned::json(&path, RECORD_LIMIT)?;
             self.validate_journal(&path, &journal)?;
-            if Self::is_removal(&journal.operation) || journal.name != package {
-                return Err(invalid(&path, "activation journal identity mismatch"));
+            if Self::is_removal(&journal.operation) != expect_removal || journal.name != package {
+                return Err(invalid(
+                    &path,
+                    if kind == "removal" {
+                        "removal journal identity mismatch"
+                    } else {
+                        "activation journal identity mismatch"
+                    },
+                ));
             }
             journals.push((path, journal));
         }
+        Ok(journals)
+    }
+    /// Recover each activation independently so incomplete publication cannot block unrelated work.
+    fn recover_activations_locked(&self) -> Result<(bool, BTreeSet<String>), StateError> {
+        let journals = self.read_package_journals(&self.activations(), false)?;
         let mut recovered = false;
         let mut protected_workspaces = BTreeSet::new();
         for (path, journal) in journals {
@@ -1330,38 +1202,7 @@ impl InstallStore {
     }
     /// Recover each package independently so one locked package cannot block others.
     fn recover_removals_locked(&self) -> Result<bool, StateError> {
-        let directory = self.removals();
-        let mut journals = Vec::new();
-        for entry in fs::read_dir(&directory)
-            .map_err(|source| error("list removal journals", &directory, source))?
-        {
-            let entry =
-                entry.map_err(|source| error("list removal journals", &directory, source))?;
-            let path = entry.path();
-            if !entry
-                .file_type()
-                .map_err(|source| error("inspect removal journal", &path, source))?
-                .is_file()
-            {
-                return Err(invalid(&path, "unexpected removal journal entry"));
-            }
-            let file_name = entry
-                .file_name()
-                .into_string()
-                .map_err(|_| invalid(&path, "non-text removal journal name"))?;
-            let package = file_name
-                .strip_suffix(".json")
-                .ok_or_else(|| invalid(&path, "unexpected removal journal name"))?;
-            if name(package)? != package {
-                return Err(invalid(&path, "noncanonical removal journal name"));
-            }
-            let journal: Journal = owned::json(&path, RECORD_LIMIT)?;
-            self.validate_journal(&path, &journal)?;
-            if !Self::is_removal(&journal.operation) || journal.name != package {
-                return Err(invalid(&path, "removal journal identity mismatch"));
-            }
-            journals.push((path, journal));
-        }
+        let journals = self.read_package_journals(&self.removals(), true)?;
         let mut recovered = false;
         for (path, journal) in journals {
             tracing::warn!(package = %journal.name, operation = ?journal.operation, "Recovering package removal");
@@ -1376,7 +1217,6 @@ impl InstallStore {
                         selected_shims: None,
                         purge: false,
                         hook: None,
-                        reset_migration: None,
                     };
                     self.settle_at(&pending, &path, |_| Ok(()))?;
                 }
@@ -1407,7 +1247,7 @@ impl InstallStore {
         let t = metadata(&transaction)?.is_some();
         let selected = self.generation_path(&journal.name, &journal.generation);
         let current = active.join(CURRENT_DIR);
-        let temporary = active.join(format!("{CURRENT_PREFIX}{}", journal.generation));
+        let temporary = temp_current_path(&active, &journal.generation);
         match journal.operation {
             Operation::PreInstallStarted
             | Operation::PreInstallCompleted
@@ -1473,7 +1313,6 @@ impl InstallStore {
                         selected_shims: None,
                         purge: false,
                         hook: None,
-                        reset_migration: None,
                     };
                     owned::replace_json(journal_path, &cleanup, &self.work())?;
                 }
@@ -1548,62 +1387,19 @@ impl InstallStore {
                     return Err(invalid(&active, "reset package layout is incomplete"));
                 }
                 self.package_layout(&active, Some(&journal.generation))?;
-                let mut package = self.read_generation(&selected, &journal.name)?;
+                let package = self.read_generation(&selected, &journal.name)?;
                 if package.record.generation != journal.generation {
                     return Err(invalid(&selected, "reset generation mismatch"));
                 }
                 self.check_record_dependencies(&package.record)?;
-                let needs_providers = !package.record.shims.is_empty()
-                    || journal.reset_migration.as_ref().is_some_and(|migration| {
-                        !migration.removed_shims.is_empty() || !migration.new_shims.is_empty()
-                    });
-                let providers = if needs_providers {
+                let providers = if package.record.shims.is_empty() {
+                    Vec::new()
+                } else {
                     self.list_locked()?
                         .into_iter()
                         .filter(|installed| installed.record.name != journal.name)
                         .collect::<Vec<_>>()
-                } else {
-                    Vec::new()
                 };
-                if let Some(migration) = &journal.reset_migration {
-                    if !migration.removed_shims.is_empty() {
-                        super::shims::remove_provider(
-                            &self.shims(),
-                            &migration.removed_shims,
-                            migration.removed_launcher_sha256.as_deref(),
-                            &providers,
-                        )?;
-                    }
-                    if !migration.removed_environment.is_empty()
-                        && let Some(target) = &package.record.environment_target
-                    {
-                        target.remove(&migration.removed_environment)?;
-                    }
-                    if package.record.shims != migration.new_shims
-                        || package.record.shim_launcher_sha256 != migration.new_launcher_sha256
-                        || package.record.environment != migration.new_environment
-                    {
-                        package.record.shims = migration.new_shims.clone();
-                        package.record.shim_launcher_sha256 = migration.new_launcher_sha256.clone();
-                        package.record.environment = migration.new_environment.clone();
-                        validate_record(&package.record, &journal.name, &selected)?;
-                        let record_bytes =
-                            serde_json::to_vec(&package.record).map_err(|source| {
-                                StateError::Json {
-                                    path: selected.clone(),
-                                    source,
-                                }
-                            })?;
-                        if record_bytes.len() as u64 > RECORD_LIMIT {
-                            return Err(invalid(&selected, "installed record too large"));
-                        }
-                        owned::replace_bytes(
-                            &selected.join(RECORD_FILE),
-                            &record_bytes,
-                            &self.work(),
-                        )?;
-                    }
-                }
                 super::current::publish(&current, &temporary, &selected.join(PAYLOAD_DIR))?;
                 super::shims::reset_selected(
                     &self.shims(),
@@ -1734,8 +1530,7 @@ impl InstallStore {
                         let file_name = entry.file_name();
                         if file_name != GENERATIONS_DIR
                             && file_name != CURRENT_DIR
-                            && file_name
-                                != format!("{CURRENT_PREFIX}{}", journal.generation).as_str()
+                            && file_name != temp_current_name(&journal.generation).as_str()
                         {
                             return Err(invalid(
                                 &entry.path(),
@@ -1777,8 +1572,7 @@ impl InstallStore {
                         checkpoint(Boundary::UninstallShimsRemoved)?;
                     }
                     let current = transaction.join(CURRENT_DIR);
-                    let temporary =
-                        transaction.join(format!("{CURRENT_PREFIX}{}", journal.generation));
+                    let temporary = temp_current_path(&transaction, &journal.generation);
                     super::current::unpublish(&current, &temporary, &selected.join(PAYLOAD_DIR))?;
                     checkpoint(Boundary::UninstallUnlinked)?;
                     // A prior removal may have deleted the record before interruption.
@@ -1804,7 +1598,6 @@ impl InstallStore {
                 selected_shims: None,
                 purge: false,
                 hook: None,
-                reset_migration: None,
             };
             return owned::replace_json(journal_path, &pending, &self.work());
         }
@@ -1813,7 +1606,7 @@ impl InstallStore {
         Ok(())
     }
 
-    /// Reapply owned integrations and migrate legacy direct PATH entries into the Dokan path var.
+    /// Reapply the active generation's owned native integrations without running recipe hooks.
     pub fn reset(&self, package: &str) -> Result<InstalledPackage, StateError> {
         let _operation = self.operation_lock()?;
         let package = name(package)?;
@@ -1833,110 +1626,19 @@ impl InstallStore {
         }
         let installed = self.read_package(&active, &package)?;
         self.check_record_dependencies(&installed.record)?;
-        let base = self.generation_path(&package, &installed.record.generation);
-        let manifest_path = base.join(MANIFEST_FILE);
-        let manifest_bytes = owned::bytes(&manifest_path, MANIFEST_LIMIT)?;
-        let manifest = LoadedManifest::from_slice(&package, &manifest_bytes)
-            .map_err(|_| invalid(&manifest_path, "invalid installed manifest"))?;
-        let (retained_shims, removed_shims) = super::shims::split_legacy_env_path_shims(
-            &installed.record.shims,
-            &manifest,
-            installed.record.architecture,
-        )?;
-        let providers = if installed.record.shims.is_empty() {
-            Vec::new()
-        } else {
-            self.list_locked()?
+        if !installed.record.shims.is_empty() {
+            let providers = self
+                .list_locked()?
                 .into_iter()
                 .filter(|candidate| candidate.record.name != package)
-                .collect::<Vec<_>>()
-        };
-        if !retained_shims.is_empty() {
+                .collect::<Vec<_>>();
             super::shims::preflight_reset(
                 &self.shims(),
-                &retained_shims,
+                &installed.record.shims,
                 installed.record.shim_launcher_sha256.as_deref(),
                 &providers,
             )?;
         }
-        if !removed_shims.is_empty() {
-            super::shims::preflight_remove_provider(
-                &self.shims(),
-                &removed_shims,
-                installed.record.shim_launcher_sha256.as_deref(),
-                &providers,
-            )?;
-        }
-        let mut migrating = Vec::new();
-        let mut next_environment = installed.record.environment.clone();
-        if let Some(target) = installed.record.environment_target.as_ref() {
-            let desired_var = target.dokan_path_var();
-            let mut retained = Vec::new();
-            for change in installed.record.environment.iter().cloned() {
-                let is_path_var = ["PATH", super::DOKAN_PATH_ENV, super::DOKAN_GLOBAL_PATH_ENV]
-                    .iter()
-                    .any(|candidate| change.name.eq_ignore_ascii_case(candidate));
-                if !change.added.is_empty()
-                    && is_path_var
-                    && !change.name.eq_ignore_ascii_case(desired_var)
-                {
-                    migrating.push(change);
-                } else {
-                    retained.push(change);
-                }
-            }
-            if !migrating.is_empty() {
-                let entries: Vec<String> = migrating
-                    .iter()
-                    .flat_map(|change| change.added.iter().cloned())
-                    .collect();
-                if let Some(change) = target.prepare_paths(desired_var, entries)? {
-                    target.preflight_path_reference(target.dokan_path_reference())?;
-                    retained.push(change);
-                }
-                if !super::environment::valid(&retained) {
-                    return Err(invalid(&active, "environment integration limits exceeded"));
-                }
-                next_environment = retained;
-            }
-        }
-        let reset_migration = if !removed_shims.is_empty() || !migrating.is_empty() {
-            let new_shims = if removed_shims.is_empty() {
-                installed.record.shims.clone()
-            } else {
-                retained_shims
-            };
-            let new_launcher_sha256 = if new_shims.is_empty() {
-                None
-            } else {
-                installed.record.shim_launcher_sha256.clone()
-            };
-            let mut candidate = installed.record.clone();
-            candidate.shims = new_shims.clone();
-            candidate.shim_launcher_sha256 = new_launcher_sha256.clone();
-            candidate.environment = next_environment.clone();
-            validate_record(&candidate, &package, &base)?;
-            let record_bytes =
-                serde_json::to_vec(&candidate).map_err(|source| StateError::Json {
-                    path: base.clone(),
-                    source,
-                })?;
-            if record_bytes.len() as u64 > RECORD_LIMIT {
-                return Err(invalid(&base, "installed record too large"));
-            }
-            Some(ResetMigration {
-                removed_launcher_sha256: (!removed_shims.is_empty())
-                    .then(|| installed.record.shim_launcher_sha256.clone())
-                    .flatten(),
-                removed_shims,
-                removed_environment: migrating,
-                new_shims,
-                new_launcher_sha256,
-                new_environment: next_environment,
-            })
-        } else {
-            None
-        };
         let journal = Journal {
             schema_version: STATE_SCHEMA,
             operation: Operation::Reset,
@@ -1946,16 +1648,8 @@ impl InstallStore {
             selected_shims: None,
             purge: false,
             hook: None,
-            reset_migration,
         };
         let path = self.activation_journal(&package);
-        let journal_bytes = serde_json::to_vec(&journal).map_err(|source| StateError::Json {
-            path: path.clone(),
-            source,
-        })?;
-        if journal_bytes.len() as u64 > RECORD_LIMIT {
-            return Err(invalid(&path, "reset migration journal too large"));
-        }
         owned::publish_json(&path, &journal, &self.work())?;
         self.settle_at(&journal, &path, |_| Ok(()))?;
         self.read_package(&active, &package)
@@ -2076,7 +1770,6 @@ impl InstallStore {
             selected_shims: Some(selected_shims),
             purge: false,
             hook: None,
-            reset_migration: None,
         };
         let path = self.activation_journal(&package);
         owned::publish_json(&path, &journal, &self.work())?;
@@ -2161,7 +1854,7 @@ impl InstallStore {
             )? && selected.replace(package.record.name).is_some()
             {
                 return Err(invalid(
-                    &self.shims().join(format!("{alias}.shim")),
+                    &super::custom_shims::shim_config(&self.shims(), alias),
                     "multiple installed packages own the active command",
                 ));
             }
@@ -2264,13 +1957,7 @@ impl InstallStore {
         let path = self
             .generation_path(&package, &installed.record.generation)
             .join(RECORD_FILE);
-        let bytes = serde_json::to_vec(&installed.record).map_err(|source| StateError::Json {
-            path: path.clone(),
-            source,
-        })?;
-        if bytes.len() as u64 > RECORD_LIMIT {
-            return Err(invalid(&path, "installed record too large"));
-        }
+        let bytes = serialize_record(&installed.record, &path)?;
         owned::replace_bytes(&path, &bytes, &self.work())?;
         Ok(true)
     }
@@ -2291,7 +1978,7 @@ impl InstallStore {
         for entry in
             fs::read_dir(&apps).map_err(|source| error("list installed packages", &apps, source))?
         {
-            if packages.len() >= 1024 {
+            if packages.len() >= MAX_INSTALLED_PACKAGES {
                 return Err(invalid(&apps, "installed package count limit exceeded"));
             }
             let entry = entry.map_err(|source| error("list installed packages", &apps, source))?;
@@ -2455,13 +2142,7 @@ impl InstallStore {
         prepared.dependencies = context.dependencies.to_vec();
         let path = prepared.directory.path().join(RECORD_FILE);
         validate_record(&prepared.record, &prepared.record.name, &path)?;
-        let bytes = serde_json::to_vec(&prepared.record).map_err(|source| StateError::Json {
-            path: path.clone(),
-            source,
-        })?;
-        if bytes.len() as u64 > RECORD_LIMIT {
-            return Err(invalid(&path, "installed record too large"));
-        }
+        let bytes = serialize_record(&prepared.record, &path)?;
         owned::replace_bytes(&path, &bytes, &self.work())
     }
 
@@ -2485,14 +2166,7 @@ impl InstallStore {
             .and_then(|name| name.to_str())
             .ok_or_else(|| invalid(directory.path(), "invalid generated transaction name"))?
             .to_owned();
-        let captured =
-            serde_json::to_vec(manifest.document()).map_err(|source| StateError::Json {
-                path: directory.path().to_owned(),
-                source,
-            })?;
-        if captured.len() as u64 > MANIFEST_LIMIT {
-            return Err(invalid(directory.path(), "installed manifest too large"));
-        }
+        let captured = serialize_manifest(manifest, directory.path())?;
         let unverified_artifacts = stage.report().unverified_artifacts.clone();
         let payload = stage.into_temp_dir();
         let record = InstalledRecord {
@@ -2539,13 +2213,7 @@ impl InstallStore {
                 launcher,
             )?;
         }
-        let record_bytes = serde_json::to_vec(&record).map_err(|source| StateError::Json {
-            path: directory.path().to_owned(),
-            source,
-        })?;
-        if record_bytes.len() as u64 > RECORD_LIMIT {
-            return Err(invalid(directory.path(), "installed record too large"));
-        }
+        let record_bytes = serialize_record(&record, directory.path())?;
         owned::write_new(&directory.path().join(MANIFEST_FILE), &captured)?;
         owned::write_new(&directory.path().join(RECORD_FILE), &record_bytes)?;
         fs::rename(payload.path(), directory.path().join(PAYLOAD_DIR))
@@ -2618,7 +2286,6 @@ impl InstallStore {
             selected_shims: None,
             purge: false,
             hook: None,
-            reset_migration: None,
         };
         let transaction = prepared.directory.keep();
         owned::publish_json(
@@ -2687,13 +2354,7 @@ impl InstallStore {
             base, &payload, &current, &payload, manifest, record, launcher,
         )?;
         self.preflight_install_shims(&record.name, &record.shims)?;
-        let bytes = serde_json::to_vec(record).map_err(|source| StateError::Json {
-            path: base.to_owned(),
-            source,
-        })?;
-        if bytes.len() as u64 > RECORD_LIMIT {
-            return Err(invalid(base, "installed record too large"));
-        }
+        let bytes = serialize_record(record, base)?;
         owned::replace_bytes(&base.join(RECORD_FILE), &bytes, &self.work())
     }
     /// Expose the current path for Scoop environment expansion after the pre-install phase.
@@ -2711,7 +2372,6 @@ impl InstallStore {
             selected_shims: None,
             purge: false,
             hook: None,
-            reset_migration: None,
         };
         owned::replace_json(
             &self.activation_journal(&record.name),
@@ -2722,7 +2382,7 @@ impl InstallStore {
         let current = active.join(CURRENT_DIR);
         super::current::publish(
             &current,
-            &active.join(format!("{CURRENT_PREFIX}{}", record.generation)),
+            &temp_current_path(&active, &record.generation),
             &self
                 .generation_path(&record.name, &record.generation)
                 .join(PAYLOAD_DIR),
@@ -2767,7 +2427,7 @@ impl InstallStore {
             && environment.is_none()
         {
             return Err(invalid(
-                Path::new("env_set"),
+                Path::new(super::environment::ENV_SET_CONTEXT),
                 "environment target was not supplied",
             ));
         }
@@ -2799,22 +2459,10 @@ impl InstallStore {
             )?;
             self.preflight_install_shims(&record.name, &record.shims)?;
         }
-        let bytes = serde_json::to_vec(manifest.document()).map_err(|source| StateError::Json {
-            path: base.to_owned(),
-            source,
-        })?;
-        if bytes.len() as u64 > MANIFEST_LIMIT {
-            return Err(invalid(base, "installed manifest too large"));
-        }
+        let bytes = serialize_manifest(manifest, base)?;
         owned::replace_bytes(&base.join(MANIFEST_FILE), &bytes, &self.work())?;
         record.manifest_sha256 = owned::digest(&bytes);
-        let record_bytes = serde_json::to_vec(&record).map_err(|source| StateError::Json {
-            path: base.to_owned(),
-            source,
-        })?;
-        if record_bytes.len() as u64 > RECORD_LIMIT {
-            return Err(invalid(base, "installed record too large"));
-        }
+        let record_bytes = serialize_record(record, base)?;
         owned::replace_bytes(&base.join(RECORD_FILE), &record_bytes, &self.work())?;
         Ok(())
     }
@@ -2836,7 +2484,7 @@ impl InstallStore {
         let _writer = self.lock()?;
         let target = requested_target.ok_or_else(|| {
             invalid(
-                Path::new("env_set"),
+                Path::new(super::environment::ENV_SET_CONTEXT),
                 "an explicit user environment target is required",
             )
         })?;
@@ -2846,7 +2494,7 @@ impl InstallStore {
             .is_some_and(|recorded| !recorded.same_key(target))
         {
             return Err(invalid(
-                Path::new("env_set"),
+                Path::new(super::environment::ENV_SET_CONTEXT),
                 "environment target differs from candidate ownership",
             ));
         }
@@ -2863,15 +2511,19 @@ impl InstallStore {
 
         if values.values().any(String::is_empty) {
             return Err(invalid(
-                Path::new("env_set"),
+                Path::new(super::environment::ENV_SET_CONTEXT),
                 "late environment values must not be empty",
             ));
         }
         let mut additional = target.prepare(values)?;
         for change in &additional {
-            if change.name.eq_ignore_ascii_case("PATH")
+            if change
+                .name
+                .eq_ignore_ascii_case(super::environment::PATH_VAR)
                 || change.name.eq_ignore_ascii_case("PATHEXT")
-                || change.name.eq_ignore_ascii_case("PSModulePath")
+                || change
+                    .name
+                    .eq_ignore_ascii_case(super::environment::PS_MODULE_PATH_VAR)
                 || change.name.eq_ignore_ascii_case(super::DOKAN_PATH_ENV)
                 || change
                     .name
@@ -2888,9 +2540,9 @@ impl InstallStore {
             }
         }
         check_environment_owners(self, record, &target, &additional)?;
-        if record.environment.len() + additional.len() > 64 {
+        if record.environment.len() + additional.len() > super::environment::MAX_ENV_VARS {
             return Err(invalid(
-                Path::new("env_set"),
+                Path::new(super::environment::ENV_SET_CONTEXT),
                 "too many environment variables",
             ));
         }
@@ -3042,7 +2694,6 @@ impl InstallStore {
                 selected_shims: None,
                 purge: false,
                 hook: None,
-                reset_migration: None,
             },
             &self.work(),
         )?;
@@ -3055,7 +2706,6 @@ impl InstallStore {
             selected_shims: None,
             purge: false,
             hook: None,
-            reset_migration: None,
         };
         owned::replace_json(
             &self.activation_journal(&record.name),
@@ -3064,10 +2714,7 @@ impl InstallStore {
         )?;
         super::current::publish(
             &current,
-            &self
-                .apps()
-                .join(&record.name)
-                .join(format!("{CURRENT_PREFIX}{}", record.generation)),
+            &temp_current_path(&self.apps().join(&record.name), &record.generation),
             &payload,
         )?;
         super::shims::publish_unoccupied(
@@ -3099,23 +2746,11 @@ impl InstallStore {
             &record.persistence,
         )?;
         owned::tree_with_links(base, &links)?;
-        let bytes = serde_json::to_vec(manifest.document()).map_err(|source| StateError::Json {
-            path: base.to_owned(),
-            source,
-        })?;
-        if bytes.len() as u64 > MANIFEST_LIMIT {
-            return Err(invalid(base, "installed manifest too large"));
-        }
+        let bytes = serialize_manifest(manifest, base)?;
         record.manifest_sha256 = owned::digest(&bytes);
         // Persist the completion time before intent so recovery never substitutes its own clock.
         record.updated_at = Some(crate::Timestamp::now());
-        let record_bytes = serde_json::to_vec(&record).map_err(|source| StateError::Json {
-            path: base.to_owned(),
-            source,
-        })?;
-        if record_bytes.len() as u64 > RECORD_LIMIT {
-            return Err(invalid(base, "installed record too large"));
-        }
+        let record_bytes = serialize_record(&record, base)?;
         owned::replace_bytes(&base.join(MANIFEST_FILE), &bytes, &self.work())?;
         owned::replace_bytes(&base.join(RECORD_FILE), &record_bytes, &self.work())?;
         let _writer = self.lock()?;
@@ -3141,7 +2776,6 @@ impl InstallStore {
             selected_shims: None,
             purge: false,
             hook: None,
-            reset_migration: None,
         };
         let path = self.activation_journal(&record.name);
         owned::replace_json(&path, &journal, &self.work())?;
@@ -3213,13 +2847,7 @@ impl InstallStore {
         // Preparation may precede activation by a long time. Stamp only after preflight succeeds.
         record.updated_at = Some(crate::Timestamp::now());
         let path = prepared.directory.path().join(RECORD_FILE);
-        let bytes = serde_json::to_vec(&record).map_err(|source| StateError::Json {
-            path: path.clone(),
-            source,
-        })?;
-        if bytes.len() as u64 > RECORD_LIMIT {
-            return Err(invalid(&path, "installed record too large"));
-        }
+        let bytes = serialize_record(&record, &path)?;
         owned::replace_bytes(&path, &bytes, &self.work())?;
         let journal = Journal {
             schema_version: STATE_SCHEMA,
@@ -3230,7 +2858,6 @@ impl InstallStore {
             selected_shims: None,
             purge: false,
             hook: None,
-            reset_migration: None,
         };
         // Retain prepared data before publishing intent, so an error/unwind after
         // publication cannot delete a payload that recovery needs.
@@ -3280,12 +2907,6 @@ impl InstallStore {
         let _writer = self.lock()?;
         owned::recover_metadata(&self.work())?;
         let mut pending_removals = BTreeSet::new();
-        if metadata(&self.journal())?.is_some() {
-            let journal: Journal = owned::json(&self.journal(), RECORD_LIMIT)?;
-            if Self::is_removal(&journal.operation) {
-                pending_removals.insert(journal.name);
-            }
-        }
         for entry in fs::read_dir(self.removals())
             .map_err(|source| error("list removal journals", &self.removals(), source))?
         {
@@ -3442,7 +3063,6 @@ impl InstallStore {
             selected_shims: None,
             purge: false,
             hook: None,
-            reset_migration: None,
         };
         owned::publish_json(&self.removal_journal(&journal.name), &journal, &self.work())?;
         Ok((installed, manifest))
@@ -3459,7 +3079,6 @@ impl InstallStore {
             selected_shims: None,
             purge: false,
             hook: None,
-            reset_migration: None,
         };
         let path = self.removal_journal(&journal.name);
         owned::replace_json(&path, &journal, &self.work())?;
@@ -3481,7 +3100,6 @@ impl InstallStore {
             selected_shims: None,
             purge,
             hook: None,
-            reset_migration: None,
         };
         let path = self.removal_journal(&journal.name);
         owned::replace_json(&path, &journal, &self.work())?;
@@ -3562,7 +3180,6 @@ impl InstallStore {
             selected_shims: None,
             purge,
             hook: None,
-            reset_migration: None,
         };
         if metadata(&self.transactions().join(&journal.generation))?.is_some() {
             return Err(invalid(&active, "transaction path already exists"));

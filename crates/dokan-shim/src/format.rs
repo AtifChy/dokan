@@ -1,5 +1,5 @@
 pub const SHIM_CONFIG_LIMIT: u64 = 64 * 1024;
-pub(crate) const HEADER: [u16; 2] = [0x4b44, 3];
+pub(crate) const HEADER: [u16; 2] = [0x4b44, 1];
 
 /// The only data the executable needs from its sidecar.
 pub struct Config<'a> {

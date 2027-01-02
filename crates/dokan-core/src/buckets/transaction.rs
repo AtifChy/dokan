@@ -19,7 +19,7 @@ use crate::{
     layout::{BUCKETS_DIR, STATE_DIR},
 };
 
-const DIRECTORY: &str = "bucket-transactions";
+const DIRECTORY: &str = "transactions";
 const RETIRED: &str = "retired";
 const JOURNAL_LIMIT: u64 = 64 * 1024;
 
@@ -65,7 +65,7 @@ fn failure(path: &Path, reason: &'static str) -> BucketError {
 
 /// Keep recoverable checkout data outside disposable temporary cleanup.
 fn parent(root: &Path) -> PathBuf {
-    root.join(STATE_DIR).join(DIRECTORY)
+    storage::state_dir(root).join(DIRECTORY)
 }
 
 /// Inventory ordinary files deterministically, bounding work before hashing or copying.
@@ -603,6 +603,7 @@ pub(super) fn check_read(root: &Path) -> Result<(), BucketError> {
     let directory = parent(root);
     if storage::metadata(root)?.is_none()
         || storage::metadata(&root.join(STATE_DIR))?.is_none()
+        || storage::metadata(&storage::state_dir(root))?.is_none()
         || storage::metadata(&directory)?.is_none()
     {
         return Ok(());

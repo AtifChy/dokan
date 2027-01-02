@@ -245,7 +245,7 @@ impl LoadedManifest {
             .collect();
 
         Ok(InstallPlan {
-            schema_version: 3,
+            schema_version: 1,
             name: self.name(),
             version: &manifest.version,
             architecture,

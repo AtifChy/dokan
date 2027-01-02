@@ -1780,12 +1780,19 @@ async fn inspect_cleanup_readonly_reports_retained_versions_and_outdated_cache()
     assert_eq!(cache.bytes, v1.len() as u64);
 
     // Invalid cleanup metadata must not be reported as a routine retry.
-    let state_dir = f.root.path().join("state").join("install");
-    fs::create_dir_all(&state_dir).unwrap();
-    fs::write(state_dir.join("retire-app.json"), b"{}").unwrap();
+    let retirements_dir = f
+        .root
+        .path()
+        .join("state")
+        .join("install")
+        .join("journals")
+        .join("retirements");
+    fs::create_dir_all(&retirements_dir).unwrap();
+    let retirement = retirements_dir.join("app.json");
+    fs::write(&retirement, b"{}").unwrap();
     assert!(dokan_core::InstallStore::inspect_cleanup_readonly(f.root.path()).is_err());
-    assert_eq!(fs::read(state_dir.join("retire-app.json")).unwrap(), b"{}");
-    fs::remove_file(state_dir.join("retire-app.json")).unwrap();
+    assert_eq!(fs::read(&retirement).unwrap(), b"{}");
+    fs::remove_file(&retirement).unwrap();
 
     // Inspection stays read-only so cleanup still removes the old generation and cached blob.
     let (report, removed_cache) = f.root.cleanup_with_cache(None).unwrap();

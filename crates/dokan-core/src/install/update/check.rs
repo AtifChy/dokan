@@ -124,7 +124,7 @@ mod tests {
     ) -> InstalledPackage {
         InstalledPackage {
             record: InstalledRecord {
-                schema_version: 4,
+                schema_version: 1,
                 scope: InstallScope::User,
                 name: name.to_owned(),
                 version: version.to_owned(),

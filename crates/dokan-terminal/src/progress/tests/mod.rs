@@ -169,7 +169,7 @@ fn progress_with_layout(height: u16, width: u16, capture_width: u16) -> (Progres
 fn fixture_installed(name: &str, version: &str) -> dokan_core::InstalledPackage {
     dokan_core::InstalledPackage {
         record: dokan_core::InstalledRecord {
-            schema_version: 4,
+            schema_version: 1,
             scope: dokan_core::InstallScope::User,
             name: name.to_owned(),
             version: version.to_owned(),

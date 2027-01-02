@@ -273,78 +273,6 @@ async fn path_entries_have_individual_owners_and_preserve_foreign_edits() {
     );
 }
 
-/// Reset migrates legacy direct `PATH` entries into `DOKAN_PATH`.
-#[cfg(windows)]
-#[tokio::test]
-async fn reset_migrates_legacy_direct_path_entries_to_dokan_path() {
-    let archive = zip();
-    let server = Server::start(archive.clone()).await;
-    let fixture = tempfile::tempdir().unwrap();
-    let registry = RegistryFixture::new(fixture.path());
-    let key = registry.open();
-    key.set_value("PATH", &"C:\\Original").unwrap();
-    let root = InstallStore::initialize(&fixture.path().join("root")).unwrap();
-    let source = manifest(
-        fixture.path(),
-        "migrated",
-        json!({
-            "version": "1",
-            "url": server.url("/app.zip"),
-            "hash": hash(&archive),
-            "extract_dir": "release",
-            "env_add_path": "."
-        }),
-    );
-    let mut options = InstallOptions::new(Architecture::X64);
-    options.downloads.proxy = ProxyPolicy::Disabled;
-    options.environment_target = Some(registry.target());
-    let mut runner = PortableInstaller::new(options).unwrap();
-    let installed = runner
-        .install(&root, vec![source], &CancellationToken::new())
-        .await
-        .unwrap()
-        .pop()
-        .unwrap()
-        .result
-        .unwrap();
-    let prefix = dunce::simplified(&installed.prefix)
-        .to_string_lossy()
-        .into_owned();
-    let record_path = root
-        .path()
-        .join("apps/migrated/generations")
-        .join(&installed.record.generation)
-        .join("install.json");
-    let mut record_json: serde_json::Value =
-        serde_json::from_slice(&fs::read(&record_path).unwrap()).unwrap();
-    let dokan_entry = record_json["environment"][0]["value"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    record_json["environment"][0]["name"] = json!("PATH");
-    record_json["environment"][0]
-        .as_object_mut()
-        .unwrap()
-        .remove("path_previous_kind");
-    fs::write(&record_path, serde_json::to_vec(&record_json).unwrap()).unwrap();
-    key.delete_value(dokan_core::DOKAN_PATH_ENV).unwrap();
-    key.set_value("PATH", &format!("{dokan_entry};C:\\Original"))
-        .unwrap();
-    assert!(key.get_raw_value(dokan_core::DOKAN_PATH_ENV).is_err());
-
-    root.reset("migrated").unwrap();
-    let dokan_path: String = key.get_value(dokan_core::DOKAN_PATH_ENV).unwrap();
-    assert_eq!(dokan_path.trim_end_matches('\\'), prefix);
-    assert_eq!(
-        key.get_value::<String, _>("PATH").unwrap(),
-        "%DOKAN_PATH%;C:\\Original"
-    );
-    assert_eq!(
-        key.get_raw_value("PATH").unwrap().vtype,
-        winreg::enums::REG_EXPAND_SZ
-    );
-}
-
 /// Persistent PATH targets may be created after install and stored beneath a mapped directory.
 #[cfg(windows)]
 #[tokio::test]
@@ -516,120 +444,6 @@ async fn environment_path_entries_do_not_create_automatic_shims() {
     );
     assert!(root.shims().join("explicit.shim").is_file());
     assert!(!root.shims().join("tool.shim").exists());
-}
-
-/// Reset migrates direct `PATH` ownership to `DOKAN_PATH` and prunes legacy `env_add_path` shims.
-#[cfg(windows)]
-#[tokio::test]
-async fn reset_prunes_legacy_env_add_path_shims_and_keeps_explicit_bin_shims() {
-    use sha2::{Digest, Sha256};
-
-    let archive = zip_files(&[
-        ("release/keep.exe", &pe_header_fixture(2)),
-        ("release/auto.exe", &pe_header_fixture(4)),
-    ]);
-    let server = Server::start(archive.clone()).await;
-    let fixture = tempfile::tempdir().unwrap();
-    let registry = RegistryFixture::new(fixture.path());
-    let key = registry.open();
-    key.set_value("PATH", &"C:\\Original").unwrap();
-    let root = InstallStore::initialize(&fixture.path().join("root")).unwrap();
-    let launcher = fixture.path().join("launcher.exe");
-    let launcher_bytes = pe_header_fixture(3);
-    fs::write(&launcher, launcher_bytes).unwrap();
-    let mut options = InstallOptions::new(Architecture::X64);
-    options.downloads.proxy = ProxyPolicy::Disabled;
-    options.environment = std::env::vars_os().collect();
-    options.environment_target = Some(registry.target());
-    options.shim_launcher = Some(launcher);
-    let mut runner = PortableInstaller::new(options).unwrap();
-    let source = manifest(
-        fixture.path(),
-        "legacy",
-        json!({
-            "version": "1",
-            "url": server.url("/app.zip"),
-            "hash": hash(&archive),
-            "extract_dir": "release",
-            "bin": "keep.exe",
-            "env_add_path": "."
-        }),
-    );
-    let installed = runner
-        .install(&root, vec![source], &CancellationToken::new())
-        .await
-        .unwrap()
-        .pop()
-        .unwrap()
-        .result
-        .unwrap();
-
-    // Simulate a legacy direct-`PATH` record and auto-generated `env_add_path` shim.
-    let gen_dir = root
-        .path()
-        .join("apps/legacy/generations")
-        .join(&installed.record.generation);
-    let auto_config =
-        dokan_shim::encode_config(&installed.prefix.join("auto.exe"), None, None).unwrap();
-    let auto_exe = pe_header_fixture(4);
-    fs::write(gen_dir.join("shims/auto.shim"), &auto_config).unwrap();
-    fs::write(root.shims().join("auto.shim"), &auto_config).unwrap();
-    fs::write(root.shims().join("auto.exe"), auto_exe).unwrap();
-    let auto_shim = dokan_core::InstalledShim {
-        name: "auto".to_owned(),
-        target: std::path::PathBuf::from("auto.exe"),
-        arguments: None,
-        config_sha256: hex::encode(Sha256::digest(&auto_config)),
-        external: false,
-        wrappers: std::collections::BTreeMap::new(),
-        gui_launcher_sha256: Some(hex::encode(Sha256::digest(auto_exe))),
-    };
-    let record_path = gen_dir.join("install.json");
-    let mut record = installed.record.clone();
-    record.shims.push(auto_shim);
-    let mut record_json = serde_json::to_value(&record).unwrap();
-    let dokan_entry = record_json["environment"][0]["value"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    record_json["environment"][0]["name"] = json!("PATH");
-    record_json["environment"][0]
-        .as_object_mut()
-        .unwrap()
-        .remove("path_previous_kind");
-    fs::write(&record_path, serde_json::to_vec(&record_json).unwrap()).unwrap();
-    key.delete_value(dokan_core::DOKAN_PATH_ENV).unwrap();
-    key.set_value("PATH", &format!("{dokan_entry};C:\\Original"))
-        .unwrap();
-
-    let reset = root.reset("legacy").unwrap();
-    assert_eq!(
-        reset
-            .record
-            .shims
-            .iter()
-            .map(|shim| shim.name.as_str())
-            .collect::<Vec<_>>(),
-        ["keep"]
-    );
-    assert!(root.shims().join("keep.shim").is_file());
-    assert!(!root.shims().join("auto.shim").exists());
-    assert!(!root.shims().join("auto.exe").exists());
-    let dokan_path: String = key.get_value(dokan_core::DOKAN_PATH_ENV).unwrap();
-    assert_eq!(
-        dokan_path.trim_end_matches('\\'),
-        dunce::simplified(&installed.prefix)
-            .to_string_lossy()
-            .as_ref()
-    );
-    assert_eq!(
-        key.get_value::<String, _>("PATH").unwrap(),
-        "%DOKAN_PATH%;C:\\Original"
-    );
-    assert_eq!(
-        key.get_raw_value("PATH").unwrap().vtype,
-        winreg::enums::REG_EXPAND_SZ
-    );
 }
 
 /// Install common native integrations before post-install and expand notes in the same retained scope.
@@ -983,110 +797,6 @@ async fn common_integration_validation_and_conflicts_precede_downloads() {
         b"foreign"
     );
     assert!(root.list().unwrap().is_empty());
-}
-
-/// Fail reset migration during preflight before touching shims, PATH, or journals.
-#[cfg(windows)]
-#[tokio::test]
-async fn reset_preflight_failure_leaves_shims_path_and_record_untouched() {
-    use sha2::{Digest, Sha256};
-
-    let archive = zip_files(&[
-        ("release/keep.exe", &pe_header_fixture(2)),
-        ("release/auto.exe", &pe_header_fixture(4)),
-    ]);
-    let server = Server::start(archive.clone()).await;
-    let fixture = tempfile::tempdir().unwrap();
-    let registry = RegistryFixture::new(fixture.path());
-    let key = registry.open();
-    let root = InstallStore::initialize(&fixture.path().join("root")).unwrap();
-    let launcher = fixture.path().join("launcher.exe");
-    let launcher_bytes = pe_header_fixture(3);
-    fs::write(&launcher, launcher_bytes).unwrap();
-    let mut options = InstallOptions::new(Architecture::X64);
-    options.downloads.proxy = ProxyPolicy::Disabled;
-    options.environment = std::env::vars_os().collect();
-    options.environment_target = Some(registry.target());
-    options.shim_launcher = Some(launcher);
-    let mut runner = PortableInstaller::new(options).unwrap();
-    let source = manifest(
-        fixture.path(),
-        "oversized",
-        json!({
-            "version": "1",
-            "url": server.url("/app.zip"),
-            "hash": hash(&archive),
-            "extract_dir": "release",
-            "bin": "keep.exe",
-            "env_add_path": "."
-        }),
-    );
-    let installed = runner
-        .install(&root, vec![source], &CancellationToken::new())
-        .await
-        .unwrap()
-        .pop()
-        .unwrap()
-        .result
-        .unwrap();
-
-    // Simulate a legacy direct-`PATH` record and auto-generated shim while filling `DOKAN_PATH`.
-    let gen_dir = root
-        .path()
-        .join("apps/oversized/generations")
-        .join(&installed.record.generation);
-    let auto_config =
-        dokan_shim::encode_config(&installed.prefix.join("auto.exe"), None, None).unwrap();
-    let auto_exe = pe_header_fixture(4);
-    fs::write(gen_dir.join("shims/auto.shim"), &auto_config).unwrap();
-    fs::write(root.shims().join("auto.shim"), &auto_config).unwrap();
-    fs::write(root.shims().join("auto.exe"), auto_exe).unwrap();
-    let auto_shim = dokan_core::InstalledShim {
-        name: "auto".to_owned(),
-        target: std::path::PathBuf::from("auto.exe"),
-        arguments: None,
-        config_sha256: hex::encode(Sha256::digest(&auto_config)),
-        external: false,
-        wrappers: std::collections::BTreeMap::new(),
-        gui_launcher_sha256: Some(hex::encode(Sha256::digest(auto_exe))),
-    };
-    let record_path = gen_dir.join("install.json");
-    let mut record = installed.record.clone();
-    record.shims.push(auto_shim);
-    let mut record_json = serde_json::to_value(&record).unwrap();
-    let dokan_entry = record_json["environment"][0]["value"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    record_json["environment"][0]["name"] = json!("PATH");
-    record_json["environment"][0]
-        .as_object_mut()
-        .unwrap()
-        .remove("path_previous_kind");
-    let original_record = serde_json::to_vec(&record_json).unwrap();
-    fs::write(&record_path, &original_record).unwrap();
-
-    let original_path = format!("{dokan_entry};C:\\Original");
-    let filler = "a".repeat(32755);
-    key.set_value("PATH", &original_path).unwrap();
-    key.set_value(dokan_core::DOKAN_PATH_ENV, &filler).unwrap();
-
-    assert!(root.reset("oversized").is_err());
-    assert!(root.shims().join("auto.shim").is_file());
-    assert!(root.shims().join("auto.exe").is_file());
-    assert_eq!(
-        key.get_value::<String, _>(dokan_core::DOKAN_PATH_ENV)
-            .unwrap(),
-        filler
-    );
-    assert_eq!(key.get_value::<String, _>("PATH").unwrap(), original_path);
-    assert_eq!(fs::read(&record_path).unwrap(), original_record);
-    assert!(
-        !root
-            .path()
-            .join("state/install/activations/oversized.json")
-            .exists()
-    );
 }
 
 #[tokio::test]
@@ -1891,7 +1601,12 @@ async fn failed_or_invalid_pre_install_never_publishes_native_integration() {
             assert!(root.list().unwrap().is_empty());
             assert!(!root.persist().join("broken/data").exists());
             assert!(registry.open().get_raw_value("DOKAN_FIXTURE").is_err());
-            assert!(!root.path().join("state/install/journal.json").exists());
+            assert!(
+                !root
+                    .path()
+                    .join("state/install/journals/activations/broken.json")
+                    .exists()
+            );
         }
     }
 }

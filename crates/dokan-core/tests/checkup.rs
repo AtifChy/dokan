@@ -165,7 +165,9 @@ async fn detects_dirty_bucket_missing_local_journal_quarantine_and_corrupt_packa
     let installed = store.find("app").unwrap().unwrap();
     fs::write(root.join("buckets/main/stray.txt"), b"dirty").unwrap();
     fs::remove_dir_all(&local_src).unwrap();
-    fs::write(root.join("state/install/journal.json"), b"{}").unwrap();
+    let activation = root.join("state/install/journals/activations/app.json");
+    fs::create_dir_all(activation.parent().unwrap()).unwrap();
+    fs::write(activation, b"{}").unwrap();
     let search_dir = root.join("cache/search");
     fs::create_dir_all(&search_dir).unwrap();
     fs::write(search_dir.join("corrupt-main-1.idx"), b"bad").unwrap();

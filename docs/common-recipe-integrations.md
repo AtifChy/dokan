@@ -21,8 +21,7 @@ No PowerShell process is needed for an otherwise native-only PATH recipe.
 
 `env_add_path` directories are PATH-only and do not generate automatic command
 shims. Only explicit `bin` entries and `shim` hooks publish shims into
-`<root>\shims`. Running `dokan reset` migrates owned `PATH` entries to the
-configured mode and removes legacy auto-generated `env_add_path` shims.
+`<root>\shims`.
 
 For Node.js, the distribution ships `node.exe`, `npm.cmd`, and `npx.cmd` at
 the package root. Its persisted `bin` and `cache` directories start empty on a
@@ -82,9 +81,7 @@ types are retained. Dokan stores `env_add_path`, `bin`, and `shims`
 entries in `DOKAN_PATH` (user scope) or `DOKAN_GLOBAL_PATH` (machine scope) and
 keeps only `%DOKAN_PATH%` or `%DOKAN_GLOBAL_PATH%` in an expandable `PATH`.
 When Dokan upgrades a `REG_SZ` `PATH` to `REG_EXPAND_SZ`, it records the prior `REG_SZ` type on that change and restores `REG_SZ` when that change empties the Dokan path variable and no other `%` references remain. When the Dokan path variable becomes empty, Dokan deletes it and removes its
-`%VAR%` reference from `PATH`. Run `dokan reset --all` to migrate legacy
-direct `PATH` entries and prune legacy auto-generated `env_add_path` shims.
-Whole-value `env_set` cannot share a variable with a
+`%VAR%` reference from `PATH`. Whole-value `env_set` cannot share a variable with a
 path-list integration. Environment values and headers are omitted from
 diagnostics.
 

@@ -475,76 +475,6 @@ pub(super) fn requested(
     Ok(result)
 }
 
-/// Partition recorded shims into retained entries and legacy auto-generated `env_add_path` shims.
-pub(super) fn split_legacy_env_path_shims(
-    shims: &[InstalledShim],
-    manifest: &LoadedManifest,
-    architecture: Architecture,
-) -> Result<(Vec<InstalledShim>, Vec<InstalledShim>), StateError> {
-    let Some(entries) = super::integrations::environment_entries(manifest, architecture) else {
-        return Ok((shims.to_vec(), Vec::new()));
-    };
-    let mut env_dirs = HashSet::new();
-    for entry in entries.as_slice() {
-        if Path::new(entry).is_absolute() {
-            continue;
-        }
-        let relative = super::integrations::relative(entry)?;
-        env_dirs.insert(normalize_relative_dir(&relative));
-    }
-    if env_dirs.is_empty() {
-        return Ok((shims.to_vec(), Vec::new()));
-    }
-    let explicit_names = requested(manifest, architecture)?
-        .into_iter()
-        .map(|item| item.name.to_ascii_lowercase())
-        .collect::<HashSet<_>>();
-    let mut retained = Vec::new();
-    let mut removed = Vec::new();
-    for shim in shims {
-        let ext_ok = shim
-            .target
-            .extension()
-            .and_then(|value| value.to_str())
-            .is_some_and(|ext| {
-                ["com", "exe", "bat", "cmd", "ps1"]
-                    .iter()
-                    .any(|known| ext.eq_ignore_ascii_case(known))
-            });
-        let stem_matches = shim
-            .target
-            .file_stem()
-            .and_then(|value| value.to_str())
-            .is_some_and(|stem| stem.eq_ignore_ascii_case(&shim.name));
-        let dir_matches = env_dirs.contains(&normalize_relative_dir(
-            shim.target.parent().unwrap_or_else(|| Path::new("")),
-        ));
-        let is_legacy = !shim.external
-            && shim.arguments.is_none()
-            && !explicit_names.contains(&shim.name.to_ascii_lowercase())
-            && ext_ok
-            && stem_matches
-            && dir_matches;
-        if is_legacy {
-            removed.push(shim.clone());
-        } else {
-            retained.push(shim.clone());
-        }
-    }
-    Ok((retained, removed))
-}
-
-/// Normalize a relative directory path with forward slashes and no edge separators.
-fn normalize_relative_dir(path: &Path) -> String {
-    let text = path.to_string_lossy().replace('\\', "/");
-    let trimmed = text.trim_matches('/');
-    if trimmed == "." {
-        String::new()
-    } else {
-        trimmed.to_ascii_lowercase()
-    }
-}
-
 /// Verify every target component without following links out of the staged payload.
 fn target_file(payload: &Path, relative: &Path) -> Result<PathBuf, StateError> {
     let mut path = payload.to_owned();
@@ -935,40 +865,6 @@ pub(super) fn takeover(
         }
     }
     publish(root, generation, records, launcher_hash)
-}
-
-/// Admit removal when each occupied alias is owned by this package or another active provider.
-pub(super) fn preflight_remove_provider(
-    root: &Path,
-    records: &[InstalledShim],
-    launcher_hash: Option<&str>,
-    providers: &[super::InstalledPackage],
-) -> Result<(), StateError> {
-    for record in records {
-        if partial_published_matches(root, record, launcher_hash)? {
-            continue;
-        }
-        let mut active_alternative = false;
-        for package in providers {
-            if let Some(shim) = package
-                .record
-                .shims
-                .iter()
-                .find(|shim| shim.name == record.name)
-                && published_matches(root, shim, package.record.shim_launcher_sha256.as_deref())?
-            {
-                active_alternative = true;
-                break;
-            }
-        }
-        if !active_alternative && occupied(root, record)? {
-            return Err(invalid(
-                &root.join(format!("{}.exe", record.name)),
-                "command ownership changed before package removal",
-            ));
-        }
-    }
-    Ok(())
 }
 
 /// Remove only the active package provider and promote a retained alternative when available.
@@ -1782,7 +1678,7 @@ mod tests {
         let manifest =
             LoadedManifest::from_slice("tool", br#"{"version":"1","env_add_path":"."}"#).unwrap();
         let record = super::super::InstalledRecord {
-            schema_version: 4,
+            schema_version: 1,
             scope: super::super::InstallScope::User,
             name: "tool".to_owned(),
             version: "1".to_owned(),
@@ -1821,51 +1717,6 @@ mod tests {
         .unwrap();
         assert!(shims.is_empty());
         assert!(hash.is_none());
-    }
-
-    /// Prune legacy auto-generated `env_add_path` shims while keeping explicit and custom entries.
-    #[test]
-    fn split_legacy_env_path_shims_preserves_explicit_and_custom_shims() {
-        let shim =
-            |name: &str, target: &str, arguments: Option<&str>, external: bool| InstalledShim {
-                name: name.to_owned(),
-                target: PathBuf::from(target),
-                arguments: arguments.map(str::to_owned),
-                config_sha256: "0".repeat(64),
-                external,
-                wrappers: BTreeMap::new(),
-                gui_launcher_sha256: None,
-            };
-        let manifest = LoadedManifest::from_slice(
-            "tool",
-            br#"{"version":"1","bin":[["bin/keep.exe","keep"]],"env_add_path":[".","bin"]}"#,
-        )
-        .unwrap();
-        let all = vec![
-            shim("auto_root", "auto_root.exe", None, false),
-            shim("auto_bin", "bin\\auto_bin.cmd", None, false),
-            shim("keep", "bin/keep.exe", None, false),
-            shim("alias", "bin/other.exe", None, false),
-            shim("with_args", "bin/with_args.exe", Some("--flag"), false),
-            shim("ext", "bin/ext.exe", None, true),
-            shim("nested", "bin/sub/nested.exe", None, false),
-        ];
-        let (retained, removed) =
-            split_legacy_env_path_shims(&all, &manifest, Architecture::X64).unwrap();
-        assert_eq!(
-            retained.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(),
-            ["keep", "alias", "with_args", "ext", "nested"]
-        );
-        assert_eq!(
-            removed.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(),
-            ["auto_root", "auto_bin"]
-        );
-
-        let no_env = LoadedManifest::from_slice("tool", br#"{"version":"1"}"#).unwrap();
-        let (retained, removed) =
-            split_legacy_env_path_shims(&all, &no_env, Architecture::X64).unwrap();
-        assert_eq!(retained.len(), all.len());
-        assert!(removed.is_empty());
     }
 
     /// Require actual owned files for every target instead of following redirected paths.

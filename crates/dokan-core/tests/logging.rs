@@ -244,7 +244,11 @@ async fn install_diagnostics_keep_async_and_blocking_context_without_download_se
                 let results = installer.install_loaded(&root, sources, &CancellationToken::new()).await.unwrap();
                 assert!(results.iter().all(|result| result.result.is_ok()));
                 let record = &results[0].result.as_ref().unwrap().record;
-                fs::write(root.path().join("state/install/journal.json"), serde_json::to_vec(&serde_json::json!({
+                let removal = root
+                    .path()
+                    .join(format!("state/install/journals/removals/{}.json", record.name));
+                fs::create_dir_all(removal.parent().unwrap()).unwrap();
+                fs::write(removal, serde_json::to_vec(&serde_json::json!({
                     "schema_version":record.schema_version, "operation":"uninstall", "name":record.name, "generation":record.generation, "purge":false
                 })).unwrap()).unwrap();
                 assert!(root.recover().unwrap());

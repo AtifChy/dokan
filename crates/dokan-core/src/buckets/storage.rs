@@ -13,9 +13,15 @@ use super::{
 };
 use crate::layout::STATE_DIR;
 
+pub(super) const BUCKET_STATE_DIR: &str = "buckets";
 const REGISTRY_FILE: &str = "buckets.json";
 const LOCK_FILE: &str = "buckets.lock";
 const MAX_REGISTRY_BYTES: u64 = 1024 * 1024; // 1 MiB
+
+/// Return the internal bucket runtime state directory under `<root>/state/buckets`.
+pub(super) fn state_dir(root: &Path) -> PathBuf {
+    root.join(STATE_DIR).join(BUCKET_STATE_DIR)
+}
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -164,7 +170,9 @@ pub(super) fn status_lease(root: &Path) -> Result<StatusLease, BucketError> {
         .map_err(|e| io_error("resolve dokan root", root, e))?;
     let state = root.join(STATE_DIR);
     directory(&state)?;
-    let path = state.join(LOCK_FILE);
+    let bucket_state = state_dir(&root);
+    directory(&bucket_state)?;
+    let path = bucket_state.join(LOCK_FILE);
     if metadata(&path)?.is_none() {
         return Err(io_error(
             "open bucket lock",
@@ -201,7 +209,9 @@ pub(super) fn writer(root: &Path) -> Result<Writer, BucketError> {
     ensure_directory(&root.join(BUCKETS_DIR))?;
     let state = root.join(STATE_DIR);
     ensure_directory(&state)?;
-    let path = state.join(LOCK_FILE);
+    let bucket_state = state_dir(&root);
+    ensure_directory(&bucket_state)?;
+    let path = bucket_state.join(LOCK_FILE);
     if metadata(&path)?.is_some_and(|m| !m.is_file()) {
         return Err(BucketError::UnsafePath {
             path,

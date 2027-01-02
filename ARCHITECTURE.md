@@ -98,7 +98,11 @@ then `%USERPROFILE%\.dokan`, and `resolve_default_global_root` checks
 `InstallStore` never call these resolvers or read environment variables
 implicitly. The root contains buckets,
 installed packages, shims, saved data, operation state, cache data, temporary
-work, and the bootstrap executables in `bin`. The core owns the package
+work, and the bootstrap executables in `bin`. Authoritative registries sit at
+the top of `state` (`state/buckets.json` and `state/shims.json`), while
+internal runtime files are grouped per owner under `state/buckets`
+(`buckets.lock`, `transactions/`) and `state/install` (`locks/`, `journals/`,
+`launchers/`, `transactions/`, `workspaces/`). The core owns the package
 namespaces. `install.ps1` and the explicit self-updater share `bin`. Package versions are
 metadata, not path components.
 

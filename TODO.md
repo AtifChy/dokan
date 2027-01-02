@@ -90,7 +90,7 @@ installation behavior. Keep this file as the single completion checklist.
 - [x] Preserve and report unknown extension paths, including nested update objects.
 - [x] Parse SourceForge string/object alternatives.
 - [x] Parse autoupdate hash objects/lists and separate `jp`/`jsonpath` keys.
-- [x] Emit deterministic inspection schema version 2.
+- [x] Emit deterministic inspection schema version 1.
 
 ### Field coverage versus runtime work
 
@@ -366,7 +366,7 @@ work. it is not implied by the parsing checkboxes above.
 - [x] Exercise bucket ZIP install, two native aliases, conflicts, uninstall and offline cache reinstall through the CLI.
 - [x] Add owned batch and PowerShell command wrappers with pipeline forwarding, literal fixed arguments, exit codes and `$persist_dir` substitution.
 - [x] Resolve payload, absolute external and caller PATH/PATHEXT targets without adopting external files. Verify wrapper ownership through update and uninstall.
-- [x] Reject incompatible schema-3 installed records without removing data. Schema 4 records wrapper fingerprints and external references.
+- [x] Reject incompatible installed record schema versions without removing data. Schema 1 records wrapper fingerprints and external references.
 - [x] Add read-only shim listing/details and custom EXE/COM/BAT/CMD/PowerShell aliases with owned, recoverable add/removal.
 - [x] Let a newly installed package take over an installed package's aliases while retaining the previous provider.
 - [x] Add journaled `shim alter NAME` with a numbered choice or explicit `--provider APP`, expose package alternatives in shim details and restore an alternative when the selected provider is removed.
@@ -375,10 +375,10 @@ work. it is not implied by the parsing checkboxes above.
 - [x] Support lifecycle `persist_permission` as a scope-matched hook validation, leaving user-scope permissions unchanged and adding an idempotent inheritable Users modify ACE on global `persist/<app>` directories.
 - [x] Expand user env_set in PowerShell scope and apply/remove registry values with conditional ownership undo.
 - [x] Apply/remove user recipe PATH entries with individual ownership, preserving preexisting paths, other packages and later edits.
-- [x] Keep `env_add_path` directories PATH-only (no automatic shimming) and prune legacy auto-generated `env_add_path` shims during `dokan reset` while migrating owned `PATH` entries.
+- [x] Keep `env_add_path` directories PATH-only (no automatic shimming).
 - [x] Provide an opt-in PowerShell `Refresh-DokanEnvironment` helper for importing persisted environment changes into the calling shell while retaining session-only variables and process-only PATH entries.
 - [x] Add the selected root's shims directory to user PATH after successful interactive installs, preserving existing values and broadcasting the Windows environment-change notification. Keep the root entry after package uninstall so other commands remain available; noninteractive installs leave the registry unchanged.
-- [x] Store Dokan-managed `bin`, `shims`, and recipe `env_add_path` entries exclusively in `DOKAN_PATH` (user) and `DOKAN_GLOBAL_PATH` (global), referencing `%DOKAN_PATH%` / `%DOKAN_GLOBAL_PATH%` from `REG_EXPAND_SZ` `PATH` and migrating legacy direct `PATH` entries on `dokan reset`.
+- [x] Store Dokan-managed `bin`, `shims`, and recipe `env_add_path` entries exclusively in `DOKAN_PATH` (user) and `DOKAN_GLOBAL_PATH` (global), referencing `%DOKAN_PATH%` / `%DOKAN_GLOBAL_PATH%` from `REG_EXPAND_SZ` `PATH`.
 - [x] Add global environment integration targeting `HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment` via explicit `EnvironmentTarget` scope.
 - [x] Create/remove owned shortcut files in an explicit Start Menu directory and module junctions in an explicit module directory, with per-package PSModulePath ownership.
 - [x] Capture expanded notes after post-install in the retained PowerShell scope for both installation and update.

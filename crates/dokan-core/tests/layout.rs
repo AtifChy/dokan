@@ -44,8 +44,9 @@ fn bucket_and_installation_storage_use_the_requested_layout_in_either_order() {
                 "apps", "buckets", "cache", "persist", "shims", "state", "temp"
             ]
         );
-        assert!(path.join("state/buckets.lock").is_file());
-        assert!(path.join("state/install/lock").is_file());
+        assert!(path.join("state/buckets/buckets.lock").is_file());
+        assert!(path.join("state/install/locks/state.lock").is_file());
+        assert!(path.join("state/install/journals").is_dir());
         assert!(path.join("state/install/transactions").is_dir());
         assert!(path.join("temp/install").is_dir());
         assert!(path.join("temp/buckets").is_dir());

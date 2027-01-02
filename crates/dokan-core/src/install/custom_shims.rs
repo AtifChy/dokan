@@ -13,11 +13,35 @@ use super::{
     shims::{LAUNCHER_LIMIT, SHIM_CONFIG_LIMIT, gui_launcher, is_gui_target},
 };
 
-const REGISTRY_FILE: &str = "custom-shims.json";
-const LAUNCHERS_DIR: &str = "custom-shim-launchers";
+pub(super) const REGISTRY_FILE: &str = "shims.json";
+const LAUNCHERS_DIR: &str = "launchers";
 const REGISTRY_LIMIT: u64 = 2 * 1024 * 1024;
 const REGISTRY_SCHEMA: u32 = 1;
 const MAX_CUSTOM_SHIMS: usize = 128;
+pub(super) const TARGET_EXTENSIONS: &[&str] = &["exe", "com", "bat", "cmd", "ps1"];
+pub(super) const CONFLICT_EXTENSIONS: &[&str] = &["exe", "com", "shim", "bat", "cmd", "ps1"];
+const SCRIPT_EXTENSIONS: &[&str] = &["bat", "cmd", "ps1"];
+const WRAPPER_EXTENSIONS: &[&str] = &["cmd", "ps1"];
+const EXE_EXTENSION: &str = "exe";
+const SHIM_EXTENSION: &str = "shim";
+const PS1_EXTENSION: &str = "ps1";
+const MAX_TARGET_LEN: usize = 2048;
+pub(super) const MAX_ARGS_UTF16_UNITS: usize = 8192;
+
+/// Build a shim artifact path inside `dir` from an alias name and extension.
+pub(super) fn shim_file(dir: &Path, name: &str, ext: &str) -> PathBuf {
+    dir.join(format!("{name}.{ext}"))
+}
+
+/// Build the launcher executable path for `name` inside `dir`.
+pub(super) fn shim_exe(dir: &Path, name: &str) -> PathBuf {
+    shim_file(dir, name, EXE_EXTENSION)
+}
+
+/// Build the sidecar configuration path for `name` inside `dir`.
+pub(super) fn shim_config(dir: &Path, name: &str) -> PathBuf {
+    shim_file(dir, name, SHIM_EXTENSION)
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -84,7 +108,8 @@ pub(super) fn list_readonly(state: &Path) -> Result<Vec<CustomShim>, StateError>
 
 /// Record durable intent before publishing either member of a custom shim pair.
 pub(super) fn add_locked(
-    state: &Path,
+    state_root: &Path,
+    install_state: &Path,
     shims: &Path,
     work: &Path,
     request: AddRequest<'_>,
@@ -100,7 +125,7 @@ pub(super) fn add_locked(
         .extension()
         .and_then(|value| value.to_str())
         .unwrap_or_default();
-    let (program, prefix, suffix, wrapper_bytes) = if ["bat", "cmd", "ps1"]
+    let (program, prefix, suffix, wrapper_bytes) = if SCRIPT_EXTENSIONS
         .iter()
         .any(|known| extension.eq_ignore_ascii_case(known))
     {
@@ -114,7 +139,7 @@ pub(super) fn add_locked(
         {
             return Err(invalid(target, "script command wrapper exceeds 64 KiB"));
         }
-        if extension.eq_ignore_ascii_case("ps1") {
+        if extension.eq_ignore_ascii_case(PS1_EXTENSION) {
             (
                 interpreter.to_owned(),
                 Some(format!(
@@ -159,7 +184,7 @@ pub(super) fn add_locked(
     } else {
         launcher_bytes
     };
-    let launchers = state.join(LAUNCHERS_DIR);
+    let launchers = install_state.join(LAUNCHERS_DIR);
     owned::ensure_directory(&launchers)?;
     let record = CustomShim {
         name: name.to_owned(),
@@ -172,21 +197,21 @@ pub(super) fn add_locked(
             .map(|(extension, bytes)| (extension.clone(), owned::digest(bytes)))
             .collect(),
     };
-    let saved_launcher = launchers.join(format!("{name}.exe"));
+    let saved_launcher = shim_exe(&launchers, name);
     if metadata(&saved_launcher)?.is_some() {
         verify(&saved_launcher, &record.launcher_sha256, LAUNCHER_LIMIT)?;
     } else {
         publish_new(&saved_launcher, &launcher_bytes)?;
     }
-    let mut registry = read(state)?;
+    let mut registry = read(state_root)?;
     if registry.records.contains_key(name) {
         return Err(invalid(
-            &shims.join(format!("{name}.exe")),
+            &shim_exe(shims, name),
             "custom command already exists",
         ));
     }
     if registry.records.len() >= MAX_CUSTOM_SHIMS {
-        return Err(invalid(state, "custom shim count limit exceeded"));
+        return Err(invalid(state_root, "custom shim count limit exceeded"));
     }
     registry.pending = Some(Pending {
         action: Action::Add,
@@ -194,19 +219,20 @@ pub(super) fn add_locked(
         config: Some(config),
         wrappers: wrapper_bytes,
     });
-    save(state, work, &registry)?;
-    recover_locked(state, shims, work)?;
+    save(state_root, work, &registry)?;
+    recover_locked(state_root, install_state, shims, work)?;
     Ok(record)
 }
 
 /// Record removal intent and remove only files whose content still matches ownership.
 pub(super) fn remove_locked(
-    state: &Path,
+    state_root: &Path,
+    install_state: &Path,
     shims: &Path,
     work: &Path,
     name: &str,
 ) -> Result<CustomShim, StateError> {
-    let mut registry = read(state)?;
+    let mut registry = read(state_root)?;
     let record = registry
         .records
         .get(name)
@@ -220,8 +246,8 @@ pub(super) fn remove_locked(
         config: None,
         wrappers: BTreeMap::new(),
     });
-    save(state, work, &registry)?;
-    recover_locked(state, shims, work)?;
+    save(state_root, work, &registry)?;
+    recover_locked(state_root, install_state, shims, work)?;
     Ok(record)
 }
 
@@ -235,31 +261,34 @@ pub(super) fn pending_removal(state: &Path, name: &str) -> Result<Option<CustomS
 }
 
 /// Complete one recorded add/remove operation idempotently under the install writer lease.
-pub(super) fn recover_locked(state: &Path, shims: &Path, work: &Path) -> Result<bool, StateError> {
-    let mut registry = read(state)?;
+pub(super) fn recover_locked(
+    state_root: &Path,
+    install_state: &Path,
+    shims: &Path,
+    work: &Path,
+) -> Result<bool, StateError> {
+    let mut registry = read(state_root)?;
     let Some(pending) = registry.pending.clone() else {
         return Ok(false);
     };
-    validate_pending(state, &pending)?;
+    validate_pending(state_root, &pending)?;
     match pending.action {
         Action::Add => {
             let config = pending
                 .config
                 .as_deref()
-                .ok_or_else(|| invalid(state, "custom shim add config is missing"))?;
-            let launcher = state
-                .join(LAUNCHERS_DIR)
-                .join(format!("{}.exe", pending.record.name));
-            let config_path = shims.join(format!("{}.shim", pending.record.name));
+                .ok_or_else(|| invalid(state_root, "custom shim add config is missing"))?;
+            let launcher = shim_exe(&install_state.join(LAUNCHERS_DIR), &pending.record.name);
+            let config_path = shim_config(shims, &pending.record.name);
             publish_owned(&config_path, config, &pending.record.config_sha256)?;
             for (extension, bytes) in &pending.wrappers {
-                let path = shims.join(format!("{}.{}", pending.record.name, extension));
+                let path = shim_file(shims, &pending.record.name, extension);
                 let expected = pending.record.wrappers.get(extension).ok_or_else(|| {
                     invalid(&path, "custom wrapper ownership fingerprint is missing")
                 })?;
                 publish_owned(&path, bytes, expected)?;
             }
-            let executable = shims.join(format!("{}.exe", pending.record.name));
+            let executable = shim_exe(shims, &pending.record.name);
             if metadata(&executable)?.is_some() {
                 verify(&executable, &pending.record.launcher_sha256, LAUNCHER_LIMIT)?;
             } else {
@@ -272,32 +301,30 @@ pub(super) fn recover_locked(state: &Path, shims: &Path, work: &Path) -> Result<
                 .insert(pending.record.name.clone(), pending.record);
         }
         Action::Remove => {
-            let config = shims.join(format!("{}.shim", pending.record.name));
-            let executable = shims.join(format!("{}.exe", pending.record.name));
+            let config = shim_config(shims, &pending.record.name);
+            let executable = shim_exe(shims, &pending.record.name);
             verify_optional(&executable, &pending.record.launcher_sha256, LAUNCHER_LIMIT)?;
             verify_optional(&config, &pending.record.config_sha256, SHIM_CONFIG_LIMIT)?;
             for (extension, expected) in &pending.record.wrappers {
                 verify_optional(
-                    &shims.join(format!("{}.{}", pending.record.name, extension)),
+                    &shim_file(shims, &pending.record.name, extension),
                     expected,
                     SHIM_CONFIG_LIMIT,
                 )?;
             }
-            let launcher = state
-                .join(LAUNCHERS_DIR)
-                .join(format!("{}.exe", pending.record.name));
+            let launcher = shim_exe(&install_state.join(LAUNCHERS_DIR), &pending.record.name);
             verify_optional(&launcher, &pending.record.launcher_sha256, LAUNCHER_LIMIT)?;
             remove_if_present(&executable)?;
             remove_if_present(&config)?;
             for extension in pending.record.wrappers.keys() {
-                remove_if_present(&shims.join(format!("{}.{}", pending.record.name, extension)))?;
+                remove_if_present(&shim_file(shims, &pending.record.name, extension))?;
             }
             remove_if_present(&launcher)?;
             registry.records.remove(&pending.record.name);
         }
     }
     registry.pending = None;
-    save(state, work, &registry)?;
+    save(state_root, work, &registry)?;
     Ok(true)
 }
 
@@ -391,28 +418,29 @@ fn valid_record(name: &str, record: &CustomShim) -> bool {
         && name == name.to_ascii_lowercase()
         && record.name == name
         && record.target.is_absolute()
-        && record.target.as_os_str().len() <= 2048
+        && record.target.as_os_str().len() <= MAX_TARGET_LEN
         && record
             .target
             .extension()
             .and_then(|ext| ext.to_str())
             .is_some_and(|ext| {
-                ["exe", "com", "bat", "cmd", "ps1"]
+                TARGET_EXTENSIONS
                     .iter()
                     .any(|known| ext.eq_ignore_ascii_case(known))
             })
         && record.arguments.as_ref().is_none_or(|args| {
-            args.encode_utf16().count() <= 8192 && !args.contains(['\0', '\r', '\n'])
+            args.encode_utf16().count() <= MAX_ARGS_UTF16_UNITS
+                && !args.contains(['\0', '\r', '\n'])
         })
         && valid_hash(&record.config_sha256)
         && valid_hash(&record.launcher_sha256)
         && record.wrappers.iter().all(|(extension, hash)| {
-            ["cmd", "ps1"].contains(&extension.as_str()) && valid_hash(hash)
+            WRAPPER_EXTENSIONS.contains(&extension.as_str()) && valid_hash(hash)
         })
 }
 
 fn valid_hash(hash: &str) -> bool {
-    hash.len() == 64 && hash.bytes().all(|byte| byte.is_ascii_hexdigit())
+    hash.len() == super::state::SHA256_HEX_LEN && hash.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 fn publish_owned(path: &Path, bytes: &[u8], expected: &str) -> Result<(), StateError> {

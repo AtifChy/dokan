@@ -10,9 +10,17 @@ use super::{
 
 pub const DOKAN_PATH_ENV: &str = "DOKAN_PATH";
 pub const DOKAN_GLOBAL_PATH_ENV: &str = "DOKAN_GLOBAL_PATH";
+pub(super) const ENV_SET_CONTEXT: &str = "env_set";
+const ENV_CONTEXT: &str = "environment";
+pub(super) const PATH_VAR: &str = "PATH";
+pub(super) const PS_MODULE_PATH_VAR: &str = "PSModulePath";
 const DOKAN_PATH_REFERENCE: &str = "%DOKAN_PATH%";
 const DOKAN_GLOBAL_PATH_REFERENCE: &str = "%DOKAN_GLOBAL_PATH%";
 const VALUE_LIMIT: usize = 64 * 1024;
+pub(super) const MAX_ENV_VARS: usize = 64;
+const MAX_ENV_NAME_LEN: usize = 255;
+const MAX_ENV_UTF16_UNITS: usize = 32767;
+const MAX_REG_KEY_LEN: usize = 1024;
 const USER_ENVIRONMENT_KEY: &str = "Environment";
 const MACHINE_ENVIRONMENT_KEY: &str =
     r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment";
@@ -106,7 +114,7 @@ impl EnvironmentTarget {
                 && self.read(&change.name)? != change.previous
             {
                 return Err(invalid(
-                    Path::new("env_set"),
+                    Path::new(ENV_SET_CONTEXT),
                     "environment ownership changed during update",
                 ));
             }
@@ -187,9 +195,9 @@ impl EnvironmentTarget {
     }
     /// Select a dedicated HKCU key for an isolated caller or test.
     pub fn at_key(key: String) -> Result<Self, StateError> {
-        if key.is_empty() || key.contains('\0') || key.len() > 1024 {
+        if key.is_empty() || key.contains('\0') || key.len() > MAX_REG_KEY_LEN {
             return Err(invalid(
-                Path::new("env_set"),
+                Path::new(ENV_SET_CONTEXT),
                 "invalid environment registry key",
             ));
         }
@@ -209,7 +217,7 @@ impl EnvironmentTarget {
         }
         let mut removed_direct = false;
         for path in &paths {
-            removed_direct |= self.remove_path_entry("PATH", path)?;
+            removed_direct |= self.remove_path_entry(PATH_VAR, path)?;
         }
         let current = self.read(var)?;
         let ensured =
@@ -222,8 +230,8 @@ impl EnvironmentTarget {
     /// Add entries to an explicit environment path list and notify Windows listeners.
     pub fn add_paths(&self, name: &str, paths: Vec<String>) -> Result<(), StateError> {
         if ![
-            "PATH",
-            "PSModulePath",
+            PATH_VAR,
+            PS_MODULE_PATH_VAR,
             DOKAN_PATH_ENV,
             DOKAN_GLOBAL_PATH_ENV,
         ]
@@ -245,30 +253,13 @@ impl EnvironmentTarget {
         };
         self.apply(&[change])
     }
-    /// Verify without mutating that prepending `%VAR%` to `PATH` stays within Windows limits.
-    pub(super) fn preflight_path_reference(&self, reference: &str) -> Result<(), StateError> {
-        let current = self.read("PATH")?;
-        let text = raw_text(current.as_ref())?;
-        if text.split(';').any(|part| same_path(part, reference)) {
-            return Ok(());
-        }
-        let value = if text.is_empty() {
-            reference.to_owned()
-        } else {
-            format!("{reference};{text}")
-        };
-        if value.encode_utf16().count() > 32767 {
-            return Err(invalid(Path::new("PATH"), "path-list is too long"));
-        }
-        Ok(())
-    }
     /// Ensure an unexpanded `%VAR%` reference is present in `PATH` with `REG_EXPAND_SZ`.
     fn ensure_path_reference(&self, reference: &str) -> Result<bool, StateError> {
-        let current = self.read("PATH")?;
+        let current = self.read(PATH_VAR)?;
         let text = raw_text(current.as_ref())?;
         if text.split(';').any(|part| same_path(part, reference)) {
             if current.as_ref().is_some_and(|value| value.kind != 2) {
-                self.write("PATH", Some(&RawValue::with_kind(&text, 2)))?;
+                self.write(PATH_VAR, Some(&RawValue::with_kind(&text, 2)))?;
                 return Ok(true);
             }
             return Ok(false);
@@ -278,10 +269,10 @@ impl EnvironmentTarget {
         } else {
             format!("{reference};{text}")
         };
-        if value.encode_utf16().count() > 32767 {
-            return Err(invalid(Path::new("PATH"), "path-list is too long"));
+        if value.encode_utf16().count() > MAX_ENV_UTF16_UNITS {
+            return Err(invalid(Path::new(PATH_VAR), "path-list is too long"));
         }
-        self.write("PATH", Some(&RawValue::with_kind(&value, 2)))?;
+        self.write(PATH_VAR, Some(&RawValue::with_kind(&value, 2)))?;
         Ok(true)
     }
     /// Remove a single matching entry from a path-list variable, deleting it if empty.
@@ -322,16 +313,16 @@ impl EnvironmentTarget {
     }
     /// Validate deserialized key metadata before allowing registry effects.
     pub(super) fn valid(&self) -> bool {
-        !self.key.is_empty() && !self.key.contains('\0') && self.key.len() <= 1024
+        !self.key.is_empty() && !self.key.contains('\0') && self.key.len() <= MAX_REG_KEY_LEN
     }
     /// Capture prior raw values before any native mutation so recovery can compare them.
     pub(super) fn prepare(
         &self,
         values: BTreeMap<String, String>,
     ) -> Result<Vec<EnvironmentChange>, StateError> {
-        if values.len() > 64 {
+        if values.len() > MAX_ENV_VARS {
             return Err(invalid(
-                Path::new("env_set"),
+                Path::new(ENV_SET_CONTEXT),
                 "too many environment variables",
             ));
         }
@@ -341,7 +332,7 @@ impl EnvironmentTarget {
             .any(|name| !names.insert(name.to_ascii_lowercase()))
         {
             return Err(invalid(
-                Path::new("env_set"),
+                Path::new(ENV_SET_CONTEXT),
                 "duplicate environment variable names",
             ));
         }
@@ -350,12 +341,12 @@ impl EnvironmentTarget {
             .map(|(name, value)| {
                 if name.is_empty()
                     || name.contains(['=', '\0'])
-                    || name.len() > 255
+                    || name.len() > MAX_ENV_NAME_LEN
                     || value.contains('\0')
-                    || value.encode_utf16().count() > 32767
+                    || value.encode_utf16().count() > MAX_ENV_UTF16_UNITS
                 {
                     return Err(invalid(
-                        Path::new("env_set"),
+                        Path::new(ENV_SET_CONTEXT),
                         "invalid environment name or value",
                     ));
                 }
@@ -385,7 +376,7 @@ impl EnvironmentTarget {
             let current = self.read(&change.name)?;
             if current != RawValue::desired(&change.value) && current != change.previous {
                 return Err(invalid(
-                    Path::new("env_set"),
+                    Path::new(ENV_SET_CONTEXT),
                     "environment value changed during installation",
                 ));
             }
@@ -405,7 +396,7 @@ impl EnvironmentTarget {
                         entries.push(text);
                     }
                     let value = entries.join(";");
-                    if value.encode_utf16().count() > 32767 {
+                    if value.encode_utf16().count() > MAX_ENV_UTF16_UNITS {
                         return Err(invalid(Path::new(&change.name), "path-list is too long"));
                     }
                     let kind = match current.as_ref() {
@@ -465,7 +456,7 @@ impl EnvironmentTarget {
                     let remaining = self.read(&change.name)?;
                     if remaining.is_none() || raw_text(remaining.as_ref())?.is_empty() {
                         self.remove_path_entry_with_kind(
-                            "PATH",
+                            PATH_VAR,
                             reference,
                             change.path_previous_kind,
                         )?;
@@ -512,7 +503,7 @@ impl EnvironmentTarget {
                 }))
             }
             Ok(_) => Err(invalid(
-                Path::new("env_set"),
+                Path::new(ENV_SET_CONTEXT),
                 "existing environment value has unsupported type or size",
             )),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
@@ -578,7 +569,7 @@ impl EnvironmentTarget {
                         let (pairs, remainder) = raw.bytes.as_chunks::<2>();
                         if !remainder.is_empty() {
                             return Err(invalid(
-                                Path::new("env_set"),
+                                Path::new(ENV_SET_CONTEXT),
                                 "invalid environment UTF-16",
                             ));
                         }
@@ -588,7 +579,7 @@ impl EnvironmentTarget {
                             .take_while(|u| *u != 0)
                             .collect();
                         String::from_utf16(&units).map_err(|_| {
-                            invalid(Path::new("env_set"), "invalid environment UTF-16")
+                            invalid(Path::new(ENV_SET_CONTEXT), "invalid environment UTF-16")
                         })
                     })
                     .transpose()?;
@@ -641,7 +632,9 @@ impl EnvironmentTarget {
         let text = raw_text(previous.as_ref())?;
         let mut added = Vec::new();
         for path in paths {
-            if path.is_empty() || path.contains([';', '\0']) || path.encode_utf16().count() > 32767
+            if path.is_empty()
+                || path.contains([';', '\0'])
+                || path.encode_utf16().count() > MAX_ENV_UTF16_UNITS
             {
                 return Err(invalid(Path::new(name), "invalid path-list entry"));
             }
@@ -659,11 +652,11 @@ impl EnvironmentTarget {
             entries.push(text);
         }
         let value = entries.join(";");
-        if value.encode_utf16().count() > 32767 {
+        if value.encode_utf16().count() > MAX_ENV_UTF16_UNITS {
             return Err(invalid(Path::new(name), "path-list is too long"));
         }
         let path_previous_kind = if dokan_path_reference_for(name).is_some() {
-            self.read("PATH")?
+            self.read(PATH_VAR)?
                 .and_then(|value| (value.kind == 1).then_some(1))
         } else {
             None
@@ -679,14 +672,14 @@ impl EnvironmentTarget {
     #[cfg(not(windows))]
     fn read(&self, _: &str) -> Result<Option<RawValue>, StateError> {
         Err(invalid(
-            Path::new("env_set"),
+            Path::new(ENV_SET_CONTEXT),
             "user environment requires Windows",
         ))
     }
     #[cfg(not(windows))]
     fn write(&self, _: &str, _: Option<&RawValue>) -> Result<(), StateError> {
         Err(invalid(
-            Path::new("env_set"),
+            Path::new(ENV_SET_CONTEXT),
             "user environment requires Windows",
         ))
     }
@@ -768,7 +761,7 @@ fn raw_text(raw: Option<&RawValue>) -> Result<String, StateError> {
     let (pairs, remainder) = raw.bytes.as_chunks::<2>();
     if !remainder.is_empty() {
         return Err(invalid(
-            Path::new("environment"),
+            Path::new(ENV_CONTEXT),
             "invalid environment UTF-16",
         ));
     }
@@ -779,23 +772,23 @@ fn raw_text(raw: Option<&RawValue>) -> Result<String, StateError> {
             .take_while(|u| *u != 0)
             .collect::<Vec<_>>(),
     )
-    .map_err(|_| invalid(Path::new("environment"), "invalid environment UTF-16"))
+    .map_err(|_| invalid(Path::new(ENV_CONTEXT), "invalid environment UTF-16"))
 }
 
 /// Bound deserialized ownership data before touching registry values.
 pub(super) fn valid(changes: &[EnvironmentChange]) -> bool {
-    changes.len() <= 64
+    changes.len() <= MAX_ENV_VARS
         && changes.iter().all(|v| {
             !v.name.is_empty()
-                && v.name.len() <= 255
+                && v.name.len() <= MAX_ENV_NAME_LEN
                 && !v.name.contains(['=', '\0'])
                 && !v.value.contains('\0')
-                && v.value.encode_utf16().count() <= 32767
-                && v.added.len() <= 64
+                && v.value.encode_utf16().count() <= MAX_ENV_UTF16_UNITS
+                && v.added.len() <= MAX_ENV_VARS
                 && (v.added.is_empty()
                     || [
-                        "PATH",
-                        "PSModulePath",
+                        PATH_VAR,
+                        PS_MODULE_PATH_VAR,
                         DOKAN_PATH_ENV,
                         DOKAN_GLOBAL_PATH_ENV,
                     ]

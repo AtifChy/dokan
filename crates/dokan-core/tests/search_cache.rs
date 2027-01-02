@@ -254,8 +254,8 @@ fn outdated_schema_rebuilds_without_decoding_old_row_layout() {
     let (store, _) = local(fixture.path());
     store.search_cached(None, CatalogLimits::default()).unwrap();
     let mut state: State = postcard::from_bytes(&indexed_state(&store)).unwrap();
-    assert_eq!(state.schema, 3);
-    state.schema = 1;
+    assert_eq!(state.schema, 1);
+    state.schema = 2;
     let encoded_state = postcard::to_allocvec(&state).unwrap();
     write_raw_index(
         &cache(&store),

@@ -201,7 +201,7 @@ fn native_bucket_to_search_info_cat_refresh_and_remove_workflow() {
         serde_json::from_str(&success(cli(&root, &["info", "main/ripgrep", "--json"]))).unwrap();
     assert_eq!(info["source"]["bucket"], "main");
     assert_eq!(info["manifest"]["version"], "1");
-    assert_eq!(info["manifest"]["schema_version"], 2);
+    assert_eq!(info["manifest"]["schema_version"], 1);
     assert_eq!(
         info["manifest"]["installation"]["default"]["binaries"][0]["arguments"],
         "--config \"$persist_dir\\config.toml\""

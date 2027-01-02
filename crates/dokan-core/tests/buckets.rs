@@ -810,7 +810,7 @@ fn bucket_layout_junction_is_rejected_before_mutation() {
         Err(BucketError::UnsafePath { .. })
     ));
     assert!(!root.join("state/buckets.json").exists());
-    assert!(!root.join("state/buckets.lock").exists());
+    assert!(!root.join("state/buckets/buckets.lock").exists());
     assert_eq!(fs::read(outside.join("keep")).unwrap(), b"untouched");
     assert_eq!(fs::read_dir(&outside).unwrap().count(), 1);
     junction::delete(root.join("buckets")).unwrap();
@@ -1271,7 +1271,7 @@ fn names_registry_versions_and_writer_lock_are_validated() {
     let lease = fs::OpenOptions::new()
         .read(true)
         .write(true)
-        .open(store.root().join("state/buckets.lock"))
+        .open(store.root().join("state/buckets/buckets.lock"))
         .unwrap();
     lease.try_lock().unwrap();
     assert!(matches!(
@@ -1444,7 +1444,7 @@ fn interrupted_clone_stays_in_temp_and_is_recovered_by_the_next_writer() {
         let lock = fs::OpenOptions::new()
             .read(true)
             .write(true)
-            .open(store.root().join("state/buckets.lock"))
+            .open(store.root().join("state/buckets/buckets.lock"))
             .unwrap();
         lock.try_lock().unwrap();
         assert!(matches!(
@@ -1675,7 +1675,7 @@ fn bucket_removal_workspace_rejects_redirected_storage() {
     let outside = fixture.path().join("outside");
     fs::create_dir(&outside).unwrap();
     fs::write(outside.join("keep"), b"untouched").unwrap();
-    let link = store.root().join("state/bucket-transactions/main");
+    let link = store.root().join("state/buckets/transactions/main");
     junction::create(&outside, &link).unwrap();
     assert!(matches!(
         store.remove("main"),

@@ -562,7 +562,7 @@ mod tests {
         let make_pkg =
             |name: &str, arch: Architecture, held: bool, scope: InstallScope| InstalledPackage {
                 record: InstalledRecord {
-                    schema_version: 4,
+                    schema_version: 1,
                     scope,
                     name: name.to_owned(),
                     version: "1.0.0".to_owned(),

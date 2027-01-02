@@ -546,7 +546,7 @@ impl LoadedManifest {
         script_hooks.sort_unstable();
 
         ManifestInfo {
-            schema_version: 2,
+            schema_version: 1,
             name: self.name.clone(),
             version: manifest.version.clone(),
             description: manifest.description.clone(),
