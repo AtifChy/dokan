@@ -49,6 +49,56 @@ fn disabled_header_gap_keeps_progress_sections_adjacent() {
     assert!(!text.contains("\n\n::"), "{text}");
 }
 
+/// Search-index warnings stay beneath the settled phase without becoming child rows.
+#[test]
+fn search_index_warnings_stay_with_settled_heading_before_update_check() {
+    for header_gap in [true, false] {
+        let term = TestTerm::new(40, 100);
+        let progress = Progress::with_flags_and_header_gap(
+            {
+                let term = term.clone();
+                move || ProgressDrawTarget::term_like(Box::new(term.clone()))
+            },
+            true,
+            false,
+            header_gap,
+            || (40, 100),
+        )
+        .unwrap();
+        progress.inner.output.lock().unwrap().writer = Some(Box::new(TerminalWriter(term.clone())));
+        let session = progress.session();
+
+        progress.heading("Syncing buckets");
+        progress.transient_phase("Updating search index");
+        progress.finish_phase();
+        progress.warning("main: index entry could not be refreshed\nretrying from the bucket");
+        progress.warning("extras: index metadata is incomplete");
+        progress.transient_phase("Checking for updates");
+        progress.finish_phase();
+        drop(session);
+
+        let text = term.contents();
+        let lines: Vec<_> = text.lines().collect();
+        let index = lines
+            .iter()
+            .position(|line| line.contains(":: Updating search index"))
+            .expect("settled search-index heading");
+        let checking = lines
+            .iter()
+            .position(|line| line.contains(":: Checking for updates"))
+            .expect("checking heading");
+        let mut expected = vec![
+            "  │ warning: main: index entry could not be refreshed",
+            "  │ retrying from the bucket",
+            "  │ warning: extras: index metadata is incomplete",
+        ];
+        if header_gap {
+            expected.push("");
+        }
+        assert_eq!(&lines[index + 1..checking], expected, "{text}");
+    }
+}
+
 /// A result and its diagnostic stay adjacent while other work continues.
 #[test]
 fn live_results_append_while_other_rows_keep_updating() {
