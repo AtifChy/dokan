@@ -1,5 +1,32 @@
 # Changelog
 
+## v0.1.0-rc7
+
+### Features
+
+- List available cleanup and outdated cache read-only
+- Report deferred cleanup counts and limits by package
+- Make gaps between progress headings configurable
+- Show search indexing as a single timed heading
+- Manage Dokan PATH entries via DOKAN_PATH by default
+- Improve import progress, warning indentation, and suggestion contrast
+- Replace existing ordinary shortcuts with warning notice
+
+### Fixes
+
+- Render cleanup failures under heading without duplicate error
+- Extract Unix ZIP links as inert files in Expand-ZipArchive
+- Launch extensionless Python 3 package commands
+- Resolve Python at launch so installation works without it
+- Align search index warnings with heading text
+- Omit the heading timer above cleanup rows
+- Allow pre-existing persist directory on fresh roots
+- Resolve short temp paths in shim test and raise PowerShell startup timeout
+
+### Performance
+
+- Restore and enforce the 8 KiB Windows launcher budget
+
 ## v0.1.0-rc6
 
 ### Features
